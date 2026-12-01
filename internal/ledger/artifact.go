@@ -58,6 +58,7 @@ type ArtifactInput struct {
 	Kind, URI, Title, CanonicalKey, WorkID, Relation, Project, Account string
 	DiscoveryReasons                                                   []string
 	ExternalID                                                         string
+	Repoint                                                            func(context.Context, *sql.Tx, string, string) error
 	Manual                                                             bool
 }
 
@@ -280,7 +281,7 @@ func registerArtifact(ctx context.Context, tx *sql.Tx, in ArtifactInput) (Artifa
 		return Artifact{}, false, err
 	}
 	if authoritativeID != "" && id != "" && authoritativeID != id {
-		if err := mergeArtifacts(ctx, tx, id, authoritativeID); err != nil {
+		if err := mergeArtifacts(ctx, tx, id, authoritativeID, in.Repoint); err != nil {
 			return Artifact{}, false, err
 		}
 	}

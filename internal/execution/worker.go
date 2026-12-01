@@ -24,6 +24,19 @@ type queuedInput struct {
 
 const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload)`
 
+// A direct Artifact run may have started under the former placement of an
+// Artifact. Its process still owns that input until it settles or is reviewed.
+const queuedArtifact = `CASE WHEN e.artifact_id<>'' THEN e.artifact_id WHEN p.target_kind='artifact' THEN p.target ELSE '' END`
+
+const activeArtifactRun = `(
+    (r.target_kind='artifact' AND r.target=` + queuedArtifact + `)
+    OR EXISTS (
+        SELECT 1 FROM run_inputs i0 JOIN pending_events p0 ON p0.id=i0.pending_id
+        WHERE i0.run_id=r.id
+          AND p0.target_kind='artifact' AND p0.target=` + queuedArtifact + `
+    )
+)`
+
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput
 	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size)
@@ -86,7 +99,7 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	candidates, err := scanList(ctx, db, "SELECT "+queueColumns+pendingJoin+`
         WHERE p.state='queued' AND p.updated_at<=?
         AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
-        AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id)) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+        AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id) OR `+activeArtifactRun+`) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
         AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
         ORDER BY p.urgent DESC,p.created_at,p.id LIMIT 500`, scanQueued, nowStamp())
 	if err != nil {
@@ -252,7 +265,11 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		}
 
 		var busy int
-		err = tx.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?) OR (?<>'' AND session_id=?)) AND (status IN ('starting','running','unknown') OR needs_review OR manual_hold)`, live.scope, live.scope, d.SessionID, d.SessionID).Scan(&busy)
+		artifact := live.artifact
+		if artifact == "" && live.TargetKind == "artifact" {
+			artifact = live.Target
+		}
+		err = tx.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?) OR (?<>'' AND session_id=?) OR (target_kind='artifact' AND target=?)) AND (status IN ('starting','running','unknown') OR needs_review OR manual_hold)`, live.scope, live.scope, d.SessionID, d.SessionID, artifact).Scan(&busy)
 		if err != nil || busy > 0 {
 			return empty, err
 		}
@@ -265,6 +282,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
           WHERE p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND (p.session_id='' OR p.session_id=?)
             AND (p.profile='' OR p.profile=?)
             AND (p.cwd='' OR p.cwd=?)
+            AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
           ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.SessionID, d.Profile, d.CWD)
 		if err != nil {

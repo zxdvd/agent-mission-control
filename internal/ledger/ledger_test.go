@@ -61,6 +61,8 @@ func openApp(t *testing.T, path string) (http.Handler, *sql.DB) {
 	}
 	r := chi.NewRouter()
 	ledger.Register(r, db)
+	mission.Register(r, db)
+	execution.Register(r, db)
 	return r, db
 }
 
@@ -131,6 +133,12 @@ func TestAuthoritativeIdentityKeepsLinksEvidenceAndLatestFacts(t *testing.T) {
 	oldID := createMR(t, app, 256, workID)
 	request(t, app, http.MethodPatch, "/artifacts/"+oldID, `{"labels_add":["focus"]}`, http.StatusOK)
 	verify := request(t, app, http.MethodPost, "/verifications", `{"target":"`+oldID+`","kind":"test","verdict":"passed","summary":"Search regression test"}`, http.StatusCreated)
+	attention := request(t, app, http.MethodPost, "/attentions", fmt.Sprintf(`{"target_type":"artifact","target_id":%q,"question":"Retain the compatibility fallback?","evidence_refs":[%q]}`, oldID, oldID), http.StatusCreated)
+	attentionPath := "/attentions/" + attention["id"].(string)
+	plan := request(t, app, http.MethodPost, "/plans", `{"period_start":"2026-12-01","period_end":"2026-12-07"}`, http.StatusCreated)
+	entriesPath := "/plans/" + plan["id"].(string) + "/entries"
+	entry := request(t, app, http.MethodPost, entriesPath, fmt.Sprintf(`{"target_type":"artifact","target_id":%q}`, oldID), http.StatusCreated)
+	update := request(t, app, http.MethodPost, "/updates", fmt.Sprintf(`{"target_type":"artifact","target_id":%q,"kind":"fact","summary":"Search regression test passed","evidence_refs":[%q]}`, oldID, oldID), http.StatusCreated)
 	newer := request(t, app, http.MethodPost, "/artifacts", `{"uri":"https://gitlab.example.org/renamed/backend/-/merge_requests/256"}`, http.StatusCreated)
 	newID := newer["id"].(string)
 	key := "gitlab:https://gitlab.example.org/9!256"
@@ -148,6 +156,23 @@ func TestAuthoritativeIdentityKeepsLinksEvidenceAndLatestFacts(t *testing.T) {
 	verify = request(t, app, http.MethodGet, "/verifications/"+verify["id"].(string), "", http.StatusOK)
 	if verify["target"] != newID {
 		t.Fatalf("evidence relationship was not preserved: %v", verify)
+	}
+	request(t, app, http.MethodPatch, attentionPath, `{"expected_revision":1,"context":"A stale edit"}`, http.StatusConflict)
+	attention = request(t, app, http.MethodPatch, attentionPath, `{"expected_revision":2,"context":"Checked the redirected evidence"}`, http.StatusOK)
+	if attention["target_id"] != newID || attention["evidence_refs"].([]any)[0] != oldID {
+		t.Fatalf("attention did not retain redirectable historical evidence: %v", attention)
+	}
+	currentEntry := request(t, app, http.MethodGet, entriesPath+"/"+entry["id"].(string), "", http.StatusOK)
+	if currentEntry["target_id"] != newID || currentEntry["revision"] != float64(2) {
+		t.Fatalf("rollup entry did not follow the redirect: %v", currentEntry)
+	}
+	updates := request(t, app, http.MethodGet, "/updates?target_type=artifact&target_id="+oldID, "", http.StatusOK)["items"].([]any)
+	if len(updates) != 1 || updates[0].(map[string]any)["id"] != update["id"] || updates[0].(map[string]any)["target_id"] != newID {
+		t.Fatalf("updates could not be looked up by the original artifact ID: %v", updates)
+	}
+	newUpdate := request(t, app, http.MethodPost, "/updates", fmt.Sprintf(`{"target_type":"artifact","target_id":%q,"summary":"Checked the new artifact snapshot"}`, oldID), http.StatusCreated)
+	if newUpdate["target_id"] != newID {
+		t.Fatalf("fresh writes following the old reference did not use the canonical ID: %v", newUpdate)
 	}
 }
 

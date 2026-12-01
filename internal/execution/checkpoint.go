@@ -69,6 +69,15 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 			}
 		}
 		if cp.After != "" || cp.Immediate {
+			if r.TargetKind == "artifact" {
+				current, err := dispatchScope(ctx, tx, r.Dispatch, r.ID)
+				if err != nil {
+					return Run{}, err
+				}
+				if r.scope != current {
+					return Run{}, conflict("artifact's primary responsibility changed during this execution")
+				}
+			}
 			var eligible int
 			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM run_inputs i JOIN pending_events p ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed'`, r.ID).Scan(&eligible); err != nil {
 				return Run{}, err

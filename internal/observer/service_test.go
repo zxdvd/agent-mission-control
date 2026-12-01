@@ -2,6 +2,7 @@ package observer
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,12 +18,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-func testObserverService(t *testing.T) (*http.ServeMux, func()) {
+func testObserverService(t *testing.T) (http.Handler, *sql.DB, func()) {
 	t.Helper()
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), ledger.Migration, execution.Migration, Migration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), ledger.Migration, mission.Migration, execution.Migration, Migration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,9 +32,7 @@ func testObserverService(t *testing.T) (*http.ServeMux, func()) {
 	r := chi.NewRouter()
 	ledger.Register(r, db)
 	Register(r, db)
-	router := http.NewServeMux()
-	router.Handle("/", r)
-	return router, func() {
+	return r, db, func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := Start(ctx, db)
 		t.Cleanup(func() {
@@ -111,7 +111,7 @@ func TestWatchRetainsLastConfirmationThroughFailureAndSeesReopen(t *testing.T) {
 	t.Setenv("PMC_GITLAB_USER", "")
 	t.Setenv("PMC_GITLAB_TOKEN", "")
 	t.Setenv("PMC_GERRIT_URL", "")
-	h, start := testObserverService(t)
+	h, _, start := testObserverService(t)
 	var artifact ledger.Artifact
 	request(t, h, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q}`, scm.URL+"/team/repo/-/merge_requests/2"), http.StatusCreated, &artifact)
 	if artifact.ID == "" {
@@ -150,7 +150,7 @@ func TestPublicReadOnlyRefresh(t *testing.T) {
 	t.Setenv("PMC_GERRIT_URL", "https://gerrit-review.googlesource.com")
 	t.Setenv("PMC_GERRIT_USER", "")
 	t.Setenv("PMC_GERRIT_TOKEN", "")
-	h, start := testObserverService(t)
+	h, _, start := testObserverService(t)
 
 	for _, uri := range []string{
 		"https://gitlab.com/gitlab-org/gitlab/-/merge_requests/1",
@@ -225,7 +225,7 @@ func TestDiscoveryKeepsCursorAndDoesNotRegisterPartialPages(t *testing.T) {
 	t.Setenv("PMC_GERRIT_DISCOVERY", "true")
 	t.Setenv("PMC_GERRIT_PROJECTS", "review")
 	t.Setenv("PMC_SCM_DISCOVERY_INTERVAL", "1h")
-	h, start := testObserverService(t)
+	h, _, start := testObserverService(t)
 	start()
 
 	initial := awaitDiscovery(t, h, "gerrit", "synced")
@@ -275,4 +275,56 @@ func awaitDiscovery(t *testing.T, h http.Handler, provider, status string) Sourc
 	}
 	t.Fatalf("want %s discovery status %s, got %+v", provider, status, current)
 	return current
+}
+
+func TestDiscoveryPreservesQueuedRefreshAcrossIdentityMerge(t *testing.T) {
+	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v4/projects/8/merge_requests/2":
+			fmt.Fprint(w, `{"project_id":8,"iid":2,"state":"merged","sha":"c123"}`)
+		case "/api/v4/projects/8/merge_requests/2/discussions":
+			fmt.Fprint(w, "[]")
+		case "/api/v4/projects/8/merge_requests/2/approvals":
+			fmt.Fprint(w, "{}")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer scm.Close()
+
+	t.Setenv("PMC_GITLAB_URL", scm.URL)
+	t.Setenv("PMC_GITLAB_USER", "")
+	t.Setenv("PMC_GITLAB_TOKEN", "")
+	t.Setenv("PMC_GERRIT_URL", "")
+	h, db, start := testObserverService(t)
+	s := loadService(db)
+	src := s.sources[0]
+	ctx := context.Background()
+	key := "gitlab:" + scm.URL + "/8!2"
+	original := scm.URL + "/old/repo/-/merge_requests/2"
+	renamed := scm.URL + "/new/repo/-/merge_requests/2"
+	if err := s.registerDiscovered(ctx, src, reviewRef{uri: original, key: key}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var list struct{ Items []ledger.Artifact }
+	request(t, h, http.MethodGet, "/artifacts", "", http.StatusOK, &list)
+	if len(list.Items) != 1 {
+		t.Fatalf("expected one authoritative record, got %+v", list.Items)
+	}
+	survivor := list.Items[0]
+	if _, err := db.Exec(`INSERT INTO observer_refresh (artifact_id, next_attempt_at) VALUES (?, ?)`, survivor.ID, timestamp(time.Now().Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+
+	var alias ledger.Artifact
+	request(t, h, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q}`, renamed), http.StatusCreated, &alias)
+	request(t, h, http.MethodPost, "/artifacts/"+alias.ID+"/refresh", "", http.StatusAccepted, nil)
+	if err := s.registerDiscovered(ctx, src, reviewRef{uri: renamed, key: key}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	start()
+	confirmed := awaitArtifact(t, h, alias.ID, "synced", "merged")
+	if confirmed.ID != survivor.ID {
+		t.Fatalf("queued refresh used %s instead of %s", confirmed.ID, survivor.ID)
+	}
 }

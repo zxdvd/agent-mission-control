@@ -120,6 +120,22 @@ func Rebind(ctx context.Context, tx *sql.Tx, artifactID string) error {
 	if err != nil {
 		return err
 	}
+	// Explicit schedules remain attached to the Artifact while its primary
+	// responsibility changes. Move their unclaimed request, preserving its
+	// trigger identity and the fixed membership of any in-flight attempt.
+	scope, err := dispatchScope(ctx, tx, Dispatch{TargetKind: "artifact", Target: artifactID}, artifactID)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET scope=?
+        WHERE target_kind='artifact' AND target=? AND scope<>? AND state IN ('queued','parked')
+          AND event_id IN (SELECT id FROM events WHERE artifact_id='')`, scope, artifactID, scope); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE runs SET scope=?,updated_at=?
+        WHERE target_kind='artifact' AND target=? AND scope<>? AND status='queued'`, scope, nowStamp(), artifactID, scope); err != nil {
+		return err
+	}
 	var kind, target, profile string
 	err = tx.QueryRowContext(ctx, `SELECT target_kind,target,runtime_binding FROM execution_bindings WHERE artifact_id=?`, artifactID).Scan(&kind, &target, &profile)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

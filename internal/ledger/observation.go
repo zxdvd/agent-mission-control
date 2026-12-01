@@ -20,6 +20,7 @@ import (
 // Observation is the result of one provider read. ObservedAt is the time the
 // request began, CheckedAt the time it finished, and ExternalUpdatedAt is supplied by the provider.
 type Observation struct {
+	Repoint                                                 func(context.Context, *sql.Tx, string, string) error
 	CanonicalKey, URI, Title, Project, Account              string
 	ObservedAt, CheckedAt, ExternalUpdatedAt, Status, Error string
 	DiscoveryReasons                                        []string
@@ -72,7 +73,7 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 			return Artifact{}, err
 		}
 		if resolved != "" && resolved != current.ID {
-			if err = mergeArtifacts(ctx, tx, current.ID, resolved); err != nil {
+			if err = mergeArtifacts(ctx, tx, current.ID, resolved, o.Repoint); err != nil {
 				return Artifact{}, err
 			}
 			current, err = getArtifact(ctx, tx, resolved)
@@ -218,6 +219,11 @@ func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, befor
 		if reflect.DeepEqual(previous, current) {
 			continue
 		}
+		if previous != nil {
+			if err := execution.RetireObservations(ctx, tx, id, "artifact.feedback", key); err != nil {
+				return err
+			}
+		}
 		kind, actionable := "feedback", current != nil
 		if !actionable {
 			kind = "feedback_removed"
@@ -238,6 +244,11 @@ func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, befor
 		}
 		if reflect.DeepEqual(previous, value) {
 			continue
+		}
+		if previous != nil && isOneOf(field, "revision", "base_revision", "ci", "review") {
+			if err := execution.RetireObservations(ctx, tx, id, "artifact."+field, field); err != nil {
+				return err
+			}
 		}
 		actionable := (field == "revision" || field == "base_revision") && previous != nil && value != nil
 		if ci, ok := value.(map[string]any); field == "ci" && ok {
@@ -295,7 +306,7 @@ func stableLabelFact(value any) any {
 	}
 }
 
-func mergeArtifacts(ctx context.Context, tx *sql.Tx, fromID, intoID string) error {
+func mergeArtifacts(ctx context.Context, tx *sql.Tx, fromID, intoID string, repoint func(context.Context, *sql.Tx, string, string) error) error {
 	from, err := getArtifact(ctx, tx, fromID)
 	if err != nil {
 		return err
@@ -366,6 +377,11 @@ func mergeArtifacts(ctx context.Context, tx *sql.Tx, fromID, intoID string) erro
 	}
 	if err := execution.Repoint(ctx, tx, from.ID, into.ID); err != nil {
 		return err
+	}
+	if repoint != nil {
+		if err := repoint(ctx, tx, from.ID, into.ID); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM artifacts WHERE id=?", from.ID); err != nil {
 		return err

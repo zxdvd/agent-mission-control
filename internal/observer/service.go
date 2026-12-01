@@ -270,7 +270,7 @@ func (s service) registerDiscovered(ctx context.Context, src source, item review
 	defer tx.Rollback()
 	record, err := ledger.RegisterArtifact(ctx, tx, ledger.ArtifactInput{
 		Kind: src.adapter.kind(), URI: item.uri, Title: item.title, CanonicalKey: item.key,
-		Project: item.project, Account: src.adapter.user, DiscoveryReasons: item.reasons,
+		Project: item.project, Account: src.adapter.user, DiscoveryReasons: item.reasons, Repoint: repointRefresh,
 	})
 	if err != nil {
 		return err
@@ -286,6 +286,19 @@ func (s service) registerDiscovered(ctx context.Context, src source, item review
 		}
 	}
 	return tx.Commit()
+}
+
+// Carry the most recent accepted request into the surviving canonical artifact.
+// Periodic checks are scheduled independently for the surviving record.
+func repointRefresh(ctx context.Context, tx *sql.Tx, from, to string) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO observer_refresh (artifact_id, queued_at, failures, next_attempt_at)
+		SELECT ?, queued_at, failures, next_attempt_at FROM observer_refresh
+		WHERE artifact_id = ? AND queued_at <> ''
+		ON CONFLICT(artifact_id) DO UPDATE SET queued_at = excluded.queued_at,
+		   failures = excluded.failures, next_attempt_at = excluded.next_attempt_at
+		WHERE observer_refresh.queued_at < excluded.queued_at`, to, from)
+	return err
 }
 
 type watchTask struct {
@@ -362,7 +375,7 @@ func (s service) watch(ctx context.Context, task watchTask) error {
 		return ctx.Err()
 	}
 	checked := time.Now()
-	observation := ledger.Observation{ObservedAt: timestamp(started), CheckedAt: timestamp(checked), Status: "synced"}
+	observation := ledger.Observation{ObservedAt: timestamp(started), CheckedAt: timestamp(checked), Status: "synced", Repoint: repointRefresh}
 	if fetchErr == nil {
 		var err error
 		observation.Snapshot, err = json.Marshal(snapshot.fields)
