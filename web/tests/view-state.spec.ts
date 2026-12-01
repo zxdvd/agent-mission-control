@@ -13,7 +13,8 @@ test('Delivery density and drawer tabs survive copied links, reload and history'
   expect(artifactResponse.ok(), await artifactResponse.text()).toBeTruthy()
   const artifact = await artifactResponse.json()
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  await page.goto('/#/delivery?audience=all')
+  const deliveryQuery = new URLSearchParams({ audience: 'all', q: artifact.title })
+  await page.goto('/#/delivery?' + deliveryQuery)
   const login = page.getByRole('dialog', { name: '连接 PMC 服务' })
   await login.getByLabel('API 令牌').fill(token)
   await login.getByRole('button', { name: '连接', exact: true }).click()
@@ -23,6 +24,7 @@ test('Delivery density and drawer tabs survive copied links, reload and history'
   await main.getByRole('button', { name: '紧凑', exact: true }).click()
   await expect(page).toHaveURL(/compact=1/)
   await expect(main.getByRole('table')).toHaveClass(/\bcompact\b/)
+  const listURL = page.url()
   await main.getByText(artifact.title, { exact: true }).click()
 
   const artifactDrawer = page.getByRole('dialog', { name: '产物详情' })
@@ -46,7 +48,7 @@ test('Delivery density and drawer tabs survive copied links, reload and history'
   await expect(evidence).toHaveAttribute('aria-selected', 'true')
 
   await artifactDrawer.getByRole('button', { name: '关闭详情' }).click()
-  await expect(page).toHaveURL(/#\/delivery\?audience=all&compact=1$/)
+  await expect(page).toHaveURL(listURL)
   await expect(main.getByRole('table')).toHaveClass(/\bcompact\b/)
 })
 
