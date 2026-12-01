@@ -58,7 +58,7 @@ if timeout 3s bin/pmc-server --listen 127.0.0.1:0 --db "$primary" >"$scratch/dup
 fi
 jq -es 'any(.[]; .error // "" | contains("already in use"))' "$scratch/duplicate.log" >/dev/null
 
-if PMC_API_TOKEN=wrong pmc doctor >"$scratch/denied.json"; then
+if (PMC_API_TOKEN=wrong pmc doctor) >"$scratch/denied.json"; then
     printf '%s\n' 'An unauthorized client reached the server.' >&2
     exit 1
 fi

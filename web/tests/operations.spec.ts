@@ -200,3 +200,50 @@ test('persists concurrency settings and rejects a stale editor', async ({ page, 
   await expect(work).toHaveValue('11')
   await expect(urgent).toHaveValue('2')
 })
+
+test('an open Manager page observes work promoted from a legacy pending request', async ({ page }) => {
+  const previousRun = {
+    id: 'R_legacy_a', role: 'manager', target_kind: 'manager', target: 'default', profile: 'codex',
+    prompt: '旧版本执行 A', status: 'failed', needs_review: true,
+    ended_at: '2026-12-01T09:01:00Z', created_at: '2026-12-01T09:00:00Z',
+    error: 'Harness completed without a checkpoint',
+  }
+  const finishedRun = {
+    id: 'R_legacy_b', role: 'manager', target_kind: 'manager', target: 'default', profile: 'codex',
+    prompt: '旧版本保留的委托 B', status: 'finished',
+    created_at: '2026-12-01T09:04:00Z', checkpoint: { summary: '已处理旧版本保留的委托' },
+  }
+  const reconciled = { ...previousRun, needs_review: false }
+  let records: (typeof previousRun | typeof finishedRun)[] = [previousRun]
+  let navigations = 0
+  page.on('framenavigated', frame => {
+    if (frame === page.mainFrame()) navigations++
+  })
+  await page.route('**/api/v1/runs?*target_kind=manager*', async route => {
+    const response = await route.fetch()
+    if (!response.ok()) {
+      await route.fulfill({ response })
+      return
+    }
+    await route.fulfill({ response, json: { items: records, next_cursor: '' } })
+  })
+  await page.clock.install()
+  await connect(page, 'manager')
+
+  const a = page.getByRole('article', { name: previousRun.prompt })
+  const b = page.getByRole('article', { name: finishedRun.prompt })
+  await expect(a.getByText('待核对', { exact: true })).toBeVisible()
+  await expect(b).toHaveCount(0)
+
+  // A is reconciled externally while the old Pending request has no Run yet.
+  records = [reconciled]
+  await page.clock.fastForward(5100)
+  await expect(a.getByText('执行异常', { exact: true })).toBeVisible()
+  await expect(b).toHaveCount(0)
+
+  records = [finishedRun, reconciled]
+  await page.clock.fastForward(5100)
+  await expect(b.getByText(finishedRun.checkpoint.summary, { exact: true })).toBeVisible()
+  await expect(b.getByText('已结算', { exact: true })).toBeVisible()
+  expect(navigations).toBe(1)
+})

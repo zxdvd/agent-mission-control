@@ -678,7 +678,9 @@ export function Manager() {
   else if (capability?.available && runtime.data?.slots?.manager === 0) runtimeHint = `${profileLabel} 程序可用，自动 Manager 执行槽为 0，委托会保留在队列中。`
   else if (capability?.available) runtimeHint = `${profileLabel} 程序可用，提交后可查看执行状态和交接。`
   else if (!runtime.loading) runtimeHint = `${profileLabel} 可用性未知，提交后可查看队列状态。`
-  useRunRefresh(rows.some(run => ['queued', 'starting', 'running'].includes(run.status)), list.reload)
+  // A durable Pending request may acquire a Run after the page has already loaded.
+  const hasInFlightRun = rows.some(run => ['queued', 'starting', 'running'].includes(run.status))
+  useRunRefresh(Boolean(list.data) && (!list.previous || hasInFlightRun), list.reload)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
