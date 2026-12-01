@@ -1,0 +1,81 @@
+package cli
+
+var missionFields = []option{
+	field("title", "Mission title"), field("kind", "goal, project or service"),
+	keyedField("parent", "parent_id", "Parent mission ID"), field("objective", "Mission objective"),
+	field("success-criteria", "What successful completion means"), field("context-md", "Mission context"),
+	field("status", "open, active, paused, done or cancelled"), field("priority", "Priority"),
+	field("target-date", "Target date"), field("health", "Health assessment"), field("value", "Expected value"),
+}
+
+var planFields = []option{
+	field("title", "Plan title"), field("scope", "Scope of this plan"),
+	field("period-start", "Start of this plan period"), field("period-end", "End of this plan period"),
+	field("summary-md", "Plan summary"), field("expected-outcomes", "Planned outcomes"),
+	field("status", "draft, active, closed or archived"),
+}
+
+var planEntryFields = []option{
+	field("target-type", "Type of the planned object"), field("target-id", "ID of the planned object"), field("title", "Entry title"),
+	field("expected-outcome", "Expected outcome for this entry"),
+	field("status", "candidate, committed, deferred, carried_over or done"),
+	number("focus-order", "Order in the current focus list"),
+	field("carryover-from", "Previous plan entry ID"), field("reason", "Reason for this decision"),
+}
+
+var attentionTargetFilters = []option{
+	filter("target-type", "Target object type"), filter("target-id", "Target object ID"),
+}
+
+var attentionFields = []option{
+	field("target-type", "Target object type"), field("target-id", "Target object ID"),
+	field("question", "Question or decision needed"), field("context", "Background for the question"),
+	field("recommendation", "Recommended answer"), field("impact", "Potential impact"),
+	field("state", "open, resolved or withdrawn"), field("answer", "Explicit answer to the question"),
+	field("reason", "Reason for withdrawing the question"),
+}
+
+var missionCommands = []command{
+	{name: "mission list", description: "List missions by status or kind.", method: "GET", path: "/missions",
+		options: page("after", filter("q", "Search title and text"), filter("status", "Mission status"), filter("kind", "Mission kind"))},
+	{name: "mission get", description: "Read a mission's objective and context.", method: "GET", path: "/missions/{id}", args: "id"},
+	{name: "mission add", description: "Record a goal, project or service.", method: "POST", path: "/missions", input: true, options: missionFields,
+		example: "pmc mission add --title 'Improve delivery' --kind project"},
+	{name: "mission update", description: "Patch an existing mission.", method: "PATCH", path: "/missions/{id}", args: "id", input: true,
+		options: append(append([]option{}, missionFields...), number("expected-revision", "Only edit this revision"))},
+	{name: "plan list", description: "List plans.", method: "GET", path: "/plans",
+		options: page("after", filter("q", "Search title and summary"), filter("status", "Plan status"), filter("scope", "Plan scope"))},
+	{name: "plan get", description: "Read a plan and its entries.", method: "GET", path: "/plans/{id}", args: "id"},
+	{name: "plan add", description: "Record a rolling plan.", method: "POST", path: "/plans", input: true, options: planFields,
+		example: "pmc plan add --title 'This week' --input plan.json"},
+	{name: "plan update", description: "Patch an existing plan.", method: "PATCH", path: "/plans/{id}", args: "id", input: true,
+		options: append(append([]option{}, planFields...), number("expected-revision", "Only edit this revision"))},
+	{name: "plan entry add", description: "Add a target or decision to a plan.", method: "POST", path: "/plans/{plan}/entries", args: "plan", input: true,
+		options: planEntryFields, example: "pmc plan entry add P-123 --target-type mission --target-id M-321 --title 'Improve delivery'"},
+	{name: "plan entry update", description: "Patch a plan entry.", method: "PATCH", path: "/plans/{plan}/entries/{entry}", args: "plan entry", input: true,
+		options: append(append([]option{}, planEntryFields...), number("expected-revision", "Only edit this revision"))},
+	{name: "attention list", description: "List questions requiring attention.", method: "GET", path: "/attentions",
+		options: page("after", append(append([]option{}, attentionTargetFilters...), filter("state", "Attention state"), filter("q", "Search question and context"))...),
+		example: "pmc attention list --state open --json"},
+	{name: "attention get", description: "Read an attention item and its decision.", method: "GET", path: "/attentions/{id}", args: "id"},
+	{name: "attention add", description: "Record a question or consequential decision.", method: "POST", path: "/attentions", input: true, options: attentionFields,
+		example: "pmc attention add --target-type work --target-id W-123 --question 'Which migration window works?'"},
+	{name: "attention update", description: "Update, resolve or withdraw an attention item.", method: "PATCH", path: "/attentions/{id}", args: "id", input: true,
+		options: append(append([]option{}, attentionFields...), number("expected-revision", "Only edit this revision")),
+		example: "pmc attention update N-123 --state resolved --answer 'Use the evening window' --expected-revision 2"},
+	{name: "attention resolve", description: "Apply explicit answers and withdrawals in one transaction.", method: "POST", path: "/decisions/batch", wrapArray: "decisions",
+		options: []option{field("request-id", "Stable identifier for retrying the same decision batch"), field("actor", "Source of the decisions")},
+		example: "pmc attention resolve --input decisions.json --json"},
+	{name: "update list", description: "List progress and evidence updates.", method: "GET", path: "/updates",
+		options: page("after", append(append([]option{}, attentionTargetFilters...), filter("kind", "Update kind"), filter("q", "Search summary"))...)},
+	{name: "update get", description: "Read a single update.", method: "GET", path: "/updates/{id}", args: "id"},
+	{name: "update add", description: "Record a progress, evidence or result update.", method: "POST", path: "/updates", input: true,
+		options: []option{field("target-type", "Target object type"), field("target-id", "Target object ID"),
+			field("kind", "progress, fact, finding, evidence, result, decision or highlight"), field("summary", "Update summary"),
+			field("actor", "Source of the update"), repeated("evidence-ref", "evidence_refs", "ID of an evidence record")},
+		example: "pmc update add --target-type work --target-id W-123 --kind progress --summary 'Review complete'"},
+	{name: "highlights", description: "Read highlights and important results.", method: "GET", path: "/highlights",
+		options: page("after", append(append([]option{}, attentionTargetFilters...), filter("q", "Search summary"))...)},
+	{name: "update highlights", description: "Read highlights and important results.", method: "GET", path: "/highlights",
+		options: page("after", append(append([]option{}, attentionTargetFilters...), filter("q", "Search summary"))...)},
+}
