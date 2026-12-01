@@ -99,7 +99,7 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	candidates, err := scanList(ctx, db, "SELECT "+queueColumns+pendingJoin+`
         WHERE p.state='queued' AND p.updated_at<=?
         AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
-        AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id) OR `+activeArtifactRun+`) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+        AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id) OR `+activeArtifactRun+` OR `+managerFamilyBlock("p.target_kind", "p.target", "p.scope")+`) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
         AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
         ORDER BY p.urgent DESC,p.created_at,p.id LIMIT 500`, scanQueued, nowStamp())
 	if err != nil {
@@ -274,7 +274,12 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		if artifact == "" && live.TargetKind == "artifact" {
 			artifact = live.Target
 		}
-		err = tx.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?) OR (?<>'' AND session_id=?) OR (target_kind='artifact' AND target=?)) AND (status IN ('starting','running','unknown') OR needs_review OR manual_hold)`, live.scope, live.scope, d.SessionID, d.SessionID, artifact).Scan(&busy)
+		err = tx.QueryRowContext(ctx, `SELECT count(*) FROM runs r
+            WHERE (r.scope=? OR r.scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?)
+              OR (?<>'' AND r.session_id=?) OR (r.target_kind='artifact' AND r.target=?) OR `+
+			managerFamilyBlock("?", "?", "?")+`)
+            AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold)`,
+			live.scope, live.scope, d.SessionID, d.SessionID, artifact, d.TargetKind, d.Target, live.scope).Scan(&busy)
 		if err != nil || busy > 0 {
 			return empty, err
 		}
@@ -548,11 +553,11 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 			return empty, nil
 		}
 		if r.Attempt > 1 || cfg.disabled {
-			errReason = "Harness completed without a checkpoint"
+			errReason = closedWithoutCheckpoint
 			return empty, nil
 		}
 		if _, why := cfg.available(r.Profile); why != "" {
-			errReason = "Harness completed without a checkpoint; reminder unavailable: " + why
+			errReason = closedWithoutCheckpoint + "; reminder unavailable: " + why
 			return empty, nil
 		}
 		secret, err := token()

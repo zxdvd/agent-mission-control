@@ -20,15 +20,16 @@ var (
 )
 
 type Dispatch struct {
-	TargetKind string `json:"target_kind,omitempty"`
-	Target     string `json:"target,omitempty"`
-	Role       string `json:"role,omitempty"`
-	Profile    string `json:"profile,omitempty"`
-	SessionID  string `json:"session_id,omitempty"`
-	Prompt     string `json:"prompt,omitempty"`
-	CWD        string `json:"cwd,omitempty"`
-	Urgent     bool   `json:"urgent,omitempty"`
-	RequestID  string `json:"request_id,omitempty"`
+	TargetKind  string `json:"target_kind,omitempty"`
+	Target      string `json:"target,omitempty"`
+	Role        string `json:"role,omitempty"`
+	Profile     string `json:"profile,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	Prompt      string `json:"prompt,omitempty"`
+	CWD         string `json:"cwd,omitempty"`
+	Urgent      bool   `json:"urgent,omitempty"`
+	RequestID   string `json:"request_id,omitempty"`
+	Independent bool   `json:"independent,omitempty"`
 }
 
 type Run struct {
@@ -119,6 +120,7 @@ func scanRun(s scanner) (Run, error) {
 	var cp string
 	err := s.Scan(&r.ID, &r.TargetKind, &r.Target, &r.scope, &r.Role, &r.Profile, &r.SessionID, &r.Prompt, &r.CWD, &r.Urgent, &r.Status, &r.Error, &r.ExecutionRef, &r.ExecutionHost, &r.Attempt, &r.contextHash, &cp, &r.HandoffSchedule, &r.HandoffPending, &r.slot, &r.NeedsReview, &r.ManualHold, &r.RequestedAt, &r.SubmittedAt, &r.StartedAt, &r.EndedAt, &r.CreatedAt, &r.UpdatedAt)
 	r.Checkpoint = json.RawMessage(cp)
+	r.Independent = isIndependentManagerScope(r.scope)
 	r.Attach = attach(r)
 	return r, err
 }
@@ -193,6 +195,9 @@ func scopeFor(kind, id string) string { return kind + ":" + id }
 
 func normalizeDispatch(ctx context.Context, tx *sql.Tx, d *Dispatch, allowInactive bool) error {
 	d.Target = strings.TrimSpace(d.Target)
+	if d.Independent && ((d.TargetKind != "manager" && !(d.TargetKind == "" && d.Role == "manager")) || d.SessionID != "") {
+		return invalid("independent execution requires a manager target and a fresh session")
+	}
 	if d.Role == "" {
 		d.Role = "worker"
 	}
@@ -288,6 +293,9 @@ func normalizeDispatch(ctx context.Context, tx *sql.Tx, d *Dispatch, allowInacti
 }
 
 func dispatchScope(ctx context.Context, tx *sql.Tx, d Dispatch, independent string) (string, error) {
+	if d.Independent {
+		return independentManagerScope + independent, nil
+	}
 	if d.TargetKind == "" {
 		return scopeFor("independent", independent), nil
 	}

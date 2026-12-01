@@ -31,8 +31,23 @@ func Register(router chi.Router, db *sql.DB) {
 			query += " AND (needs_review OR status='unknown' OR (manual_hold AND error=?))=?"
 			args = append(args, cancellationPending, value)
 		}
-		sendListPage(w, r, db, query, args, pageOrder{"created_at", "id", true}, scanRun,
+		page, err := readListPage(values)
+		if err != nil {
+			reply[any](w, 0, nil, err)
+			return
+		}
+		ctx := r.Context()
+		list, err := selectListPage(ctx, db, query, args, pageOrder{"created_at", "id", true}, page, scanRun,
 			func(run Run) (string, string) { return run.CreatedAt, run.ID })
+		if err == nil {
+			snapshot := readQueueSnapshot(ctx, db)
+			for i := range list.Items {
+				if err = annotateRunStatus(ctx, db, snapshot, &list.Items[i]); err != nil {
+					break
+				}
+			}
+		}
+		reply(w, http.StatusOK, list, err)
 	})
 	router.Post("/runs", func(w http.ResponseWriter, r *http.Request) {
 		var d Dispatch

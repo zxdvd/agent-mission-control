@@ -118,6 +118,64 @@ test('persists the selected Manager runtime and host directory across retries', 
   await expect(drawer.getByText('已取消', { exact: true })).toBeVisible()
 })
 
+test('shows which Run blocks a queued delegation and can submit an independent delegation', async ({ page, request }) => {
+  const blocker = {
+    id: 'R_manager_fixture_a', role: 'manager', target_kind: 'manager', target: 'default', profile: 'dsh',
+    prompt: '先前委托 A', status: 'failed', needs_review: true,
+    ended_at: '2026-12-01T09:01:00Z', created_at: '2026-12-01T09:00:00Z',
+    error: 'Harness completed without a checkpoint', waiting: { code: 'reconcile', run_id: 'R_manager_fixture_a' },
+  }
+  const waiting = {
+    id: 'R_manager_fixture_b', role: 'manager', target_kind: 'manager', target: 'default', profile: 'dsh',
+    prompt: '后续委托 B', status: 'queued', created_at: '2026-12-01T09:02:00Z',
+    waiting: { code: 'reconcile', run_id: blocker.id },
+  }
+  const launchFailure = {
+    ...blocker, id: 'R_manager_fixture_launch_failure', prompt: '尚未启动的委托',
+    error: 'Runtime preparation failed: working directory is not available on this host',
+  }
+
+  await page.route('**/api/v1/runs?*target_kind=manager*', async route => {
+    const response = await route.fetch()
+    if (!response.ok()) {
+      await route.fulfill({ response })
+      return
+    }
+    const body = await response.json()
+    await route.fulfill({ response, json: { ...body, items: [...body.items, waiting, blocker, launchFailure] } })
+  })
+  await page.route('**/api/v1/runs/' + blocker.id, route => route.fulfill({ json: blocker }))
+  await connect(page, 'manager')
+  const cardA = page.getByRole('article', { name: blocker.prompt })
+  const cardB = page.getByRole('article', { name: waiting.prompt })
+  await expect(cardA.getByText('进程已退出，业务结果待核对。')).toBeVisible()
+  const neverStarted = page.getByRole('article', { name: launchFailure.prompt })
+  await expect(neverStarted.getByText(launchFailure.error)).toBeVisible()
+  await expect(neverStarted.getByText('进程已退出，业务结果待核对。')).toHaveCount(0)
+  await expect(cardB.getByText('待核对', { exact: true })).toBeVisible()
+  await cardB.getByRole('button', { name: '查看阻塞执行' }).click()
+  const drawer = page.getByRole('dialog', { name: '执行详情' })
+  await expect(drawer.getByRole('heading', { name: blocker.prompt })).toBeVisible()
+  await expect(drawer.getByText('进程已退出，业务结果待核对。')).toBeVisible()
+  await drawer.getByRole('button', { name: '关闭详情' }).click()
+
+  const independent = page.getByRole('checkbox', { name: '新建独立委托' })
+  await expect(independent).not.toBeChecked()
+  await independent.check()
+  await expect(independent).toHaveAccessibleDescription('我确认这项委托与待核对的执行在操作和外部影响上彼此独立。')
+  const prompt = '不共用原委托会话的新任务'
+  await page.getByLabel('Manager 委托').fill(prompt)
+  const accepted = page.waitForResponse(response => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST')
+  await page.getByRole('button', { name: '提交委托' }).click()
+  const response = await accepted
+  expect(response.status(), await response.text()).toBe(202)
+  expect(response.request().postDataJSON()).toMatchObject({ target_kind: 'manager', role: 'manager', prompt, independent: true })
+  const saved = await response.json()
+  const persisted = await request.get('/api/v1/runs/' + saved.id, { headers })
+  expect(await persisted.json()).toMatchObject({ id: saved.id, prompt, independent: true })
+  await expect(page.getByRole('article', { name: prompt }).getByText('独立委托', { exact: true })).toBeVisible()
+})
+
 test('persists concurrency settings and rejects a stale editor', async ({ page, context, request }) => {
   await connect(page, 'settings')
   const stale = await context.newPage()

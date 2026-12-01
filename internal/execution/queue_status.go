@@ -69,9 +69,10 @@ func (s queueSnapshot) waiting(ctx context.Context, q queryer, d Dispatch, scope
 	err := q.QueryRowContext(ctx, `SELECT r.id,r.status,r.error,r.needs_review,r.manual_hold FROM runs r
 	  WHERE r.id<>? AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold)
 	    AND (r.scope=? OR (?<>'' AND r.session_id=?) OR (r.target_kind='artifact' AND r.target=?)
-	         OR r.scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?))
+	         OR r.scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?) OR `+
+		managerFamilyBlock("?", "?", "?")+`)
 	  ORDER BY (r.needs_review OR r.status='unknown' OR r.error=?) DESC,r.created_at LIMIT 1`,
-		excludeRun, scope, d.SessionID, d.SessionID, artifact, scope, cancellationPending).
+		excludeRun, scope, d.SessionID, d.SessionID, artifact, scope, d.TargetKind, d.Target, scope, cancellationPending).
 		Scan(&runID, &status, &runError, &review, &hold)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -81,6 +82,9 @@ func (s queueSnapshot) waiting(ctx context.Context, q queryer, d Dispatch, scope
 	}
 	if hold {
 		return &QueueStatus{Code: "manual_hold", RunID: runID}, nil
+	}
+	if runID != "" {
+		return &QueueStatus{Code: "active_scope", RunID: runID}, nil
 	}
 	if _, reason := s.cfg.available(roleProfile(d)); reason != "" {
 		return &QueueStatus{Code: "runtime_unavailable", Message: reason}, nil
@@ -94,9 +98,6 @@ func (s queueSnapshot) waiting(ctx context.Context, q queryer, d Dispatch, scope
 			return &QueueStatus{Code: "inactive_target"}, nil
 		}
 	}
-	if runID != "" {
-		return &QueueStatus{Code: "active_scope", RunID: runID}, nil
-	}
 	if s.hasSlots && s.usage.firstAvailable(s.limits, d) == "" {
 		return &QueueStatus{Code: "capacity"}, nil
 	}
@@ -108,16 +109,22 @@ func readRunStatus(ctx context.Context, db *sql.DB, id string) (Run, error) {
 	if err != nil {
 		return r, err
 	}
+	err = annotateRunStatus(ctx, db, readQueueSnapshot(ctx, db), &r)
+	return r, err
+}
+
+func annotateRunStatus(ctx context.Context, q queryer, s queueSnapshot, r *Run) error {
 	switch {
 	case r.NeedsReview || r.Status == "unknown" || r.Error == cancellationPending:
 		r.Waiting = &QueueStatus{Code: "reconcile", RunID: r.ID}
 	case r.ManualHold:
 		r.Waiting = &QueueStatus{Code: "manual_hold", RunID: r.ID}
 	case r.Status == "queued":
-		s := readQueueSnapshot(ctx, db)
-		r.Waiting, err = s.waiting(ctx, db, r.Dispatch, r.scope, "", r.ID)
+		waiting, err := s.waiting(ctx, q, r.Dispatch, r.scope, "", r.ID)
+		r.Waiting = waiting
+		return err
 	}
-	return r, err
+	return nil
 }
 
 func annotatePending(ctx context.Context, db *sql.DB, items []Pending) error {

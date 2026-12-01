@@ -154,8 +154,44 @@ Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless man
 
 Manager Chat defaults to DSH Headless. On a Codex-only host, select **Codex · Herdr Core** in the delegation composer. The selected runtime uses the Manager execution slot. You can enter an absolute project directory on the server host or leave it blank to use `PMC_AGENT_CWD`.
 
-Codex's standard workspace-write sandbox can block loopback HTTP. For automated runs, configure the worker's network policy to permit its PMC endpoint. For the local integration check, a dedicated test Codex profile used `[sandbox_workspace_write]` with `network_access = true`; this permits network access from that test sandbox. The server preserves the configured sandbox policy.
+Manager delegations continue the existing Manager scope by default. To start a separate delegation, select **新建独立委托** or run `pmc run dispatch --manager default --independent --prompt 'Describe the new task'`. It starts with separate inputs and session history, and leaves any earlier missing checkpoint for reconciliation.
+
+After upgrading from `5d2489a`, the receipt for a Manager follow-up accepted on the same binding may still show the earlier run ID. Use Pending or `pmc pending list --target-kind manager --target default --json` to find the original input, and keep it queued to avoid a duplicate independent dispatch. After confirming the earlier run's terminals are inactive and checking its external results, run `pmc run reconcile RUN_ID --confirmed-inactive --retry=false`. The scheduler can then claim the original queued follow-up once when a slot is available.
 
 The Run settings panel can save work slots from 1 to 100 and urgent slots from 0 to 50. Saved limits apply to new execution claims and persist across restarts. Active runs continue when a limit is lowered. The manager limit comes from `PMC_MANAGER_SLOTS`. Manual mode holds these settings until automatic execution is enabled.
 
 An agent reads `pmc context` for its assigned inputs and submits `pmc checkpoint --summary '…'` before its turn ends. The launcher binds those commands to the run attempt and server. Use `pmc run get ID` to inspect the recorded session, runtime outcome and checkpoint.
+
+### Codex CLI 0.166.0 on macOS
+
+Use a private `CODEX_HOME/config.toml` for the PMC Codex worker and launch the server from a clean environment with the variables that worker needs. The launcher forwards `CODEX_HOME` and supplies `PMC_SERVER` and `PMC_EXECUTION_CONTEXT` for each run. In the reported Mac setup, enabling `network_proxy` made the configured network allowlist take effect. Keep the worker's existing permission policy and restrict its destination allowlist to the approved PMC host.
+
+```toml
+[features]
+network_proxy = true
+
+[shell_environment_policy]
+inherit = "all"
+ignore_default_excludes = false
+include_only = [
+  "PATH", "HOME", "TMPDIR", "SHELL", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE",
+  "PMC_SERVER", "PMC_EXECUTION_CONTEXT",
+]
+```
+
+In `0.166.0`, `inherit = "none"` starts with an empty shell environment and `include_only` retains names already present. With `ignore_default_excludes = false`, Codex removes names matching `*KEY*`, `*SECRET*` and `*TOKEN*` before it applies `include_only`. The example activates those exclusions explicitly since this release defaults the setting to `true`. [Shell environment implementation](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/protocol/src/shell_environment.rs#L104-L169) · [Configuration defaults](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/config/src/shell_environment_policy.rs#L133-L137)
+
+If this worker requires `PMC_API_TOKEN` and its managed policy permits it, use a separate clean launcher and private configuration, add the exact `PMC_API_TOKEN` name to `include_only`, and set `ignore_default_excludes = true` in that configuration. Supply the bearer through the launcher environment.
+
+To verify that the shell receives the right variables, copy the shell policy into a scratch `CODEX_HOME/config.toml` and run this check from a scratch project directory. It supplies dummy values and prints only whether the checks passed.
+
+```sh
+pmc_codex=$(command -v codex)
+env -i HOME="$PWD" PATH=/usr/bin:/bin TMPDIR="${TMPDIR:-/tmp}" \
+  CODEX_HOME=/absolute/path/to/scratch-codex-home \
+  PMC_SERVER=http://127.0.0.1:1 PMC_EXECUTION_CONTEXT=synthetic-context \
+  "$pmc_codex" sandbox --permission-profile :read-only --include-managed-config -- \
+  /bin/sh -c 'test -n "${PMC_SERVER:-}" && test -n "${PMC_EXECUTION_CONTEXT:-}" && printf "%s\n" "PMC server and execution context present"'
+```
+
+To check the authenticated variant, supply `PMC_API_TOKEN=synthetic-bearer` to `env` and add `test -n "${PMC_API_TOKEN:-}"` to the shell test.

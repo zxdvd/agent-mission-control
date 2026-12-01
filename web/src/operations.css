@@ -23,6 +23,9 @@ button.operations-title:hover { color: var(--accent); }
 .operations-edit .form-row input, .operations-edit .form-row textarea, .operations-edit .form-row select {
   width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text);
 }
+.operations-manager-queue { margin-block: 7px; }
+.operations-manager-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; margin-bottom: 10px; }
+.operations-manager-mode .operations-check { margin-top: 0; }
 .chat-composer footer .btn { flex-shrink: 0; }
 .operations-edit textarea { min-height: 85px; resize: vertical; }
 .operations-concurrency > .settings-row:last-child { border-top: 1px solid var(--line); }

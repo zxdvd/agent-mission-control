@@ -188,21 +188,22 @@ function RunRows({ runs }: { runs: Row[] }) {
   return <>{runs.map(run => {
     const [, tone, icon] = runInfo(run)
     const detail = () => open('run', run.id)
+    const waiting = run.status === 'queued' ? queueLabels[run.waiting?.code] : undefined
     return <button className="panel-row clickable row operations-row" key={run.id} type="button" onClick={detail}>
       <div className={`status-icon ${run.needs_review ? 'amber' : tone}`}><Icon name={icon} /></div>
       <div className="grow operations-min"><div className="bold small operations-title">{runTitle(run)}</div>
         <div className="tiny muted">{run.id} · {profileOf(run)} · {rowTarget(run)}</div>
-        {run.error && <div className="source-note operations-error-line">{run.error}</div>}
+        {run.error && !waiting && <div className="source-note operations-error-line">{run.error}</div>}
       </div>
-      <RunTag run={run} />
+      {waiting ? <Tag tone={waiting[1]}>{waiting[0]}</Tag> : <RunTag run={run} />}
       <time className="tiny muted operations-time" dateTime={run.started_at || run.created_at}>{stamp(run.started_at || run.created_at)}</time>
       <Icon name="chevron" size={14} />
     </button>
   })}</>
 }
 
-function RunsList({ target }: { target: string }) {
-  const runs = useList(withQuery('/runs', { limit: '35', target }))
+function RunsList({ target, targetKind }: { target: string; targetKind: string }) {
+  const runs = useList(withQuery('/runs', { limit: '35', target, target_kind: targetKind }))
   return <div className="panel">
     <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.loading && !runs.data?.items.length ? '暂无执行记录' : undefined} retry={runs.reload} />
     <RunRows runs={runs.data?.items || []} />
@@ -232,15 +233,35 @@ const queueDescriptions: Record<string, string> = {
   inactive_target: '当前责任状态不允许自动派发。',
 }
 
+function QueueExplanation({ reason, runID, shownMessage }: { reason: Row; runID?: string; shownMessage?: string }) {
+  const { open } = useApp()
+  return <>
+    {queueDescriptions[reason.code]}
+    {reason.message && reason.message !== shownMessage ? ` ${reason.message}` : ''}
+    {reason.run_id && reason.run_id !== runID &&
+      <div className="operations-targets">
+        <button className="link" type="button" onClick={() => open('run', reason.run_id)}>查看阻塞执行</button>
+        <span className="tiny muted"> · {reason.run_id}</span>
+      </div>}
+  </>
+}
+
+function confirmedExitNeedsCheckpoint(run: Row) {
+  const missingCheckpoint = 'Harness completed without a checkpoint'
+  const reason = typeof run.error === 'string' ? run.error : ''
+  return run.status === 'failed' && Boolean(run.ended_at && run.needs_review && !run.checkpoint) &&
+    (reason === missingCheckpoint || reason.startsWith(missingCheckpoint + '; reminder unavailable:'))
+}
+
 function pendingTitle(entry: Row) {
   const payload = entry.payload || {}
   return firstLine(payload.instruction || payload.prompt || payload.summary,
     activityLabels[entry.kind] || ({ 'schedule.due': '定时接续', manual: '手动派发', 'run.continuation': '本轮交接安排' } as Record<string, string>)[entry.kind] || entry.kind)
 }
 
-function PendingList({ target }: { target: string }) {
+function PendingList({ target, targetKind }: { target: string; targetKind: string }) {
   const { open } = useApp()
-  const list = useList(withQuery('/pending', { limit: '35', target }))
+  const list = useList(withQuery('/pending', { limit: '35', target, target_kind: targetKind }))
   const rows = list.data?.items || []
   return <div className="panel">
     <div className="panel-head"><h3>已保留的待执行请求</h3><span className="tiny muted">本页 {rows.length} 项</span></div>
@@ -253,10 +274,9 @@ function PendingList({ target }: { target: string }) {
         <div className="grow operations-min">
           <div className="small bold operations-title">{pendingTitle(entry)}</div>
           <div className="tiny muted">{entry.id} · {stamp(entry.created_at)}</div>
-          {reason?.code && <div className="source-note operations-error-line">{queueDescriptions[reason.code]} {reason.message}</div>}
+          {reason?.code && <div className="source-note operations-error-line"><QueueExplanation reason={reason} /></div>}
           <div className="row operations-targets">
             {entry.target && <TargetLink row={entry} />}
-            {reason?.run_id && <button className="link" type="button" onClick={() => open('run', reason.run_id)}>查看关联执行</button>}
             {entry.schedule_id && <button className="link" type="button" onClick={() => open('schedule', entry.schedule_id)}>查看定时安排</button>}
             {entry.artifact_id && entry.artifact_id !== entry.target && <button className="link" type="button" onClick={() => open('artifact', entry.artifact_id)}>查看来源产物</button>}
           </div>
@@ -287,9 +307,9 @@ function ScmTag({ source }: { source: Row }) {
 
 function sourceName(provider: string) { return provider === 'gitlab' ? 'GitLab' : provider === 'gerrit' ? 'Gerrit' : provider }
 
-function Diagnostics({ target }: { target: string }) {
+function Diagnostics({ target, targetKind }: { target: string; targetKind: string }) {
   const { navigate } = useApp()
-  const runs = useList(withQuery('/runs', { limit: '30', reconcile: 'true', target }))
+  const runs = useList(withQuery('/runs', { limit: '30', reconcile: 'true', target, target_kind: targetKind }))
   const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
   return <div className="stack operations-panels">
     <div className="panel">
@@ -327,8 +347,17 @@ export function Activity() {
   const chosen = alias[requestTab] || requestTab
   const tab = activityTabs.some(([value]) => value === chosen) ? chosen : 'all'
   const target = query.get('target') || query.get('object_id') || ''
+  const executionTabs = ['runs', 'pending', 'diagnostics']
+  const targetKind = executionTabs.includes(tab) ? query.get('target_kind') || '' : ''
   const requestedKind = query.get('kind') || ''
   const kind = requestedKind && !requestedKind.includes('.') && requestTab === 'updates' ? `update.${requestedKind}` : requestedKind
+  const executionFilterKey = JSON.stringify([target, targetKind])
+  function selectTab(value: string) {
+    const params = new URLSearchParams({ tab: value })
+    if (target) params.set('target', target)
+    if (targetKind && executionTabs.includes(value)) params.set('target_kind', targetKind)
+    navigate('activity', params)
+  }
   return <>
     <PageHeader title="动态与执行" subtitle="重要业务变化和共享事实；运行记录按需查看，不占据日常注意力。">
       <button className="btn optional" type="button" onClick={() => navigate('settings')}><Icon name="settings" size={15} /> 系统设置</button>
@@ -336,12 +365,13 @@ export function Activity() {
     </PageHeader>
     <nav className="tabs" aria-label="动态与执行分类">
       {activityTabs.map(([value, label]) => <button className={`tab ${value === tab ? 'active' : ''}`} type="button" key={value}
-        aria-current={value === tab ? 'page' : undefined} onClick={() => navigate('activity', new URLSearchParams({ tab: value, ...(target ? { target } : {}) }))}>{label}</button>)}
+        aria-current={value === tab ? 'page' : undefined} onClick={() => selectTab(value)}>{label}</button>)}
     </nav>
-    {target && <div className="toolbar"><Tag>{target}</Tag><button className="link" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab }))}>清除关联筛选</button></div>}
-    {tab === 'runs' ? <RunsList key={target} target={target} />
-      : tab === 'pending' ? <PendingList key={target} target={target} />
-      : tab === 'diagnostics' ? <Diagnostics key={target} target={target} />
+    {(target || targetKind) && <div className="toolbar"><Tag>{target || (targetKind === 'manager' ? 'Manager' : targetKind)}</Tag>
+      <button className="link" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab }))}>清除关联筛选</button></div>}
+    {tab === 'runs' ? <RunsList key={executionFilterKey} target={target} targetKind={targetKind} />
+      : tab === 'pending' ? <PendingList key={executionFilterKey} target={target} targetKind={targetKind} />
+      : tab === 'diagnostics' ? <Diagnostics key={executionFilterKey} target={target} targetKind={targetKind} />
       : <ActivityFeed key={JSON.stringify([tab, target, kind])} tab={tab} target={target} filter={kind} />}
   </>
 }
@@ -357,7 +387,7 @@ function useRunRefresh(active: boolean, reload: () => void) {
 export function RunDetail({ id }: { id: string }) {
   const { open, notify } = useApp()
   const path = `/runs/${encodeURIComponent(id)}`
-  const runRecord = useData<Row>(path, () => api(path))
+  const runRecord = useData<Row>(path, (signal) => api(path, { signal }))
   const run = runRecord.data
   const sessionID: string | undefined = run?.session_id
   const sessionRecord = useData<Row | undefined>(`run-session:${sessionID}`, () =>
@@ -377,6 +407,7 @@ export function RunDetail({ id }: { id: string }) {
   const instruction = run.checkpoint
   const waiting = run.waiting
   const waitLabel = queueLabels[waiting?.code]?.[0]
+  const visibleRunError = run.status === 'queued' && waitLabel ? undefined : run.error
   const copyAttach = async () => {
     try {
       await navigator.clipboard.writeText(run.attach)
@@ -386,16 +417,16 @@ export function RunDetail({ id }: { id: string }) {
     }
   }
   return <>
-    <div className="eyebrow">{profileOf(run)}{run.role === 'manager' ? ' · 自动 Manager' : ''}</div>
+    <div className="eyebrow">{profileOf(run)}{run.role === 'manager' ? ' · 自动 Manager' : ''}{run.independent ? ' · 独立委托' : ''}</div>
     <h1>{runTitle(run)}</h1>
     <RunTag run={run} />
     {run.prompt && <p className="desc operations-preserve">{run.prompt}</p>}
     {runRecord.error && <ErrorNote>{runRecord.error}</ErrorNote>}
-    {run.error && <ErrorNote>{run.error}</ErrorNote>}
+    {confirmedExitNeedsCheckpoint(run) && <p className="source-note operations-error-line">进程已退出，业务结果待核对。</p>}
+    {visibleRunError && <ErrorNote>{visibleRunError}</ErrorNote>}
     {error && <ErrorNote>{error}</ErrorNote>}
     {waitLabel && <Section title={waitLabel}><div className="note">
-      {queueDescriptions[waiting.code]} {waiting.message && waiting.message !== run.error ? waiting.message : ''}
-      {waiting.run_id && waiting.run_id !== run.id && <div className="operations-targets"><button className="link" type="button" onClick={() => open('run', waiting.run_id)}>查看关联执行</button></div>}
+      <QueueExplanation reason={waiting} runID={run.id} shownMessage={visibleRunError} />
     </div></Section>}
     <Facts entries={[
       ['Run', <code>{run.id}</code>], ['关联责任', <TargetLink row={run} />], ['执行载体', run.execution_ref || undefined],
@@ -561,14 +592,44 @@ export function Settings() {
   </>
 }
 
+function ManagerRunCard({ run }: { run: Row }) {
+  const { open } = useApp()
+  const waiting = run.status === 'queued' ? run.waiting : undefined
+  const reason = queueLabels[waiting?.code]
+  return <article aria-label={runTitle(run)}>
+    {run.prompt && <div className="chat-msg user"><div className="chat-bubble operations-preserve">{run.prompt}</div></div>}
+    <div className="chat-msg">
+      <div className="avatar">M</div>
+      <div className="chat-bubble">
+        <div className="row space operations-chat-status">
+          <b className="small">Manager 执行 · {profileOf(run)}</b>
+          <div className="row operations-targets">{run.independent && <Tag>独立委托</Tag>}<RunTag run={run} /></div>
+        </div>
+        {run.checkpoint?.summary && <p className="operations-preserve">{run.checkpoint.summary}</p>}
+        {confirmedExitNeedsCheckpoint(run) && <p className="source-note operations-error-line">进程已退出，业务结果待核对。</p>}
+        {reason && <div className="operations-manager-queue">
+          <Tag tone={reason[1]}>{reason[0]}</Tag>
+          <div className="source-note operations-error-line"><QueueExplanation reason={waiting} runID={run.id} /></div>
+        </div>}
+        {run.error && !reason && <p className="source-note operations-error-line">{run.error}</p>}
+        <div className="row operations-targets">
+          <button className="btn small" type="button" onClick={() => open('run', run.id)}>查看执行 <Icon name="chevron" size={13} /></button>
+          <time className="tiny muted" dateTime={run.created_at}>{stamp(run.created_at)}</time>
+        </div>
+      </div>
+    </div>
+  </article>
+}
+
 export function Manager() {
-  const { open, navigate, notify, refresh } = useApp()
+  const { navigate, notify, refresh } = useApp()
   const list = useList('/runs?target_kind=manager&limit=10')
   const runtime = useData<Row>('/runtime', (signal) => api('/runtime', { signal }))
   const rows = list.data?.items || []
   const [draft, setDraft] = useState('')
   const [profile, setProfile] = useState<'dsh' | 'codex'>('dsh')
   const [cwd, setCwd] = useState('')
+  const [independent, setIndependent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const attempts = useRef(new Map<string, string>())
@@ -590,7 +651,10 @@ export function Manager() {
       setError('请填写运行主机上的绝对目录，或留空使用服务器设置。')
       return
     }
-    const body = { target_kind: 'manager', target: 'default', role: 'manager', prompt, profile, cwd: directory }
+    const body = {
+      target_kind: 'manager', target: 'default', role: 'manager', prompt, profile, cwd: directory,
+      ...(independent ? { independent: true } : {}),
+    }
     const payload = JSON.stringify(body)
     const id = attempts.current.get(payload) ?? requestID()
     attempts.current.set(payload, id)
@@ -599,6 +663,7 @@ export function Manager() {
     try {
       await write<Row>('POST', '/runs', { ...body, request_id: id })
       setDraft('')
+      setIndependent(false)
       attempts.current.delete(payload)
       notify('已登记 Manager 委托')
       list.reload()
@@ -612,28 +677,14 @@ export function Manager() {
 
   return <>
     <PageHeader title="Manager Chat" subtitle="提交一次自然语言委托，并查看自动 Manager 的执行状态和交接。">
-      <button className="btn optional" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'pending', target: 'default' }))}><Icon name="clock" size={15} /> 待执行委托</button>
-      <button className="btn" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'runs' }))}><Icon name="activity" size={15} /> 执行记录</button>
+      <button className="btn optional" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'pending', target_kind: 'manager' }))}><Icon name="clock" size={15} /> 待执行委托</button>
+      <button className="btn" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'runs', target_kind: 'manager' }))}><Icon name="activity" size={15} /> 执行记录</button>
     </PageHeader>
     <div className="chat-layout">
       <div className="chat-banner"><Icon name="chat" /><span>原生对话与飞书尚未接入。委托通过持久队列交给自动 Manager。</span></div>
       {runtime.error && <ErrorNote>{runtime.error}</ErrorNote>}
       <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无自动 Manager 执行' : undefined} retry={list.reload} />
-      {[...rows].reverse().map(run => <div key={run.id}>
-        {run.prompt && <div className="chat-msg user"><div className="chat-bubble operations-preserve">{run.prompt}</div></div>}
-        <div className="chat-msg">
-          <div className="avatar">M</div>
-          <div className="chat-bubble">
-            <div className="row space operations-chat-status"><b className="small">Manager 执行 · {profileOf(run)}</b><RunTag run={run} /></div>
-            {run.checkpoint?.summary && <p className="operations-preserve">{run.checkpoint.summary}</p>}
-            {run.error && <p className="source-note operations-error-line">{run.error}</p>}
-            <div className="row operations-targets">
-              <button className="btn small" type="button" onClick={() => open('run', run.id)}>查看执行 <Icon name="chevron" size={13} /></button>
-              <time className="tiny muted" dateTime={run.created_at}>{stamp(run.created_at)}</time>
-            </div>
-          </div>
-        </div>
-      </div>)}
+      {[...rows].reverse().map(run => <ManagerRunCard key={run.id} run={run} />)}
       <Pagination previous={list.previous} next={list.next} />
       <form className="chat-composer" onSubmit={submit}>
         <textarea aria-label="Manager 委托" placeholder="描述要巡检、核对或推进的事项…"
@@ -649,6 +700,13 @@ export function Manager() {
             <input aria-label="运行主机目录" value={cwd} onChange={event => setCwd(event.target.value)} disabled={busy} autoComplete="off"
               placeholder="可选，留空使用服务器设置" />
           </label>
+        </div>
+        <div className="operations-manager-mode">
+          <label className="operations-check"><input className="check" type="checkbox" checked={independent} disabled={busy}
+            aria-describedby="manager-delegation-scope" onChange={event => setIndependent(event.target.checked)} /> 新建独立委托</label>
+          <span className="muted" id="manager-delegation-scope">{independent
+            ? '我确认这项委托与待核对的执行在操作和外部影响上彼此独立。'
+            : '按默认 Manager 的现有范围排队。'}</span>
         </div>
         {error && <ErrorNote>{error}</ErrorNote>}
         <footer>

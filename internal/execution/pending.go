@@ -225,7 +225,7 @@ func scanString(s scanner) (string, error) {
 }
 
 func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error) {
-	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
+	run, err := record(ctx, db, func(tx *sql.Tx) (Run, error) {
 		d := request
 		if d.RequestID != "" {
 			var body, id string
@@ -252,10 +252,14 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 			return Run{}, err
 		}
 		defaultCWD := loadRuntime().cwd
+		eligible := "(status IN ('queued','starting','running','unknown') OR needs_review)"
+		if d.TargetKind == "manager" {
+			eligible = "status IN ('queued','starting','running')"
+		}
 		matchArgs := append([]any{scope, scope}, bindingArgs(d, defaultCWD)...)
 		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
             WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?))
-              AND (status IN ('queued','starting','running','unknown') OR needs_review) AND `+runBindingSQL+`
+              AND `+eligible+" AND "+runBindingSQL+`
             ORDER BY CASE status WHEN 'queued' THEN 1 ELSE 0 END,created_at LIMIT 1`, matchArgs...))
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -272,11 +276,17 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 			}
 		}
 		var exists int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pending_events p JOIN events e ON e.id=p.event_id
+		duplicate := `SELECT COUNT(*) FROM pending_events p JOIN events e ON e.id=p.event_id
             WHERE p.scope=? AND e.kind='manual' AND p.prompt=? AND p.state IN ('queued','claimed') AND p.role=?
               AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
-              AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=?`,
-			scope, d.Prompt, d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID).Scan(&exists); err != nil {
+              AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=?`
+		duplicateArgs := []any{scope, d.Prompt, d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID}
+		if d.TargetKind == "manager" {
+			duplicate += ` AND (p.preferred_run=? OR (p.preferred_run='' AND p.state='queued')
+                OR EXISTS (SELECT 1 FROM run_inputs i WHERE i.run_id=? AND i.pending_id=p.id))`
+			duplicateArgs = append(duplicateArgs, r.ID, r.ID)
+		}
+		if err = tx.QueryRowContext(ctx, duplicate, duplicateArgs...).Scan(&exists); err != nil {
 			return Run{}, err
 		}
 		if exists == 0 {
@@ -294,6 +304,11 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 		}
 		return r, nil
 	})
+	if err != nil {
+		return run, err
+	}
+	err = annotateRunStatus(ctx, db, readQueueSnapshot(ctx, db), &run)
+	return run, err
 }
 
 func createRun(ctx context.Context, tx *sql.Tx, d Dispatch, id, scope, now string) (Run, error) {
