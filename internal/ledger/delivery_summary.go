@@ -6,22 +6,23 @@ import (
 )
 
 type deliveryScopeSummary struct {
-	Counts   map[string]int   `json:"counts"`
-	Coverage deliveryCoverage `json:"coverage"`
+	Counts        map[string]int   `json:"counts"`
+	Coverage      deliveryCoverage `json:"coverage"`
+	ReadyCoverage deliveryCoverage `json:"ready_coverage"`
 }
 
 func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	query := freshnessLimitSQL + `, facts AS (
+	query := deliveryContextSQL + `, facts AS (
 		SELECT ` + mineSQL + ` AS mine, a.hidden, a.observation_supported,
-			EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='review_requested') AS reviewer,
+			` + reviewQueueSQL + ` AS reviewer, ` + reviewQueueIncompleteSQL + ` AS review_incomplete,
 			` + freshnessSQL + ` AS freshness, ` + mergeStateSQL + ` AS merge_state,
 			` + reviewStateSQL + ` AS review_state, ` + mergeabilityStateSQL + ` AS mergeability,
 			` + deploymentStateSQL + ` AS deployment
 		FROM artifacts a
 	), scoped AS (
 		SELECT scope, CASE scope WHEN 'hidden' THEN hidden WHEN 'all' THEN NOT hidden
-			WHEN 'mine' THEN NOT hidden AND mine ELSE NOT hidden AND reviewer AND merge_state='open' END AS included,
+			WHEN 'mine' THEN NOT hidden AND mine ELSE NOT hidden AND reviewer END AS included,
 			f.*, (freshness='fresh' AND merge_state='open') AS fresh_open
 		FROM (SELECT 'mine' AS scope UNION ALL SELECT 'review' UNION ALL SELECT 'all' UNION ALL SELECT 'hidden') AS scopes LEFT JOIN facts f ON true
 	)
@@ -37,12 +38,13 @@ func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 		count(*) FILTER (WHERE included AND freshness='fresh' AND merge_state='merged'),
 		count(*) FILTER (WHERE included AND observation_supported AND (merge_state='unknown' OR review_state='unknown')),
 		count(*) FILTER (WHERE included AND deployment='rolled_back'),
-		count(*) FILTER (WHERE observation_supported AND
-			(included OR (scope='review' AND NOT hidden AND reviewer))
-			AND (freshness<>'fresh' OR merge_state='unknown' OR (merge_state='open' AND
-				(review_state='unknown' OR (mine AND mergeability='unknown')))))
+		count(*) FILTER (WHERE observation_supported AND (
+			(scope='review' AND NOT hidden AND review_incomplete) OR
+			(scope<>'review' AND included AND
+				(freshness<>'fresh' OR merge_state='unknown' OR (merge_state='open' AND
+					(review_state='unknown' OR (mine AND mergeability='unknown')))))))
 	FROM scoped GROUP BY scope`
-	rows, err := s.db.QueryContext(ctx, query, append(freshnessLimits(), env(r.URL.Query()))...)
+	rows, err := s.db.QueryContext(ctx, query, append(deliveryContext(), env(r.URL.Query()))...)
 	if err != nil {
 		respond(w, 0, nil, err)
 		return
@@ -71,9 +73,15 @@ func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 		respond(w, 0, nil, err)
 		return
 	}
-	base := s.sourceCoverage(ctx)
+	base := s.sourceCoverage(ctx, "")
+	ready, err := s.coverage(ctx, "", "ready", result["mine"].Counts["ready"] == 0)
+	if err != nil {
+		respond(w, 0, nil, err)
+		return
+	}
 	for scope, item := range result {
 		item.Coverage = base
+		item.ReadyCoverage = ready
 		if item.Coverage.State == "confirmed" && incompleteScope[scope] {
 			item.Coverage.State = "partial"
 		}
@@ -81,19 +89,24 @@ func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 		case "mine":
 			item.Coverage.ConfirmedZero = item.Coverage.State == "confirmed" && item.Counts["ready"] == 0
 		case "review":
+			if item.ReadyCoverage.State == "confirmed" && item.Coverage.State != "confirmed" {
+				item.ReadyCoverage.State = item.Coverage.State
+			}
 			item.Coverage.ConfirmedZero = item.Coverage.State == "confirmed" && item.Counts["open"] == 0
 		case "hidden":
 			item.Coverage = deliveryCoverage{State: "unknown", Scope: "local_archive"}
+			item.ReadyCoverage = item.Coverage
 		}
+		item.ReadyCoverage.ConfirmedZero = item.ReadyCoverage.State == "confirmed" && item.Counts["ready"] == 0
 		result[scope] = item
 	}
 	respond(w, http.StatusOK, result, nil)
 }
 
-func (s service) sourceCoverage(ctx context.Context) deliveryCoverage {
+func (s service) sourceCoverage(ctx context.Context, provider string) deliveryCoverage {
 	coverage := deliveryCoverage{State: "unknown", Scope: "configured_discovery"}
 	if s.scmCoverage != nil {
-		state, err := s.scmCoverage(ctx, "")
+		state, err := s.scmCoverage(ctx, provider)
 		if err != nil {
 			state = "error"
 		}
@@ -113,18 +126,18 @@ func (s service) navigationCounts(w http.ResponseWriter, r *http.Request) {
 	var counts navigationCounts
 	var freshOpen, incomplete int
 	ctx := r.Context()
-	err := s.db.QueryRowContext(ctx, freshnessLimitSQL+`
+	err := s.db.QueryRowContext(ctx, deliveryContextSQL+`
 		SELECT (SELECT count(*) FROM attentions WHERE state='open'),
 			(SELECT count(*) FROM work_items WHERE status='open'),
 			count(*) FILTER (WHERE (`+freshnessSQL+`)='fresh' AND (`+mergeStateSQL+`)='open'),
 			count(*) FILTER (WHERE (`+mergeStateSQL+`)='unknown' OR (`+freshnessSQL+`)<>'fresh')
 		FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1 AND `+mineSQL,
-		freshnessLimits()...).Scan(&counts.Attentions, &counts.Work, &freshOpen, &incomplete)
+		deliveryContext()...).Scan(&counts.Attentions, &counts.Work, &freshOpen, &incomplete)
 	if err != nil {
 		respond(w, 0, nil, err)
 		return
 	}
-	counts.Coverage = s.sourceCoverage(ctx).State
+	counts.Coverage = s.sourceCoverage(ctx, "").State
 	if counts.Coverage == "confirmed" && incomplete > 0 {
 		counts.Coverage = "partial"
 	}

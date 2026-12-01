@@ -280,7 +280,12 @@ func (a *adapter) fetchGitLab(ctx context.Context, ref reviewRef) (externalSnaps
 	if mr.BlockingDiscussionsResolved != nil {
 		fields["blocking_discussions_resolved"] = *mr.BlockingDiscussionsResolved
 	}
+	fields["review_assignment"] = "unknown"
+	fields["review_assignment_account"] = a.user
 	if mr.Reviewers != nil {
+		fields["review_assignment"] = reviewerAssignment(a.user, *mr.Reviewers, func(reviewer gitlabAccount) string {
+			return reviewer.Username
+		})
 		fields["reviewers"] = *mr.Reviewers
 		if discussionErr == nil {
 			if len(*mr.Reviewers) == 0 {

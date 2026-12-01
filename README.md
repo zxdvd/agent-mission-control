@@ -32,6 +32,52 @@ work=$(./bin/pmc work add --title 'Track a delivery' --json | jq -er .id)
 
 Run `pmc --help` for command groups and `pmc <group> <command> --help` for flags and examples. Use `--input FILE` or `--input -` for structured input. Batch commands report per-item results and return exit code 3 on partial failure. When a command accepts a request ID, keep that ID and the same payload across retries.
 
+## Read-only trial on macOS
+
+From the checkout, run `make build` with Go 1.26 or later. The trial uses macOS system utilities, a new database and a fresh process environment. It reserves an available loopback port, disables automatic execution and leaves SCM unconfigured. The CLI commands only read from this trial server.
+
+```sh
+(
+  set -eu
+  pmc_repo=$(pwd -P)
+  pmc_trial=$(mktemp -d "${TMPDIR:-/tmp}/pmc-trial.XXXXXX")
+  mkdir -m 700 "$pmc_trial/home" "$pmc_trial/project"
+  env -i HOME="$pmc_trial/home" PATH=/usr/bin:/bin \
+    PMC_RUNTIME_DISABLED=1 PMC_AGENT_CWD="$pmc_trial/project" \
+    "$pmc_repo/bin/pmc-server" --listen 127.0.0.1:0 --db "$pmc_trial/pmc.db" \
+    >"$pmc_trial/server.log" 2>&1 &
+  pmc_pid=$!
+  trap 'kill "$pmc_pid" 2>/dev/null || :; wait "$pmc_pid" 2>/dev/null || :' EXIT
+
+  pmc_ready=
+  for attempt in 1 2 3 4 5; do
+    pmc_address=$(sed -nE 's/.*"msg":"server listening","address":"(127[.]0[.]0[.]1:[0-9]+)".*/\1/p' "$pmc_trial/server.log")
+    if [ -n "$pmc_address" ] && curl -fsS --max-time 1 "http://$pmc_address/healthz" >/dev/null 2>&1; then
+      pmc_ready=1
+      break
+    fi
+    sleep 1
+  done
+  if [ -z "$pmc_ready" ]; then
+    cat "$pmc_trial/server.log" >&2
+    exit 1
+  fi
+
+  pmc_read() {
+    env -i HOME="$pmc_trial/home" PATH=/usr/bin:/bin \
+      "$pmc_repo/bin/pmc" --server "http://$pmc_address" "$@" --json
+  }
+  printf 'Trial files: %s\n' "$pmc_trial"
+  pmc_read doctor
+  pmc_read overview
+  pmc_read work list --status open
+  pmc_read delivery --audience mine --view ready
+  pmc_read runtime status
+)
+```
+
+`doctor` should show a healthy database, disabled automatic execution and unconfigured SCM sources. Delivery returns `items: []` and `coverage.confirmed_zero: false` because the trial has no SCM connection to establish whether any changes are ready. The server stops after the commands finish. For optional agent execution, configure the harness and project directory under Automatic execution.
+
 ## Connecting clients
 
 The default address is `http://127.0.0.1:8080`. Use `pmc config set server URL` for a persistent address or `pmc --server URL …` for one invocation. `PMC_SERVER` overrides local configuration. A non-loopback listener requires `PMC_API_TOKEN`. Use that token in the browser’s connection setup and as the CLI’s `PMC_API_TOKEN`. When crossing a network, use an SSH tunnel or an HTTPS reverse proxy that preserves the requested Host.
@@ -64,7 +110,7 @@ For production, deploy the contents of `web/dist` together. After initial startu
 make check
 ```
 
-The Go check runs unit tests, vet, both CGO-free builds and a CLI/server smoke test. The smoke test uses jq, curl and GNU timeout.
+The Go check runs unit tests, vet, both CGO-free builds and a CLI/server smoke test. The smoke test uses jq, curl and GNU `timeout`. On macOS, `make test vet` runs the Go checks using the standard tools available with Go and Make.
 
 `make web` installs the locked JavaScript dependencies, type-checks the workspace and builds `web/dist`. To run the browser smoke tests against a real server, build both parts and install Playwright’s Chromium.
 
@@ -104,7 +150,9 @@ To check a backup, start the server with `--db` pointing at a copy of the backup
 
 ## Automatic execution
 
-Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless manager on the server host. Put `pmc` on the agent shell’s PATH and confirm the shell can reach `PMC_SERVER`. Set `PMC_AGENT_CWD` to the working directory for new sessions. Override binary paths with `PMC_HC_BIN`, `PMC_CODEX_BIN` or `PMC_DSH_BIN`. Run `pmc runtime status` to inspect profiles and concurrency. Use `PMC_RUNTIME_DISABLED=1` to operate in manual mode.
+Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless manager on the server host. Install `pmc` beside `pmc-server`, add it to the server’s PATH, or set `PMC_CLI_BIN` to its executable path. The launcher gives the agent that absolute path. Confirm the agent shell can reach `PMC_SERVER`. Set `PMC_AGENT_CWD` to the working directory for new sessions. Override binary paths with `PMC_HC_BIN`, `PMC_CODEX_BIN` or `PMC_DSH_BIN`. Run `pmc runtime status` to inspect profiles and concurrency. Use `PMC_RUNTIME_DISABLED=1` to operate in manual mode.
+
+Manager Chat defaults to DSH Headless. On a Codex-only host, select **Codex · Herdr Core** in the delegation composer. The selected runtime uses the Manager execution slot. You can enter an absolute project directory on the server host or leave it blank to use `PMC_AGENT_CWD`.
 
 Codex's standard workspace-write sandbox can block loopback HTTP. For automated runs, configure the worker's network policy to permit its PMC endpoint. For the local integration check, a dedicated test Codex profile used `[sandbox_workspace_write]` with `network_access = true`; this permits network access from that test sandbox. The server preserves the configured sandbox policy.
 

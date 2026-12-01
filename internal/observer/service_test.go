@@ -30,7 +30,9 @@ func testObserverService(t *testing.T) (http.Handler, *sql.DB, func()) {
 	}
 	t.Cleanup(func() { db.Close() })
 	r := chi.NewRouter()
-	ledger.Register(r, db)
+	ledger.Register(r, db, ledger.WithSCMCoverage(func(ctx context.Context, provider string) (string, error) {
+		return Coverage(ctx, db, provider)
+	}))
 	Register(r, db)
 	return r, db, func() {
 		ctx, cancel := context.WithCancel(context.Background())

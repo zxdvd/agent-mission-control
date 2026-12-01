@@ -182,6 +182,29 @@ func (a *adapter) location(raw, fallback string) string {
 	return a.node(fallback)
 }
 
+// reviewerAssignment uses only the configured account's identity. A provider can
+// return visible reviewer names while withholding the actual login identifier.
+func reviewerAssignment[T any](account string, reviewers []T, identifier func(T) string) string {
+	if len(reviewers) == 0 {
+		return "not_assigned"
+	}
+	if account == "" {
+		return "unknown"
+	}
+	unknown := false
+	for _, reviewer := range reviewers {
+		id := identifier(reviewer)
+		if strings.EqualFold(account, id) {
+			return "assigned"
+		}
+		unknown = unknown || id == ""
+	}
+	if unknown {
+		return "unknown"
+	}
+	return "not_assigned"
+}
+
 func (a *adapter) ignoreActor(account string) bool {
 	if account == "" {
 		return false

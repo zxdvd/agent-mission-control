@@ -169,7 +169,7 @@ func (s service) refreshDiscovery(w http.ResponseWriter, r *http.Request) {
 		platform.Error(w, http.StatusInternalServerError, "internal_error", "could not queue discovery")
 		return
 	}
-	platform.JSON(w, http.StatusAccepted, map[string]any{"status": "accepted", "providers": providers})
+	platform.JSON(w, http.StatusAccepted, map[string]any{"status": "accepted", "providers": providers, "accepted_at": at})
 }
 
 func (s service) refreshArtifact(w http.ResponseWriter, r *http.Request) {

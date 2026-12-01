@@ -19,6 +19,7 @@ import (
 
 func TestDeliverySummarySeparatesOwnershipAndScopeCoverage(t *testing.T) {
 	t.Setenv("PMC_SCM_WATCH_INTERVAL", "5m")
+	t.Setenv("PMC_GITLAB_USER", "reviewer")
 	_, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
 	defer db.Close()
 	app := chi.NewRouter()
@@ -56,7 +57,7 @@ func TestDeliverySummarySeparatesOwnershipAndScopeCoverage(t *testing.T) {
 	for i, id := range reviewerIDs {
 		observe(t, db, id, ledger.Observation{
 			ObservedAt: at.Add(time.Duration(-i) * time.Hour).Format(time.RFC3339Nano),
-			Snapshot:   json.RawMessage(`{"revision":"peer","merge":"open","mergeability":"eligible","review":"pending"}`),
+			Snapshot:   json.RawMessage(`{"revision":"peer","merge":"open","mergeability":"eligible","review":"pending","review_assignment":"assigned","review_assignment_account":"reviewer"}`),
 		})
 	}
 	coverage = "confirmed"
@@ -133,6 +134,36 @@ func TestOverviewDeskAndWorkFilterShareLiveOperationalFacts(t *testing.T) {
 		row := raw.(map[string]any)
 		if row["operational"] != "waiting" || row["operational_reason"] == "" {
 			t.Fatalf("work filter and badge disagree: %v", row)
+		}
+	}
+}
+
+func TestReadyCoverageIgnoresUnavailableExternalReviewStatus(t *testing.T) {
+	_, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	ledger.Register(app, db, ledger.WithSCMCoverage(func(context.Context, string) (string, error) {
+		return "confirmed", nil
+	}))
+	id := createMR(t, app, 99, "")
+	observe(t, db, id, ledger.Observation{
+		Snapshot: json.RawMessage(`{"revision":"head","merge":"open","mergeability":"blocked"}`),
+	})
+	queue := request(t, app, http.MethodGet, "/delivery?view=ready", "", http.StatusOK)
+	coverage := queue["coverage"].(map[string]any)
+	if len(queue["items"].([]any)) != 0 || coverage["state"] != "confirmed" || coverage["confirmed_zero"] != true {
+		t.Fatalf("explicit blocked status should confirm an empty ready queue: %v", queue)
+	}
+	summary := request(t, app, http.MethodGet, "/delivery/summary", "", http.StatusOK)
+	for _, name := range []string{"mine", "all"} {
+		scope := summary[name].(map[string]any)
+		ready := scope["ready_coverage"].(map[string]any)
+		if scope["counts"].(map[string]any)["ready"] != float64(0) ||
+			ready["state"] != coverage["state"] || ready["confirmed_zero"] != coverage["confirmed_zero"] {
+			t.Fatalf("ready coverage disagrees with the queue (%s): %v", name, scope)
+		}
+		if scope["coverage"].(map[string]any)["state"] != "partial" {
+			t.Fatalf("generic coverage hid the unknown external review field (%s): %v", name, scope)
 		}
 	}
 }

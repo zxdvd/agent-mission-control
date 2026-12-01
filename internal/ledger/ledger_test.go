@@ -223,6 +223,7 @@ func observe(t *testing.T, db *sql.DB, id string, o ledger.Observation) {
 }
 
 func TestDeliveryReadyUsesFreshExplicitEligibilityForMyArtifacts(t *testing.T) {
+	t.Setenv("PMC_GITLAB_USER", "reviewer")
 	_, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
 	defer db.Close()
 	app := chi.NewRouter()
@@ -240,7 +241,7 @@ func TestDeliveryReadyUsesFreshExplicitEligibilityForMyArtifacts(t *testing.T) {
 	for id, ob := range map[string]ledger.Observation{
 		ready:   {Snapshot: json.RawMessage(`{"merge":"open","mergeability":"eligible","review":"approved","revision":"head"}`)},
 		stale:   {ObservedAt: at.Add(-48 * time.Hour).Format(time.RFC3339Nano), Snapshot: json.RawMessage(`{"merge":"open","mergeability":"eligible","review":"approved","revision":"old"}`)},
-		review:  {DiscoveryReasons: []string{"review_requested"}, Snapshot: json.RawMessage(`{"merge":"open","mergeability":"eligible","review":"pending","revision":"head"}`)},
+		review:  {DiscoveryReasons: []string{"review_requested"}, Snapshot: json.RawMessage(`{"merge":"open","mergeability":"eligible","review":"pending","review_assignment":"assigned","review_assignment_account":"reviewer","revision":"head"}`)},
 		unknown: {Snapshot: json.RawMessage(`{"merge":"open","review":"approved","revision":"head"}`)},
 	} {
 		observe(t, db, id, ob)

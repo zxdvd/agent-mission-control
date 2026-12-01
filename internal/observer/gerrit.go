@@ -253,12 +253,18 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 			}
 		}
 	}
+	fields["review_assignment"] = "unknown"
+	fields["review_assignment_account"] = a.user
 	if change.Reviewers != nil {
+		reviewers, provided := (*change.Reviewers)["REVIEWER"]
 		fields["reviewers"] = *change.Reviewers
-		if len((*change.Reviewers)["REVIEWER"]) == 0 {
-			fields["review"] = "not_requested"
-		} else {
-			fields["review"] = "pending"
+		if !provided || reviewers != nil {
+			fields["review_assignment"] = gerritAssignment(a.user, reviewers)
+			if len(reviewers) == 0 {
+				fields["review"] = "not_requested"
+			} else {
+				fields["review"] = "pending"
+			}
 		}
 	}
 	feedback := a.gerritFeedback(change, comments)
@@ -301,6 +307,25 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	sort.Slice(feedback, func(i, j int) bool { return feedback[i]["key"].(string) < feedback[j]["key"].(string) })
 	fields["feedback"] = feedback
 	return externalSnapshot{ref: authoritative, updatedAt: gerritTime(change.Updated), fields: fields}, nil
+}
+
+func gerritAssignment(account string, reviewers []gerritAccount) string {
+	if id, err := strconv.ParseInt(account, 10, 64); err == nil && id > 0 {
+		return reviewerAssignment(strconv.FormatInt(id, 10), reviewers, func(reviewer gerritAccount) string {
+			if reviewer.ID == 0 {
+				return ""
+			}
+			return strconv.FormatInt(reviewer.ID, 10)
+		})
+	}
+	if strings.Contains(account, "@") {
+		return reviewerAssignment(account, reviewers, func(reviewer gerritAccount) string {
+			return reviewer.Email
+		})
+	}
+	return reviewerAssignment(account, reviewers, func(reviewer gerritAccount) string {
+		return reviewer.Username
+	})
 }
 
 func gerritActorID(account gerritAccount) string {
