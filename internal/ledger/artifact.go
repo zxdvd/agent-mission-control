@@ -18,6 +18,7 @@ import (
 )
 
 type Artifact struct {
+	listSortKey          string
 	ID                   string          `json:"id"`
 	Kind                 string          `json:"kind"`
 	CanonicalKey         string          `json:"canonical_key"`

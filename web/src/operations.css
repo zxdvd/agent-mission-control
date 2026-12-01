@@ -1,0 +1,32 @@
+.operations-min { min-width: 0; }
+.operations-title { display: block; max-width: 100%; overflow: hidden; color: var(--text); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+button.operations-title { padding: 0; }
+button.operations-title:hover { color: var(--accent); }
+.operations-subline { margin-top: 4px; }
+.operations-row { width: 100%; text-align: left; }
+.operations-error-line { overflow-wrap: anywhere; }
+.operations-preserve { white-space: pre-wrap; overflow-wrap: anywhere; }
+.operations-native { margin: 0 0 5px; overflow-wrap: anywhere; }
+.operations-panels { gap: 14px; }
+.operations-actions { padding-top: 10px; flex-wrap: wrap; }
+.operations-targets { flex-wrap: wrap; margin-top: 5px; }
+.operations-time { flex-shrink: 0; white-space: nowrap; }
+.operations-chat-status { gap: 12px; }
+.operations-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.operations-options { margin: 6px 0 14px; }
+.operations-options summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 9px; }
+.operations-check { display: flex !important; align-items: center; gap: 6px; margin-top: 9px; font-size: 12px; }
+.operations-check input.check { display: inline-block; flex: 0 0 14px; width: 14px; height: 14px; padding: 0; }
+.operations-edit .form-row { display: block; margin-bottom: 13px; }
+.operations-edit .form-row span, .modal .form-row > span { display: block; color: var(--muted); font-size: 12px; font-weight: 550; margin-bottom: 5px; }
+.operations-edit .form-row input, .operations-edit .form-row textarea, .operations-edit .form-row select {
+  width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text);
+}
+.operations-edit textarea { min-height: 85px; resize: vertical; }
+.operations-concurrency > .settings-row:last-child { border-top: 1px solid var(--line); }
+.operations-concurrency button:disabled, .chat-composer button:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 650px) {
+  .operations-time { display: none; }
+  .operations-fields { grid-template-columns: minmax(0, 1fr); }
+  .operations-row .status-icon { flex-shrink: 0; }
+}

@@ -331,3 +331,36 @@ func TestSchedulesKeepWorkArrangedAndSurviveArtifactRedirect(t *testing.T) {
 		t.Fatalf("old artifact reference did not follow canonical identity for writes: %v", patched)
 	}
 }
+
+func TestDeliveryAttentionAndRepositorySortAcrossPages(t *testing.T) {
+	app, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	register := func(repo, title, iid string) string {
+		return request(t, app, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q,"title":%q}`, "https://gitlab.example.org/"+repo+"/-/merge_requests/"+iid, title), http.StatusCreated)["id"].(string)
+	}
+	ready := register("z/repository", "Deploy", "1")
+	issues := register("a/repository", "Zulu", "1")
+	feedback := register("a/repository", "Alpha", "2")
+	observe(t, db, ready, ledger.Observation{Snapshot: json.RawMessage(`{"merge":"open","mergeability":"eligible","revision":"head"}`)})
+	observe(t, db, feedback, ledger.Observation{Snapshot: json.RawMessage(`{"merge":"open","mergeability":"blocked","review":"feedback","revision":"head"}`)})
+	for _, order := range []struct {
+		sort string
+		ids  []string
+	}{
+		{"attention", []string{ready, issues, feedback}},
+		{"repo", []string{feedback, issues, ready}},
+	} {
+		cursor := ""
+		for _, want := range order.ids {
+			page := request(t, app, http.MethodGet, "/delivery?limit=1&sort="+order.sort+"&cursor="+cursor, "", http.StatusOK)
+			got := page["items"].([]any)
+			if len(got) != 1 || got[0].(map[string]any)["id"] != want {
+				t.Fatalf("sort %s did not retain ordering across pages: %v", order.sort, page)
+			}
+			cursor = page["next_cursor"].(string)
+		}
+		if cursor != "" {
+			t.Fatalf("unneeded next cursor for %s: %q", order.sort, cursor)
+		}
+	}
+}

@@ -133,7 +133,16 @@ type planEdit struct {
 func (s store) listPlans(w http.ResponseWriter, r *http.Request) {
 	filters := []string{"status", "scope", "period_start", "period_end"}
 	search := []string{"title", "summary_md", "expected_outcomes"}
-	if r.URL.Query().Get("current") == "true" {
+	query := r.URL.Query()
+	if window := query.Get("window"); oneOf(window, "week", "month", "half") {
+		const upcoming = `status<>'archived' AND period_end>=date('now') AND (
+			CASE WHEN scope IN ('week','month','half') THEN scope
+			WHEN julianday(period_end)-julianday(period_start)<7 THEN 'week'
+			WHEN julianday(period_end)-julianday(period_start)<31 THEN 'month' ELSE 'half' END)=?`
+		s.list(w, r, "plans", filters, search, upcoming, window)
+		return
+	}
+	if query.Get("current") == "true" {
 		s.list(w, r, "plans", filters, search, "status='active' AND date('now') BETWEEN period_start AND period_end")
 		return
 	}
@@ -156,6 +165,18 @@ func (s store) getPlan(w http.ResponseWriter, r *http.Request) {
 	item["entries"] = entries["items"]
 	if cursor := entries["next_cursor"]; cursor != nil {
 		item["entries_next_cursor"] = cursor
+	}
+	if r.URL.Query().Get("include_related_missions") == "true" {
+		const query = `SELECT DISTINCT m.id,m.title,m.kind FROM plan_entries e
+			LEFT JOIN work_items w ON e.target_type='work' AND w.id=e.target_id
+			JOIN missions m ON m.id=CASE WHEN e.target_type='mission' THEN e.target_id ELSE w.mission_id END
+			WHERE e.plan_id=? ORDER BY m.title,m.id LIMIT 30`
+		missions, err := readRecords(ctx, s.db, query, id)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		item["related_missions"] = missions
 	}
 	platform.JSON(w, http.StatusOK, item)
 }

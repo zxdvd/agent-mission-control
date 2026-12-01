@@ -14,28 +14,31 @@ import (
 )
 
 type Work struct {
-	ID              string         `json:"id"`
-	MissionID       string         `json:"mission_id"`
-	ParentID        string         `json:"parent_id"`
-	Title           string         `json:"title"`
-	Outcome         string         `json:"outcome"`
-	Acceptance      string         `json:"acceptance_md"`
-	Status          string         `json:"status"`
-	Phase           string         `json:"phase"`
-	Priority        string         `json:"priority"`
-	Context         string         `json:"context_md"`
-	Continuation    string         `json:"continuation_md"`
-	RuntimeBinding  string         `json:"runtime_binding"`
-	Health          string         `json:"health"`
-	HealthReason    string         `json:"health_reason"`
-	HealthUpdatedAt string         `json:"health_updated_at"`
-	CancelReason    string         `json:"cancel_reason"`
-	Revision        int            `json:"revision"`
-	CreatedAt       string         `json:"created_at"`
-	UpdatedAt       string         `json:"updated_at"`
-	Delivery        workDelivery   `json:"delivery"`
-	Artifacts       []artifactLink `json:"artifacts,omitempty"`
-	Dependencies    []dependency   `json:"dependencies,omitempty"`
+	ID                string         `json:"id"`
+	MissionID         string         `json:"mission_id"`
+	ParentID          string         `json:"parent_id"`
+	Title             string         `json:"title"`
+	Outcome           string         `json:"outcome"`
+	Acceptance        string         `json:"acceptance_md"`
+	Status            string         `json:"status"`
+	Phase             string         `json:"phase"`
+	Priority          string         `json:"priority"`
+	Context           string         `json:"context_md"`
+	Continuation      string         `json:"continuation_md"`
+	RuntimeBinding    string         `json:"runtime_binding"`
+	Health            string         `json:"health"`
+	HealthReason      string         `json:"health_reason"`
+	HealthUpdatedAt   string         `json:"health_updated_at"`
+	CancelReason      string         `json:"cancel_reason"`
+	Revision          int            `json:"revision"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+	Operational       string         `json:"operational,omitempty"`
+	OperationalReason string         `json:"operational_reason,omitempty"`
+	NextDueAt         string         `json:"next_due_at,omitempty"`
+	Delivery          workDelivery   `json:"delivery"`
+	Artifacts         []artifactLink `json:"artifacts,omitempty"`
+	Dependencies      []dependency   `json:"dependencies,omitempty"`
 }
 
 type workDelivery struct {
@@ -82,11 +85,15 @@ type artifactLink struct {
 const workColumns = `id, mission_id, COALESCE(parent_id,''), title, outcome, acceptance_md, status, phase, priority,
 context_md, continuation_md, runtime_binding, health, health_reason, health_updated_at, cancel_reason, revision, created_at, updated_at`
 
-func scanWork(row rowScanner) (Work, error) {
+func scanWork(row rowScanner, includeOperational bool) (Work, error) {
 	var work Work
-	err := row.Scan(&work.ID, &work.MissionID, &work.ParentID, &work.Title, &work.Outcome, &work.Acceptance,
+	fields := []any{&work.ID, &work.MissionID, &work.ParentID, &work.Title, &work.Outcome, &work.Acceptance,
 		&work.Status, &work.Phase, &work.Priority, &work.Context, &work.Continuation, &work.RuntimeBinding,
-		&work.Health, &work.HealthReason, &work.HealthUpdatedAt, &work.CancelReason, &work.Revision, &work.CreatedAt, &work.UpdatedAt)
+		&work.Health, &work.HealthReason, &work.HealthUpdatedAt, &work.CancelReason, &work.Revision, &work.CreatedAt, &work.UpdatedAt}
+	if includeOperational {
+		fields = append(fields, &work.Operational, &work.OperationalReason, &work.NextDueAt)
+	}
+	err := row.Scan(fields...)
 	return work, err
 }
 
@@ -95,7 +102,7 @@ func getWork(ctx context.Context, db queryer, id string) (Work, error) {
 	if err != nil {
 		return Work{}, err
 	}
-	return scanWork(db.QueryRowContext(ctx, "SELECT "+workColumns+" FROM work_items WHERE id=?", id))
+	return scanWork(db.QueryRowContext(ctx, "SELECT "+workColumns+" FROM work_items WHERE id=?", id), false)
 }
 
 func (s service) listWork(w http.ResponseWriter, r *http.Request) {
@@ -106,13 +113,25 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	q := r.URL.Query()
-	query := "SELECT " + workColumns + " FROM work_items WHERE 1=1"
+	query := platform.WorkOperationalSQL + "SELECT " + workColumns + `,
+		(SELECT state FROM categorized WHERE categorized.id=work_items.id),
+		(SELECT reason FROM categorized WHERE categorized.id=work_items.id),
+		(SELECT next_due_at FROM categorized WHERE categorized.id=work_items.id)
+		FROM work_items WHERE 1=1`
 	var args []any
 	for _, field := range []string{"status", "mission_id", "parent_id", "phase", "priority", "health"} {
 		if value := q.Get(field); value != "" {
 			query += " AND " + field + "=?"
 			args = append(args, value)
 		}
+	}
+	if operational := q.Get("operational"); operational != "" && operational != "all" {
+		if !isOneOf(operational, "running", "waiting", "queued", "reconcile", "other") {
+			respond(w, 0, nil, invalid("invalid operational state"))
+			return
+		}
+		query += " AND work_items.id IN (SELECT id FROM categorized WHERE state=?)"
+		args = append(args, operational)
 	}
 	if term := q.Get("q"); term != "" {
 		query += " AND instr(lower(title || ' ' || outcome || ' ' || id),lower(?))>0"
@@ -136,7 +155,7 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []Work{}
 	for rows.Next() {
-		item, err := scanWork(rows)
+		item, err := scanWork(rows, true)
 		if err != nil {
 			rows.Close()
 			respond(w, 0, nil, err)
@@ -162,6 +181,11 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 func (s service) workDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	item, err := getWork(ctx, s.db, chi.URLParam(r, "id"))
+	if err == nil {
+		err = s.db.QueryRowContext(ctx, platform.WorkOperationalSQL+
+			"SELECT state, reason, next_due_at FROM categorized WHERE id=?", item.ID).
+			Scan(&item.Operational, &item.OperationalReason, &item.NextDueAt)
+	}
 	if err == nil {
 		err = summarizeWork(ctx, s.db, &item, env(r.URL.Query()))
 	}

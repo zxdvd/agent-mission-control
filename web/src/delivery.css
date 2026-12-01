@@ -1,0 +1,13 @@
+.delivery-empty-action { justify-content: center; padding: 0 0 18px; }
+.artifact-sync-alert { margin-top: 12px; }
+.artifact-reference, .artifact-drawer .mono, .artifact-evidence-summary { overflow-wrap: anywhere; }
+.artifact-inline-form { margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 7px; }
+.artifact-inline-form .form-row textarea, .artifact-inline-form .form-row input, .artifact-inline-form .form-row select { width: 100%; min-width: 0; }
+.artifact-inline-form .modal-actions { margin-top: 9px; }
+.artifact-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.artifact-evidence-actions { justify-content: flex-end; margin-bottom: 10px; }
+.artifact-verification-form { margin-bottom: 10px; }
+.artifact-pagination { justify-content: flex-end; gap: 12px; margin-top: 8px; }
+.artifact-evidence-links { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.artifact-json { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; padding: 8px; margin: 0; font-size: 12px; }
+.artifact-relations .link { text-align: left; overflow-wrap: anywhere; }

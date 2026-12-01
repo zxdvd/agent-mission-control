@@ -1,0 +1,606 @@
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
+import { api, Icon, PageHeader, State, useApp, useData, write } from './shared'
+import type { Row } from './shared'
+import {
+  ErrorNote, Facts, Pagination, RunTag, ScheduleTag, Section, Tag, TargetLink, firstLine,
+  profileOf, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
+  textError, timing, useList, whenDue, withQuery,
+} from './operations-ui'
+import type { ListPage } from './operations-ui'
+import { ExecutionForm } from './ExecutionForms'
+import './operations.css'
+
+export { RunCreate, ScheduleCreate } from './ExecutionForms'
+
+function rowKey(event: KeyboardEvent<HTMLElement>, open: () => void) {
+  if (event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return
+  event.preventDefault()
+  open()
+}
+
+function useOperationAction(reload: () => void) {
+  const { notify, refresh } = useApp()
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  async function act(path: string, message: string, body?: Row) {
+    if (busy) return false
+    setBusy(path)
+    setError('')
+    try {
+      await write('POST', path, body)
+      notify(message)
+      refresh()
+      return true
+    } catch (cause) {
+      setError(textError(cause))
+      return false
+    } finally {
+      setBusy('')
+      reload()
+    }
+  }
+  return { act, busy, error }
+}
+
+export function Schedules() {
+  const { open } = useApp()
+  const list = useList('/schedules?limit=50')
+  const { act, busy, error } = useOperationAction(list.reload)
+  const schedules = list.data?.items || []
+  return <>
+    <PageHeader title="定时接续" subtitle="等待时不占执行资源。安排未来检查、周期巡检与局部责任接续。">
+      <button className="btn primary" type="button" onClick={() => open('create', 'schedule')}><Icon name="plus" size={15} /> 新建安排</button>
+    </PageHeader>
+    {error && <ErrorNote>{error}</ErrorNote>}
+    <div className="panel">
+      <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !schedules.length ? '暂无定时安排' : undefined} retry={list.reload} />
+      {schedules.map(schedule => {
+        const active = schedule.state === 'active'
+        const canToggle = active || (schedule.state === 'paused' && schedule.next_due_at)
+        const detail = () => open('schedule', schedule.id)
+        const path = `/schedules/${encodeURIComponent(schedule.id)}/${active ? 'pause' : 'resume'}`
+        const title = scheduleTitle(schedule)
+        return <div className="schedule-row" role="group" key={schedule.id} onClick={detail}>
+          <div className={`status-icon ${active ? 'blue' : ''}`}><Icon name="clock" /></div>
+          <div className="grow operations-min">
+            <button className="title operations-title" type="button" onClick={event => { event.stopPropagation(); detail() }}>{title}</button>
+            <div className="tiny muted operations-subline">{profileOf(schedule)}{schedule.target ? ` · ${rowTarget(schedule)}` : ''}</div>
+          </div>
+          <span className="sch-timing small muted">{timing(schedule)}</span>
+          <span className="sch-next small" title={schedule.next_due_at || undefined}>{whenDue(schedule)}</span>
+          {canToggle ? <button className={`switch ${active ? 'on' : ''}`} type="button" role="switch" aria-checked={active} aria-label={`${active ? '暂停' : '启用'} ${title}`}
+            disabled={Boolean(busy)} onClick={event => { event.stopPropagation(); void act(path, active ? '安排已暂停' : '安排已启用') }}><span /></button>
+            : <span />}
+        </div>
+      })}
+      <Pagination previous={list.previous} next={list.next} />
+      {schedules.length > 0 && <div className="tablefoot"><span>本页 {schedules.filter(schedule => schedule.state === 'active').length} 个已启用的安排</span><span>同一巡检不重叠 · 停机后合并补查</span></div>}
+    </div>
+  </>
+}
+
+export function ScheduleDetail({ id }: { id: string }) {
+  const { refresh, notify } = useApp()
+  const path = `/schedules/${encodeURIComponent(id)}`
+  const record = useData<Row>(path, () => api(path))
+  const [editing, setEditing] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const { act, busy, error } = useOperationAction(record.reload)
+  const schedule = record.data
+  if (!schedule) return <State loading={record.loading} error={record.error} retry={record.reload} />
+  const active = schedule.state === 'active'
+  const canResume = schedule.state === 'paused' && Boolean(schedule.next_due_at)
+  return <>
+    <div className="eyebrow">{profileOf(schedule)}</div>
+    <h1>{scheduleTitle(schedule)}</h1>
+    <ScheduleTag row={schedule} />
+    {schedule.prompt && <p className="desc operations-preserve">{schedule.prompt}</p>}
+    {record.error && <ErrorNote>{record.error}</ErrorNote>}
+    {error && <ErrorNote>{error}</ErrorNote>}
+    <Facts entries={[
+      ['执行周期', timing(schedule)], ['下一次执行', whenDue(schedule)], ['时区', schedule.timezone],
+      ['关联责任', <TargetLink row={schedule} />], ['执行方式', profileOf(schedule)], ['Skill', schedule.skill],
+      ['Session', schedule.session_id ? <code>{schedule.session_id}</code> : undefined],
+      ['最近登记派发', stamp(schedule.last_dispatch_at, schedule.timezone)],
+    ]} />
+    {editing ? <Section title="编辑安排">
+      <ExecutionForm mode="schedule" key={schedule.revision} record={schedule} onCancel={() => setEditing(false)}
+        onSaved={() => { setEditing(false); notify('定时安排已更新'); record.reload(); refresh() }} />
+    </Section> : <>
+      <Section title="接续说明"><div className="note">到达计划时间后，系统先登记持久的执行请求。同一巡检已有在途执行时，最多保留一次待补请求。</div></Section>
+      {confirm && <Section title="取消安排">
+        <div className="note">确认取消后，此安排的未来请求将被撤销。已经启动的执行可以继续收尾。</div>
+        <div className="modal-actions">
+          <button className="btn" type="button" onClick={() => setConfirm(false)}>返回</button>
+          <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={async () => {
+            if (await act(`${path}/cancel`, '安排已取消')) setConfirm(false)
+          }}>确认取消安排</button>
+        </div>
+      </Section>}
+      {!confirm && <div className="modal-actions operations-actions">
+        {['active', 'paused'].includes(schedule.state) && <button className="btn" type="button" onClick={() => setConfirm(true)} disabled={Boolean(busy)}>取消安排</button>}
+        <button className="btn" type="button" onClick={() => setEditing(true)} disabled={Boolean(busy)}><Icon name="calendar" size={14} /> 编辑安排</button>
+        {(active || canResume) && <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={() => void act(
+          `${path}/${active ? 'pause' : 'resume'}`, active ? '安排已暂停' : '安排已恢复'
+        )}><Icon name={active ? 'pause' : 'play'} size={14} /> {active ? '暂停安排' : '恢复安排'}</button>}
+      </div>}
+    </>}
+  </>
+}
+
+const activityTabs = [
+  ['all', '全部动态'], ['results', '重要成果'], ['external', '外部事实'], ['operations', 'Manager 经营'],
+  ['runs', '执行记录'], ['pending', '待执行'], ['diagnostics', '诊断'],
+]
+
+function activityKind(entry: Row) {
+  const kind = String(entry.kind || '')
+  if (kind.startsWith('artifact.') && !['artifact.registered', 'artifact.updated', 'artifact.merged'].includes(kind)) return 'external'
+  if (kind.startsWith('verification.') || ['update.highlight', 'work.completed'].includes(kind)) return 'results'
+  if (/^(update|attention|mission|plan|schedule)\./.test(kind)) return 'operations'
+  return 'all'
+}
+
+function objectKind(id: string) {
+  const prefix = String(id || '').split(/[_-]/)[0]
+  return ({ W: 'work', A: 'artifact', M: 'mission', R: 'run', S: 'schedule', T: 'attention', AT: 'attention', P: 'plan', U: 'update', V: 'verification' } as Record<string, string>)[prefix]
+}
+
+const activityLabels: Record<string, string> = {
+  'artifact.feedback': '外部评审意见', 'artifact.feedback_removed': '外部意见有变更', 'artifact.revision': '外部版本更新',
+  'artifact.ci': '外部 CI 更新', 'artifact.review': '外部评审更新', 'artifact.status': '外部状态更新',
+  'artifact.merge': '外部合并事实', 'artifact.external_labels': '外部标签更新', 'artifact.sync_failed': '外部同步失败',
+  'artifact.registered': '登记产物', 'artifact.updated': '更新产物', 'artifact.merged': '合并重复产物档案',
+  'update.highlight': '重要成果', 'update.progress': '进展', 'update.decision': '决定',
+  'verification.recorded': '登记验证证据', 'verification.target_linked': '关联验证证据',
+  'run.checkpoint': '登记执行交接', 'run.finished': '执行结算', 'run.queued': '已登记执行请求',
+  'run.starting': '已认领执行', 'run.unknown': '执行状态未知', 'run.failed': '执行异常',
+  'run.reconciled': '执行已核对', 'schedule.due': '计划时间已到', 'schedule.created': '新建安排',
+  'schedule.updated': '安排已更新', 'work.created': '创建工作', 'work.updated': '更新工作',
+}
+
+function ActivityFeed({ tab, target, filter }: { tab: string; target: string; filter: string }) {
+  const { open } = useApp()
+  const path = withQuery('/activity', { limit: '100', target, kind: filter })
+  const list = useData<ListPage>(path, () => api<ListPage>(path))
+  const rows = [...(list.data?.items || [])].reverse().filter(entry => tab === 'all' || Boolean(filter) || activityKind(entry) === tab)
+  return <div className="panel activity-list">
+    <div className="panel-head"><h3>{filter === 'update.highlight' ? '重要成果' : '近期动态'}</h3><span className="tiny muted">{rows.length} 条业务动态</span></div>
+    <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无动态' : undefined} retry={list.reload} />
+    {rows.map(entry => {
+      const kind = objectKind(entry.object_id)
+      const detail = () => { if (kind) open(kind, entry.object_id) }
+      const icon = ({ results: 'spark', external: 'git', operations: 'calendar' } as Record<string, string>)[activityKind(entry)] || 'activity'
+      return <div className="activity-row" key={entry.id} role={kind ? 'button' : undefined} tabIndex={kind ? 0 : undefined}
+        onClick={kind ? detail : undefined} onKeyDown={event => rowKey(event, detail)}>
+        <div className="act-icon"><Icon name={icon} size={16} /></div>
+        <div><div className="act-title">{entry.summary || activityLabels[entry.kind] || entry.kind}</div>
+          <div className="act-meta">{[activityLabels[entry.kind] || entry.kind, entry.object_id, entry.actor].filter(Boolean).join(' · ')}</div></div>
+        <time className="act-time" dateTime={entry.created_at}>{stamp(entry.created_at)}</time>
+      </div>
+    })}
+    {(list.data?.items.length || 0) >= 100 && <div className="tablefoot"><span>展示最近 100 条记录中的匹配项</span></div>}
+  </div>
+}
+
+function RunRows({ runs }: { runs: Row[] }) {
+  const { open } = useApp()
+  return <>{runs.map(run => {
+    const [, tone, icon] = runInfo(run)
+    const detail = () => open('run', run.id)
+    return <button className="panel-row clickable row operations-row" key={run.id} type="button" onClick={detail}>
+      <div className={`status-icon ${run.needs_review ? 'amber' : tone}`}><Icon name={icon} /></div>
+      <div className="grow operations-min"><div className="bold small operations-title">{runTitle(run)}</div>
+        <div className="tiny muted">{run.id} · {profileOf(run)} · {rowTarget(run)}</div>
+        {run.error && <div className="source-note operations-error-line">{run.error}</div>}
+      </div>
+      <RunTag run={run} />
+      <time className="tiny muted operations-time" dateTime={run.started_at || run.created_at}>{stamp(run.started_at || run.created_at)}</time>
+      <Icon name="chevron" size={14} />
+    </button>
+  })}</>
+}
+
+function RunsList({ target }: { target: string }) {
+  const runs = useList(withQuery('/runs', { limit: '35', target }))
+  return <div className="panel">
+    <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.loading && !runs.data?.items.length ? '暂无执行记录' : undefined} retry={runs.reload} />
+    <RunRows runs={runs.data?.items || []} />
+    <Pagination previous={runs.previous} next={runs.next} />
+  </div>
+}
+
+const pendingLabels: Record<string, [string, string]> = {
+  queued: ['待执行', ''], claimed: ['已认领', 'blue'], parked: ['保留 · 待核对', 'amber'],
+}
+
+function pendingTitle(entry: Row) {
+  const payload = entry.payload || {}
+  return firstLine(payload.instruction || payload.prompt || payload.summary,
+    activityLabels[entry.kind] || ({ 'schedule.due': '定时接续', manual: '手动派发', 'run.continuation': '本轮交接安排' } as Record<string, string>)[entry.kind] || entry.kind)
+}
+
+function PendingList({ target }: { target: string }) {
+  const { open } = useApp()
+  const list = useList(withQuery('/pending', { limit: '35', target }))
+  const rows = list.data?.items || []
+  return <div className="panel">
+    <div className="panel-head"><h3>已保留的待执行请求</h3><span className="tiny muted">本页 {rows.length} 项</span></div>
+    <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无待执行请求' : undefined} retry={list.reload} />
+    {rows.map(entry => {
+      const [label, tone] = pendingLabels[entry.state] || [entry.state, '']
+      return <div className="panel-row row" key={entry.id}>
+        <div className="status-icon blue"><Icon name="clock" /></div>
+        <div className="grow operations-min">
+          <div className="small bold operations-title">{pendingTitle(entry)}</div>
+          <div className="tiny muted">{entry.id} · {stamp(entry.created_at)}</div>
+          <div className="row operations-targets">
+            {entry.target && <TargetLink row={entry} />}
+            {entry.schedule_id && <button className="link" type="button" onClick={() => open('schedule', entry.schedule_id)}>查看定时安排</button>}
+            {entry.artifact_id && entry.artifact_id !== entry.target && <button className="link" type="button" onClick={() => open('artifact', entry.artifact_id)}>查看来源产物</button>}
+          </div>
+        </div>
+        <Tag tone={tone}>{label}</Tag>
+      </div>
+    })}
+    <Pagination previous={list.previous} next={list.next} />
+  </div>
+}
+
+type Doctor = {
+  status: string; version: string; database?: { status: string; sqlite_version?: string };
+  scm?: Row[]; scm_error?: string; restore_pending?: boolean; runtime?: Row;
+}
+
+const sourceStates: Record<string, [string, string]> = {
+  not_configured: ['尚未配置', ''], misconfigured: ['配置异常', 'amber'],
+  synced: ['已同步', 'green'], queued: ['等待同步', 'blue'],
+  error: ['同步失败', 'amber'], pending_initial_sync: ['等待首次同步', 'blue'],
+  watch_only: ['仅观察', ''], disabled: ['仅观察', ''],
+}
+
+function ScmTag({ source }: { source: Row }) {
+  const [label, tone] = sourceStates[source.status] || (source.configured ? [source.status || '状态未知', 'amber'] : ['尚未配置', ''])
+  return <Tag tone={tone}>{label}</Tag>
+}
+
+function sourceName(provider: string) { return provider === 'gitlab' ? 'GitLab' : provider === 'gerrit' ? 'Gerrit' : provider }
+
+function Diagnostics({ target }: { target: string }) {
+  const { navigate } = useApp()
+  const diagnosticPath = withQuery('/runs', { target })
+  const runs = useData<Row[]>(`${diagnosticPath}:diagnostics`, async () => {
+    const pages = await Promise.all(['unknown', 'failed', 'cancelled'].map(status => api<ListPage>(withQuery('/runs', { limit: '25', target, status }))))
+    return pages.flatMap(page => page.items).filter(run => run.needs_review || run.status === 'unknown')
+      .sort((first, second) => String(second.updated_at).localeCompare(String(first.updated_at)))
+  })
+  const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
+  return <div className="stack operations-panels">
+    <div className="panel">
+      <div className="panel-head"><h3>待核对的执行</h3>
+        <button className="link" type="button" onClick={runs.reload}><Icon name="refresh" size={13} /> 刷新</button>
+      </div>
+      <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.loading && !runs.data?.length ? '暂无已知的待核对执行' : undefined} retry={runs.reload} />
+      <RunRows runs={runs.data || []} />
+    </div>
+    <div className="panel">
+      <div className="panel-head"><h3>外部数据同步</h3><button className="link" type="button" onClick={() => navigate('delivery', new URLSearchParams({ tab: 'sync' }))}>查看代码交付 <Icon name="chevron" size={13} /></button></div>
+      <State loading={system.loading && !system.data} error={system.error || system.data?.scm_error} retry={system.reload} />
+      {(system.data?.scm || []).map(source => <div className="panel-row row" key={source.provider}>
+        <Icon name="git" size={15} />
+        <div className="grow operations-min"><div className="bold small">{sourceName(source.provider)}</div>
+          {source.last_success_at && <div className="tiny muted">最近成功同步 · {stamp(source.last_success_at)}</div>}
+          {source.last_error && <div className="source-note operations-error-line">{source.last_error}</div>}
+        </div>
+        <ScmTag source={source} />
+      </div>)}
+    </div>
+    {system.data?.runtime && <div className="panel">
+      <div className="panel-head"><h3>运行环境</h3><button className="link" type="button" onClick={() => navigate('settings')}>系统设置 <Icon name="chevron" size={13} /></button></div>
+      <SettingsRow label="Work Agent · Codex" desc={system.data.runtime.worker?.reason}><RuntimeTag runtime={system.data.runtime.worker} /></SettingsRow>
+      <SettingsRow label="自动 Manager · DSH" desc={system.data.runtime.manager?.reason}><RuntimeTag runtime={system.data.runtime.manager} /></SettingsRow>
+    </div>}
+  </div>
+}
+
+export function Activity() {
+  const { navigate, open, query } = useApp()
+  const requestTab = query.get('tab') || query.get('view') || 'all'
+  const alias: Record<string, string> = { '成果': 'results', '外部事实': 'external', '经营': 'operations', updates: 'operations' }
+  const chosen = alias[requestTab] || requestTab
+  const tab = activityTabs.some(([value]) => value === chosen) ? chosen : 'all'
+  const target = query.get('target') || query.get('object_id') || ''
+  const requestedKind = query.get('kind') || ''
+  const kind = requestedKind && !requestedKind.includes('.') && requestTab === 'updates' ? `update.${requestedKind}` : requestedKind
+  return <>
+    <PageHeader title="动态与执行" subtitle="重要业务变化和共享事实；运行记录按需查看，不占据日常注意力。">
+      <button className="btn optional" type="button" onClick={() => navigate('settings')}><Icon name="settings" size={15} /> 系统设置</button>
+      {tab === 'runs' && <button className="btn primary" type="button" onClick={() => open('create', 'run')}><Icon name="plus" size={15} /> 新建执行</button>}
+    </PageHeader>
+    <nav className="tabs" aria-label="动态与执行分类">
+      {activityTabs.map(([value, label]) => <button className={`tab ${value === tab ? 'active' : ''}`} type="button" key={value}
+        aria-current={value === tab ? 'page' : undefined} onClick={() => navigate('activity', new URLSearchParams({ tab: value, ...(target ? { target } : {}) }))}>{label}</button>)}
+    </nav>
+    {target && <div className="toolbar"><Tag>{target}</Tag><button className="link" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab }))}>清除关联筛选</button></div>}
+    {tab === 'runs' ? <RunsList key={target} target={target} />
+      : tab === 'pending' ? <PendingList key={target} target={target} />
+      : tab === 'diagnostics' ? <Diagnostics target={target} />
+      : <ActivityFeed tab={tab} target={target} filter={kind} />}
+  </>
+}
+
+function useRunRefresh(active: boolean, reload: () => void) {
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setInterval(reload, 5000)
+    return () => window.clearInterval(timer)
+  }, [active, reload])
+}
+
+export function RunDetail({ id }: { id: string }) {
+  const { open, notify } = useApp()
+  const path = `/runs/${encodeURIComponent(id)}`
+  const runRecord = useData<Row>(path, () => api(path))
+  const run = runRecord.data
+  const sessionID: string | undefined = run?.session_id
+  const sessionRecord = useData<Row | undefined>(`run-session:${sessionID}`, () =>
+    sessionID ? api<Row>(`/sessions/${encodeURIComponent(sessionID)}`) : Promise.resolve(undefined))
+  const { act, busy, error } = useOperationAction(runRecord.reload)
+  const [control, setControl] = useState<'cancel' | 'reconcile' | ''>('')
+  const [inactive, setInactive] = useState(false)
+  const [retry, setRetry] = useState(false)
+  useRunRefresh(Boolean(run && ['queued', 'starting', 'running'].includes(run.status)), runRecord.reload)
+  if (!run) return <State loading={runRecord.loading} error={runRecord.error} retry={runRecord.reload} />
+  const session = sessionRecord.data
+  const ended = Boolean(run.ended_at)
+  const canCancel = run.status === 'queued' || runtimeActive(run)
+  const canReconcile = Boolean(run.needs_review || run.status === 'unknown')
+  const canTakeOver = !run.manual_hold && ['queued', 'starting', 'running'].includes(run.status)
+  const canResume = run.manual_hold && !run.needs_review && run.status !== 'unknown' && !run.error?.startsWith('cancellation requested')
+  const instruction = run.checkpoint
+  const copyAttach = async () => {
+    try {
+      await navigator.clipboard.writeText(run.attach)
+      notify('已复制 Attach 指令')
+    } catch {
+      notify('可在原生执行入口手动复制指令')
+    }
+  }
+  return <>
+    <div className="eyebrow">{profileOf(run)}{run.role === 'manager' ? ' · 自动 Manager' : ''}</div>
+    <h1>{runTitle(run)}</h1>
+    <RunTag run={run} />
+    {run.prompt && <p className="desc operations-preserve">{run.prompt}</p>}
+    {runRecord.error && <ErrorNote>{runRecord.error}</ErrorNote>}
+    {run.error && <ErrorNote>{run.error}</ErrorNote>}
+    {error && <ErrorNote>{error}</ErrorNote>}
+    <Facts entries={[
+      ['Run', <code>{run.id}</code>], ['关联责任', <TargetLink row={run} />], ['执行载体', run.execution_ref || undefined],
+      ['原生会话', session?.native_id ? <code>{session.native_id}</code> : sessionID ? '尚未获取原生 Session ID' : undefined],
+      ['请求时间', stamp(run.requested_at || run.created_at)], ['提交时间', stamp(run.submitted_at)],
+      ['开始时间', stamp(run.started_at)], ['结束时间', stamp(run.ended_at)],
+      ['Checkpoint', instruction ? <Tag tone={run.status === 'finished' ? 'green' : 'blue'}>{run.status === 'finished' ? '已结算' : '已登记交接'}</Tag>
+        : run.status === 'queued' ? '尚未执行' : ended || canReconcile ? <Tag tone="amber">未结算</Tag> : '本轮尚未提交'],
+    ]} />
+    {sessionRecord.error && <ErrorNote>{sessionRecord.error}</ErrorNote>}
+    {instruction && <Section title="本轮交接"><div className="note">
+      <div className="operations-preserve">{instruction.summary}</div>
+      {instruction.next && <p className="source-note operations-preserve">下一步 · {instruction.next}</p>}
+      {!!instruction.unprocessed?.length && <p className="source-note">保留 {instruction.unprocessed.length} 项未处理输入</p>}
+      {run.handoff_schedule_id && <button className="link" type="button" onClick={() => open('schedule', run.handoff_schedule_id)}>查看关联安排 <Icon name="chevron" size={13} /></button>}
+    </div></Section>}
+    <Section title="原生执行入口">
+      <div className="note">
+        {run.attach ? <>
+          <p className="operations-native">{run.execution_host && <span className="muted">{run.execution_host} · </span>}<code>{run.attach}</code></p>
+          <button className="link" type="button" onClick={() => void copyAttach()}><Icon name="copy" size={14} /> 复制 Attach 指令</button>
+        </> : '尚无可用的 Attach 引用。'}
+      </div>
+    </Section>
+    {control === 'reconcile' && <Section title="核对执行">
+      <div className="note"><p>确认进程实际已结束，并对照外部结果检查未处理的输入。</p>
+        <label className="operations-check"><input className="check" type="checkbox" checked={inactive} onChange={event => setInactive(event.target.checked)} /> 我已确认原执行不再运行</label>
+        <label className="operations-check"><input className="check" type="checkbox" checked={retry} onChange={event => setRetry(event.target.checked)} /> 将未处理的输入重新入队</label>
+      </div>
+      <div className="modal-actions">
+        <button className="btn" type="button" onClick={() => setControl('')}>取消</button>
+        <button className="btn primary" type="button" disabled={!inactive || Boolean(busy)} onClick={async () => {
+          if (await act(`${path}/reconcile`, '已登记核对结果', { confirmed_inactive: inactive, retry })) {
+            setControl(''); setInactive(false); setRetry(false)
+          }
+        }}>登记核对</button>
+      </div>
+    </Section>}
+    {control === 'cancel' && <Section title={run.status === 'queued' ? '取消排队' : '停止执行'}>
+      <div className="note">{run.status === 'queued' ? '确认后撤销此执行请求。' : '确认后请求原生 Runtime 停止进程。已经发生的外部动作需要核对。'}</div>
+      <div className="modal-actions">
+        <button className="btn" type="button" onClick={() => setControl('')}>返回</button>
+        <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={async () => {
+          if (await act(`${path}/cancel`, run.status === 'queued' ? '已取消排队' : '已确认执行停止')) setControl('')
+        }}>{run.status === 'queued' ? '取消执行请求' : '确认停止'}</button>
+      </div>
+    </Section>}
+    {!control && <div className="modal-actions operations-actions">
+      <button className="btn" type="button" onClick={runRecord.reload}><Icon name="refresh" size={14} /> 刷新</button>
+      {canCancel && <button className="btn" type="button" disabled={Boolean(busy)} onClick={() => setControl('cancel')}>{run.status === 'queued' ? '取消排队' : '停止执行'}</button>}
+      {canTakeOver && <button className="btn" type="button" disabled={Boolean(busy)} onClick={() => void act(`${path}/takeover`, '已暂停自动处理')}>手动接管</button>}
+      {canResume && <button className="btn" type="button" disabled={Boolean(busy)} onClick={() => void act(`${path}/resume`, '已恢复自动处理')}>恢复自动处理</button>}
+      {canReconcile && <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={() => setControl('reconcile')}><Icon name="checkcircle" size={14} /> 核对执行</button>}
+    </div>}
+  </>
+}
+
+function SettingsRow({ label, desc, children }: { label: string; desc?: ReactNode; children: ReactNode }) {
+  return <div className="settings-row"><div className="operations-min"><div className="label">{label}</div>{desc && <div className="desc">{desc}</div>}</div>{children}</div>
+}
+
+function RuntimeTag({ runtime }: { runtime: Row | undefined }) {
+  if (!runtime) return <Tag>未知</Tag>
+  return runtime.available ? <Tag tone="green">程序可用</Tag> : <Tag tone="amber">不可用</Tag>
+}
+
+type Concurrency = { work: number; urgent: number; manager: number; revision: number; source: string }
+
+function ConcurrencyForm({ current, changed, reload }: { current: Concurrency; changed: () => void; reload: () => void }) {
+  const { notify } = useApp()
+  const [work, setWork] = useState(String(current.work))
+  const [urgent, setUrgent] = useState(String(current.urgent))
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const locked = current.source === 'disabled'
+  const dirty = String(current.work) !== work || String(current.urgent) !== urgent
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!dirty || saving || locked) return
+    setSaving(true)
+    setError('')
+    try {
+      await write('PATCH', '/runtime/concurrency', { work: Number(work), urgent: Number(urgent), revision: current.revision })
+      notify('已保存并发配置')
+      changed()
+    } catch (cause) {
+      setError(textError(cause))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return <form className="operations-concurrency" onSubmit={submit}>
+    <SettingsRow label="普通执行槽" desc="Work Agent 的常规容量">
+      <input aria-label="普通执行槽" type="number" min={1} max={100} step={1} disabled={locked} value={work} onChange={event => setWork(event.target.value)} required />
+    </SettingsRow>
+    <SettingsRow label="加急执行槽" desc="普通容量用尽时的额外槽">
+      <input aria-label="加急执行槽" type="number" min={0} max={50} step={1} disabled={locked} value={urgent} onChange={event => setUrgent(event.target.value)} required />
+    </SettingsRow>
+    <SettingsRow label="自动 Manager" desc="独立执行容量"><Tag>{current.manager} 个</Tag></SettingsRow>
+    {error && <div className="panel-row"><ErrorNote>{error}</ErrorNote><button className="link" type="button" onClick={reload}>重新读取配置</button></div>}
+    <div className="settings-row">
+      <span className="small muted">{locked ? '当前运行环境暂停' : current.source === 'database' ? '工作区配置' : '服务器配置'}</span>
+      <button className="btn small primary" type="submit" disabled={!dirty || saving || locked}>{saving ? '正在保存…' : '保存配置'}</button>
+    </div>
+  </form>
+}
+
+export function Settings() {
+  const { navigate, theme, toggleTheme, authorize, signOut, authenticated, refresh } = useApp()
+  const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
+  const concurrency = useData<Concurrency>('/runtime/concurrency', () => api<Concurrency>('/runtime/concurrency'))
+  function reload() { system.reload(); concurrency.reload() }
+  const doctor = system.data
+  return <>
+    <PageHeader title="设置" subtitle="独立控制面与可选执行能力。">
+      <button className="btn" type="button" onClick={reload}><Icon name="refresh" size={14} /> 刷新状态</button>
+    </PageHeader>
+    <State loading={system.loading && !doctor} error={system.error} retry={reload} />
+    {doctor?.restore_pending && <ErrorNote>备份恢复完成后，自动运行处于暂停状态，等待服务器管理员完成核对。</ErrorNote>}
+    <div className="settings-grid">
+      <section className="panel">
+        <div className="panel-head"><h3>工作环境</h3><Icon name="server" /></div>
+        <SettingsRow label="PMC Server" desc={doctor ? `Go · Chi · SQLite ${doctor.database?.sqlite_version || ''} / WAL` : 'Go · Chi · SQLite / WAL'}>
+          <Tag tone={doctor?.status === 'ok' ? 'green' : ''}>{doctor?.status === 'ok' ? '健康' : '未知'}</Tag>
+        </SettingsRow>
+        {doctor?.scm_error && <div className="panel-row"><ErrorNote>{doctor.scm_error}</ErrorNote></div>}
+        {['gitlab', 'gerrit'].map(provider => {
+          const binding = doctor?.scm?.find(source => source.provider === provider)
+          return <SettingsRow key={provider} label={`${sourceName(provider)} Discovery / Watch`}
+            desc={binding?.instance || (provider === 'gitlab' ? '自动发现 · 缓存状态' : 'Change / Patchset / Review')}>
+            {binding ? <ScmTag source={binding} /> : <Tag>未知</Tag>}
+          </SettingsRow>
+        })}
+      </section>
+      <section className="panel">
+        <div className="panel-head"><h3>调度与并发</h3><Icon name="clock" /></div>
+        <State loading={concurrency.loading && !concurrency.data} error={concurrency.error} retry={concurrency.reload} />
+        {concurrency.data && <ConcurrencyForm current={concurrency.data} key={concurrency.data.revision}
+          changed={() => { reload(); refresh() }} reload={concurrency.reload} />}
+      </section>
+      <section className="panel">
+        <div className="panel-head"><h3>Runtime</h3><Icon name="terminal" /></div>
+        <SettingsRow label="Herdr Core · Codex" desc={doctor?.runtime?.worker?.reason || 'Work Agent · 本机可选执行程序'}><RuntimeTag runtime={doctor?.runtime?.worker} /></SettingsRow>
+        <SettingsRow label="DSH Headless" desc={doctor?.runtime?.manager?.reason || '自动 Manager · 单次执行'}><RuntimeTag runtime={doctor?.runtime?.manager} /></SettingsRow>
+        <SettingsRow label="飞书 / 原生 Chat" desc="后续集成">
+          <button className="link" type="button" onClick={() => navigate('manager')}>查看 Manager <Icon name="chevron" size={13} /></button>
+        </SettingsRow>
+      </section>
+      <section className="panel">
+        <div className="panel-head"><h3>界面</h3><Icon name="sun" /></div>
+        <SettingsRow label="外观" desc="适合长期使用的明暗主题">
+          <button className="btn" type="button" onClick={toggleTheme}><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} /> {theme === 'dark' ? '切换浅色' : '切换深色'}</button>
+        </SettingsRow>
+        <SettingsRow label="API 访问令牌" desc={authenticated ? '已在此浏览器会话设置' : '需要时可为此浏览器会话设置'}>
+          <div className="row"><button className="btn small" type="button" onClick={authorize}>{authenticated ? '更换令牌' : '设置令牌'}</button>
+            {authenticated && <button className="link" type="button" onClick={signOut}>移除</button>}</div>
+        </SettingsRow>
+      </section>
+    </div>
+  </>
+}
+
+export function Manager() {
+  const { open, navigate, notify, refresh } = useApp()
+  const list = useList('/runs?target_kind=manager&limit=10')
+  const runtime = useData<Row>('/runtime', () => api('/runtime'))
+  const rows = list.data?.items || []
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const attempt = useRef({ prompt: '', id: '' })
+  useRunRefresh(rows.some(run => ['queued', 'starting', 'running'].includes(run.status)), list.reload)
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const prompt = draft.trim()
+    if (!prompt || busy) return
+    if (attempt.current.prompt !== prompt) attempt.current = { prompt, id: requestID() }
+    setBusy(true)
+    setError('')
+    try {
+      await write<Row>('POST', '/runs', { target_kind: 'manager', target: 'default', role: 'manager', prompt, request_id: attempt.current.id })
+      setDraft('')
+      attempt.current = { prompt: '', id: '' }
+      notify('已登记 Manager 委托')
+      list.reload()
+      refresh()
+    } catch (cause) {
+      setError(textError(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <>
+    <PageHeader title="Manager Chat" subtitle="提交一次自然语言委托，并查看自动 Manager 的执行状态和交接。">
+      <button className="btn optional" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'pending', target: 'default' }))}><Icon name="clock" size={15} /> 待执行委托</button>
+      <button className="btn" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'runs' }))}><Icon name="activity" size={15} /> 执行记录</button>
+    </PageHeader>
+    <div className="chat-layout">
+      <div className="chat-banner"><Icon name="chat" /><span>原生对话与飞书尚未接入。委托通过持久队列交给自动 Manager。</span></div>
+      {runtime.error && <ErrorNote>{runtime.error}</ErrorNote>}
+      <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无自动 Manager 执行' : undefined} retry={list.reload} />
+      {[...rows].reverse().map(run => <div key={run.id}>
+        {run.prompt && <div className="chat-msg user"><div className="chat-bubble operations-preserve">{run.prompt}</div></div>}
+        <div className="chat-msg">
+          <div className="avatar">M</div>
+          <div className="chat-bubble">
+            <div className="row space operations-chat-status"><b className="small">Manager 执行</b><RunTag run={run} /></div>
+            {run.checkpoint?.summary && <p className="operations-preserve">{run.checkpoint.summary}</p>}
+            {run.error && <p className="source-note operations-error-line">{run.error}</p>}
+            <div className="row operations-targets">
+              <button className="btn small" type="button" onClick={() => open('run', run.id)}>查看执行 <Icon name="chevron" size={13} /></button>
+              <time className="tiny muted" dateTime={run.created_at}>{stamp(run.created_at)}</time>
+            </div>
+          </div>
+        </div>
+      </div>)}
+      <Pagination previous={list.previous} next={list.next} />
+      <form className="chat-composer" onSubmit={submit}>
+        <textarea aria-label="Manager 委托" placeholder="描述要巡检、核对或推进的事项…" value={draft} onChange={event => setDraft(event.target.value)} required />
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <footer>
+          <span className="muted">{runtime.data?.manager?.available === false ? 'DSH 当前不可用，委托会保留在队列中。' : '提交后可查看执行状态和交接。'}</span>
+          <button className="btn primary" type="submit" disabled={busy || !draft.trim()}><Icon name="send" size={14} /> {busy ? '正在提交…' : '提交委托'}</button>
+        </footer>
+      </form>
+    </div>
+  </>
+}

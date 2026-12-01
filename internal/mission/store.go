@@ -406,7 +406,17 @@ func (s store) list(w http.ResponseWriter, r *http.Request, table string, filter
 		args = append(args, timestamp, after)
 	}
 	args = append(args, limit+1)
-	statement := fmt.Sprintf("SELECT * FROM %s WHERE %s ORDER BY created_at DESC,id DESC LIMIT ?", table, strings.Join(where, " AND "))
+	columns := "*"
+	if table == "missions" {
+		if q.Get("view") == "summary" {
+			columns = "id,title,kind"
+		}
+		if q.Get("include_work_counts") == "true" {
+			columns += `, (SELECT COUNT(*) FROM work_items w WHERE w.mission_id=missions.id AND w.status='open') AS open_work_count,
+				(SELECT COUNT(*) FROM work_items w WHERE w.mission_id=missions.id AND w.status='done') AS done_work_count`
+		}
+	}
+	statement := fmt.Sprintf("SELECT %s FROM %s WHERE %s ORDER BY created_at DESC,id DESC LIMIT ?", columns, table, strings.Join(where, " AND "))
 	items, err := readRecords(ctx, s.db, statement, args...)
 	if err != nil {
 		fail(w, err)

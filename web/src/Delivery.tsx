@@ -1,0 +1,251 @@
+import { useEffect, useState } from 'react'
+import { api, Icon, State, useApp, useData, write } from './shared'
+import { artifactRef, DeliveryLabel, errorText, externalURL, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
+import type { Artifact, Coverage, Option, Page } from './delivery-ui'
+import './delivery.css'
+
+export { ArtifactCreate, ArtifactDetail, VerificationDetail } from './Artifact'
+
+type ScopeSummary = { counts: Record<string, number>; coverage: Coverage }
+type DeliveryList = Page<Artifact> & { coverage?: Coverage }
+type BatchResult = { items: { index: number; ok: boolean; error?: { message: string } }[] }
+
+const scopes: Option[] = [['mine', '我的交付'], ['review', '待我评审'], ['all', '全部纳管'], ['hidden', '已隐藏']]
+const quickViews: Option[] = [['all', '全部'], ['ready', '待合并'], ['unrequested', '未请求 Review'], ['feedback', '有意见'], ['unconfirmed', '部署未确认']]
+const extraViews: Option[] = [['pending', '评审中'], ['merged', '已合并'], ['unknown', '状态未知'], ['sync', '同步待核对'], ['rollback', '已知回滚']]
+const sorts: Option[] = [['attention', '按关注顺序'], ['observed', '最近确认'], ['repo', '仓库'], ['title', '标题']]
+const filterFields: [string, string, Option[]][] = [
+  ['platform', '来源', [['', '全部来源'], ['gitlab', 'GitLab'], ['gerrit', 'Gerrit'], ['other', '其他']]],
+  ['management_mode', '纳管', [['', '全部方式'], ['tracked', '仅观察'], ['managed', '持续跟进']]],
+  ['verification', '独立审查', [['', '全部证据'], ['passed', '有通过记录'], ['historical', '旧版本'], ['none', '未确认'], ['failed', '有未解决发现']]],
+  ['freshness', '同步', [['', '全部状态'], ['fresh', '最近确认'], ['issues', '待核对'], ['unsupported', '不支持观察']]],
+  ['review', '外部评审', [['', '全部评审'], ...reviewOptions]],
+  ['merge', '合并', [['', '全部'], ['open', 'Open'], ['merged', 'Merged'], ['unknown', '未知']]],
+  ['deployment', '生产部署', [['', '全部'], ['confirmed', '已确认部署'], ['unconfirmed', '部署未确认'], ['rolled_back', '已知回滚'], ['na', '无记录 / 不适用']]],
+]
+
+function withScope(params: URLSearchParams, scope: string) {
+  params.set('audience', scope === 'hidden' ? 'all' : scope)
+  if (scope === 'hidden') params.set('hidden', 'true')
+  return params
+}
+
+function viewCount(summary: ScopeSummary | undefined, view: string, local: boolean) {
+  if (!summary || summary.counts[view] === undefined) return '—'
+  const count = summary.counts[view]
+  if (local || ['all', 'sync', 'unknown', 'rollback'].includes(view) || summary.coverage.state === 'confirmed') return String(count)
+  return count > 0 ? `≥${count}` : '—'
+}
+
+async function repositories(scope: string, signal: AbortSignal) {
+  const found = new Set<string>()
+  const params = withScope(new URLSearchParams({ limit: '100', sort: 'repo' }), scope)
+  let cursor = ''
+  do {
+    if (cursor) params.set('cursor', cursor)
+    const page = await api<DeliveryList>(`/delivery?${params}`, { signal })
+    for (const a of page.items) if (a.project) found.add(a.project)
+    cursor = page.next_cursor
+  } while (cursor)
+  return [...found].sort((a, b) => a.localeCompare(b))
+}
+
+export function Delivery() {
+  const { query, navigate, open, refresh, notify } = useApp()
+  const scope = query.get('scope') || (query.get('hidden') === 'true' ? 'hidden' : query.get('audience')) || 'mine'
+  const view = query.get('view') || 'all'
+  const sort = query.get('sort') || 'attention'
+  const environment = query.get('environment') || 'production'
+  const [advanced, setAdvanced] = useState(false)
+  const [compact, setCompact] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [saving, setSaving] = useState(false)
+  const [flashedErrors, setFlashedErrors] = useState<string[]>([])
+  const [confirmManage, setConfirmManage] = useState(false)
+  const searchQuery = query.get('q') || ''
+  const [search, setSearch] = useState(searchQuery)
+
+  function change(entries: Record<string, string>, keepCursor = false) {
+    const next = new URLSearchParams(query)
+    if (!keepCursor) next.delete('cursor')
+    for (const [key, value] of Object.entries(entries)) {
+      if (value) next.set(key, value)
+      else next.delete(key)
+    }
+    if (next.toString() !== query.toString()) navigate('delivery', next)
+  }
+
+  useEffect(() => { setSearch(searchQuery) }, [searchQuery])
+  useEffect(() => {
+    if (search === searchQuery) return
+    const delay = window.setTimeout(() => change({ q: search.trim() }), 240)
+    return () => window.clearTimeout(delay)
+  }, [search, searchQuery, query.toString()])
+
+  const params = withScope(new URLSearchParams({ sort, view, environment }), scope)
+  for (const key of ['project', 'q', 'cursor', ...filterFields.map(([field]) => field)]) {
+    const value = query.get(key)
+    if (value) params.set(key, value)
+  }
+  const requestPath = `/delivery?${params}`
+  const list = useData<DeliveryList>(requestPath, signal => api(requestPath, { signal }))
+  const summaryPath = `/delivery/summary?${new URLSearchParams({ environment })}`
+  const summary = useData<Record<string, ScopeSummary>>(summaryPath, signal => api(summaryPath, { signal }))
+  const repoOptions = useData(`delivery:repositories:${scope}:${advanced}`, signal => advanced ? repositories(scope, signal) : Promise.resolve([]))
+  const records = list.data?.items ?? []
+  const selectCount = records.filter(a => selected.has(a.id)).length
+
+  useEffect(() => {
+    if (!list.data) return
+    const visible = new Set(list.data.items.map(a => a.id))
+    setSelected(previous => {
+      const next = new Set([...previous].filter(id => visible.has(id)))
+      return next.size === previous.size ? previous : next
+    })
+  }, [list.data])
+
+  const project = query.get('project') || ''
+  const projects = [...new Set([...repoOptions.data ?? [], ...records.map(a => a.project), project])].filter(Boolean).sort((a, b) => a.localeCompare(b))
+  const fields: [string, string, Option[]][] = [['project', '仓库', [['', '全部仓库'], ...projects.map(repo => [repo, repo] as const)]], ...filterFields]
+  const active = fields.filter(([field]) => Boolean(query.get(field)))
+  const scopeSummary = summary.data?.[scope]
+  const readyUnknown = view === 'ready' && !list.data?.coverage?.confirmed_zero && list.data?.coverage?.state !== 'confirmed'
+
+  function clearFilters() {
+    change({ ...Object.fromEntries(fields.map(([field]) => [field, ''])), view: '', q: '' })
+  }
+
+  function toggle(id: string) {
+    setSelected(previous => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function selectPage(checked: boolean) {
+    setSelected(checked ? new Set(records.map(a => a.id)) : new Set())
+  }
+
+  async function editSelected(patch: (a: Artifact) => object) {
+    const chosen = records.filter(a => selected.has(a.id))
+    if (!chosen.length || saving) return
+    setSaving(true)
+    setFlashedErrors([])
+    try {
+      const result = await write<BatchResult>('POST', '/artifacts/bulk', chosen.map(a => ({ id: a.id, expected_revision: a.revision, ...patch(a) })))
+      const failures = result.items.filter(item => !item.ok)
+      setSelected(new Set(failures.map(item => chosen[item.index].id)))
+      setFlashedErrors(failures.map(item => `${chosen[item.index].title} · ${item.error?.message ?? '更新失败'}`))
+      if (chosen.length > failures.length) notify(`已更新 ${chosen.length - failures.length} 项产物`)
+      setConfirmManage(false)
+      refresh()
+    } catch (error) { setFlashedErrors([errorText(error)]) }
+    finally { setSaving(false) }
+  }
+
+  async function refreshCache() {
+    if (saving) return
+    setSaving(true)
+    setFlashedErrors([])
+    try {
+      await write('POST', '/discovery/refresh')
+      notify('已提交缓存刷新，等待同步')
+      refresh()
+    } catch (error) { setFlashedErrors([errorText(error)]) }
+    finally { setSaving(false) }
+  }
+
+  const empty = view === 'ready' && readyUnknown ? (list.data?.coverage?.state === 'unconfigured' ? '尚未配置 SCM，待合并数量未确认' : '可合并数量未确认，等待 SCM 同步')
+    : active.length || searchQuery || view !== 'all' ? '未找到匹配产物' : '暂无产物'
+
+  return <>
+    <div className="scopebar" aria-label="交付范围">
+      {scopes.filter(([key]) => key !== 'hidden' || scope === 'hidden' || Boolean(summary.data?.hidden?.counts.all)).map(([key, label]) =>
+        <button key={key} className={`scope-option ${scope === key ? 'active' : ''}`} aria-pressed={scope === key}
+          onClick={() => change({ scope: '', hidden: key === 'hidden' ? 'true' : '', audience: key === 'hidden' ? 'all' : key })}>
+          {label}<span className="scope-count">{viewCount(summary.data?.[key], 'all', true)}</span>
+        </button>)}
+      <div className="scope-end row tiny muted">
+        {Boolean(scopeSummary?.counts.sync) && <button className="scope-sync" onClick={() => change({ view: 'sync' })}><Icon name="alert" size="sm" /> {scopeSummary?.counts.sync} 条同步待核对</button>}
+        <span>{environment} · 缓存</span>
+      </div>
+    </div>
+    <div className="status-filterbar">
+      {quickViews.map(([key, label]) => <button key={key} className={`status-filter ${view === key ? 'active' : ''}`} aria-pressed={view === key}
+        onClick={() => change({ view: key === 'all' ? '' : key })}>{label} <span>{viewCount(scopeSummary, key, scope === 'hidden')}</span></button>)}
+      <select className="details-field extra-views" aria-label="更多快捷视图" value={extraViews.some(([key]) => key === view) ? view : ''}
+        onChange={event => change({ view: event.target.value })}>
+        <Options values={[[ '', '更多视图' ], ...extraViews.map(([key, label]) => [key, `${label} ${viewCount(scopeSummary, key, scope === 'hidden')}`] as const)]} />
+      </select>
+    </div>
+    <div className="toolbar delivery-toolbar">
+      <div className="field"><Icon name="search" size="sm" /><input aria-label="搜索产物" placeholder="标题、编号、仓库或标签" value={search} onChange={event => setSearch(event.target.value)} /></div>
+      <button className={`btn ${advanced ? 'selected' : ''}`} aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}><Icon name="filter" size="sm" />筛选{active.length ? ` · ${active.length}` : ''}</button>
+      <div className="field sort-field"><select aria-label="排序" value={sort} onChange={event => change({ sort: event.target.value })}><Options values={sorts} /></select></div>
+      <span className="grow" />
+      <span className="tiny muted result-count">{list.loading || list.error || readyUnknown && records.length === 0 ? '数量未确认' : `${records.length}${list.data?.next_cursor ? '+' : ''} 个产物`}</span>
+      <button className="btn density-btn" onClick={() => setCompact(!compact)}><Icon name="list" size="sm" />{compact ? '舒适' : '紧凑'}</button>
+      <button className="btn small" onClick={refreshCache} disabled={saving}><Icon name="refresh" size="sm" />刷新缓存</button>
+    </div>
+    {advanced ? <div className="advanced-filters">
+      {fields.map(([key, label, options]) => <label key={key}><span>{label}</span><select className="details-field" aria-label={`${label}筛选`} value={query.get(key) || ''}
+        onChange={event => change({ [key]: event.target.value })}><Options values={options} /></select></label>)}
+      <div className="advanced-actions"><button className="btn small ghost" onClick={clearFilters}>清除条件</button></div>
+      <State error={repoOptions.error} retry={repoOptions.reload} />
+    </div> : active.length > 0 && <div className="active-filters">
+      {active.map(([key, label, options]) => <button className="summary-chip" key={key} onClick={() => change({ [key]: '' })}>
+        {label}：{options.find(([value]) => value === query.get(key))?.[1] || query.get(key)} <Icon name="x" size="sm" />
+      </button>)}
+    </div>}
+    {view === 'sync' && <div className="inline-alert"><Icon name="alert" size="sm" /><span>保留上次成功快照。未知和陈旧状态不计入已确认的可操作数量。</span></div>}
+    {flashedErrors.length > 0 && <State error={flashedErrors.join('；')} />}
+    {records.length > 0 && <div className="mobile-select-all"><label className="row"><input type="checkbox" className="check" checked={selectCount === records.length} onChange={event => selectPage(event.target.checked)} />选择全部可见产物</label></div>}
+    {selectCount > 0 && <div className="selectionbar">
+      <b>已选 {selectCount} 项可见产物</b><span className="grow" />
+      {confirmManage ? <><span>主要接续目标为各产物自身</span><button className="btn small primary" disabled={saving} onClick={() => editSelected(() => ({ management_mode: 'managed', primary_followup_ref: 'self' }))}>确认跟进</button></> : <button className="btn small" disabled={saving} onClick={() => setConfirmManage(true)}>设为持续跟进</button>}
+      <button className="btn small" disabled={saving} onClick={() => editSelected(() => ({ management_mode: 'tracked' }))}>仅观察</button>
+      <button className="btn small" disabled={saving} onClick={() => editSelected(() => ({ hidden: scope !== 'hidden' }))}>{scope === 'hidden' ? '恢复纳管' : '隐藏'}</button>
+      <button className="btn small ghost" disabled={saving} onClick={() => { setSelected(new Set()); setConfirmManage(false) }}>取消选择</button>
+    </div>}
+    <div className="tablewrap">
+      <State loading={list.loading && !list.data} error={list.error} retry={list.reload} empty={list.data && !records.length ? empty : undefined} />
+      {records.length > 0 && <div className="table-scroll"><table className={`data-table delivery-table ${compact ? 'compact' : ''}`}>
+        <thead><tr><th className="select-col"><input type="checkbox" className="check" aria-label="选择全部可见产物" checked={selectCount === records.length} onChange={event => selectPage(event.target.checked)} /></th>
+          <th className="title-col">产物</th><th>外部 Review</th><th>独立审查</th><th>合并</th><th>生产部署</th><th>纳管</th><th>最近确认 / 同步</th></tr></thead>
+        <tbody>{records.map(a => <ArtifactRow key={a.id} artifact={a} selected={selected.has(a.id)} onSelect={() => toggle(a.id)} onOpen={() => open('artifact', a.id)} />)}</tbody>
+      </table></div>}
+      {list.data && !records.length && (active.length > 0 || searchQuery || view !== 'all') && <div className="row delivery-empty-action"><button className="btn small" onClick={clearFilters}>清除筛选</button></div>}
+      <div className="tablefoot"><span>{list.error || readyUnknown && records.length === 0 ? '当前数量未知' : `显示 ${records.length} 项${scopeSummary?.counts.all !== undefined ? ` / ${scopeSummary.counts.all} 项缓存产物` : ''}`}</span>
+        <div className="row">
+          {query.has('cursor') && <button className="link" onClick={() => change({ cursor: '' }, true)}>回到首页</button>}
+          {list.data?.next_cursor && <button className="link" onClick={() => change({ cursor: list.data?.next_cursor || '' }, true)}>下一页 <Icon name="chevron" size="sm" /></button>}
+        </div>
+      </div>
+    </div>
+  </>
+}
+
+function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Artifact; selected: boolean; onSelect: () => void; onOpen: () => void }) {
+  const ref = artifactRef(a)
+  const uri = externalURL(a.uri)
+  const managed = a.management_mode === 'managed'
+  const issue = ['initial', 'stale'].includes(a.delivery.freshness)
+  const needsReview = a.discovery_reasons.includes('review_requested') && !a.discovery_reasons.includes('owned')
+  return <tr className={`${issue ? 'sync-alert' : ''} ${!a.observation_supported ? 'no-deploy' : ''}`} tabIndex={0} onClick={onOpen}
+    onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); onOpen() } }}>
+    <td className="select-col"><input type="checkbox" className="check select-artifact" aria-label={`选择 ${ref}`} checked={selected} onClick={event => event.stopPropagation()} onChange={onSelect} /></td>
+    <td className="title-cell"><div className="row">
+      <div className="platform-icon" title={platformName(a)}><Icon name={a.observation_supported ? 'git' : 'file'} /></div>
+      <div className="grow"><strong>{a.title}</strong><div className="sub"><span className="mono">{ref}</span>{a.project && <><span>·</span><span className="truncate">{a.project}</span></>}{needsReview && <span className="scope-sub">待我评审</span>}</div></div>
+      {uri && <a className="external-link" href={uri} target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()} aria-label={`打开 ${ref} 外部链接`}><Icon name="external" size="sm" /></a>}
+    </div></td>
+    <td data-label="外部评审"><DeliveryLabel artifact={a} field="review" /></td>
+    <td data-label="独立审查"><DeliveryLabel artifact={a} field="verification" /></td>
+    <td data-label="合并"><DeliveryLabel artifact={a} field="merge" /></td>
+    <td data-label="生产部署"><DeliveryLabel artifact={a} field="deployment" />{a.delivery.deployment === 'confirmed' && <div className="evidence-caption">最近确认 · 非实时</div>}</td>
+    <td data-label="纳管"><span className={`mini-state ${managed ? 'managed' : ''}`}>{a.hidden ? '已隐藏' : <><span className={`dot ${managed ? 'blue' : ''}`} />{managed ? '持续跟进' : '仅观察'}</>}</span></td>
+    <td data-label="同步"><Freshness artifact={a} /></td>
+  </tr>
+}

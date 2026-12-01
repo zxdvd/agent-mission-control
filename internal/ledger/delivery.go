@@ -182,11 +182,11 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	environment := env(q)
-	query := freshnessLimitSQL + "SELECT " + artifactColumns + "," + deploymentColumns + " FROM artifacts a WHERE 1=1"
-	args := append(freshnessLimits(), environment, environment, environment, environment)
+	filter := " FROM artifacts a WHERE 1=1"
+	var filterArgs []any
 	if hidden := q.Get("hidden"); hidden != "any" {
-		query += ` AND a.hidden=?`
-		args = append(args, hidden == "true")
+		filter += ` AND a.hidden=?`
+		filterArgs = append(filterArgs, hidden == "true")
 	}
 	audience := q.Get("audience")
 	if audience == "" && strings.HasSuffix(r.URL.Path, "/delivery") {
@@ -194,9 +194,9 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	}
 	switch audience {
 	case "mine":
-		query += " AND " + mineSQL
+		filter += " AND " + mineSQL
 	case "review":
-		query += ` AND EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='review_requested') AND (` + mergeStateSQL + `)='open'`
+		filter += ` AND EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='review_requested') AND (` + mergeStateSQL + `)='open'`
 	case "all", "":
 	default:
 		respond(w, 0, nil, invalid("audience must be mine, review or all"))
@@ -207,11 +207,11 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	case "", "all":
 		provider = ""
 	case "gitlab":
-		query += ` AND a.kind='gitlab_mr'`
+		filter += ` AND a.kind='gitlab_mr'`
 	case "gerrit":
-		query += ` AND a.kind='gerrit_change'`
+		filter += ` AND a.kind='gerrit_change'`
 	case "other":
-		query += ` AND a.kind NOT IN ('gitlab_mr','gerrit_change')`
+		filter += ` AND a.kind NOT IN ('gitlab_mr','gerrit_change')`
 	default:
 		respond(w, 0, nil, invalid("platform must be gitlab, gerrit or other"))
 		return
@@ -220,42 +220,42 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	switch view {
 	case "", "all":
 	case "ready":
-		query += " AND " + readySQL
+		filter += " AND " + readySQL
 	case "unrequested", "feedback", "pending":
-		query += ` AND (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + reviewStateSQL + `)=?`
+		filter += ` AND (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + reviewStateSQL + `)=?`
 		if view == "unrequested" {
-			args = append(args, "not_requested")
+			filterArgs = append(filterArgs, "not_requested")
 		} else {
-			args = append(args, view)
+			filterArgs = append(filterArgs, view)
 		}
 	case "unconfirmed":
-		query += ` AND ` + deployViewSQL + ` AND (` + deploymentStateSQL + `)='unconfirmed'`
-		args = append(args, environment)
+		filter += ` AND ` + deployViewSQL + ` AND (` + deploymentStateSQL + `)='unconfirmed'`
+		filterArgs = append(filterArgs, environment)
 	case "merged":
-		query += ` AND ` + deployViewSQL
+		filter += ` AND ` + deployViewSQL
 	case "unknown":
-		query += ` AND a.observation_supported=1 AND ((` + mergeStateSQL + `)='unknown' OR (` + reviewStateSQL + `)='unknown')`
+		filter += ` AND a.observation_supported=1 AND ((` + mergeStateSQL + `)='unknown' OR (` + reviewStateSQL + `)='unknown')`
 	case "sync":
-		query += ` AND (` + freshnessSQL + `) IN ('stale','initial')`
+		filter += ` AND (` + freshnessSQL + `) IN ('stale','initial')`
 	case "rollback":
-		query += ` AND (` + deploymentStateSQL + `)='rolled_back'`
-		args = append(args, environment)
+		filter += ` AND (` + deploymentStateSQL + `)='rolled_back'`
+		filterArgs = append(filterArgs, environment)
 	default:
 		respond(w, 0, nil, invalid("unknown delivery view"))
 		return
 	}
 	if condition := q.Get("freshness"); condition != "" && condition != "all" {
 		if condition == "issues" {
-			query += ` AND (` + freshnessSQL + `) IN ('stale','initial')`
+			filter += ` AND (` + freshnessSQL + `) IN ('stale','initial')`
 		} else {
-			query += ` AND (` + freshnessSQL + `)=?`
-			args = append(args, condition)
+			filter += ` AND (` + freshnessSQL + `)=?`
+			filterArgs = append(filterArgs, condition)
 		}
 	}
 	for _, field := range []string{"kind", "project", "account", "sync_status", "management_mode"} {
 		if v := q.Get(field); v != "" {
-			query += " AND a." + field + "=?"
-			args = append(args, v)
+			filter += " AND a." + field + "=?"
+			filterArgs = append(filterArgs, v)
 		}
 	}
 	for _, field := range []struct{ key, expr string }{
@@ -268,14 +268,14 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		}
 		switch field.key {
 		case "deployment":
-			args = append(args, environment)
+			filterArgs = append(filterArgs, environment)
 			switch v {
 			case "deployed":
 				v = "confirmed"
 			case "rollback":
 				v = "rolled_back"
 			case "na":
-				query += ` AND a.observation_supported=0`
+				filter += ` AND a.observation_supported=0`
 				v = "unconfirmed"
 			}
 		case "review":
@@ -287,24 +287,24 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 				v = "historical"
 			}
 			if v == "none" {
-				query += " AND (" + field.expr + ") IN ('unknown','partial')"
+				filter += " AND (" + field.expr + ") IN ('unknown','partial')"
 				continue
 			}
 		}
-		query += " AND (" + field.expr + ")=?"
-		args = append(args, v)
+		filter += " AND (" + field.expr + ")=?"
+		filterArgs = append(filterArgs, v)
 	}
 	for _, label := range q["label"] {
 		if label != "" {
-			query += ` AND EXISTS(SELECT 1 FROM artifact_labels l WHERE l.artifact_id=a.id AND l.label=?)`
-			args = append(args, label)
+			filter += ` AND EXISTS(SELECT 1 FROM artifact_labels l WHERE l.artifact_id=a.id AND l.label=?)`
+			filterArgs = append(filterArgs, label)
 		}
 	}
 	for _, label := range q["external_label"] {
 		if label != "" {
-			query += ` AND EXISTS(SELECT 1 FROM json_each(a.snapshot_json,'$.external_labels') tag
+			filter += ` AND EXISTS(SELECT 1 FROM json_each(a.snapshot_json,'$.external_labels') tag
 				WHERE (typeof(tag.key)='integer' AND tag.type='text' AND tag.value=?) OR (typeof(tag.key)='text' AND tag.key=?))`
-			args = append(args, label, label)
+			filterArgs = append(filterArgs, label, label)
 		}
 	}
 	if work := q.Get("work_id"); work != "" {
@@ -313,15 +313,16 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 			respond(w, 0, nil, err)
 			return
 		}
-		query += ` AND EXISTS(SELECT 1 FROM artifact_links l WHERE l.artifact_id=a.id AND l.work_id=?)`
-		args = append(args, workID)
+		filter += ` AND EXISTS(SELECT 1 FROM artifact_links l WHERE l.artifact_id=a.id AND l.work_id=?)`
+		filterArgs = append(filterArgs, workID)
 	}
 	if term := q.Get("q"); term != "" {
-		query += ` AND (instr(lower(a.title || ' ' || a.uri || ' ' || a.project || ' ' || a.account || ' ' || a.id),lower(?))>0
+		filter += ` AND (instr(lower(a.title || ' ' || a.uri || ' ' || a.project || ' ' || a.account || ' ' || a.id),lower(?))>0
 			OR EXISTS(SELECT 1 FROM artifact_labels l WHERE l.artifact_id=a.id AND instr(lower(l.label),lower(?))>0))`
-		args = append(args, term, term)
+		filterArgs = append(filterArgs, term, term)
 	}
 	sortColumn, direction, operator := "a.created_at", "DESC", "<"
+	args := append(freshnessLimits(), environment, environment, environment, environment)
 	switch q.Get("sort") {
 	case "oldest":
 		direction, operator = "ASC", ">"
@@ -331,16 +332,31 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		sortColumn = "coalesce(nullif(a.observed_at,''),a.created_at)"
 	case "title":
 		sortColumn, direction, operator = "lower(a.title)", "ASC", ">"
+	case "repo":
+		sortColumn, direction, operator = "lower(a.project) || char(31) || lower(a.title)", "ASC", ">"
+	case "attention":
+		direction, operator = "ASC", ">"
+		sortColumn = `CAST(CASE
+			WHEN (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='eligible' THEN 0
+			WHEN (` + freshnessSQL + `) IN ('initial','stale') THEN 1
+			WHEN (` + reviewStateSQL + `)='feedback' THEN 2
+			WHEN (` + reviewStateSQL + `)='not_requested' THEN 3
+			WHEN (` + mergeStateSQL + `)='open' THEN 4
+			WHEN (` + deploymentStateSQL + `)='unconfirmed' THEN 5 ELSE 6 END AS TEXT)`
+		args = append(args, environment)
 	case "", "newest":
 	default:
-		respond(w, 0, nil, invalid("sort must be newest, oldest, updated, observed or title"))
+		respond(w, 0, nil, invalid("sort must be newest, oldest, updated, observed, title, repo or attention"))
 		return
 	}
+	selection := "SELECT " + artifactColumns + "," + deploymentColumns + "," + sortColumn + " AS sort_key" + filter
+	query := freshnessLimitSQL + "SELECT * FROM (" + selection + ")"
+	args = append(args, filterArgs...)
 	if p.id != "" {
-		query += " AND (" + sortColumn + ",a.id)" + operator + "(?,?)"
+		query += " WHERE (sort_key,id)" + operator + "(?,?)"
 		args = append(args, p.time, p.id)
 	}
-	query += " ORDER BY " + sortColumn + " " + direction + ",a.id " + direction + " LIMIT ?"
+	query += " ORDER BY sort_key " + direction + ",id " + direction + " LIMIT ?"
 	rows, err := s.db.QueryContext(ctx, query, append(args, p.limit+1)...)
 	if err != nil {
 		respond(w, 0, nil, err)
@@ -349,13 +365,15 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	items := []Artifact{}
 	for rows.Next() {
 		d := artifactDelivery{Environment: environment}
-		a, err := scanArtifact(rows, d.destinations()...)
+		var sortKey string
+		a, err := scanArtifact(rows, append(d.destinations(), &sortKey)...)
 		if err != nil {
 			rows.Close()
 			respond(w, 0, nil, err)
 			return
 		}
 		a.Delivery = d
+		a.listSortKey = sortKey
 		a.Snapshot = snapshotSummary(a.Snapshot)
 		items = append(items, a)
 	}
@@ -364,21 +382,7 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		respond(w, 0, nil, err)
 		return
 	}
-	result := paginate(items, p, func(a Artifact) (string, string) {
-		switch q.Get("sort") {
-		case "updated":
-			return a.UpdatedAt, a.ID
-		case "observed":
-			if a.ObservedAt != "" {
-				return a.ObservedAt, a.ID
-			}
-			return a.CreatedAt, a.ID
-		case "title":
-			return sqliteLower(a.Title), a.ID
-		default:
-			return a.CreatedAt, a.ID
-		}
-	})
+	result := paginate(items, p, func(a Artifact) (string, string) { return a.listSortKey, a.ID })
 	for i := range result.Items {
 		result.Items[i].Labels, err = labels(ctx, s.db, result.Items[i].ID)
 		if err != nil {
@@ -409,13 +413,4 @@ func snapshotSummary(raw json.RawMessage) json.RawMessage {
 		}
 	}
 	return json.RawMessage(jsonValue(summary))
-}
-
-func sqliteLower(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return r
-	}, s)
 }

@@ -41,6 +41,7 @@ type activityEntry struct {
 func Register(r chi.Router, db *sql.DB) {
 	r.Get("/activity", func(w http.ResponseWriter, r *http.Request) { listActivity(w, r, db) })
 	r.Get("/overview", func(w http.ResponseWriter, r *http.Request) { Overview(w, r, db) })
+	r.Get("/overview/desk", func(w http.ResponseWriter, r *http.Request) { overviewDesk(w, r, db) })
 	r.Get("/search", func(w http.ResponseWriter, r *http.Request) { search(w, r, db) })
 }
 

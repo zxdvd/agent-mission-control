@@ -1,0 +1,38 @@
+.planning-button-row { width: 100%; text-align: left; }
+.planning-button-row:hover { background: var(--hover); }
+.planning-button-row:focus-visible { outline-offset: -2px; }
+.planning-row-primary, .planning-target { min-width: 0; overflow-wrap: anywhere; }
+.planning-row-primary, .planning-mission-description { display: block; }
+.planning-mission-description { margin-top: 5px; color: var(--muted); font-size: 13px; }
+.planning-heading { font-weight: 650; font-size: 15px; }
+.planning-wrap { flex-wrap: wrap; }
+.planning-toolbar .planning-search { flex: 0 1 330px; }
+.planning-filter { width: auto; max-width: 100%; }
+.planning-plan-stack { gap: 15px; }
+.planning-plan-row { cursor: default; }
+.planning-entry-title { font-size: 14px; font-weight: 650; text-align: left; overflow-wrap: anywhere; }
+.planning-entry-title:hover { text-decoration: underline; }
+.planning-detail { overflow-wrap: anywhere; }
+.planning-detail-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.planning-form-fields { min-width: 0; border: 0; margin: 0; padding: 0; }
+.planning-form-row { display: flex; flex-direction: column; width: 100%; gap: 5px; margin: 0 0 11px; color: var(--muted); font-size: 12px; }
+.planning-form-row input, .planning-form-row textarea, .planning-form-row select {
+  width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 6px;
+  padding: 7px 9px; font: inherit; color: var(--text); background: var(--panel); min-height: 33px;
+}
+.planning-form-row textarea { resize: vertical; }
+.planning-fields-inline { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.planning-form .request-state { margin-top: 10px; }
+.planning-inline-form { padding: 12px; border: 1px solid var(--line); background: var(--subtle); border-radius: 7px; margin-top: 9px; }
+.planning-markdown { display: flex; flex-direction: column; gap: 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.planning-markdown ul, .planning-markdown ol { margin: 0; padding-inline-start: 20px; }
+.planning-markdown pre { white-space: pre-wrap; background: var(--subtle); margin: 0; padding: 8px; border-radius: 5px; }
+.planning-evidence-details { margin-top: 8px; }
+.planning-evidence-details summary { cursor: pointer; padding: 7px 8px; color: var(--muted); }
+@media (max-width: 600px) {
+  .planning-toolbar .planning-search { flex: 1 1 100%; }
+  .work-row.planning-button-row { grid-template-columns: 24px minmax(0, 1fr) auto; row-gap: 4px; }
+  .planning-button-row .work-next { grid-column: 2 / 4; grid-row: 2; }
+  .planning-button-row .tags { grid-column: 3; grid-row: 1; }
+  .planning-fields-inline { gap: 0 10px; }
+}

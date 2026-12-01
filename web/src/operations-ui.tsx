@@ -1,0 +1,152 @@
+import { Fragment, useState } from 'react'
+import type { ReactNode } from 'react'
+import { api, Icon, useApp, useData } from './shared'
+import type { Row } from './shared'
+
+export type ListPage = { items: Row[]; next_cursor?: string }
+
+export function withQuery(path: string, values: Record<string, string | undefined>) {
+  const query = new URLSearchParams()
+  for (const [name, value] of Object.entries(values)) {
+    if (value) query.set(name, value)
+  }
+  return query.size ? `${path}?${query}` : path
+}
+
+export function useList(path: string) {
+  const [pages, setPages] = useState<string[]>([''])
+  const cursor = pages[pages.length - 1]
+  const url = cursor ? `${path}${path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : path
+  const result = useData<ListPage>(url, () => api<ListPage>(url))
+  const next = result.data?.next_cursor
+  return {
+    ...result,
+    previous: pages.length > 1 ? () => setPages(pages.slice(0, -1)) : undefined,
+    next: next && next !== cursor ? () => setPages([...pages, next]) : undefined,
+  }
+}
+
+export function Pagination({ previous, next }: { previous?: () => void; next?: () => void }) {
+  if (!previous && !next) return null
+  return <div className="tablefoot">
+    {previous ? <button className="link" type="button" onClick={previous}>上一页</button> : <span />}
+    {next && <button className="link" type="button" onClick={next}>下一页 <Icon name="chevron" size={13} /></button>}
+  </div>
+}
+
+export function Tag({ children, tone = '' }: { children: ReactNode; tone?: string }) {
+  return <span className={`tag ${tone}`}>{children}</span>
+}
+
+export function Facts({ entries }: { entries: [string, ReactNode][] }) {
+  return <dl className="drawer-facts">{entries.map(([label, value]) => (
+    <Fragment key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></Fragment>
+  ))}</dl>
+}
+
+export function Section({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="drawer-section"><h3>{title}</h3>{children}</section>
+}
+
+export function ErrorNote({ children }: { children: ReactNode }) {
+  return <div className="inline-alert" role="alert"><Icon name="alert" size={15} /><span>{children}</span></div>
+}
+
+export function textError(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function stamp(value: string | undefined, zone?: string) {
+  if (!value) return '—'
+  const time = new Date(value)
+  if (Number.isNaN(time.getTime())) return value
+  const options: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+  try {
+    return new Intl.DateTimeFormat('zh-CN', { ...options, timeZone: zone || undefined }).format(time)
+  } catch {
+    return new Intl.DateTimeFormat('zh-CN', options).format(time)
+  }
+}
+
+export function firstLine(prompt: string | undefined, fallback: string) {
+  return prompt?.trim().split('\n')[0] || fallback
+}
+
+export function profileOf(row: Row) {
+  const profile = row.profile || (row.role === 'manager' ? 'dsh' : 'codex')
+  return profile === 'codex' ? 'Codex · HC' : profile === 'dsh' ? 'DSH Headless' : profile
+}
+
+export function rowTarget(row: Row) {
+  if (!row.target) return '独立执行'
+  if (row.target_kind === 'manager') return row.target === 'default' ? '默认 Manager' : `Manager · ${row.target}`
+  return row.target
+}
+
+export function TargetLink({ row }: { row: Row }) {
+  const { open } = useApp()
+  return row.target && ['work', 'artifact', 'mission'].includes(row.target_kind)
+    ? <button className="link" type="button" onClick={() => open(row.target_kind, row.target)}>{rowTarget(row)}</button>
+    : <>{rowTarget(row)}</>
+}
+
+const scheduleStates: Record<string, [string, string]> = {
+  active: ['已启用', 'green'],
+  paused: ['已暂停', ''],
+  cancelled: ['已取消', ''],
+  completed: ['本次安排已入队', 'blue'],
+}
+
+const timingLabels: Record<string, string> = { at: '指定时间', after: '延时', every: '固定间隔', cron: 'Cron' }
+
+export function scheduleTitle(schedule: Row) {
+  return firstLine(schedule.prompt, schedule.skill || schedule.id)
+}
+
+export function timing(schedule: Row) {
+  return [timingLabels[schedule.timing_kind], schedule.timing_spec].filter(Boolean).join(' · ')
+}
+
+export function whenDue(schedule: Row) {
+  if (schedule.state !== 'active') return scheduleStates[schedule.state]?.[0] || schedule.state
+  if (!schedule.next_due_at) return '暂无下一次安排'
+  return stamp(schedule.next_due_at, schedule.timezone)
+}
+
+export function ScheduleTag({ row }: { row: Row }) {
+  const [label, tone] = scheduleStates[row.state] || [row.state || '未知', 'amber']
+  return <Tag tone={tone}>{label}</Tag>
+}
+
+const runStates: Record<string, [string, string, string]> = {
+  queued: ['待执行', '', 'clock'],
+  starting: ['启动中', 'blue', 'progress'],
+  running: ['执行中', 'blue', 'activity'],
+  finished: ['已结算', 'green', 'checkcircle'],
+  failed: ['执行异常', 'amber', 'alert'],
+  unknown: ['状态未知', 'amber', 'alert'],
+  cancelled: ['已取消', '', 'circle'],
+}
+
+export function runInfo(run: Row) {
+  return runStates[run.status] || ['状态未知', 'amber', 'alert']
+}
+
+export function RunTag({ run }: { run: Row }) {
+  const [label, tone] = runInfo(run)
+  return <Tag tone={run.manual_hold || run.needs_review ? 'amber' : tone}>
+    {run.needs_review ? '待核对' : run.manual_hold ? '手动接管' : label}
+  </Tag>
+}
+
+export function runTitle(run: Row) {
+  return firstLine(run.prompt, run.role === 'manager' ? 'Manager 执行' : run.id)
+}
+
+export function runtimeActive(run: Row | undefined) {
+  return run && ['starting', 'running', 'unknown'].includes(run.status)
+}
+
+export function requestID() {
+  return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}

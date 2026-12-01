@@ -399,7 +399,7 @@ function Topbar({ page, onMenu, onSearch, onCreate }: {
     <div className="top-actions">
       <span className="sync">{status}</span>
       <button className="iconbtn" type="button" aria-label="打开全局搜索" title="搜索（⌘/Ctrl + K）" onClick={onSearch}><Icon name="search" /></button>
-      <button className="btn primary" type="button" onClick={onCreate}><Icon name="plus" size="sm" /><span className="new-label">{action}</span></button>
+      <button className="btn primary" type="button" aria-label={createTitles[defaultCreate[page]]} onClick={onCreate}><Icon name="plus" size="sm" /><span className="new-label">{action}</span></button>
     </div>
   </header>
 }
