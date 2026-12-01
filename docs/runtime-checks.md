@@ -8,6 +8,7 @@ These probes establish what a server adapter can observe at a process boundary. 
 | Herdr Core 0.1.22 | Start and kill a separate sleeping process. | State `finished`, reason `killed`, signal 1, and a null exit code. |
 | Codex CLI 0.172.0-alpha.2 | Start two separate HC terminals. In the second, resume the UUID emitted by the first. | Both JSONL streams contain `thread.started` with the same `thread_id` and end with `turn.completed`. Both processes exit 0. |
 | DSH 0.2.2-rc.5 (headless) | Start one process, extract its native Session ID and resume it in a second process. | Both invocations report the same `sessionId` and a final event with `reason.kind=completed`. |
+| DSH 0.2.2-rc.5 (SDK) | Send two prompts to one Session on the same stdio host, shut it down, start a new host and resume for a third prompt. | JSON-RPC initialize succeeded with provider `deepseek-official`. Each prompt returned a distinct message ID, each wait returned successfully and the replacement process accepted `session/resume` for the original ID. |
 
 ## Reproducing the HC process check
 
