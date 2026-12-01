@@ -354,6 +354,24 @@ func errorInfo(err error) (int, string, string) {
 	}
 }
 
+// Queue compatibility uses the concrete defaults of a request. An explicit
+// session must match; a request without a session can reuse compatible history.
+const runBindingSQL = `role=?
+    AND COALESCE(NULLIF(profile,''),CASE WHEN role='manager' THEN 'dsh' ELSE 'codex' END)=?
+    AND COALESCE(NULLIF(cwd,''),?)=?
+    AND (?='' OR session_id=?)`
+
+func bindingArgs(d Dispatch, defaultCWD string) []any {
+	return []any{d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.SessionID}
+}
+
+func effectiveCWD(value, fallback string) string {
+	if value != "" {
+		return value
+	}
+	return fallback
+}
+
 func roleProfile(d Dispatch) string {
 	if d.Profile != "" {
 		return d.Profile

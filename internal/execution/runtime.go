@@ -17,9 +17,9 @@ import (
 )
 
 type runtimeConfig struct {
-	hc, codex, dsh, dir, host, server, cwd string
-	workSlots, urgentSlots, managerSlots   int
-	disabled                               bool
+	hc, codex, dsh, cli, dir, host, server, cwd string
+	workSlots, urgentSlots, managerSlots        int
+	disabled                                    bool
 }
 
 func envOr(name, def string) string {
@@ -44,19 +44,24 @@ func loadRuntime() runtimeConfig {
 		dir = abs
 	}
 	return runtimeConfig{
-		hc: envOr("PMC_HC_BIN", "hc"), codex: envOr("PMC_CODEX_BIN", "codex"), dsh: envOr("PMC_DSH_BIN", "dsh"),
+		hc: envOr("PMC_HC_BIN", "hc"), codex: envOr("PMC_CODEX_BIN", "codex"), dsh: envOr("PMC_DSH_BIN", "dsh"), cli: os.Getenv("PMC_CLI_BIN"),
 		dir: dir, host: host, server: envOr("PMC_SERVER", "http://127.0.0.1:8080"), cwd: envOr("PMC_AGENT_CWD", cwd),
 		workSlots: slotCount("PMC_WORK_SLOTS", 20), urgentSlots: slotCount("PMC_URGENT_SLOTS", 3), managerSlots: slotCount("PMC_MANAGER_SLOTS", 1),
 		disabled: os.Getenv("PMC_RUNTIME_DISABLED") == "1",
 	}
 }
 
-func (c runtimeConfig) available(profile string) (string, string) {
+type runtimePrograms struct {
+	harness string
+	cli     string
+}
+
+func (c runtimeConfig) available(profile string) (runtimePrograms, string) {
 	if c.disabled {
-		return "", "automatic runtime is disabled"
+		return runtimePrograms{}, "automatic runtime is disabled"
 	}
 	if _, err := exec.LookPath(c.hc); err != nil {
-		return "", "Herdr Core executable is unavailable"
+		return runtimePrograms{}, "Herdr Core executable is unavailable"
 	}
 	var binary string
 	switch profile {
@@ -65,17 +70,47 @@ func (c runtimeConfig) available(profile string) (string, string) {
 	case "dsh":
 		binary = c.dsh
 	default:
-		return "", "runtime profile is unsupported: " + profile
+		return runtimePrograms{}, "runtime profile is unsupported: " + profile
 	}
 	path, err := exec.LookPath(binary)
 	if err != nil {
-		return "", "harness executable is unavailable: " + profile
+		return runtimePrograms{}, "harness executable is unavailable: " + profile
 	}
 	path, err = filepath.Abs(path)
 	if err != nil {
-		return "", "harness path cannot be resolved"
+		return runtimePrograms{}, "harness path cannot be resolved"
 	}
-	return path, ""
+	cli, reason := c.cliPath()
+	return runtimePrograms{harness: path, cli: cli}, reason
+}
+
+func (c runtimeConfig) cliPath() (string, string) {
+	executablePath := func(candidate string) string {
+		path, err := exec.LookPath(candidate)
+		if err != nil {
+			return ""
+		}
+		path, err = filepath.Abs(path)
+		if err != nil || strings.ContainsAny(path, "\x00\r\n") {
+			return ""
+		}
+		return path
+	}
+	if c.cli != "" {
+		if path := executablePath(c.cli); path != "" {
+			return path, ""
+		}
+		return "", "PMC_CLI_BIN does not resolve to a usable executable"
+	}
+	if path := executablePath("pmc"); path != "" {
+		return path, ""
+	}
+	if self, err := os.Executable(); err == nil {
+		if path := executablePath(filepath.Join(filepath.Dir(self), "pmc")); path != "" {
+			return path, ""
+		}
+	}
+	return "", "PMC CLI is unavailable; install pmc beside pmc-server, add it to the server PATH, or set PMC_CLI_BIN"
 }
 
 func (c runtimeConfig) store(profile string) string {
@@ -178,11 +213,22 @@ func attemptPath(c runtimeConfig, r Run) string {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
-const agentPrompt = "Use the PMC CLI for this execution. Start with `pmc context` to read the assigned responsibility, fixed inputs and latest external facts. Before finishing, run `pmc checkpoint --summary 'actual result'` and include any real follow-up or unprocessed inputs. Only the primary agent writes the checkpoint."
-const checkpointPrompt = "Only record the outcome of the original PMC execution task. Do not perform it again. Read the current context, verify known results, then use `pmc checkpoint` to record what actually happened or identify unprocessed work."
+func agentInstructions(cli, task string, reminder bool) string {
+	command := shellQuote(cli)
+	contextCommand := "    " + command + " context"
+	checkpointCommand := "    " + command + " checkpoint --summary 'actual result'"
+	if reminder {
+		return "Only record the outcome of the original PMC execution task. Do not perform it again. Read the current context:\n\n" +
+			contextCommand + "\n\nVerify known results, then record what actually happened or identify unprocessed work:\n\n" + checkpointCommand
+	}
+	return "Use the PMC CLI for this execution. Use the executable path below for each PMC command. " +
+		"Read the assigned responsibility, fixed inputs and latest external facts:\n\n" + contextCommand +
+		"\n\nBefore finishing, record the actual result and include any real follow-up or unprocessed inputs:\n\n" +
+		checkpointCommand + "\n\nOnly the primary agent writes the checkpoint.\n\n" + task
+}
 
 func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
-	binary, reason := c.available(r.Profile)
+	programs, reason := c.available(r.Profile)
 	if reason != "" {
 		return "", errors.New(reason)
 	}
@@ -194,14 +240,11 @@ func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, "launch.sh")
-	prompt := agentPrompt + "\n\n" + r.Prompt
-	if r.Attempt > 1 {
-		prompt = checkpointPrompt
-	}
+	prompt := agentInstructions(programs.cli, r.Prompt, r.Attempt > 1)
 	var args []string
 	switch r.Profile {
 	case "codex":
-		args = []string{binary, "exec"}
+		args = []string{programs.harness, "exec"}
 		if sandbox := os.Getenv("PMC_CODEX_SANDBOX"); sandbox == "read-only" || sandbox == "workspace-write" || sandbox == "danger-full-access" {
 			args = append(args, "--sandbox", sandbox)
 		}
@@ -214,7 +257,7 @@ func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
 		}
 		args = append(args, prompt)
 	case "dsh":
-		args = []string{binary, "--profile", "headless", "--json"}
+		args = []string{programs.harness, "--profile", "headless", "--json"}
 		if s.NativeID != "" {
 			args = append(args, "--session-id", s.NativeID)
 		}

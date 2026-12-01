@@ -76,7 +76,7 @@ esac
 	}
 	for key, value := range map[string]string{
 		"PMC_RUNTIME_DISABLED": "0", "PMC_WORK_SLOTS": "2", "PMC_URGENT_SLOTS": "0", "PMC_MANAGER_SLOTS": "1",
-		"PMC_HC_BIN": hc, "PMC_CODEX_BIN": hc, "PMC_AGENT_CWD": root, "PMC_RUNTIME_DIR": filepath.Join(root, "runtime"),
+		"PMC_HC_BIN": hc, "PMC_CODEX_BIN": hc, "PMC_CLI_BIN": hc, "PMC_AGENT_CWD": root, "PMC_RUNTIME_DIR": filepath.Join(root, "runtime"),
 	} {
 		t.Setenv(key, value)
 	}

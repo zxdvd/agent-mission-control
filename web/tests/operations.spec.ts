@@ -36,18 +36,73 @@ test('creates a real schedule and pauses and resumes it', async ({ page, request
   expect((await active.json()).state).toBe('active')
 })
 
-test('shows a Manager delegation as a durable queued request', async ({ page, request }) => {
+test('persists the selected Manager runtime and host directory across retries', async ({ page, request }) => {
   const prompt = '核对今日日志并登记实际结果'
+  const cwd = '/workspace/pmc-manager-test'
+  const submissions: { profile: string; cwd?: string; request_id: string }[] = []
+  const failure = '暂时无法保存委托'
+  await page.route('**/api/v1/runtime', async route => {
+    const response = await route.fetch()
+    const status = await response.json()
+    status.worker = { profile: 'codex', available: true, reason: '' }
+    await route.fulfill({ response, json: status })
+  })
+  await page.route('**/api/v1/runs', async route => {
+    if (route.request().method() !== 'POST') {
+      await route.continue()
+      return
+    }
+    submissions.push(route.request().postDataJSON())
+    if (submissions.length <= 2) {
+      await route.fulfill({ status: 503, json: { error: { message: failure } } })
+      return
+    }
+    await route.continue()
+  })
+
   await connect(page, 'manager')
   await expect(page.getByText('原生对话与飞书尚未接入。委托通过持久队列交给自动 Manager。')).toBeVisible()
-  await page.getByLabel('Manager 委托').fill(prompt)
-  await page.getByRole('button', { name: '提交委托' }).click()
+  const profile = page.getByLabel('执行 Runtime', { exact: true })
+  const draft = page.getByLabel('Manager 委托')
+  const submit = page.getByRole('button', { name: '提交委托' })
+  await expect(profile).toHaveValue('dsh')
+  await expect(page.getByText('DSH Headless 当前不可用，委托会保留在队列中。')).toBeVisible()
+  await draft.fill(prompt)
+  await submit.click()
+  await expect(page.getByText(failure, { exact: true })).toBeVisible()
+
+  await profile.selectOption('codex')
+  await expect(draft).toHaveValue(prompt)
+  await expect(page.getByText(failure, { exact: true })).toBeVisible()
+  await expect(page.getByText('Codex 程序可用，提交后可查看执行状态和交接。')).toBeVisible()
+  const directory = page.getByLabel('运行主机目录', { exact: true })
+  await directory.fill('relative/project')
+  await submit.click()
+  await expect(page.getByText('请填写运行主机上的绝对目录，或留空使用服务器设置。')).toBeVisible()
+  expect(submissions).toHaveLength(1)
+  await directory.fill(cwd)
+  await submit.click()
+  await expect(page.getByText(failure, { exact: true })).toBeVisible()
+  await submit.click()
+
   await expect(page.locator('.operations-preserve').getByText(prompt, { exact: true })).toBeVisible()
   await expect(page.locator('.chat-layout').getByText('待执行', { exact: true })).toBeVisible()
+  expect(submissions).toHaveLength(3)
+  expect(submissions[0].profile).toBe('dsh')
+  expect(submissions[1]).toMatchObject({ profile: 'codex', cwd })
+  expect(submissions[1].request_id).not.toBe(submissions[0].request_id)
+  expect(submissions[2].request_id).toBe(submissions[1].request_id)
+
   const pending = await request.get('/api/v1/pending?target=default', { headers })
   const items = (await pending.json()).items
-  expect(items.some((entry: { state: string; payload?: { prompt?: string } }) =>
-    entry.state === 'queued' && entry.payload?.prompt === prompt)).toBe(true)
+  expect(items).toEqual(expect.arrayContaining([expect.objectContaining({
+    state: 'queued',
+    payload: expect.objectContaining({ prompt, profile: 'codex', cwd }),
+  })]))
+  const runs = await request.get('/api/v1/runs?target=default', { headers })
+  expect((await runs.json()).items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ prompt, profile: 'codex', cwd, role: 'manager' }),
+  ]))
 
   await page.getByRole('button', { name: '待执行委托' }).click()
   await expect(page.locator('.page').getByText('执行环境不可用', { exact: true })).toBeVisible()

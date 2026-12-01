@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,7 +158,7 @@ func TestHCSettlesOnlyClaimedInputsAndRejectsAnOldAttempt(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 	for key, value := range map[string]string{
 		"PMC_HC_BIN": hc, "PMC_AGENT_CWD": root, "PMC_RUNTIME_DIR": filepath.Join(root, "runtime"),
-		"PMC_RUNTIME_DISABLED": "0", "HC_SESSION": "pmc-test", "PMC_CODEX_BIN": filepath.Join(root, "fixture-codex"),
+		"PMC_RUNTIME_DISABLED": "0", "HC_SESSION": "pmc-test", "PMC_CLI_BIN": filepath.Join(root, "tool's binary"), "PMC_CODEX_BIN": filepath.Join(root, "fixture-codex"),
 		"XDG_CONFIG_HOME": filepath.Join(root, "config"), "XDG_STATE_HOME": filepath.Join(root, "state"), "XDG_RUNTIME_DIR": socketDir,
 	} {
 		t.Setenv(key, value)
@@ -170,6 +171,11 @@ func TestHCSettlesOnlyClaimedInputsAndRejectsAnOldAttempt(t *testing.T) {
 	t.Cleanup(func() { _ = exec.Command(hc, "server", "stop").Run() })
 	const fixture = `#!/bin/sh
 set -eu
+last=''
+for last do :; done
+context=$(printf '%s\n' "$last" | sed -n 's/^    \(.* context\)$/\1/p')
+[ -n "$context" ] || exit 10
+env PATH=/usr/bin:/bin /bin/sh -c "$context"
 case "$*" in
     *resume*) turn=2; case "$*" in *native-test-id*) ;; *) exit 11;; esac;;
     *) turn=1;;
@@ -179,6 +185,10 @@ printf '%s' "$PMC_EXECUTION_CONTEXT" > "token$turn"
 while [ ! -f "finish$turn" ]; do sleep 0.05; done
 echo '{"type":"turn.completed"}'
 `
+	cli := "#!/bin/sh\n[ \"$1\" = context ] || exit 12\nprintf 'CLI path works under a reset PATH\\n'\n"
+	if err := os.WriteFile(os.Getenv("PMC_CLI_BIN"), []byte(cli), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(os.Getenv("PMC_CODEX_BIN"), []byte(fixture), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -269,5 +279,68 @@ echo '{"type":"turn.completed"}'
 	})
 	if pending := request(t, r, "GET", "/pending?target=same", "", "", 200); len(pending["items"].([]any)) != 0 {
 		t.Fatalf("settled requests still pending: %v", pending)
+	}
+}
+
+func TestAutomaticRuntimeReportsMissingCLI(t *testing.T) {
+	t.Setenv("PMC_RUNTIME_DISABLED", "0")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_HC_BIN", executable)
+	t.Setenv("PMC_CODEX_BIN", executable)
+	t.Setenv("PMC_CLI_BIN", filepath.Join(t.TempDir(), "missing-pmc"))
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := chi.NewRouter()
+	execution.Register(r, db)
+	read := func() map[string]any {
+		return request(t, r, "GET", "/runtime", "", "", 200)["worker"].(map[string]any)
+	}
+	unavailable := read()
+	if unavailable["available"] != false || !strings.Contains(unavailable["reason"].(string), "PMC_CLI_BIN") {
+		t.Fatalf("configured automation should identify a missing PMC client: %v", unavailable)
+	}
+	t.Setenv("PMC_CLI_BIN", executable)
+	if got := read(); got["available"] != true {
+		t.Fatalf("the explicit executable should make the profile available: %v", got)
+	}
+}
+
+func TestDispatchKeepsIncompatibleManagerRequestsSeparate(t *testing.T) {
+	t.Setenv("PMC_RUNTIME_DISABLED", "1")
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := chi.NewRouter()
+	execution.Register(r, db)
+	dispatch := func(fields string) string {
+		t.Helper()
+		return request(t, r, "POST", "/runs", `{"target_kind":"manager","target":"switch","role":"manager","prompt":"Same instruction"`+fields+`}`, "", 202)["id"].(string)
+	}
+	dsh := dispatch(`,"request_id":"default-profile"`)
+	codex := dispatch(`,"profile":"codex","cwd":"/isolated/workspace-a","request_id":"explicit-profile"`)
+	if codex == dsh {
+		t.Fatal("explicit Codex dispatch was absorbed by an unavailable default DSH Run")
+	}
+	if got := dispatch(`,"profile":"codex","cwd":"/isolated/workspace-a","request_id":"explicit-profile"`); got != codex {
+		t.Fatalf("same request lost original receipt %q: %s", codex, got)
+	}
+	if got := dispatch(`,"profile":"codex","cwd":"/isolated/workspace-a","request_id":"ordinary-coalescing"`); got != codex {
+		t.Fatalf("compatible requests did not coalesce with %q: %s", codex, got)
+	}
+	differentWorkspace := dispatch(`,"profile":"codex","cwd":"/isolated/workspace-b"`)
+	if differentWorkspace == codex || differentWorkspace == dsh {
+		t.Fatal("explicit working directory was absorbed by a different queued Run")
+	}
+	pending := request(t, r, "GET", "/pending?target=switch", "", "", 200)["items"].([]any)
+	if len(pending) != 3 {
+		t.Fatalf("each distinct binding should keep exactly one queued input: %v", pending)
 	}
 }

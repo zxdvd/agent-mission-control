@@ -105,12 +105,13 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	if err != nil {
 		return err
 	}
-	attempted := map[string]bool{}
+	type queueKey struct{ scope, role, profile, cwd, session, preferredRun string }
+	attempted := map[queueKey]bool{}
 	for _, p := range candidates {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		key := p.scope + "|" + p.Role + "|" + p.Profile
+		key := queueKey{p.scope, p.Role, roleProfile(p.Dispatch), effectiveCWD(p.CWD, cfg.cwd), p.SessionID, p.preferredRun}
 		if attempted[key] {
 			continue
 		}
@@ -205,8 +206,12 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			return empty, err
 		}
 		d := live.Dispatch
-		var r Run
-		r, err = scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+" FROM runs WHERE scope=? AND role=? AND (profile='' OR ?='' OR profile=?) AND status='queued' ORDER BY created_at LIMIT 1", live.scope, d.Role, d.Profile, d.Profile))
+		// A manual input attached to an explicit queued Run should claim that
+		// Run, rather than whichever other instruction shares its scope.
+		matchArgs := append([]any{live.scope, live.preferredRun, live.preferredRun}, bindingArgs(d, cfg.cwd)...)
+		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
+            WHERE scope=? AND status='queued' AND (?='' OR id=?) AND `+runBindingSQL+`
+            ORDER BY created_at LIMIT 1`, matchArgs...))
 		if err == nil {
 			existing := r.Dispatch
 			valid := normalizeDispatch(ctx, tx, &existing, false)
@@ -280,11 +285,12 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 
 		inputs, err := scanList(ctx, tx, "SELECT "+queueColumns+pendingJoin+`
           WHERE p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND (p.session_id='' OR p.session_id=?)
-            AND (p.profile='' OR p.profile=?)
-            AND (p.cwd='' OR p.cwd=?)
+            AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
+            AND COALESCE(NULLIF(p.cwd,''),?)=?
+            AND (p.preferred_run='' OR p.preferred_run=? OR p.id=?)
             AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.SessionID, d.Profile, d.CWD)
+          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.SessionID, d.Profile, cfg.cwd, d.CWD, r.ID, live.id)
 		if err != nil {
 			return empty, err
 		}

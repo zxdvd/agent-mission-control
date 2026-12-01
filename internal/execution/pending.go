@@ -251,7 +251,12 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 		if err != nil {
 			return Run{}, err
 		}
-		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?)) AND (status IN ('queued','starting','running','unknown') OR needs_review) ORDER BY CASE status WHEN 'queued' THEN 1 ELSE 0 END,created_at LIMIT 1`, scope, scope))
+		defaultCWD := loadRuntime().cwd
+		matchArgs := append([]any{scope, scope}, bindingArgs(d, defaultCWD)...)
+		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
+            WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?))
+              AND (status IN ('queued','starting','running','unknown') OR needs_review) AND `+runBindingSQL+`
+            ORDER BY CASE status WHEN 'queued' THEN 1 ELSE 0 END,created_at LIMIT 1`, matchArgs...))
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			r, err = createRun(ctx, tx, d, id, scope, now)
@@ -267,7 +272,11 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 			}
 		}
 		var exists int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pending_events p JOIN events e ON e.id=p.event_id WHERE p.scope=? AND e.kind='manual' AND p.prompt=? AND p.state IN ('queued','claimed')`, scope, d.Prompt).Scan(&exists); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pending_events p JOIN events e ON e.id=p.event_id
+            WHERE p.scope=? AND e.kind='manual' AND p.prompt=? AND p.state IN ('queued','claimed') AND p.role=?
+              AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
+              AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=?`,
+			scope, d.Prompt, d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID).Scan(&exists); err != nil {
 			return Run{}, err
 		}
 		if exists == 0 {

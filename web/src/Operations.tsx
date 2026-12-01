@@ -564,25 +564,42 @@ export function Settings() {
 export function Manager() {
   const { open, navigate, notify, refresh } = useApp()
   const list = useList('/runs?target_kind=manager&limit=10')
-  const runtime = useData<Row>('/runtime', () => api('/runtime'))
+  const runtime = useData<Row>('/runtime', (signal) => api('/runtime', { signal }))
   const rows = list.data?.items || []
   const [draft, setDraft] = useState('')
+  const [profile, setProfile] = useState<'dsh' | 'codex'>('dsh')
+  const [cwd, setCwd] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const attempt = useRef({ prompt: '', id: '' })
+  const attempts = useRef(new Map<string, string>())
+  const profileLabel = profile === 'codex' ? 'Codex' : 'DSH Headless'
+  const capability = runtime.error ? undefined : profile === 'codex' ? runtime.data?.worker : runtime.data?.manager
+  let runtimeHint = `正在检查 ${profileLabel} 的可用性…`
+  if (capability?.available === false) runtimeHint = `${profileLabel} 当前不可用，委托会保留在队列中。`
+  else if (capability?.available && runtime.data?.slots?.manager === 0) runtimeHint = `${profileLabel} 程序可用，自动 Manager 执行槽为 0，委托会保留在队列中。`
+  else if (capability?.available) runtimeHint = `${profileLabel} 程序可用，提交后可查看执行状态和交接。`
+  else if (!runtime.loading) runtimeHint = `${profileLabel} 可用性未知，提交后可查看队列状态。`
   useRunRefresh(rows.some(run => ['queued', 'starting', 'running'].includes(run.status)), list.reload)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const prompt = draft.trim()
     if (!prompt || busy) return
-    if (attempt.current.prompt !== prompt) attempt.current = { prompt, id: requestID() }
+    const directory = cwd.trim()
+    if (directory && !directory.startsWith('/')) {
+      setError('请填写运行主机上的绝对目录，或留空使用服务器设置。')
+      return
+    }
+    const body = { target_kind: 'manager', target: 'default', role: 'manager', prompt, profile, cwd: directory }
+    const payload = JSON.stringify(body)
+    const id = attempts.current.get(payload) ?? requestID()
+    attempts.current.set(payload, id)
     setBusy(true)
     setError('')
     try {
-      await write<Row>('POST', '/runs', { target_kind: 'manager', target: 'default', role: 'manager', prompt, request_id: attempt.current.id })
+      await write<Row>('POST', '/runs', { ...body, request_id: id })
       setDraft('')
-      attempt.current = { prompt: '', id: '' }
+      attempts.current.delete(payload)
       notify('已登记 Manager 委托')
       list.reload()
       refresh()
@@ -607,7 +624,7 @@ export function Manager() {
         <div className="chat-msg">
           <div className="avatar">M</div>
           <div className="chat-bubble">
-            <div className="row space operations-chat-status"><b className="small">Manager 执行</b><RunTag run={run} /></div>
+            <div className="row space operations-chat-status"><b className="small">Manager 执行 · {profileOf(run)}</b><RunTag run={run} /></div>
             {run.checkpoint?.summary && <p className="operations-preserve">{run.checkpoint.summary}</p>}
             {run.error && <p className="source-note operations-error-line">{run.error}</p>}
             <div className="row operations-targets">
@@ -619,10 +636,23 @@ export function Manager() {
       </div>)}
       <Pagination previous={list.previous} next={list.next} />
       <form className="chat-composer" onSubmit={submit}>
-        <textarea aria-label="Manager 委托" placeholder="描述要巡检、核对或推进的事项…" value={draft} onChange={event => setDraft(event.target.value)} required />
+        <textarea aria-label="Manager 委托" placeholder="描述要巡检、核对或推进的事项…"
+          value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required />
+        <div className="operations-fields operations-manager-options">
+          <label className="form-row"><span>执行 Runtime</span>
+            <select aria-label="执行 Runtime" value={profile} onChange={event => setProfile(event.target.value === 'codex' ? 'codex' : 'dsh')} disabled={busy}>
+              <option value="dsh">DSH Headless（默认）</option>
+              <option value="codex">Codex · Herdr Core</option>
+            </select>
+          </label>
+          <label className="form-row"><span>运行主机目录</span>
+            <input aria-label="运行主机目录" value={cwd} onChange={event => setCwd(event.target.value)} disabled={busy} autoComplete="off"
+              placeholder="可选，留空使用服务器设置" />
+          </label>
+        </div>
         {error && <ErrorNote>{error}</ErrorNote>}
         <footer>
-          <span className="muted">{runtime.data?.manager?.available === false ? 'DSH 当前不可用，委托会保留在队列中。' : '提交后可查看执行状态和交接。'}</span>
+          <span className="muted" role="status" title={capability?.reason || undefined}>{runtimeHint}</span>
           <button className="btn primary" type="submit" disabled={busy || !draft.trim()}><Icon name="send" size={14} /> {busy ? '正在提交…' : '提交委托'}</button>
         </footer>
       </form>

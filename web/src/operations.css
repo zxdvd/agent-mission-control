@@ -17,11 +17,13 @@ button.operations-title:hover { color: var(--accent); }
 .operations-options summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 9px; }
 .operations-check { display: flex !important; align-items: center; gap: 6px; margin-top: 9px; font-size: 12px; }
 .operations-check input.check { display: inline-block; flex: 0 0 14px; width: 14px; height: 14px; padding: 0; }
-.operations-edit .form-row { display: block; margin-bottom: 13px; }
-.operations-edit .form-row span, .modal .form-row > span { display: block; color: var(--muted); font-size: 12px; font-weight: 550; margin-bottom: 5px; }
+.operations-manager-options .form-row, .operations-edit .form-row { display: block; margin-bottom: 13px; }
+.operations-manager-options .form-row span, .operations-edit .form-row span, .modal .form-row > span { display: block; color: var(--muted); font-size: 12px; font-weight: 550; margin-bottom: 5px; }
+.operations-manager-options .form-row input, .operations-manager-options .form-row select,
 .operations-edit .form-row input, .operations-edit .form-row textarea, .operations-edit .form-row select {
   width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text);
 }
+.chat-composer footer .btn { flex-shrink: 0; }
 .operations-edit textarea { min-height: 85px; resize: vertical; }
 .operations-concurrency > .settings-row:last-child { border-top: 1px solid var(--line); }
 .operations-concurrency button:disabled, .chat-composer button:disabled { opacity: .55; cursor: not-allowed; }

@@ -82,6 +82,7 @@ func TestQueueStatusDistinguishesRuntimeCapacityAndReconciliation(t *testing.T) 
 	}
 	t.Setenv("PMC_HC_BIN", executable)
 	t.Setenv("PMC_DSH_BIN", executable)
+	t.Setenv("PMC_CLI_BIN", executable)
 	other := request(t, r, "POST", "/runs", `{"target_kind":"manager","target":"another","prompt":"Occupy the one manager slot"}`, "", 202)["id"].(string)
 	if _, err := db.ExecContext(context.Background(), "UPDATE runs SET status='running',slot='manager' WHERE id=?", other); err != nil {
 		t.Fatal(err)
