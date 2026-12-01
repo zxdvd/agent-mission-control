@@ -53,13 +53,13 @@ async function repositories(scope: string, signal: AbortSignal) {
 }
 
 export function Delivery() {
-  const { query, navigate, open, refresh, notify } = useApp()
+  const { query, navigate, open, refresh, notify, replaceQuery } = useApp()
   const scope = query.get('scope') || (query.get('hidden') === 'true' ? 'hidden' : query.get('audience')) || 'mine'
   const view = query.get('view') || 'all'
   const sort = query.get('sort') || 'attention'
   const environment = query.get('environment') || 'production'
   const [advanced, setAdvanced] = useState(false)
-  const [compact, setCompact] = useState(false)
+  const compact = query.get('compact') === '1'
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
   const [pendingDiscovery, setPendingDiscovery] = useState<PendingDiscovery>()
@@ -147,6 +147,13 @@ export function Delivery() {
     return viewCount(rollup, key, local)
   }
 
+  function toggleDensity() {
+    const next = new URLSearchParams(query)
+    if (compact) next.delete('compact')
+    else next.set('compact', '1')
+    replaceQuery(next)
+  }
+
   function clearFilters() {
     change({ ...Object.fromEntries(fields.map(([field]) => [field, ''])), view: '', q: '' })
   }
@@ -227,7 +234,7 @@ export function Delivery() {
       <div className="field sort-field"><select aria-label="排序" value={sort} onChange={event => change({ sort: event.target.value })}><Options values={sorts} /></select></div>
       <span className="grow" />
       <span className="tiny muted result-count">{noCount ? '数量未确认' : `${records.length}${list.data?.next_cursor ? '+' : ''} 个产物`}</span>
-      <button className="btn density-btn" onClick={() => setCompact(!compact)}><Icon name="list" size="sm" />{compact ? '舒适' : '紧凑'}</button>
+      <button className="btn density-btn" onClick={toggleDensity}><Icon name="list" size="sm" />{compact ? '舒适' : '紧凑'}</button>
       <button className="btn small" onClick={refreshCache} disabled={refreshLocked}><Icon name="refresh" size="sm" />刷新缓存</button>
     </div>
     {advanced ? <div className="advanced-filters">

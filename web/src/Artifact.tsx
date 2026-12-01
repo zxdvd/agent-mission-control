@@ -9,7 +9,6 @@ import {
 import type { Artifact, Page, Verification } from './delivery-ui'
 
 type Submit = (data: FormData) => Promise<unknown>
-type Tab = 'overview' | 'verification' | 'history'
 type Activity = { id: number; kind: string; summary: string; actor?: string; created_at: string }
 type Run = { id: string; status: string; role: string; prompt?: string; created_at: string }
 const runStates: Record<string, string> = {
@@ -94,9 +93,8 @@ export function ArtifactCreate() {
 }
 
 export function ArtifactDetail({ id }: { id: string }) {
-  const { notify, refresh, open } = useApp()
+  const { notify, refresh, open, detailTab: tab, setDetailTab: setTab } = useApp()
   const detail = useData<Artifact>(artifactPath(id), signal => api(artifactPath(id), { signal }))
-  const [tab, setTab] = useState<Tab>('overview')
   const [labelsOpen, setLabelsOpen] = useState(false)
   const [relationshipOpen, setRelationshipOpen] = useState(false)
   const [followupOpen, setFollowupOpen] = useState(false)

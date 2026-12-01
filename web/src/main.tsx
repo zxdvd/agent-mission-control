@@ -6,7 +6,7 @@ import { Delivery, ArtifactDetail, ArtifactCreate, VerificationDetail } from './
 import { Work, Missions, Plans, WorkDetail, MissionDetail, PlanDetail, WorkCreate, MissionCreate, PlanCreate } from './Planning'
 import { Schedules, Activity, Settings, Manager, RunDetail, ScheduleDetail, ScheduleCreate, RunCreate } from './Operations'
 import { automaticNav, createTitles, details, isCreateKind, isDetailKind, isPage, navItems, otherNav, readRoute, routeHash, workspaceNav } from './navigation'
-import type { CreateKind, DetailKind, Page, Route } from './navigation'
+import type { CreateKind, DetailKind, DetailTab, Page, Route } from './navigation'
 import { AppContext, api, authRequiredEvent, hasSessionToken, Icon, setSessionToken, useData } from './shared'
 import type { Theme } from './shared'
 import { AuthPrompt, Modal, Search } from './overlays'
@@ -183,6 +183,14 @@ function App() {
     navigateTo({ page: isPage(page) ? page : 'overview', query: new URLSearchParams(query) })
   }, [navigateTo])
 
+  const replaceQuery = useCallback((query: URLSearchParams) => {
+    navigateTo({ ...route, query: new URLSearchParams(query) }, true)
+  }, [navigateTo, route])
+
+  const setDetailTab = useCallback((tab: DetailTab) => {
+    if (route.detail) navigateTo({ ...route, detail: { ...route.detail, tab } }, true)
+  }, [navigateTo, route])
+
   const open = useCallback((kind: string, id: string) => {
     if (kind === 'create' && isCreateKind(id)) {
       rememberFocus()
@@ -279,15 +287,26 @@ function App() {
     return () => phone.removeEventListener('change', sync)
   }, [])
 
+  const detailTab: DetailTab = route.detail?.tab ?? 'overview'
   const context = {
-    navigate, open, close, notify, refresh, query: route.query, theme, toggleTheme,
+    navigate, open, close, notify, refresh, query: route.query, replaceQuery, theme, toggleTheme, detailTab, setDetailTab,
     authenticate: authorize, authorize, signOut, authenticated: hasSessionToken(), revision, authRevision,
   }
 
   const View = pages[route.page]
   const detail = route.detail
+  const copyIDLabel = detail?.kind === 'work' ? '复制工作 ID' : detail?.kind === 'run' ? '复制 Run ID' : ''
   const DetailView = detail ? detailComponents[detail.kind] : null
   const Create = modal?.kind === 'create' ? createComponents[modal.entity] : null
+
+  async function copyText(value: string, copied: string, unavailable: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      notify(copied)
+    } catch {
+      notify(unavailable)
+    }
+  }
 
   return <AppContext.Provider value={context}>
     <div className="app" inert={blocked}>
@@ -310,16 +329,14 @@ function App() {
       inert={Boolean(modal || authOpen)} ref={setDrawerPanel} tabIndex={-1}>
       <div className="drawer-top">
         <div className="row"><span className="small bold">{details[detail.kind].title}</span>
-          <span className="mono muted">{detail.id}</span></div>
+          {copyIDLabel ? <button className="link mono muted drawer-id-copy" type="button"
+            aria-label={`${copyIDLabel} ${detail.id}`} title={copyIDLabel}
+            onClick={() => void copyText(detail.id, `已${copyIDLabel}`, '可从详情标题手工复制 ID')}>
+            {detail.id}<Icon name="copy" size="sm" />
+          </button> : <span className="mono muted">{detail.id}</span>}</div>
         <div className="row">
-          <button className="iconbtn" type="button" aria-label="复制详情链接" title="复制详情链接" onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(window.location.href)
-              notify('已复制详情链接')
-            } catch {
-              notify('可从地址栏复制详情链接')
-            }
-          }}><Icon name="copy" size="sm" /></button>
+          <button className="iconbtn" type="button" aria-label="复制详情链接" title="复制详情链接"
+            onClick={() => void copyText(window.location.href, '已复制详情链接', '可从地址栏复制详情链接')}><Icon name="copy" size="sm" /></button>
           <button className="iconbtn" type="button" data-autofocus aria-label="关闭详情" onClick={close}><Icon name="x" /></button>
         </div>
       </div>

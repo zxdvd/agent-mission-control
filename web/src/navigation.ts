@@ -44,7 +44,8 @@ export const createTitles = {
 export type Page = typeof navItems[number]['page']
 export type DetailKind = keyof typeof details
 export type CreateKind = keyof typeof createTitles
-export type Detail = { kind: DetailKind; id: string }
+export type DetailTab = 'overview' | 'verification' | 'history'
+export type Detail = { kind: DetailKind; id: string; tab?: DetailTab }
 export type Route = { page: Page; query: URLSearchParams; detail?: Detail; create?: CreateKind }
 
 export function isPage(value: string): value is Page {
@@ -83,7 +84,10 @@ export function readRoute(hash = window.location.hash): Route {
     kind = id.slice(0, delimiter)
     id = id.slice(delimiter + 1)
   }
-  const detail = isDetailKind(kind) && id ? { kind, id } : undefined
+  const detailTab = query.get('detailTab')
+  const tab = detailTab === 'verification' || detailTab === 'history' ? detailTab : undefined
+  query.delete('detailTab')
+  const detail: Detail | undefined = isDetailKind(kind) && id ? { kind, id, tab } : undefined
   const create = kind === 'create' && isCreateKind(id) ? id : undefined
   return { page, query, detail, create }
 }
@@ -92,6 +96,8 @@ export function routeHash(route: Route): string {
   let hash = '#/' + route.page
   if (route.detail) hash += '/' + route.detail.kind + '/' + encodeURIComponent(route.detail.id)
   else if (route.create) hash += '/create/' + route.create
-  const queryString = route.query.toString()
+  const query = new URLSearchParams(route.query)
+  if (route.detail?.tab && route.detail.tab !== 'overview') query.set('detailTab', route.detail.tab)
+  const queryString = query.toString()
   return queryString ? hash + '?' + queryString : hash
 }

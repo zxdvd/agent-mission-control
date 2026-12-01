@@ -712,12 +712,11 @@ function WorkProgress({ work, onCancel }: { work: Row; onCancel(): void }) {
   </form>
 }
 export function WorkDetail({ id }: DetailProps) {
-  const { open } = useApp()
+  const { open, detailTab: tab, setDetailTab } = useApp()
   const path = `/work/${segment(id)}`
   const data = useData(path, signal => api(path, { signal }))
   const missionID = data.data?.mission_id
   const mission = useData(`work-detail-mission:${missionID ?? ''}`, async signal => missionID ? api(`/missions/${segment(missionID)}`, { signal }) : undefined)
-  const [tab, setTab] = useState('overview')
   const [edit, setEdit] = useState(false)
   const [addProgress, setAddProgress] = useState(false)
   const mutation = useMutation()
@@ -756,8 +755,9 @@ export function WorkDetail({ id }: DetailProps) {
         <DrawerButton icon="plus" title="补充进展" onClick={() => setAddProgress(true)} />
       </div>
       {addProgress && <WorkProgress work={work} onCancel={() => setAddProgress(false)} />}
-      <div className="section-tab"><TabBar label="工作详情" tabs={[[ 'overview', '概况' ], [ 'evidence', '产物与证据' ], ['history', '动态与运行']]} selected={tab} choose={setTab} /></div>
-      {tab === 'history' ? <WorkHistory work={work} /> : tab === 'evidence' ? <>
+      <div className="section-tab"><TabBar label="工作详情" tabs={[[ 'overview', '概况' ], [ 'verification', '产物与证据' ], ['history', '动态与运行']]} selected={tab}
+        choose={value => setDetailTab(value === 'history' || value === 'verification' ? value : 'overview')} /></div>
+      {tab === 'history' ? <WorkHistory work={work} /> : tab === 'verification' ? <>
         <WorkArtifacts work={work} allowEdit />
         <WorkEvidence work={work} />
       </> : <>

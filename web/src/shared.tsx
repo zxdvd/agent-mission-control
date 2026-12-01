@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { icons } from './icon-names'
+import type { DetailTab } from './navigation'
 
 export type Row = Record<string, any>
 export type Theme = 'light' | 'dark'
@@ -120,6 +121,9 @@ type AppContextValue = {
   notify(text: string): void
   refresh(): void
   query: URLSearchParams
+  replaceQuery(query: URLSearchParams): void
+  detailTab: DetailTab
+  setDetailTab(tab: DetailTab): void
   theme: Theme
   toggleTheme(): void
   authenticate(): void

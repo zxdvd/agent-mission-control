@@ -167,6 +167,11 @@
   overflow-wrap: anywhere;
 }
 
+.drawer-id-copy {
+  min-width: 0;
+  text-align: left;
+}
+
 .modal .request-state {
   margin-block: 0.75rem;
 }
