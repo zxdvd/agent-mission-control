@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/execution"
@@ -218,5 +219,115 @@ func observe(t *testing.T, db *sql.DB, id string, o ledger.Observation) {
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeliveryReadyUsesFreshExplicitEligibilityForMyArtifacts(t *testing.T) {
+	_, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	ledger.Register(app, db, ledger.WithSCMCoverage(func(_ context.Context, provider string) (string, error) {
+		if provider == "gerrit" {
+			return "unconfigured", nil
+		}
+		return "confirmed", nil
+	}))
+	at := time.Now().UTC()
+	ready := createMR(t, app, 31, "")
+	stale := createMR(t, app, 32, "")
+	review := createMR(t, app, 33, "")
+	unknown := createMR(t, app, 34, "")
+	for id, ob := range map[string]ledger.Observation{
+		ready:   {Snapshot: json.RawMessage(`{"merge":"open","mergeability":"eligible","review":"approved","revision":"head"}`)},
+		stale:   {ObservedAt: at.Add(-48 * time.Hour).Format(time.RFC3339Nano), Snapshot: json.RawMessage(`{"merge":"open","mergeability":"eligible","review":"approved","revision":"old"}`)},
+		review:  {DiscoveryReasons: []string{"review_requested"}, Snapshot: json.RawMessage(`{"merge":"open","mergeability":"eligible","review":"pending","revision":"head"}`)},
+		unknown: {Snapshot: json.RawMessage(`{"merge":"open","review":"approved","revision":"head"}`)},
+	} {
+		observe(t, db, id, ob)
+	}
+	selected := request(t, app, http.MethodGet, "/delivery?view=ready&platform=gitlab&freshness=fresh", "", http.StatusOK)
+	if items := selected["items"].([]any); len(items) != 1 || items[0].(map[string]any)["id"] != ready {
+		t.Fatalf("ready included stale, unknown or another person's review: %v", selected)
+	}
+	pending := request(t, app, http.MethodGet, "/delivery?audience=review&view=pending", "", http.StatusOK)
+	if items := pending["items"].([]any); len(items) != 1 || items[0].(map[string]any)["id"] != review {
+		t.Fatalf("pending review should use its own audience: %v", pending)
+	}
+	empty := request(t, app, http.MethodGet, "/delivery?view=ready&platform=gerrit", "", http.StatusOK)
+	if c := empty["coverage"].(map[string]any); c["state"] != "unconfigured" || c["confirmed_zero"] != false {
+		t.Fatalf("missing SCM coverage claimed a confirmed zero: %v", empty)
+	}
+	partial := request(t, app, http.MethodGet, "/delivery?view=ready&platform=gitlab&project=no-match", "", http.StatusOK)
+	if c := partial["coverage"].(map[string]any); c["state"] != "partial" || c["confirmed_zero"] != false {
+		t.Fatalf("unknown and stale rows should keep a ready count unconfirmed: %v", partial)
+	}
+}
+
+func TestReviewAppliesOnlyToRecordedSubjectAndCoveredScope(t *testing.T) {
+	app, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	a := createMR(t, app, 201, "")
+	b := createMR(t, app, 202, "")
+	for _, id := range []string{a, b} {
+		observe(t, db, id, ledger.Observation{Snapshot: json.RawMessage(`{"merge":"open","revision":"same-head","base_revision":"same-base"}`)})
+	}
+	full := request(t, app, http.MethodPost, "/verifications", `{"target":"`+a+`","kind":"independent_review","independence":"verified","verdict":"passed","summary":"Reviewed one change","subject":{"uri":"https://gitlab.example.org/search/backend/-/merge_requests/201?diff=split","revision":"same-head","base_revision":"same-base","scope":"full_diff"}}`, http.StatusCreated)
+	request(t, app, http.MethodPost, "/verifications/"+full["id"].(string)+"/targets/"+b, "", http.StatusOK)
+	if got := delivery(t, app, a, "production")["verification"]; got != "passed" {
+		t.Fatalf("the actual reviewed artifact lost its evidence: %v", got)
+	}
+	if got := delivery(t, app, b, "production")["verification"]; got != "unknown" {
+		t.Fatalf("shared head and base made the wrong artifact pass: %v", got)
+	}
+	request(t, app, http.MethodPost, "/verifications", `{"target":"`+b+`","kind":"independent_review","independence":"verified","verdict":"passed","summary":"Reviewed SearchService.java","subject":{"revision":"same-head","base_revision":"same-base","scope":"module:search"}}`, http.StatusCreated)
+	if got := delivery(t, app, b, "production")["verification"]; got != "partial" {
+		t.Fatalf("module review was treated as full review: %v", got)
+	}
+}
+
+func TestTakingOverTrackedArtifactDoesNotReplayResolvedFeedback(t *testing.T) {
+	app, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	id := createMR(t, app, 45, "")
+	observe(t, db, id, ledger.Observation{ObservedAt: "2026-12-01T12:00:00Z", Snapshot: json.RawMessage(`{"merge":"open","revision":"head","feedback":[{"key":"note:42","kind":"comment","body":"Please add a test"}]}`)})
+	observe(t, db, id, ledger.Observation{ObservedAt: "2026-12-01T12:00:01Z", Snapshot: json.RawMessage(`{"merge":"open","revision":"head","feedback":[]}`)})
+	request(t, app, http.MethodPatch, "/artifacts/"+id, `{"management_mode":"managed","primary_followup_ref":"self"}`, http.StatusOK)
+	pending := request(t, app, http.MethodGet, "/pending?target="+id, "", http.StatusOK)
+	if len(pending["items"].([]any)) != 0 {
+		t.Fatalf("taking over replayed a resolved note: %v", pending)
+	}
+	observe(t, db, id, ledger.Observation{ObservedAt: "2026-12-01T12:00:02Z", Snapshot: json.RawMessage(`{"merge":"open","revision":"head","feedback":[{"key":"note:43","kind":"comment","body":"Please fix the new regression"}]}`)})
+	pending = request(t, app, http.MethodGet, "/pending?target="+id, "", http.StatusOK)
+	if items := pending["items"].([]any); len(items) != 1 || items[0].(map[string]any)["kind"] != "artifact.feedback" {
+		t.Fatalf("a fresh note did not become pending: %v", pending)
+	}
+}
+
+func TestSchedulesKeepWorkArrangedAndSurviveArtifactRedirect(t *testing.T) {
+	app, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	work := request(t, app, http.MethodPost, "/work", `{"title":"Stay current"}`, http.StatusCreated)
+	workID := work["id"].(string)
+	initial := request(t, app, http.MethodGet, "/work?unarranged=true", "", http.StatusOK)
+	if len(initial["items"].([]any)) != 1 {
+		t.Fatalf("unarranged work was missing: %v", initial)
+	}
+	request(t, app, http.MethodPost, "/schedules", `{"target_kind":"work","target":"`+workID+`","after":"1h","prompt":"Check the work"}`, http.StatusCreated)
+	arranged := request(t, app, http.MethodGet, "/work?unarranged=true", "", http.StatusOK)
+	if len(arranged["items"].([]any)) != 0 {
+		t.Fatalf("an active schedule was ignored: %v", arranged)
+	}
+	oldID := createMR(t, app, 301, "")
+	schedule := request(t, app, http.MethodPost, "/schedules", `{"target_kind":"artifact","target":"`+oldID+`","after":"1h","prompt":"Check the change"}`, http.StatusCreated)
+	newID := request(t, app, http.MethodPost, "/artifacts", `{"uri":"https://gitlab.example.org/moved/repo/-/merge_requests/301"}`, http.StatusCreated)["id"].(string)
+	for _, id := range []string{newID, oldID} {
+		observe(t, db, id, ledger.Observation{CanonicalKey: "gitlab:https://gitlab.example.org/17!301", Snapshot: json.RawMessage(`{"merge":"open","revision":"head"}`)})
+	}
+	got := request(t, app, http.MethodGet, "/schedules/"+schedule["id"].(string), "", http.StatusOK)
+	if got["target"] != newID || got["next_due_at"] != schedule["next_due_at"] {
+		t.Fatalf("merge changed or stranded the artifact's scheduled check: %v", got)
+	}
+	if patched := request(t, app, http.MethodPatch, "/artifacts/"+oldID, `{"labels_add":["watch"]}`, http.StatusOK); patched["id"] != newID {
+		t.Fatalf("old artifact reference did not follow canonical identity for writes: %v", patched)
 	}
 }
