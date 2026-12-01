@@ -339,6 +339,13 @@ function App() {
   </AppContext.Provider>
 }
 
+type NavigationCounts = {
+  attentions: number
+  work: number
+  delivery: number | null
+  delivery_coverage: string
+}
+
 function Sidebar({ page, navigate, onSearch, theme, toggleTheme }: {
   page: Page
   navigate(page: string): void
@@ -346,10 +353,23 @@ function Sidebar({ page, navigate, onSearch, theme, toggleTheme }: {
   theme: Theme
   toggleTheme(): void
 }) {
+  const { data: counts } = useData('navigation-counts', (signal) => api<NavigationCounts>('/navigation/counts', { signal }))
+  const badges = {
+    overview: { count: counts?.attentions, description: '待处理决定', partial: false },
+    work: { count: counts?.work, description: '开放工作', partial: false },
+    delivery: { count: counts?.delivery, description: '我的开放产物（已同步）', partial: counts?.delivery_coverage !== 'confirmed' },
+  }
+
   function button(item: typeof navItems[number]): ReactNode {
+    const badge = item.page === 'overview' || item.page === 'work' || item.page === 'delivery' ? badges[item.page] : undefined
+    const hint = badge && (badge.count == null ? `${badge.description}数量未知` :
+      `${badge.description} ${badge.partial ? '至少 ' : ''}${badge.count} 项`)
+    const count = badge?.count == null ? '—' : `${badge.count}${badge.partial ? '+' : ''}`
     return <button key={item.page} type="button" className={`nav-item ${page === item.page ? 'active' : ''}`}
-      aria-current={page === item.page ? 'page' : undefined} title={item.title} onClick={() => navigate(item.page)}>
+      aria-current={page === item.page ? 'page' : undefined} aria-label={item.title}
+      aria-description={hint} title={item.title} onClick={() => navigate(item.page)}>
       <Icon name={item.icon} /><span className="nav-label">{item.title}</span>
+      {badge && <span className="count" title={hint} aria-hidden="true">{count}</span>}
     </button>
   }
 

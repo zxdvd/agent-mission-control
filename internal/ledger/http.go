@@ -45,6 +45,7 @@ func Register(r chi.Router, db *sql.DB, options ...Option) {
 	r.Get("/artifacts", s.listArtifacts)
 	r.Get("/delivery", s.listArtifacts)
 	r.Get("/delivery/summary", s.deliverySummary)
+	r.Get("/navigation/counts", s.navigationCounts)
 	r.Post("/artifacts", s.addArtifact)
 	r.Get("/artifacts/{id}", s.artifactDetail)
 	r.Patch("/artifacts/{id}", s.updateArtifact)

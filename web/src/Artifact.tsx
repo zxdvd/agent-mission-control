@@ -11,6 +11,11 @@ import type { Artifact, Page, Verification } from './delivery-ui'
 type Submit = (data: FormData) => Promise<unknown>
 type Tab = 'overview' | 'verification' | 'history'
 type Activity = { id: number; kind: string; summary: string; actor?: string; created_at: string }
+type Run = { id: string; status: string; role: string; prompt?: string; created_at: string }
+const runStates: Record<string, string> = {
+  queued: '等待执行', starting: '正在启动', running: '执行中', completed: '已结束', failed: '执行异常',
+  cancelled: '已取消', unknown: '待核对', interrupted: '已中断',
+}
 
 const encoded = encodeURIComponent
 const artifactPath = (id: string) => `/artifacts/${encoded(id)}`
@@ -64,9 +69,9 @@ export function ArtifactCreate() {
     const title = field(data, 'title')
     const target = field(data, 'followup_work')
     const artifact = await write<Artifact>('POST', '/artifacts', {
-      uri: field(data, 'uri'), ...(title ? { title } : {}), management_mode: mode,
+      uri: field(data, 'uri'), ...(title ? { title } : {}),
       ...(work.trim() ? { work_id: work.trim(), relation: field(data, 'relation') } : {}),
-      ...(mode === 'managed' ? { primary_followup_ref: destination === 'self' ? 'self' : target, primary_followup_kind: destination === 'self' ? 'artifact' : 'work' } : {}),
+      ...(mode === 'managed' ? { management_mode: 'managed', primary_followup_ref: destination === 'self' ? 'self' : target, primary_followup_kind: destination === 'self' ? 'artifact' : 'work' } : {}),
     })
     refresh()
     notify('已登记产物')
@@ -138,7 +143,7 @@ export function ArtifactDetail({ id }: { id: string }) {
   ].filter(Boolean).join(' · ')
   const externalCondition = !a.observation_supported ? '不适用' : a.delivery.merge === 'merged' && !stale ? '已合并'
     : !stale && a.delivery.mergeability === 'eligible' ? '已确认具备条件' : !stale && a.delivery.mergeability === 'blocked' ? '外部平台报告未满足条件'
-    : '尚未确认；评审通过不等于可合并'
+    : '尚未确认。评审通过不等于可合并'
   const recorded = verification.data?.items ?? []
   const productionCheck = recorded.find(item => item.kind === 'production_check' && item.environment === a.delivery.environment)
 
@@ -218,15 +223,18 @@ export function ArtifactDetail({ id }: { id: string }) {
           <button className="iconbtn" aria-label="复制外部引用" onClick={copy}><Icon name="copy" size="sm" /></button>
         </div>],
       ]} />
-      <div className="section-tab"><div className="tabs" aria-label="产物详情视图">
+      <div className="section-tab"><div className="tabs" role="tablist" aria-label="产物详情视图">
         {([['overview', '概况'], ['verification', '验证证据'], ['history', '相关动态']] as const).map(([key, label]) =>
-          <button className={`tab ${key === tab ? 'on' : ''}`} key={key} aria-pressed={key === tab} onClick={() => setTab(key)}>{label}</button>)}
+          <button className={`tab ${key === tab ? 'active' : ''}`} key={key} role="tab" aria-selected={key === tab} onClick={() => setTab(key)}>{label}</button>)}
       </div></div>
       {tab === 'history' ? <>
+        <ArtifactRuns artifactID={a.id} />
+        <Section title="相关动态">
         <State loading={history.loading && !history.data} error={history.error} retry={history.reload} empty={history.data?.items.length === 0 ? '暂无相关动态' : undefined} />
         {Boolean(history.data?.items.length) && <div className="panel activity-list">{[...(history.data?.items ?? [])].reverse().map(item => <div key={item.id} className="panel-row row">
           <Icon name="activity" size="sm" /><div className="grow"><div className="small bold">{item.summary}</div><div className="tiny muted">{[item.actor, item.kind].filter(Boolean).join(' · ')}</div></div><span className="tiny muted">{formatDate(item.created_at)}</span>
         </div>)}</div>}
+        </Section>
       </> : tab === 'verification' ? <>
         <div className="row artifact-evidence-actions"><button className="btn small" onClick={() => setVerificationOpen(!verificationOpen)}><Icon name="plus" size="sm" />登记验证</button></div>
         {verificationOpen && <VerificationForm artifact={a} onClose={() => setVerificationOpen(false)} />}
@@ -239,6 +247,7 @@ export function ArtifactDetail({ id }: { id: string }) {
           <div className="panel-row row space"><span className="small">生产观察</span>{productionCheck ? <button className="link" onClick={() => open('verification', productionCheck.id)}>{verdictLabel(productionCheck)}</button> : <Tag>未确认</Tag>}</div>
         </div></Section>
         <Section title="当前跟进"><div className="drawer-note">{continuation}</div></Section>
+        <ArtifactRuns artifactID={a.id} />
         <Section title="验证摘要">
           <State loading={verification.loading && !verification.data} error={verification.error} retry={verification.reload} empty={verification.data?.items.length === 0 ? '暂无适用于当前产物的验证记录' : undefined} />
           {recorded.length > 0 && <div className="panel">{recorded.slice(0, 3).map(item => <EvidenceRow key={item.id} item={item} stale={stale} />)}</div>}
@@ -257,6 +266,28 @@ export function ArtifactDetail({ id }: { id: string }) {
       {uri && <a className="btn primary" href={uri} target="_blank" rel="noopener noreferrer"><Icon name="external" size="sm" />打开外部引用</a>}
     </div>
   </>
+}
+
+function ArtifactRuns({ artifactID }: { artifactID: string }) {
+  const { open } = useApp()
+  const [cursor, setCursor] = useState('')
+  const path = `/runs?${new URLSearchParams({ target_kind: 'artifact', target: artifactID, limit: '10', ...(cursor ? { cursor } : {}) })}`
+  const runs = useData<Page<Run>>(path, signal => api(path, { signal }))
+  const items = runs.data?.items ?? []
+  return <Section title="关联运行">
+    <State loading={runs.loading && !runs.data} error={runs.error} retry={runs.reload} empty={runs.data && items.length === 0 ? '暂无关联运行' : undefined} />
+    {items.length > 0 && <div className="panel">{items.map(run => <div className="panel-row row" key={run.id}>
+      <Icon name="terminal" size="sm" />
+      <div className="grow"><button className="link small" onClick={() => open('run', run.id)}>{run.prompt || run.id}</button>
+        <div className="tiny muted">{[run.id, formatDate(run.created_at)].join(' · ')}</div>
+      </div>
+      <Tag>{runStates[run.status] || run.status}</Tag>
+    </div>)}</div>}
+    {(cursor || runs.data?.next_cursor) && <div className="artifact-pagination row">
+      {cursor && <button className="link" onClick={() => setCursor('')}>回到首页</button>}
+      {runs.data?.next_cursor && <button className="link" onClick={() => setCursor(runs.data?.next_cursor || '')}>下一页 <Icon name="chevron" size="sm" /></button>}
+    </div>}
+  </Section>
 }
 
 function FollowupForm({ artifact, close, save }: { artifact: Artifact; close: () => void; save: (kind: string, id: string) => Promise<unknown> }) {

@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
-import { artifactRef, DeliveryLabel, errorText, externalURL, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
+import { artifactRef, DeliveryLabel, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
 import type { Artifact, Coverage, Option, Page } from './delivery-ui'
 import './delivery.css'
 
 export { ArtifactCreate, ArtifactDetail, VerificationDetail } from './Artifact'
 
+type Source = { provider: string; configured: boolean; discovery_enabled: boolean; status: string; last_success_at?: string }
 type ScopeSummary = { counts: Record<string, number>; coverage: Coverage }
 type DeliveryList = Page<Artifact> & { coverage?: Coverage }
 type BatchResult = { items: { index: number; ok: boolean; error?: { message: string } }[] }
@@ -91,6 +92,7 @@ export function Delivery() {
   const list = useData<DeliveryList>(requestPath, signal => api(requestPath, { signal }))
   const summaryPath = `/delivery/summary?${new URLSearchParams({ environment })}`
   const summary = useData<Record<string, ScopeSummary>>(summaryPath, signal => api(summaryPath, { signal }))
+  const sources = useData<Page<Source>>('delivery:discovery', signal => api('/discovery', { signal }))
   const repoOptions = useData(`delivery:repositories:${scope}:${advanced}`, signal => advanced ? repositories(scope, signal) : Promise.resolve([]))
   const records = list.data?.items ?? []
   const selectCount = records.filter(a => selected.has(a.id)).length
@@ -109,7 +111,23 @@ export function Delivery() {
   const fields: [string, string, Option[]][] = [['project', '仓库', [['', '全部仓库'], ...projects.map(repo => [repo, repo] as const)]], ...filterFields]
   const active = fields.filter(([field]) => Boolean(query.get(field)))
   const scopeSummary = summary.data?.[scope]
-  const readyUnknown = view === 'ready' && !list.data?.coverage?.confirmed_zero && list.data?.coverage?.state !== 'confirmed'
+  const coverage = list.data?.coverage?.state
+  const readyUnknown = view === 'ready' && !list.data?.coverage?.confirmed_zero && coverage !== 'confirmed'
+  const provider = query.get('platform')
+  const scms = (sources.data?.items ?? []).filter(source => !provider || source.provider === provider)
+  const lastSuccess = scms.map(source => source.last_success_at).filter(Boolean).sort().at(-1)
+  const availability = provider === 'other' || scope === 'hidden' ? undefined
+    : coverage === 'unconfigured' ? 'unconfigured'
+    : coverage === 'error' || scms.some(source => source.status === 'error' || source.status === 'misconfigured') ? 'error'
+    : coverage === 'initial' || scms.some(source => source.configured && !source.last_success_at && ['pending_initial_sync', 'queued'].includes(source.status)) ? 'initial'
+    : coverage === 'partial' && (!records.length || !scms.some(source => source.discovery_enabled)) ? 'partial'
+    : undefined
+  const noCount = list.loading || Boolean(list.error) || !list.data || (!records.length && (readyUnknown || Boolean(availability)))
+
+  function visibleCount(rollup: ScopeSummary | undefined, key: string, local = false) {
+    if (availability && !local && rollup?.counts[key] === 0) return '—'
+    return viewCount(rollup, key, local)
+  }
 
   function clearFilters() {
     change({ ...Object.fromEntries(fields.map(([field]) => [field, ''])), view: '', q: '' })
@@ -157,7 +175,7 @@ export function Delivery() {
     finally { setSaving(false) }
   }
 
-  const empty = view === 'ready' && readyUnknown ? (list.data?.coverage?.state === 'unconfigured' ? '尚未配置 SCM，待合并数量未确认' : '可合并数量未确认，等待 SCM 同步')
+  const empty = availability ? '暂无可显示的缓存产物' : view === 'ready' && readyUnknown ? '可合并数量未确认，等待 SCM 同步'
     : active.length || searchQuery || view !== 'all' ? '未找到匹配产物' : '暂无产物'
 
   return <>
@@ -165,7 +183,7 @@ export function Delivery() {
       {scopes.filter(([key]) => key !== 'hidden' || scope === 'hidden' || Boolean(summary.data?.hidden?.counts.all)).map(([key, label]) =>
         <button key={key} className={`scope-option ${scope === key ? 'active' : ''}`} aria-pressed={scope === key}
           onClick={() => change({ scope: '', hidden: key === 'hidden' ? 'true' : '', audience: key === 'hidden' ? 'all' : key })}>
-          {label}<span className="scope-count">{viewCount(summary.data?.[key], 'all', true)}</span>
+          {label}<span className="scope-count">{visibleCount(summary.data?.[key], 'all', key === 'hidden')}</span>
         </button>)}
       <div className="scope-end row tiny muted">
         {Boolean(scopeSummary?.counts.sync) && <button className="scope-sync" onClick={() => change({ view: 'sync' })}><Icon name="alert" size="sm" /> {scopeSummary?.counts.sync} 条同步待核对</button>}
@@ -174,10 +192,10 @@ export function Delivery() {
     </div>
     <div className="status-filterbar">
       {quickViews.map(([key, label]) => <button key={key} className={`status-filter ${view === key ? 'active' : ''}`} aria-pressed={view === key}
-        onClick={() => change({ view: key === 'all' ? '' : key })}>{label} <span>{viewCount(scopeSummary, key, scope === 'hidden')}</span></button>)}
+        onClick={() => change({ view: key === 'all' ? '' : key })}>{label} <span>{visibleCount(scopeSummary, key, scope === 'hidden')}</span></button>)}
       <select className="details-field extra-views" aria-label="更多快捷视图" value={extraViews.some(([key]) => key === view) ? view : ''}
         onChange={event => change({ view: event.target.value })}>
-        <Options values={[[ '', '更多视图' ], ...extraViews.map(([key, label]) => [key, `${label} ${viewCount(scopeSummary, key, scope === 'hidden')}`] as const)]} />
+        <Options values={[[ '', '更多视图' ], ...extraViews.map(([key, label]) => [key, `${label} ${visibleCount(scopeSummary, key, scope === 'hidden')}`] as const)]} />
       </select>
     </div>
     <div className="toolbar delivery-toolbar">
@@ -185,7 +203,7 @@ export function Delivery() {
       <button className={`btn ${advanced ? 'selected' : ''}`} aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}><Icon name="filter" size="sm" />筛选{active.length ? ` · ${active.length}` : ''}</button>
       <div className="field sort-field"><select aria-label="排序" value={sort} onChange={event => change({ sort: event.target.value })}><Options values={sorts} /></select></div>
       <span className="grow" />
-      <span className="tiny muted result-count">{list.loading || list.error || readyUnknown && records.length === 0 ? '数量未确认' : `${records.length}${list.data?.next_cursor ? '+' : ''} 个产物`}</span>
+      <span className="tiny muted result-count">{noCount ? '数量未确认' : `${records.length}${list.data?.next_cursor ? '+' : ''} 个产物`}</span>
       <button className="btn density-btn" onClick={() => setCompact(!compact)}><Icon name="list" size="sm" />{compact ? '舒适' : '紧凑'}</button>
       <button className="btn small" onClick={refreshCache} disabled={saving}><Icon name="refresh" size="sm" />刷新缓存</button>
     </div>
@@ -198,6 +216,16 @@ export function Delivery() {
       {active.map(([key, label, options]) => <button className="summary-chip" key={key} onClick={() => change({ [key]: '' })}>
         {label}：{options.find(([value]) => value === query.get(key))?.[1] || query.get(key)} <Icon name="x" size="sm" />
       </button>)}
+    </div>}
+    {availability && <div className="inline-alert delivery-source-notice" role="status">
+      <Icon name={availability === 'initial' ? 'clock' : 'alert'} size="sm" />
+      <div className="grow">
+        <div>{availability === 'unconfigured' ? '尚未配置 SCM' : availability === 'initial' ? '正在首次同步，数量尚未确认' : availability === 'partial' ? 'SCM 覆盖范围未确认' : 'SCM 同步失败，保留缓存产物'}</div>
+        {lastSuccess && <div className="tiny muted">最近成功同步 {formatDate(lastSuccess)}</div>}
+        {availability === 'unconfigured' && <div className="tiny muted">可手工登记产物，或运行 <code>{'pmc artifact add <URL>'}</code></div>}
+      </div>
+      {availability === 'unconfigured' && <button className="btn small" onClick={() => navigate('settings')}>前往设置</button>}
+      {availability === 'error' && <button className="btn small" disabled={saving} onClick={refreshCache}>重试同步</button>}
     </div>}
     {view === 'sync' && <div className="inline-alert"><Icon name="alert" size="sm" /><span>保留上次成功快照。未知和陈旧状态不计入已确认的可操作数量。</span></div>}
     {flashedErrors.length > 0 && <State error={flashedErrors.join('；')} />}
@@ -217,7 +245,7 @@ export function Delivery() {
         <tbody>{records.map(a => <ArtifactRow key={a.id} artifact={a} selected={selected.has(a.id)} onSelect={() => toggle(a.id)} onOpen={() => open('artifact', a.id)} />)}</tbody>
       </table></div>}
       {list.data && !records.length && (active.length > 0 || searchQuery || view !== 'all') && <div className="row delivery-empty-action"><button className="btn small" onClick={clearFilters}>清除筛选</button></div>}
-      <div className="tablefoot"><span>{list.error || readyUnknown && records.length === 0 ? '当前数量未知' : `显示 ${records.length} 项${scopeSummary?.counts.all !== undefined ? ` / ${scopeSummary.counts.all} 项缓存产物` : ''}`}</span>
+      <div className="tablefoot"><span>{noCount ? '当前数量未知' : `显示 ${records.length} 项${scopeSummary?.counts.all !== undefined ? ` / ${scopeSummary.counts.all} 项缓存产物` : ''}`}</span>
         <div className="row">
           {query.has('cursor') && <button className="link" onClick={() => change({ cursor: '' }, true)}>回到首页</button>}
           {list.data?.next_cursor && <button className="link" onClick={() => change({ cursor: list.data?.next_cursor || '' }, true)}>下一页 <Icon name="chevron" size="sm" /></button>}

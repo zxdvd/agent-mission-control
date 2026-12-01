@@ -213,7 +213,12 @@ func readDeskSide(ctx context.Context, tx *sql.Tx, result *deskPage) error {
 		SELECT
 			(SELECT count(*) FROM attentions WHERE state='open'),
 			(SELECT count(*) FROM runs WHERE status IN ('starting','running')),
-			(SELECT count(*) FROM runs WHERE status='queued') + (SELECT count(*) FROM pending_events WHERE state IN ('queued','parked')),
+			(SELECT count(*) FROM runs WHERE status='queued') + (
+				SELECT count(DISTINCT CASE WHEN p.preferred_run='' THEN 'pending:' || p.id ELSE 'run:' || p.preferred_run END)
+				FROM pending_events p WHERE p.state IN ('queued','parked') AND NOT EXISTS (
+					SELECT 1 FROM runs q WHERE q.id=p.preferred_run AND q.status='queued'
+				)
+			),
 			(SELECT count(*) FROM runs WHERE status='unknown' OR needs_review),
 			coalesce((SELECT max(last_dispatch_at) FROM schedules WHERE role='manager'),''),
 			coalesce((SELECT min(nullif(next_due_at,'')) FROM schedules WHERE role='manager' AND state='active'),'')

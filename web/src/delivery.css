@@ -11,3 +11,5 @@
 .artifact-evidence-links { display: grid; gap: 6px; overflow-wrap: anywhere; }
 .artifact-json { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; padding: 8px; margin: 0; font-size: 12px; }
 .artifact-relations .link { text-align: left; overflow-wrap: anywhere; }
+
+.delivery-source-notice { margin-bottom: 10px; }

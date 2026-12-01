@@ -2,6 +2,8 @@ import { Fragment, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, APIError, Icon, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
+import { DeliveryLabel, Freshness } from './delivery-ui'
+import type { Artifact } from './delivery-ui'
 import './planning.css'
 
 type Page = { items: Row[]; next_cursor?: string }
@@ -558,8 +560,14 @@ function LinkedRows({ path, label, kind, title, icon }: { path: string; label: s
 function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) {
   const mutation = useMutation()
   const [add, setAdd] = useState(false)
+  const [cursor, setCursor] = useState('')
   const links: Row[] = work.artifacts ?? []
   const linksPath = `/work/${segment(work.id)}/artifacts`
+  const factsPath = endpoint('/artifacts', { work_id: work.id, environment: work.delivery?.environment, hidden: 'any', limit: '20', cursor })
+  const facts = useData(links.length ? factsPath : 'no-work-artifacts', async signal => links.length
+    ? api<{ items: Artifact[]; next_cursor?: string }>(factsPath, { signal }) : undefined)
+  const byID = new Map(facts.data?.items.map(artifact => [artifact.id, artifact]))
+  const visibleLinks = facts.data ? links.filter(link => byID.has(link.artifact_id)) : links.slice(0, 20)
   function addLink(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
@@ -567,15 +575,29 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
     void mutation.mutate(() => write('POST', `${linksPath}/${segment(id)}`, { relation: fields.get('relation'), note: fields.get('note') }), '已关联产物', () => setAdd(false))
   }
   return <Section title="关联产物">
-    {links.length ? <div className="panel">{links.map(link => <div className="panel-row row planning-wrap" key={link.artifact_id + link.relation}>
-      <div className="platform-icon"><Icon name="git" size="sm" /></div>
-      <div className="grow"><TargetLink kind="artifact" id={link.artifact_id}>{link.title}</TargetLink><div className="tiny muted">{link.artifact_id}{link.note && ` · ${link.note}`}</div></div>
-      <span className="tag">{relations[link.relation as keyof typeof relations] ?? link.relation}</span>
-      {allowEdit && <button type="button" className="iconbtn" aria-label={`移除产物关系 ${link.artifact_id}`} disabled={mutation.busy} onClick={() => {
-        const path = endpoint(`${linksPath}/${segment(link.artifact_id)}`, { relation: link.relation })
-        void mutation.mutate(() => write('DELETE', path), '已移除产物关系')
-      }}><Icon name="x" size="sm" /></button>}
-    </div>)}</div> : <div className="note">暂无关联产物</div>}
+    {links.length ? <div className="panel">
+      <State loading={facts.loading && !facts.data} error={facts.error} retry={facts.reload} empty={facts.data && !visibleLinks.length && '本页暂无产物'} />
+      {visibleLinks.map(link => {
+        const artifact = byID.get(link.artifact_id)
+        return <div className="panel-row planning-artifact-row" key={link.artifact_id + link.relation}>
+          <div className="row planning-wrap">
+            <div className="platform-icon"><Icon name="git" size="sm" /></div>
+            <div className="grow"><TargetLink kind="artifact" id={link.artifact_id}>{link.title}</TargetLink><div className="tiny muted">{link.artifact_id}{link.note && ` · ${link.note}`}</div></div>
+            <span className="tag">{relations[link.relation as keyof typeof relations] ?? link.relation}</span>
+            {allowEdit && <button type="button" className="iconbtn" aria-label={`移除产物关系 ${link.artifact_id}`} disabled={mutation.busy} onClick={() => {
+              const path = endpoint(`${linksPath}/${segment(link.artifact_id)}`, { relation: link.relation })
+              void mutation.mutate(() => write('DELETE', path), '已移除产物关系')
+            }}><Icon name="x" size="sm" /></button>}
+          </div>
+          {artifact && <div className="work-delivery" aria-label="产物交付状态">
+            {artifact.observation_supported && <span className="row">合并 <DeliveryLabel artifact={artifact} field="merge" /></span>}
+            {(artifact.observation_supported || artifact.delivery.deployment !== 'unconfirmed') && <span className="row">部署 <DeliveryLabel artifact={artifact} field="deployment" /></span>}
+            <Freshness artifact={artifact} />
+          </div>}
+        </div>
+      })}
+      <Pages cursor={cursor} next={facts.data?.next_cursor} choose={setCursor} />
+    </div> : <div className="note">暂无关联产物</div>}
     {allowEdit && !add && <div className="planning-detail-actions"><DrawerButton icon="plus" title="关联现有产物" onClick={() => setAdd(true)} /></div>}
     {add && <form className="planning-form planning-inline-form" onSubmit={addLink}>
       <Input label="产物 ID" name="id" required placeholder="A_…" />

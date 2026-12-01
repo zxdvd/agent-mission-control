@@ -3,6 +3,8 @@ import type { ReactNode } from 'react'
 import { api, Icon, useApp, useData } from './shared'
 import type { Row } from './shared'
 import { BatchDecisions } from './overview-forms'
+import { artifactRef, DeliveryLabel } from './delivery-ui'
+import type { Artifact } from './delivery-ui'
 import './overview.css'
 
 export { AttentionDetail, UpdateDetail, AttentionCreate, UpdateCreate } from './overview-forms'
@@ -65,17 +67,6 @@ const workLabels: Record<string, [string, string, string]> = {
   external: ['等待外部事件', '', 'clock'],
   unarranged: ['待安排', '', 'circle'],
 }
-const reviewLabels: Record<string, [string, string]> = {
-  not_requested: ['未请求 Review', ''], pending: ['评审中', 'blue'], feedback: ['有评审意见', 'amber'], approved: ['评审通过', 'green'],
-}
-const verificationLabels: Record<string, [string, string]> = {
-  passed: ['独立审查通过', 'green'], failed: ['有审查发现', 'amber'], partial: ['证据覆盖不足', 'amber'],
-  historical: ['历史验证', ''],
-}
-const deploymentLabels: Record<string, [string, string]> = {
-  confirmed: ['已确认部署', 'green'], rolled_back: ['已知回滚', 'amber'], withdrawn: ['部署证据已撤回', 'amber'],
-}
-
 function params(input: Record<string, string>) {
   return new URLSearchParams(input)
 }
@@ -244,7 +235,8 @@ function WorkFact({ item }: { item: WorkRow }) {
   const next: Record<string, string> = {
     run: item.continuation || '本轮执行中',
     reconcile: '核对上轮执行与外部事实',
-    queued_run: item.run_error || '执行请求已保留',
+    queued_run: /automatic runtime is disabled|Herdr Core executable is unavailable|runtime profile is unsupported|harness executable is unavailable|harness path cannot be resolved/i.test(item.run_error || '')
+      ? '待执行环境 · 请求已保留' : '执行请求已保留',
     pending: '已保留待处理输入',
     schedule: item.next_due_at ? timeText(item.next_due_at) + ' · 计划接续' : '已记录接续安排',
     attention: '等待回复',
@@ -253,7 +245,7 @@ function WorkFact({ item }: { item: WorkRow }) {
   }
   return <>
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
-    <span className="home-work-next" title={next[item.reason]}>{next[item.reason]}</span>
+    <span className="home-work-next" title={item.run_error || next[item.reason]}>{next[item.reason]}</span>
   </>
 }
 
@@ -289,12 +281,8 @@ function WorkDesk({ result, counts, current, filter, expanded, expand, collapse 
   </div>
 }
 
-function DeskTag({ value }: { value: [string, string] }) {
-  return <span className={'tag ' + value[1]}>{value[0]}</span>
-}
-
 function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, collapse }: {
-  result: ViewResult<Page>; summary?: DeliveryScope; scope: string; view: string; show(scope: string, view: string): void
+  result: ViewResult<Page<Artifact>>; summary?: DeliveryScope; scope: string; view: string; show(scope: string, view: string): void
   expanded: boolean; expand(): void; collapse(): void
 }) {
   const { open } = useApp()
@@ -317,14 +305,12 @@ function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, co
         const delivery = row.delivery ?? {}
         const stale = delivery.freshness === 'stale'
         const freshness = stale ? '上次确认 ' + (timeText(row.observed_at) || '时间未知') : delivery.freshness === 'initial' ? '未同步' : ''
-        const reference = row.snapshot?.iid ? '!' + row.snapshot.iid : row.snapshot?.change_number ? '#' + row.snapshot.change_number : row.id
+        const reference = artifactRef(row)
         return <button type="button" className="home-artifact-row" key={row.id} onClick={() => open('artifact', row.id)}>
           <span className="home-work-title"><span className="home-primary">{row.title}</span>
             <span className="home-sub">{[row.project, reference, freshness].filter(Boolean).join(' · ')}</span></span>
-          <span className="home-artifact-review"><DeskTag value={reviewLabels[delivery.review] ?? ['评审未知', '']} /></span>
-          <span className="home-artifact-state"><DeskTag value={delivery.merge === 'merged'
-            ? deploymentLabels[delivery.deployment] ?? ['部署未确认', '']
-            : verificationLabels[delivery.verification] ?? ['验证未确认', '']} /></span>
+          <span className="home-artifact-review"><DeliveryLabel artifact={row} field="review" /></span>
+          <span className="home-artifact-state"><DeliveryLabel artifact={row} field={delivery.merge === 'merged' ? 'deployment' : 'verification'} /></span>
           <Icon name="chevron" size="sm" />
         </button>
       })}
@@ -417,7 +403,7 @@ export function Overview() {
       readDeskPages(work, limit, signal))
   const summary = useData('overview-delivery-summary', (signal) => api<DeliverySummary>('/delivery/summary', { signal }))
   const delivery = useData('overview-delivery:' + activeKey + ':' + limit, (signal) => isDelivery ?
-    readPages<Row>('/delivery', { audience: scope, view }, limit, signal) : Promise.resolve(undefined))
+    readPages<Artifact>('/delivery', { audience: scope, view }, limit, signal) : Promise.resolve(undefined))
   const highlights = useData('overview-highlights', (signal) => api<Page>('/highlights?limit=3', { signal }))
 
   function showWork(filter: WorkState) {

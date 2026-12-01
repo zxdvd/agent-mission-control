@@ -29,6 +29,8 @@
 .planning-markdown pre { white-space: pre-wrap; background: var(--subtle); margin: 0; padding: 8px; border-radius: 5px; }
 .planning-evidence-details { margin-top: 8px; }
 .planning-evidence-details summary { cursor: pointer; padding: 7px 8px; color: var(--muted); }
+.planning-artifact-row .work-delivery { gap: 8px; margin-top: 7px; }
+.planning-artifact-row .sync-cell { margin-inline-start: auto; }
 @media (max-width: 600px) {
   .planning-toolbar .planning-search { flex: 1 1 100%; }
   .work-row.planning-button-row { grid-template-columns: 24px minmax(0, 1fr) auto; row-gap: 4px; }
