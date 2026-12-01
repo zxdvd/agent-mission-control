@@ -109,11 +109,21 @@ func Register(router chi.Router, db *sql.DB) {
 		}
 		query, args := addListFilters("SELECT "+scheduleColumns+" FROM schedules WHERE 1=1", nil, values,
 			listFilter{"target_kind", "target_kind"}, listFilter{"target", "target"}, listFilter{"state", "state"})
-		sendListPage(w, r, db, query, args, pageOrder{"created_at", "id", true}, scanSchedule,
+		page, err := readListPage(values)
+		if err != nil {
+			reply[any](w, 0, nil, err)
+			return
+		}
+		ctx := r.Context()
+		result, err := selectListPage(ctx, db, query, args, pageOrder{"created_at", "id", true}, page, scanSchedule,
 			func(schedule Schedule) (string, string) { return schedule.CreatedAt, schedule.ID })
+		if err == nil {
+			err = annotateScheduleTargets(ctx, db, result.Items)
+		}
+		reply(w, http.StatusOK, result, err)
 	})
 	router.Get("/schedules/{id}", func(w http.ResponseWriter, r *http.Request) {
-		s, err := getSchedule(r.Context(), db, id(r))
+		s, err := readScheduleView(r.Context(), db, id(r))
 		reply(w, 200, s, err)
 	})
 	writeSchedule := func(w http.ResponseWriter, r *http.Request, id string, status int, c scheduleChange) {

@@ -15,16 +15,18 @@ import (
 type Schedule struct {
 	ID string `json:"id"`
 	Dispatch
-	Skill          string `json:"skill,omitempty"`
-	TimingKind     string `json:"timing_kind"`
-	TimingSpec     string `json:"timing_spec"`
-	Timezone       string `json:"timezone"`
-	NextDueAt      string `json:"next_due_at,omitempty"`
-	LastDispatchAt string `json:"last_dispatch_at,omitempty"`
-	State          string `json:"state"`
-	Revision       int    `json:"revision"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	Skill          string       `json:"skill,omitempty"`
+	TimingKind     string       `json:"timing_kind"`
+	TimingSpec     string       `json:"timing_spec"`
+	Timezone       string       `json:"timezone"`
+	NextDueAt      string       `json:"next_due_at,omitempty"`
+	LastDispatchAt string       `json:"last_dispatch_at,omitempty"`
+	State          string       `json:"state"`
+	TargetStatus   string       `json:"target_status,omitempty"`
+	LatestRun      *scheduleRun `json:"latest_run,omitempty"`
+	Revision       int          `json:"revision"`
+	CreatedAt      string       `json:"created_at"`
+	UpdatedAt      string       `json:"updated_at"`
 }
 
 type scheduleChange struct {

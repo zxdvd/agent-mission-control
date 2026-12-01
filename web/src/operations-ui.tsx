@@ -13,11 +13,11 @@ export function withQuery(path: string, values: Record<string, string | undefine
   return query.size ? `${path}?${query}` : path
 }
 
-export function useList(path: string) {
+export function useList<T extends ListPage = ListPage>(path: string) {
   const [pages, setPages] = useState<string[]>([''])
   const cursor = pages[pages.length - 1]
   const url = cursor ? `${path}${path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : path
-  const result = useData<ListPage>(url, () => api<ListPage>(url))
+  const result = useData<T>(url, signal => api<T>(url, { signal }))
   const next = result.data?.next_cursor
   return {
     ...result,

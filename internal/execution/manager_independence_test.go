@@ -83,6 +83,9 @@ func TestIndependentManagerDispatchPreservesCompletedUnsettledRun(t *testing.T) 
 		t.Fatalf("lost independent receipt after restart: %v", replay)
 	}
 	request(t, r, "POST", "/runs/"+id+"/cancel", "", "", 200)
+	if replay := request(t, r, "POST", "/runs", input, "", 202); replay["id"] != id || replay["status"] != "cancelled" {
+		t.Fatalf("retry recreated a cancelled independent request: %v", replay)
+	}
 	original := request(t, r, "GET", "/runs/"+first, "", "", 200)
 	if original["status"] != "failed" || original["needs_review"] != true || original["checkpoint"] != nil {
 		t.Fatalf("independent dispatch/cancel changed the unresolved attempt: %v", original)

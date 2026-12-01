@@ -8,6 +8,8 @@ import {
   textError, timing, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
+import { artifactRef, Freshness } from './delivery-ui'
+import type { Artifact, Coverage } from './delivery-ui'
 import './operations.css'
 
 export { RunCreate, ScheduleCreate } from './ExecutionForms'
@@ -42,6 +44,18 @@ function useOperationAction(reload: () => void) {
   return { act, busy, error }
 }
 
+const blockedWorkStates: Record<string, string> = {
+  paused: '目标已暂停', done: '目标已完成', cancelled: '目标已取消',
+}
+
+function scheduleDispatchStatus(schedule: Row, blocked?: string) {
+  if (blocked) return `${blocked}，暂不派发`
+  if (schedule.state === 'paused' || schedule.state === 'cancelled') return '已停用'
+  if (schedule.state === 'completed') return '本次安排已入队'
+  if (!schedule.next_due_at) return '暂无下一次安排'
+  return Date.parse(schedule.next_due_at) <= Date.now() ? '已到计划时间' : '等待计划时间'
+}
+
 export function Schedules() {
   const { open } = useApp()
   const list = useList('/schedules?limit=50')
@@ -56,7 +70,8 @@ export function Schedules() {
       <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !schedules.length ? '暂无定时安排' : undefined} retry={list.reload} />
       {schedules.map(schedule => {
         const active = schedule.state === 'active'
-        const canToggle = active || (schedule.state === 'paused' && schedule.next_due_at)
+        const blocked = blockedWorkStates[schedule.target_status]
+        const canToggle = active || (schedule.state === 'paused' && schedule.next_due_at && !blocked)
         const detail = () => open('schedule', schedule.id)
         const path = `/schedules/${encodeURIComponent(schedule.id)}/${active ? 'pause' : 'resume'}`
         const title = scheduleTitle(schedule)
@@ -67,7 +82,7 @@ export function Schedules() {
             <div className="tiny muted operations-subline">{profileOf(schedule)}{schedule.target ? ` · ${rowTarget(schedule)}` : ''}</div>
           </div>
           <span className="sch-timing small muted">{timing(schedule)}</span>
-          <span className="sch-next small" title={schedule.next_due_at || undefined}>{whenDue(schedule)}</span>
+          <span className="sch-next small" title={blocked ? undefined : schedule.next_due_at || undefined}>{blocked || whenDue(schedule)}</span>
           {canToggle ? <button className={`switch ${active ? 'on' : ''}`} type="button" role="switch" aria-checked={active} aria-label={`${active ? '暂停' : '启用'} ${title}`}
             disabled={Boolean(busy)} onClick={event => { event.stopPropagation(); void act(path, active ? '安排已暂停' : '安排已启用') }}><span /></button>
             : <span />}
@@ -80,16 +95,18 @@ export function Schedules() {
 }
 
 export function ScheduleDetail({ id }: { id: string }) {
-  const { refresh, notify } = useApp()
+  const { open, refresh, notify } = useApp()
   const path = `/schedules/${encodeURIComponent(id)}`
-  const record = useData<Row>(path, () => api(path))
+  const record = useData<Row>(path, signal => api(path, { signal }))
   const [editing, setEditing] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const { act, busy, error } = useOperationAction(record.reload)
   const schedule = record.data
   if (!schedule) return <State loading={record.loading} error={record.error} retry={record.reload} />
   const active = schedule.state === 'active'
-  const canResume = schedule.state === 'paused' && Boolean(schedule.next_due_at)
+  const blocked = blockedWorkStates[schedule.target_status]
+  const canResume = schedule.state === 'paused' && Boolean(schedule.next_due_at) && !blocked
+  const latest = schedule.latest_run
   return <>
     <div className="eyebrow">{profileOf(schedule)}</div>
     <h1>{scheduleTitle(schedule)}</h1>
@@ -98,10 +115,15 @@ export function ScheduleDetail({ id }: { id: string }) {
     {record.error && <ErrorNote>{record.error}</ErrorNote>}
     {error && <ErrorNote>{error}</ErrorNote>}
     <Facts entries={[
-      ['执行周期', timing(schedule)], ['下一次执行', whenDue(schedule)], ['时区', schedule.timezone],
+      ['执行周期', timing(schedule)], ['下一次执行', blocked || whenDue(schedule)], ['时区', schedule.timezone],
       ['关联责任', <TargetLink row={schedule} />], ['执行方式', profileOf(schedule)], ['Skill', schedule.skill],
       ['Session', schedule.session_id ? <code>{schedule.session_id}</code> : undefined],
       ['最近登记派发', stamp(schedule.last_dispatch_at, schedule.timezone)],
+      ['最近实际执行', latest ? <div className="row operations-targets">
+        <span>{stamp(latest.started_at, schedule.timezone)}</span><RunTag run={latest} />
+        <button className="link" type="button" onClick={() => open('run', latest.id)}>查看执行</button>
+      </div> : '暂无确认记录'],
+      ['派发状态', scheduleDispatchStatus(schedule, blocked)],
     ]} />
     {editing ? <Section title="编辑安排">
       <ExecutionForm mode="schedule" key={schedule.revision} record={schedule} onCancel={() => setEditing(false)}
@@ -308,9 +330,11 @@ function ScmTag({ source }: { source: Row }) {
 function sourceName(provider: string) { return provider === 'gitlab' ? 'GitLab' : provider === 'gerrit' ? 'Gerrit' : provider }
 
 function Diagnostics({ target, targetKind }: { target: string; targetKind: string }) {
-  const { navigate } = useApp()
+  const { navigate, open } = useApp()
   const runs = useList(withQuery('/runs', { limit: '30', reconcile: 'true', target, target_kind: targetKind }))
-  const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
+  const system = useData<Doctor>('/doctor', signal => api<Doctor>('/doctor', { signal }))
+  const artifacts = useList<{ items: Artifact[]; next_cursor?: string; coverage?: Coverage }>('/delivery?audience=all&view=sync&limit=20')
+  const issues = artifacts.data?.items || []
   return <div className="stack operations-panels">
     <div className="panel">
       <div className="panel-head"><h3>待核对的执行</h3>
@@ -331,6 +355,20 @@ function Diagnostics({ target, targetKind }: { target: string; targetKind: strin
         </div>
         <ScmTag source={source} />
       </div>)}
+      <div className="panel-head"><h3>产物同步待核对</h3></div>
+      <State loading={artifacts.loading && !artifacts.data} error={artifacts.error} retry={artifacts.reload}
+        empty={artifacts.data && !issues.length ? artifacts.data.coverage?.state === 'confirmed'
+          ? '暂无已知同步异常' : '同步异常数量待确认' : undefined} />
+      {issues.map(artifact => <button className="panel-row row clickable operations-row" key={artifact.id} type="button"
+        onClick={() => open('artifact', artifact.id)}>
+        <Icon name="alert" size={15} />
+        <div className="grow operations-min"><div className="bold small operations-title">{artifactRef(artifact)} · {artifact.title}</div>
+          {artifact.last_error && <div className="source-note operations-error-line">{artifact.last_error}</div>}
+        </div>
+        <Freshness artifact={artifact} />
+        <Icon name="chevron" size={14} />
+      </button>)}
+      <Pagination previous={artifacts.previous} next={artifacts.next} />
     </div>
     {system.data?.runtime && <div className="panel">
       <div className="panel-head"><h3>运行环境</h3><button className="link" type="button" onClick={() => navigate('settings')}>系统设置 <Icon name="chevron" size={13} /></button></div>
