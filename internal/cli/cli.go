@@ -30,7 +30,7 @@ func parseInvocation(args []string) (invocation, *failure) {
 		switch {
 		case token == "-h" || token == "--help":
 			parsed.help = true
-		case index == 0 && token == "help":
+		case len(parsed.args) == 0 && token == "help":
 			parsed.help = true
 		case strings.HasPrefix(token, "--") && name == "json":
 			parsed.machine = true
@@ -147,7 +147,7 @@ func runConfig(call invocation, command command, parameters arguments) ([]byte, 
 }
 
 func unknownCommand(args []string) *failure {
-	return invalid("unknown_command", "unknown command "+strings.Join(args, " ")+". Run pmc --help for available commands")
+	return invalid("unknown_command", fmt.Sprintf("unknown command %q. Run pmc --help for available commands", args[0]))
 }
 
 func reportFailure(stdout, stderr io.Writer, machine bool, err *failure) int {
@@ -180,13 +180,15 @@ var commands = [][]command{coreCommands, ledgerCommands, executionCommands, miss
 
 var coreCommands = []command{
 	{name: "doctor", description: "Check the server, database, observer and runtime.", method: "GET", path: "/doctor"},
-	{name: "overview", description: "Summarize active responsibility and recent facts.", method: "GET", path: "/overview"},
+	{name: "overview", description: "Summarize active responsibility and recent facts.", method: "GET", path: "/overview", options: []option{filter("limit", "Maximum items per overview section")}},
 	{name: "context", description: "Read current context for this execution or for a selected object.", method: "GET", path: "/context",
-		options: []option{keyedFilter("work", "work_id", "Work item ID"), keyedFilter("mission", "mission_id", "Mission ID")}},
+		options: []option{keyedFilter("work", "work_id", "Work item ID"), keyedFilter("mission", "mission_id", "Mission ID"),
+			filter("limit", "Maximum items per preview. Captured execution inputs are shown in full"),
+			filter("cursor", "Continue from later_pending_next_cursor for this execution")}},
 	{name: "search", description: "Search across PMC objects.", method: "GET", path: "/search",
 		options: page("cursor", filter("q", "Text query"), filter("kind", "Object kind")), example: "pmc search --q 'release' --kind artifact --limit 10 --json"},
 	{name: "activity", description: "Read recent or incremental activity.", method: "GET", path: "/activity",
-		options: page("cursor", filter("kind", "Activity kind"), filter("actor", "Actor"), filter("object-id", "Object ID"), filter("since", "Duration or RFC3339 time")),
+		options: page("cursor", filter("kind", "Activity kind"), filter("actor", "Actor"), filter("object-id", "Object ID"), keyedFilter("after-id", "cursor", "Read after an activity ID"), filter("since", "Duration or RFC3339 time")),
 		example: "pmc activity --since 24h --json"},
 	{name: "config get", description: "Show the effective server address.", args: "server"},
 	{name: "config set", description: "Store an address in the local PMC client configuration.", args: "server URL", example: "pmc config set server http://127.0.0.1:8080"},

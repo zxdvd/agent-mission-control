@@ -1,0 +1,267 @@
+package execution
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+const cancellationPending = "cancellation requested; verify that the execution stopped"
+
+type reconcileRequest struct {
+	ConfirmedInactive bool `json:"confirmed_inactive"`
+	Retry             bool `json:"retry"`
+}
+
+func attemptMayBeActive(run Run) bool {
+	return run.Status == "starting" || run.Status == "running" || run.Status == "unknown"
+}
+
+func setManualHold(ctx context.Context, tx *sql.Tx, run Run, hold bool, now string) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE runs SET manual_hold=?,updated_at=? WHERE id=?", hold, now, run.ID); err != nil {
+		return err
+	}
+	if run.SessionID == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET paused=EXISTS(
+		SELECT 1 FROM runs WHERE session_id=? AND manual_hold),updated_at=? WHERE id=?`, run.SessionID, now, run.SessionID)
+	return err
+}
+
+func holdRun(ctx context.Context, db *sql.DB, id string, hold bool) (Run, error) {
+	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
+		run, err := getRun(ctx, tx, id)
+		if err != nil {
+			return Run{}, err
+		}
+		if !hold && (run.Status == "unknown" || run.NeedsReview || run.Error == cancellationPending) {
+			return Run{}, conflict("reconcile this execution before resuming it")
+		}
+		if hold && !attemptMayBeActive(run) && run.Status != "queued" && !run.NeedsReview {
+			return Run{}, conflict("this execution has already ended")
+		}
+		if run.ManualHold == hold {
+			return run, nil
+		}
+		if err := setManualHold(ctx, tx, run, hold, nowStamp()); err != nil {
+			return Run{}, err
+		}
+		kind, message := "run.resumed", "Resumed automatic handling for the execution"
+		if hold {
+			kind, message = "run.taken_over", "Paused automatic handling for manual takeover"
+		}
+		if err := platform.Activity(ctx, tx, kind, id, message); err != nil {
+			return Run{}, err
+		}
+		return getRun(ctx, tx, id)
+	})
+}
+
+func disarmHandoffs(ctx context.Context, tx *sql.Tx, run Run, now string) error {
+	if run.HandoffSchedule != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE schedules SET state='cancelled',revision=revision+1,updated_at=?
+			WHERE id=? AND state<>'cancelled'`, now, run.HandoffSchedule); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
+			WHERE schedule_id=? AND state IN ('queued','parked')`, now, run.HandoffSchedule); err != nil {
+			return err
+		}
+	}
+	if run.HandoffPending != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
+			WHERE id=? AND state IN ('queued','parked')`, now, run.HandoffPending); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cancelRun(ctx context.Context, db *sql.DB, id string) (Run, error) {
+	run, err := record(ctx, db, func(tx *sql.Tx) (Run, error) {
+		run, err := getRun(ctx, tx, id)
+		if err != nil {
+			return Run{}, err
+		}
+		switch {
+		case run.Status == "queued":
+			return cancelQueued(ctx, tx, run)
+		case !attemptMayBeActive(run) || run.Error == cancellationPending:
+			return run, nil
+		}
+
+		// Persist the hold before contacting the runtime so concurrent ticks cannot start new work.
+		now := nowStamp()
+		if err := setManualHold(ctx, tx, run, true, now); err != nil {
+			return Run{}, err
+		}
+		if err := disarmHandoffs(ctx, tx, run, now); err != nil {
+			return Run{}, err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE runs SET error=? WHERE id=?", cancellationPending, id); err != nil {
+			return Run{}, err
+		}
+		if err := platform.Activity(ctx, tx, "run.cancel_requested", id, "Requested cancellation of the active execution"); err != nil {
+			return Run{}, err
+		}
+		return getRun(ctx, tx, id)
+	})
+	if err != nil || !attemptMayBeActive(run) {
+		return run, err
+	}
+
+	cfg := loadRuntime()
+	if cfg.disabled {
+		return Run{}, reject(409, "runtime_disabled", "cancellation is held while automatic runtime is disabled")
+	}
+	if err := cfg.stop(ctx, run); err != nil {
+		return Run{}, reject(409, "cancellation_unconfirmed", "could not stop the recorded execution; reconcile its runtime state")
+	}
+	terminal, err := cfg.inspect(ctx, run)
+	if err != nil || terminal.State != "finished" {
+		return Run{}, reject(409, "cancellation_unconfirmed", "wait for the recorded execution to stop, then retry cancellation or reconcile it")
+	}
+
+	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
+		current, err := getRun(ctx, tx, id)
+		if err != nil {
+			return Run{}, err
+		}
+		if current.Attempt != run.Attempt {
+			return Run{}, conflict("execution attempt changed during cancellation")
+		}
+		if !attemptMayBeActive(current) {
+			return current, nil
+		}
+		return closeCancelledAttempt(ctx, tx, current)
+	})
+}
+
+func cancelQueued(ctx context.Context, tx *sql.Tx, run Run) (Run, error) {
+	now := nowStamp()
+	if err := cancelPreferredInputs(ctx, tx, run.ID, now); err != nil {
+		return Run{}, err
+	}
+	if err := disarmHandoffs(ctx, tx, run, now); err != nil {
+		return Run{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE runs SET status='cancelled',updated_at=?,ended_at=? WHERE id=?", now, now, run.ID); err != nil {
+		return Run{}, err
+	}
+	if run.ManualHold {
+		if err := setManualHold(ctx, tx, run, false, now); err != nil {
+			return Run{}, err
+		}
+	}
+	if err := platform.Activity(ctx, tx, "run.cancelled", run.ID, "Cancelled the queued execution"); err != nil {
+		return Run{}, err
+	}
+	return getRun(ctx, tx, run.ID)
+}
+
+func cancelPreferredInputs(ctx context.Context, tx *sql.Tx, id, now string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
+		WHERE preferred_run=? AND state IN ('queued','claimed','parked')`, now, id)
+	return err
+}
+
+func closeCancelledAttempt(ctx context.Context, tx *sql.Tx, run Run) (Run, error) {
+	now := nowStamp()
+	if err := cancelPreferredInputs(ctx, tx, run.ID, now); err != nil {
+		return Run{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='parked',updated_at=? WHERE state='claimed'
+		AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, now, run.ID); err != nil {
+		return Run{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',error='execution stopped; review its result',slot='',
+		needs_review=1,ended_at=?,updated_at=? WHERE id=?`, now, now, run.ID); err != nil {
+		return Run{}, err
+	}
+	if err := platform.Activity(ctx, tx, "run.cancelled", run.ID, "Confirmed that the execution stopped; its result still requires review"); err != nil {
+		return Run{}, err
+	}
+	return getRun(ctx, tx, run.ID)
+}
+
+func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequest) (Run, error) {
+	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
+		run, err := getRun(ctx, tx, id)
+		if err != nil {
+			return Run{}, err
+		}
+		active := attemptMayBeActive(run)
+		if !active && !run.NeedsReview && !body.Retry {
+			return run, nil
+		}
+		if !body.ConfirmedInactive {
+			return Run{}, conflict("confirm that the original execution is inactive before reconciling it")
+		}
+		if run.Status == "queued" {
+			return Run{}, conflict("a queued execution can be resumed or cancelled")
+		}
+
+		status, note := run.Status, run.Error
+		if active {
+			status, note = "failed", "operator confirmed the execution is inactive; result unverified"
+			if run.Error == cancellationPending {
+				status, note = "cancelled", "operator confirmed that the cancelled execution is inactive"
+			}
+		}
+
+		now := nowStamp()
+		// Preserve the fixed input membership. Revoked inputs already have a replacement binding.
+		if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
+			WHERE state='revoked' AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, now, id); err != nil {
+			return Run{}, err
+		}
+		if status == "cancelled" {
+			if err := cancelPreferredInputs(ctx, tx, id, now); err != nil {
+				return Run{}, err
+			}
+		}
+
+		pendingState := "parked"
+		if body.Retry {
+			pendingState = "queued"
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE pending_events SET state=?,preferred_run='',updated_at=?
+			WHERE state IN ('claimed','parked') AND state<>? AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`,
+			pendingState, now, pendingState, id)
+		if err != nil {
+			return Run{}, err
+		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return Run{}, err
+		}
+		if !active && !run.NeedsReview && changed == 0 {
+			return run, nil
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET preferred_run='',updated_at=? WHERE state='queued' AND preferred_run=?", now, id); err != nil {
+			return Run{}, err
+		}
+		if err := disarmHandoffs(ctx, tx, run, now); err != nil {
+			return Run{}, err
+		}
+		if run.ManualHold {
+			if err := setManualHold(ctx, tx, run, false, now); err != nil {
+				return Run{}, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,error=?,needs_review=0,slot='',
+			ended_at=CASE WHEN ended_at='' THEN ? ELSE ended_at END,updated_at=? WHERE id=?`, status, note, now, now, id); err != nil {
+			return Run{}, err
+		}
+		message := "Confirmed the inactive execution; retained unhandled input"
+		if body.Retry {
+			message = "Confirmed the inactive execution and requeued its unhandled input"
+		}
+		if err := platform.Activity(ctx, tx, "run.reconciled", id, message); err != nil {
+			return Run{}, err
+		}
+		return getRun(ctx, tx, id)
+	})
+}

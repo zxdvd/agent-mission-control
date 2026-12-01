@@ -1,0 +1,421 @@
+package ledger
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+)
+
+type artifactDelivery struct {
+	Mergeability string `json:"mergeability"`
+	Freshness    string `json:"freshness"`
+	Review       string `json:"review"`
+	Merge        string `json:"merge"`
+	Verification string `json:"verification"`
+	Deployment   string `json:"deployment"`
+	Environment  string `json:"environment"`
+	EverDeployed bool   `json:"ever_deployed"`
+	DeploymentID string `json:"deployment_id"`
+	DeploymentAt string `json:"deployment_observed_at"`
+}
+
+const deploymentEffectiveSQL = ` FROM verification_targets t JOIN verifications v ON v.id=t.verification_id
+	WHERE t.target_kind='artifact' AND t.target_id=a.id AND v.kind='deployment' AND v.environment=?
+	AND v.verdict IN ('confirmed','rolled_back','withdrawn')
+	AND NOT EXISTS (SELECT 1 FROM verifications newer JOIN verification_targets nt ON nt.verification_id=newer.id
+		WHERE newer.supersedes=v.id AND nt.target_kind='artifact' AND nt.target_id=a.id)
+	ORDER BY v.observed_at DESC,v.created_at DESC,v.id DESC LIMIT 1`
+
+const deploymentStateSQL = `COALESCE((SELECT v.verdict` + deploymentEffectiveSQL + `),'unconfirmed')`
+
+const verificationEffectiveSQL = ` FROM verification_targets t JOIN verifications v ON v.id=t.verification_id
+	WHERE t.target_kind='artifact' AND t.target_id=a.id AND v.kind='independent_review' AND v.subject_artifact_id=a.id
+	AND NOT EXISTS (SELECT 1 FROM verifications newer JOIN verification_targets nt ON nt.verification_id=newer.id
+		WHERE newer.supersedes=v.id AND nt.target_kind='artifact' AND nt.target_id=a.id)`
+
+const hasExactHead = `v.subject_revision<>'' AND v.subject_revision=json_extract(a.snapshot_json,'$.revision')`
+const hasExactBase = `v.base_revision=coalesce(json_extract(a.snapshot_json,'$.base_revision'),'')
+	AND (a.kind<>'gitlab_mr' OR v.base_revision<>'')`
+
+const findingUnresolvedSQL = `CASE WHEN finding.type='object' THEN
+	coalesce(json_extract(finding.value,'$.status'),'') NOT IN ('resolved','addressed','closed')
+	AND coalesce(json_extract(finding.value,'$.resolved'),0)<>1 ELSE 1 END`
+
+const unresolvedMajorSQL = `EXISTS(SELECT 1` + verificationEffectiveSQL + ` AND ` + hasExactHead + `
+	AND (v.base_revision='' OR v.base_revision=json_extract(a.snapshot_json,'$.base_revision'))
+	AND EXISTS(SELECT 1 FROM json_each(v.findings_json) finding WHERE finding.type='object'
+		AND (` + findingUnresolvedSQL + `) AND lower(json_extract(finding.value,'$.severity')) IN ('critical','high','major','blocker')))`
+
+const verificationStateSQL = `CASE
+	WHEN coalesce(json_extract(a.snapshot_json,'$.revision'),'')='' THEN 'unknown'
+	WHEN ` + unresolvedMajorSQL + ` THEN 'failed'
+	ELSE coalesce((SELECT CASE
+		WHEN v.independence NOT IN ('reported','verified') THEN 'partial'
+		WHEN v.verdict='passed' AND NOT EXISTS(SELECT 1 FROM json_each(v.findings_json) finding WHERE ` + findingUnresolvedSQL + `) THEN 'passed'
+		WHEN v.verdict IN ('failed','changes_requested','rejected') THEN 'failed' ELSE 'partial' END` + verificationEffectiveSQL + `
+		AND ` + hasExactHead + ` AND ` + hasExactBase + ` AND v.scope='full_diff' ORDER BY v.observed_at DESC,v.created_at DESC,v.id DESC LIMIT 1),
+		CASE WHEN EXISTS(SELECT 1` + verificationEffectiveSQL + ` AND (v.subject_revision='' OR ((` + hasExactHead + `)
+			AND (v.base_revision='' OR coalesce(json_extract(a.snapshot_json,'$.base_revision'),'')='' OR v.base_revision=json_extract(a.snapshot_json,'$.base_revision'))))) THEN 'partial'
+			WHEN EXISTS(SELECT 1` + verificationEffectiveSQL + `) THEN 'historical' ELSE 'unknown' END) END`
+
+const mergeStateSQL = `coalesce(nullif(json_extract(a.snapshot_json,'$.merge'),''),'unknown')`
+const reviewStateSQL = `coalesce(nullif(json_extract(a.snapshot_json,'$.review'),''),'unknown')`
+const mergeabilityStateSQL = `coalesce(nullif(json_extract(a.snapshot_json,'$.mergeability'),''),'unknown')`
+
+const freshnessLimitSQL = `WITH freshness_limit(open_before, terminal_before) AS (VALUES(?,?)) `
+const freshnessSQL = `CASE
+	WHEN a.observation_supported=0 THEN 'unsupported'
+	WHEN a.sync_status='error' THEN 'stale'
+	WHEN a.sync_status<>'synced' OR a.observed_at='' THEN 'initial'
+	WHEN a.observed_at < (SELECT CASE WHEN ` + mergeStateSQL + ` IN ('merged','closed','abandoned') THEN terminal_before ELSE open_before END FROM freshness_limit) THEN 'stale'
+	ELSE 'fresh' END`
+
+const mineSQL = `(EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='owned')
+	OR (EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='manual')
+	AND NOT EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='review_requested')))`
+
+const readySQL = `(` + mineSQL + ` AND (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='eligible')`
+const deployViewSQL = `(` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='merged'`
+
+const deploymentColumns = reviewStateSQL + `,` + mergeStateSQL + `,` + mergeabilityStateSQL + `,` + freshnessSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
+	EXISTS(SELECT 1 FROM verification_targets t JOIN verifications v ON v.id=t.verification_id
+	WHERE t.target_kind='artifact' AND t.target_id=a.id AND v.kind='deployment' AND v.environment=? AND v.verdict='confirmed'),
+	COALESCE((SELECT v.id` + deploymentEffectiveSQL + `),''), COALESCE((SELECT v.observed_at` + deploymentEffectiveSQL + `),'')`
+
+func (d *artifactDelivery) destinations() []any {
+	return []any{&d.Review, &d.Merge, &d.Mergeability, &d.Freshness, &d.Verification, &d.Deployment, &d.EverDeployed, &d.DeploymentID, &d.DeploymentAt}
+}
+
+func freshnessLimits() []any {
+	watch := configuredInterval("PMC_SCM_WATCH_INTERVAL", 5*time.Minute)
+	terminal := configuredInterval("PMC_SCM_TERMINAL_INTERVAL", time.Hour)
+	at := time.Now()
+	return []any{timestamp(at.Add(-3 * watch)), timestamp(at.Add(-3 * terminal))}
+}
+
+func configuredInterval(key string, fallback time.Duration) time.Duration {
+	if value, err := time.ParseDuration(os.Getenv(key)); err == nil && value > 0 {
+		return value
+	}
+	return fallback
+}
+
+type deliveryCoverage struct {
+	State         string `json:"state"`
+	Scope         string `json:"scope"`
+	ConfirmedZero bool   `json:"confirmed_zero"`
+}
+
+func (s service) coverage(ctx context.Context, provider, view string, emptyOnFirstPage bool) (deliveryCoverage, error) {
+	result := deliveryCoverage{State: "unknown", Scope: "configured_discovery"}
+	if s.scmCoverage != nil {
+		state, err := s.scmCoverage(ctx, provider)
+		if err != nil {
+			result.State = "error"
+			return result, nil
+		}
+		result.State = state
+	}
+	if result.State == "confirmed" {
+		query := freshnessLimitSQL + `SELECT EXISTS(SELECT 1 FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1
+			AND ` + mineSQL + ` AND ((` + freshnessSQL + `)<>'fresh' OR (` + mergeStateSQL + `)='unknown'
+			OR ((` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='unknown'))`
+		args := freshnessLimits()
+		switch provider {
+		case "gitlab":
+			query += ` AND a.kind='gitlab_mr'`
+		case "gerrit":
+			query += ` AND a.kind='gerrit_change'`
+		}
+		var incomplete bool
+		if err := s.db.QueryRowContext(ctx, query+")", args...).Scan(&incomplete); err != nil {
+			return result, err
+		}
+		if incomplete {
+			result.State = "partial"
+		}
+		result.ConfirmedZero = view == "ready" && emptyOnFirstPage && !incomplete
+	}
+	return result, nil
+}
+
+func env(q url.Values) string {
+	if value := strings.ToLower(strings.TrimSpace(q.Get("environment"))); value != "" {
+		return value
+	}
+	return "production"
+}
+
+func artDelivery(ctx context.Context, db queryer, a *Artifact, environment string) error {
+	a.Delivery.Environment = environment
+	args := append(freshnessLimits(), environment, environment, environment, environment, a.ID)
+	return db.QueryRowContext(ctx, freshnessLimitSQL+"SELECT "+deploymentColumns+" FROM artifacts a WHERE a.id=?", args...).Scan(a.Delivery.destinations()...)
+}
+
+func (s service) artifactDetail(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	a, err := getArtifact(ctx, s.db, chi.URLParam(r, "id"))
+	if err == nil {
+		err = artDelivery(ctx, s.db, &a, env(r.URL.Query()))
+	}
+	if err == nil {
+		a.Labels, err = labels(ctx, s.db, a.ID)
+	}
+	if err == nil {
+		a.Work, err = readLinks(ctx, s.db, "", a.ID)
+	}
+	respond(w, http.StatusOK, a, err)
+}
+
+func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
+	p, err := page(r)
+	if err != nil {
+		respond(w, 0, nil, err)
+		return
+	}
+	ctx := r.Context()
+	q := r.URL.Query()
+	environment := env(q)
+	query := freshnessLimitSQL + "SELECT " + artifactColumns + "," + deploymentColumns + " FROM artifacts a WHERE 1=1"
+	args := append(freshnessLimits(), environment, environment, environment, environment)
+	if hidden := q.Get("hidden"); hidden != "any" {
+		query += ` AND a.hidden=?`
+		args = append(args, hidden == "true")
+	}
+	audience := q.Get("audience")
+	if audience == "" && strings.HasSuffix(r.URL.Path, "/delivery") {
+		audience = "mine"
+	}
+	switch audience {
+	case "mine":
+		query += " AND " + mineSQL
+	case "review":
+		query += ` AND EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='review_requested') AND (` + mergeStateSQL + `)='open'`
+	case "all", "":
+	default:
+		respond(w, 0, nil, invalid("audience must be mine, review or all"))
+		return
+	}
+	provider := strings.ToLower(q.Get("platform"))
+	switch provider {
+	case "", "all":
+		provider = ""
+	case "gitlab":
+		query += ` AND a.kind='gitlab_mr'`
+	case "gerrit":
+		query += ` AND a.kind='gerrit_change'`
+	case "other":
+		query += ` AND a.kind NOT IN ('gitlab_mr','gerrit_change')`
+	default:
+		respond(w, 0, nil, invalid("platform must be gitlab, gerrit or other"))
+		return
+	}
+	view := q.Get("view")
+	switch view {
+	case "", "all":
+	case "ready":
+		query += " AND " + readySQL
+	case "unrequested", "feedback", "pending":
+		query += ` AND (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + reviewStateSQL + `)=?`
+		if view == "unrequested" {
+			args = append(args, "not_requested")
+		} else {
+			args = append(args, view)
+		}
+	case "unconfirmed":
+		query += ` AND ` + deployViewSQL + ` AND (` + deploymentStateSQL + `)='unconfirmed'`
+		args = append(args, environment)
+	case "merged":
+		query += ` AND ` + deployViewSQL
+	case "unknown":
+		query += ` AND a.observation_supported=1 AND ((` + mergeStateSQL + `)='unknown' OR (` + reviewStateSQL + `)='unknown')`
+	case "sync":
+		query += ` AND (` + freshnessSQL + `) IN ('stale','initial')`
+	case "rollback":
+		query += ` AND (` + deploymentStateSQL + `)='rolled_back'`
+		args = append(args, environment)
+	default:
+		respond(w, 0, nil, invalid("unknown delivery view"))
+		return
+	}
+	if condition := q.Get("freshness"); condition != "" && condition != "all" {
+		if condition == "issues" {
+			query += ` AND (` + freshnessSQL + `) IN ('stale','initial')`
+		} else {
+			query += ` AND (` + freshnessSQL + `)=?`
+			args = append(args, condition)
+		}
+	}
+	for _, field := range []string{"kind", "project", "account", "sync_status", "management_mode"} {
+		if v := q.Get(field); v != "" {
+			query += " AND a." + field + "=?"
+			args = append(args, v)
+		}
+	}
+	for _, field := range []struct{ key, expr string }{
+		{"review", reviewStateSQL}, {"merge", mergeStateSQL}, {"mergeability", mergeabilityStateSQL},
+		{"verification", verificationStateSQL}, {"deployment", deploymentStateSQL},
+	} {
+		v := q.Get(field.key)
+		if v == "" || v == "all" {
+			continue
+		}
+		switch field.key {
+		case "deployment":
+			args = append(args, environment)
+			switch v {
+			case "deployed":
+				v = "confirmed"
+			case "rollback":
+				v = "rolled_back"
+			case "na":
+				query += ` AND a.observation_supported=0`
+				v = "unconfirmed"
+			}
+		case "review":
+			if v == "unrequested" {
+				v = "not_requested"
+			}
+		case "verification":
+			if v == "stale" {
+				v = "historical"
+			}
+			if v == "none" {
+				query += " AND (" + field.expr + ") IN ('unknown','partial')"
+				continue
+			}
+		}
+		query += " AND (" + field.expr + ")=?"
+		args = append(args, v)
+	}
+	for _, label := range q["label"] {
+		if label != "" {
+			query += ` AND EXISTS(SELECT 1 FROM artifact_labels l WHERE l.artifact_id=a.id AND l.label=?)`
+			args = append(args, label)
+		}
+	}
+	for _, label := range q["external_label"] {
+		if label != "" {
+			query += ` AND EXISTS(SELECT 1 FROM json_each(a.snapshot_json,'$.external_labels') tag
+				WHERE (typeof(tag.key)='integer' AND tag.type='text' AND tag.value=?) OR (typeof(tag.key)='text' AND tag.key=?))`
+			args = append(args, label, label)
+		}
+	}
+	if work := q.Get("work_id"); work != "" {
+		workID, err := findID(ctx, s.db, "work_items", work)
+		if err != nil {
+			respond(w, 0, nil, err)
+			return
+		}
+		query += ` AND EXISTS(SELECT 1 FROM artifact_links l WHERE l.artifact_id=a.id AND l.work_id=?)`
+		args = append(args, workID)
+	}
+	if term := q.Get("q"); term != "" {
+		query += ` AND (instr(lower(a.title || ' ' || a.uri || ' ' || a.project || ' ' || a.account || ' ' || a.id),lower(?))>0
+			OR EXISTS(SELECT 1 FROM artifact_labels l WHERE l.artifact_id=a.id AND instr(lower(l.label),lower(?))>0))`
+		args = append(args, term, term)
+	}
+	sortColumn, direction, operator := "a.created_at", "DESC", "<"
+	switch q.Get("sort") {
+	case "oldest":
+		direction, operator = "ASC", ">"
+	case "updated":
+		sortColumn = "a.updated_at"
+	case "observed":
+		sortColumn = "coalesce(nullif(a.observed_at,''),a.created_at)"
+	case "title":
+		sortColumn, direction, operator = "lower(a.title)", "ASC", ">"
+	case "", "newest":
+	default:
+		respond(w, 0, nil, invalid("sort must be newest, oldest, updated, observed or title"))
+		return
+	}
+	if p.id != "" {
+		query += " AND (" + sortColumn + ",a.id)" + operator + "(?,?)"
+		args = append(args, p.time, p.id)
+	}
+	query += " ORDER BY " + sortColumn + " " + direction + ",a.id " + direction + " LIMIT ?"
+	rows, err := s.db.QueryContext(ctx, query, append(args, p.limit+1)...)
+	if err != nil {
+		respond(w, 0, nil, err)
+		return
+	}
+	items := []Artifact{}
+	for rows.Next() {
+		d := artifactDelivery{Environment: environment}
+		a, err := scanArtifact(rows, d.destinations()...)
+		if err != nil {
+			rows.Close()
+			respond(w, 0, nil, err)
+			return
+		}
+		a.Delivery = d
+		a.Snapshot = snapshotSummary(a.Snapshot)
+		items = append(items, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		respond(w, 0, nil, err)
+		return
+	}
+	result := paginate(items, p, func(a Artifact) (string, string) {
+		switch q.Get("sort") {
+		case "updated":
+			return a.UpdatedAt, a.ID
+		case "observed":
+			if a.ObservedAt != "" {
+				return a.ObservedAt, a.ID
+			}
+			return a.CreatedAt, a.ID
+		case "title":
+			return sqliteLower(a.Title), a.ID
+		default:
+			return a.CreatedAt, a.ID
+		}
+	})
+	for i := range result.Items {
+		result.Items[i].Labels, err = labels(ctx, s.db, result.Items[i].ID)
+		if err != nil {
+			respond(w, 0, nil, err)
+			return
+		}
+	}
+	if strings.HasSuffix(r.URL.Path, "/delivery") || view == "ready" {
+		coverage, err := s.coverage(ctx, provider, view, len(result.Items) == 0 && p.id == "")
+		if err != nil {
+			respond(w, 0, nil, err)
+			return
+		}
+		result.Coverage = &coverage
+	}
+	respond(w, http.StatusOK, result, nil)
+}
+
+func snapshotSummary(raw json.RawMessage) json.RawMessage {
+	var snapshot map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return json.RawMessage("{}")
+	}
+	summary := map[string]json.RawMessage{}
+	for _, field := range []string{"revision", "base_revision", "review", "merge", "mergeability", "ci", "external_labels", "draft", "discussion_coverage", "state", "number", "author"} {
+		if value, ok := snapshot[field]; ok {
+			summary[field] = value
+		}
+	}
+	return json.RawMessage(jsonValue(summary))
+}
+
+func sqliteLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, s)
+}

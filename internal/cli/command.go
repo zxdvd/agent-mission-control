@@ -40,7 +40,11 @@ func keyedField(name, key, description string) option {
 }
 
 func number(name, description string) option {
-	value := field(name, description)
+	return keyedNumber(name, strings.ReplaceAll(name, "-", "_"), description)
+}
+
+func keyedNumber(name, key, description string) option {
+	value := keyedField(name, key, description)
 	value.kind = "number"
 	return value
 }
@@ -55,8 +59,20 @@ func repeated(name, key, description string) option {
 	return option{name: name, key: key, description: description, kind: "list"}
 }
 
+func toggleFilter(name, description string) option {
+	opt := toggle(name, description)
+	opt.query = true
+	return opt
+}
+
 func filter(name, description string) option {
 	return keyedFilter(name, strings.ReplaceAll(name, "-", "_"), description)
+}
+
+func repeatedFilter(name, description string) option {
+	opt := filter(name, description)
+	opt.kind = "list"
+	return opt
 }
 
 func keyedFilter(name, key, description string) option {
@@ -64,7 +80,7 @@ func keyedFilter(name, key, description string) option {
 }
 
 func page(cursor string, filters ...option) []option {
-	return append(filters,
+	return append(append([]option{}, filters...),
 		filter("limit", "Maximum items to return"),
 		keyedFilter("cursor", cursor, "Continue from the previous next_cursor"),
 	)
@@ -229,7 +245,15 @@ func (c command) prepare(parsed arguments, stdin io.Reader) (request, *failure) 
 			if result.query.Has(opt.key) {
 				return request{}, invalid("invalid_arguments", "more than one option specifies "+opt.key)
 			}
-			result.query.Set(opt.key, values[0])
+			if opt.kind == "boolean" {
+				enabled, err := strconv.ParseBool(values[0])
+				if err != nil {
+					return request{}, invalid("invalid_arguments", "--"+opt.name+" must be true or false")
+				}
+				result.query.Set(opt.key, strconv.FormatBool(enabled))
+			} else {
+				result.query[opt.key] = values
+			}
 			continue
 		}
 		if err := opt.addTo(payload, values); err != nil {

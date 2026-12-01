@@ -1,0 +1,283 @@
+package observer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	pageSize = 100
+	maxPages = 1000
+)
+
+type sourceConfig struct {
+	provider string
+	rawURL   string
+	user     string
+	token    string
+	projects []string
+	botUsers []string
+}
+
+type reviewRef struct {
+	key       string
+	uri       string
+	title     string
+	project   string
+	number    int64
+	open      bool
+	projectID int64
+	reasons   []string
+}
+
+type externalSnapshot struct {
+	ref       reviewRef
+	updatedAt time.Time
+	fields    map[string]any
+}
+
+type adapter struct {
+	sourceConfig
+	base   *url.URL
+	client *http.Client
+}
+
+func newAdapter(cfg sourceConfig) (*adapter, error) {
+	base, err := url.Parse(cfg.rawURL)
+	if err != nil || base == nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
+		base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.ForceQuery {
+		return nil, errors.New("source URL must be an HTTP(S) instance URL without credentials, query or fragment")
+	}
+	if cfg.provider == "gerrit" && cfg.token != "" && cfg.user == "" {
+		return nil, errors.New("Gerrit HTTP credentials require an account")
+	}
+	base.Host = strings.ToLower(base.Host)
+	if base.Scheme == "https" && base.Port() == "443" || base.Scheme == "http" && base.Port() == "80" {
+		base.Host = strings.TrimSuffix(base.Host, ":"+base.Port())
+	}
+	base.Path = strings.TrimRight(base.Path, "/")
+	base.RawPath = strings.TrimRight(base.RawPath, "/")
+	a := &adapter{sourceConfig: cfg, base: base}
+	a.client = &http.Client{
+		Timeout: 25 * time.Second,
+		CheckRedirect: func(req *http.Request, previous []*http.Request) error {
+			if len(previous) >= 4 || !a.apiURL(req.URL) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+	return a, nil
+}
+
+func (a *adapter) kind() string {
+	if a.provider == "gitlab" {
+		return "gitlab_mr"
+	}
+	return "gerrit_change"
+}
+
+func (a *adapter) instance() string {
+	return a.base.String()
+}
+
+func (a *adapter) sameOrigin(u *url.URL) bool {
+	return u.User == nil && u.Scheme == a.base.Scheme &&
+		strings.EqualFold(u.Hostname(), a.base.Hostname()) && port(u) == port(a.base)
+}
+
+func port(u *url.URL) string {
+	if u.Port() != "" {
+		return u.Port()
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+func (a *adapter) apiURL(u *url.URL) bool {
+	prefix := "/api/v4/"
+	if a.provider == "gerrit" {
+		prefix = "/changes/"
+		if a.token != "" {
+			prefix = "/a/changes/"
+		}
+	}
+	return a.sameOrigin(u) && strings.HasPrefix(u.EscapedPath(), a.base.EscapedPath()+prefix)
+}
+
+func (a *adapter) node(path string) string {
+	return a.instance() + path
+}
+
+func (a *adapter) discover(ctx context.Context, after, started time.Time, history time.Duration) ([]reviewRef, error) {
+	if a.provider == "gitlab" {
+		return a.discoverGitLab(ctx, after, started, history)
+	}
+	return a.discoverGerrit(ctx, after, started, history)
+}
+
+func (a *adapter) fetch(ctx context.Context, ref reviewRef) (externalSnapshot, error) {
+	if a.provider == "gitlab" {
+		return a.fetchGitLab(ctx, ref)
+	}
+	return a.fetchGerrit(ctx, ref)
+}
+
+func (a *adapter) refFromURL(raw string) (reviewRef, bool) {
+	var ref reviewRef
+	u, err := url.Parse(raw)
+	if err != nil || !a.sameOrigin(u) {
+		return ref, false
+	}
+	path, ok := strings.CutPrefix(u.Path, a.base.Path+"/")
+	if !ok {
+		return ref, false
+	}
+	if a.provider == "gitlab" {
+		project, number, ok := strings.Cut(path, "/-/merge_requests/")
+		if !ok {
+			project, number, ok = strings.Cut(path, "/merge_requests/")
+		}
+		if !ok || project == "" {
+			return ref, false
+		}
+		ref.project = project
+		ref.number = reviewNumber(number, "/")
+	} else {
+		path = strings.TrimPrefix(path, "c/")
+		if strings.HasPrefix(u.Fragment, "/c/") {
+			path = strings.TrimPrefix(u.Fragment, "/c/")
+		}
+		project, number, ok := strings.Cut(path, "/+/")
+		if ok {
+			ref.project = project
+			path = number
+		}
+		ref.number = reviewNumber(path, "/")
+	}
+	ref.uri = raw
+	return ref, ref.number > 0
+}
+
+func reviewNumber(raw, separator string) int64 {
+	part, _, _ := strings.Cut(raw, separator)
+	value, _ := strconv.ParseInt(part, 10, 64)
+	return value
+}
+
+func (a *adapter) location(raw, fallback string) string {
+	if _, ok := a.refFromURL(raw); ok {
+		return raw
+	}
+	return a.node(fallback)
+}
+
+func (a *adapter) ignoreActor(account string) bool {
+	if account == "" {
+		return false
+	}
+	if strings.EqualFold(a.user, account) {
+		return true
+	}
+	for _, bot := range a.botUsers {
+		if strings.EqualFold(bot, account) {
+			return true
+		}
+	}
+	return false
+}
+
+type httpStatusError struct {
+	status     int
+	retryAfter time.Duration
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("source returned HTTP %d", e.status)
+}
+
+func (a *adapter) get(ctx context.Context, endpoint string, q url.Values, out any) (http.Header, error) {
+	u := a.node(endpoint)
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil || !a.apiURL(req.URL) {
+		return nil, errors.New("invalid source API request")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "pmc-observer/1")
+	if a.token != "" {
+		if a.provider == "gitlab" {
+			req.Header.Set("PRIVATE-TOKEN", a.token)
+		} else {
+			req.SetBasicAuth(a.user, a.token)
+		}
+	}
+	res, err := a.client.Do(req)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.New("source request timed out")
+		}
+		return nil, errors.New("source connection failed")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, &httpStatusError{res.StatusCode, retryAfter(res.Header.Get("Retry-After"))}
+	}
+	const byteLimit = 24 * 1024 * 1024
+	body, err := io.ReadAll(io.LimitReader(res.Body, byteLimit+1))
+	if err != nil || len(body) > byteLimit {
+		return nil, errors.New("source response is unreadable or too large")
+	}
+	if a.provider == "gerrit" {
+		body = []byte(strings.TrimPrefix(string(body), ")]}'\n"))
+	}
+	if err := json.Unmarshal(body, out); err != nil || strings.TrimSpace(string(body)) == "null" {
+		return nil, errors.New("source returned an invalid JSON response")
+	}
+	return res.Header, nil
+}
+
+func retryAfter(raw string) time.Duration {
+	if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 && seconds <= 86400 {
+		return time.Duration(seconds) * time.Second
+	}
+	if date, err := http.ParseTime(raw); err == nil {
+		return min(time.Until(date), 24*time.Hour)
+	}
+	return 0
+}
+
+func optionalEndpoint(err error) bool {
+	var status *httpStatusError
+	return errors.As(err, &status) && (status.status == 403 || status.status == 404 || status.status == 405)
+}
+
+func mergeReason(items []reviewRef, positions map[string]int, item reviewRef, reason string) []reviewRef {
+	if position, found := positions[item.key]; found {
+		for _, previous := range items[position].reasons {
+			if previous == reason {
+				return items
+			}
+		}
+		items[position].reasons = append(items[position].reasons, reason)
+		return items
+	}
+	item.reasons = []string{reason}
+	positions[item.key] = len(items)
+	return append(items, item)
+}

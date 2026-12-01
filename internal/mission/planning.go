@@ -345,6 +345,7 @@ func (s store) patchPlanEntry(w http.ResponseWriter, r *http.Request) {
 		if err := validateEntry(ctx, tx, item); err != nil {
 			return nil, err
 		}
+		keepCanonicalTarget(fields, current, item)
 		return amend(ctx, tx, "plan_entries", "plan.entry.updated", entrySummary(item), current, fields)
 	})
 }
@@ -362,11 +363,10 @@ func (e entryEdit) fields(current record) record {
 }
 
 func validateEntry(ctx context.Context, tx *sql.Tx, item record) error {
-	targetType, targetID := item["target_type"].(string), item["target_id"].(string)
-	if err := validateTarget(ctx, tx, targetType, targetID); err != nil {
+	if err := validateTarget(ctx, tx, item); err != nil {
 		return err
 	}
-	if strings.TrimSpace(item["title"].(string)) == "" && targetID == "" {
+	if strings.TrimSpace(item["title"].(string)) == "" && item["target_id"] == "" {
 		return bad("title or target is required")
 	}
 	if !oneOf(item["status"].(string), "candidate", "committed", "deferred", "carried_over", "done") {

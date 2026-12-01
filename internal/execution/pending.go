@@ -1,0 +1,287 @@
+package execution
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+const pendingColumns = `p.id,e.id,e.kind,e.source_key,e.artifact_id,e.payload,p.target_kind,p.target,p.schedule_id,p.state,e.observed_at,p.created_at`
+const pendingJoin = ` FROM pending_events p JOIN events e ON e.id=p.event_id `
+
+func scanPending(s scanner) (Pending, error) {
+	var p Pending
+	var payload string
+	err := s.Scan(&p.ID, &p.EventID, &p.Kind, &p.SourceKey, &p.ArtifactID, &payload, &p.TargetKind, &p.Target, &p.ScheduleID, &p.State, &p.ObservedAt, &p.CreatedAt)
+	p.Payload = json.RawMessage(payload)
+	return p, err
+}
+
+func insertEvent(ctx context.Context, tx *sql.Tx, key, kind, artifact, payload string, actionable bool, now string) (string, bool, error) {
+	id := platform.ID("E")
+	result, err := tx.ExecContext(ctx, `INSERT INTO events(id,source_key,kind,artifact_id,payload,actionable,observed_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(source_key) DO NOTHING`, id, key, kind, artifact, payload, actionable, now)
+	if err != nil {
+		return "", false, err
+	}
+	count, err := result.RowsAffected()
+	return id, count == 1, err
+}
+
+func enqueue(ctx context.Context, tx *sql.Tx, d Dispatch, scope, event, schedule string, revision int, preferredRun, now string) (string, error) {
+	id := platform.ID("P")
+	_, err := tx.ExecContext(ctx, `INSERT INTO pending_events(id,event_id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,schedule_id,schedule_revision,preferred_run,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, event, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, schedule, revision, preferredRun, now, now)
+	return id, err
+}
+
+func currentBinding(ctx context.Context, tx *sql.Tx, artifact string) (Dispatch, error) {
+	var d Dispatch
+	var mode string
+	var hidden bool
+	err := tx.QueryRowContext(ctx, `SELECT management_mode,primary_followup_kind,primary_followup_ref,runtime_binding,hidden FROM artifacts WHERE id=?`, artifact).Scan(&mode, &d.TargetKind, &d.Target, &d.Profile, &hidden)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Dispatch{}, nil
+	}
+	if err != nil {
+		return Dispatch{}, err
+	}
+	if mode != "managed" || hidden || d.Target == "" {
+		return Dispatch{}, nil
+	}
+	if d.TargetKind == "work" {
+		var status, profile string
+		err := tx.QueryRowContext(ctx, "SELECT status,runtime_binding FROM work_items WHERE id=?", d.Target).Scan(&status, &profile)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Dispatch{}, nil
+		}
+		if err != nil {
+			return Dispatch{}, err
+		}
+		if status == "paused" || status == "cancelled" {
+			return Dispatch{}, nil
+		}
+		if d.Profile == "" {
+			d.Profile = profile
+		}
+	} else if d.TargetKind != "artifact" || d.Target != artifact {
+		return Dispatch{}, nil
+	}
+	d.Role = "worker"
+	d.Prompt = "Review the newly observed artifact facts in PMC. Check the current external state and continue the assigned work as appropriate."
+	return d, nil
+}
+
+// Observe commits a provider fact alongside the caller's snapshot. Only an actionable
+// fact with a current managed binding becomes an automatic request.
+func Observe(ctx context.Context, tx *sql.Tx, sourceKey, eventKind, artifactID string, payload json.RawMessage, actionable bool) error {
+	return appendFact(ctx, tx, sourceKey, eventKind, artifactID, "", "", payload, actionable)
+}
+
+// Queue records a user/manager fact and, for an explicit target, queues it for handling.
+func Queue(ctx context.Context, tx *sql.Tx, sourceKey, eventKind, targetKind, target string, payload json.RawMessage) error {
+	return appendFact(ctx, tx, sourceKey, eventKind, "", targetKind, target, payload, true)
+}
+
+func appendFact(ctx context.Context, tx *sql.Tx, sourceKey, eventKind, artifactID, targetKind, target string, payload json.RawMessage, actionable bool) error {
+	if !json.Valid(payload) {
+		return invalid("event payload is not valid JSON")
+	}
+	now := nowStamp()
+	id, created, err := insertEvent(ctx, tx, sourceKey, eventKind, artifactID, string(payload), actionable, now)
+	if err != nil || !created || !actionable {
+		return err
+	}
+	d := Dispatch{TargetKind: targetKind, Target: target, Role: "manager", Prompt: "Review the newly queued PMC input and continue the assigned work as appropriate."}
+	if artifactID != "" {
+		d, err = currentBinding(ctx, tx, artifactID)
+		if err != nil {
+			return err
+		}
+	}
+	if d.Target == "" {
+		return nil
+	}
+	if artifactID != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO execution_bindings(artifact_id,target_kind,target,runtime_binding) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, artifactID, d.TargetKind, d.Target, d.Profile); err != nil {
+			return err
+		}
+	}
+	_, err = enqueue(ctx, tx, d, scopeFor(d.TargetKind, d.Target), id, "", 0, "", now)
+	return err
+}
+
+// Rebind re-evaluates the directly managed follow-up relationship without erasing
+// facts or the input history of work already in flight.
+func Rebind(ctx context.Context, tx *sql.Tx, artifactID string) error {
+	d, err := currentBinding(ctx, tx, artifactID)
+	if err != nil {
+		return err
+	}
+	var kind, target, profile string
+	err = tx.QueryRowContext(ctx, `SELECT target_kind,target,runtime_binding FROM execution_bindings WHERE artifact_id=?`, artifactID).Scan(&kind, &target, &profile)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if kind == d.TargetKind && target == d.Target && profile == d.Profile {
+		return nil
+	}
+	now := nowStamp()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO execution_bindings(artifact_id,target_kind,target,runtime_binding) VALUES(?,?,?,?) ON CONFLICT(artifact_id) DO UPDATE SET target_kind=excluded.target_kind,target=excluded.target,runtime_binding=excluded.runtime_binding`, artifactID, d.TargetKind, d.Target, d.Profile); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END,updated_at=? WHERE state IN ('queued','claimed') AND event_id IN (SELECT id FROM events WHERE artifact_id=?)`, now, artifactID); err != nil {
+		return err
+	}
+	if d.Target == "" {
+		return nil
+	}
+	ids, err := scanList(ctx, tx, `SELECT e.id FROM events e WHERE e.artifact_id=? AND e.actionable AND NOT e.retired AND NOT EXISTS (SELECT 1 FROM pending_events p WHERE p.event_id=e.id AND p.state='handled') ORDER BY e.observed_at,e.id`, scanString, artifactID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := enqueue(ctx, tx, d, scopeFor(d.TargetKind, d.Target), id, "", 0, "", now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Repoint preserves historical facts when two artifact identities are reconciled.
+func Repoint(ctx context.Context, tx *sql.Tx, from, to string) error {
+	if from == to {
+		return nil
+	}
+	now := nowStamp()
+	before, after := scopeFor("artifact", from), scopeFor("artifact", to)
+	binding, err := currentBinding(ctx, tx, to)
+	if err != nil {
+		return err
+	}
+	if binding.TargetKind == "work" {
+		after = scopeFor("work", binding.Target)
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE execution_scope_redirects SET scope=? WHERE scope=?", after, before); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO execution_scope_redirects(old_scope,scope) VALUES(?,?) ON CONFLICT(old_scope) DO UPDATE SET scope=excluded.scope`, before, after); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE schedules SET target=?,updated_at=? WHERE target_kind='artifact' AND target=?", to, now, from); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE runs SET target=?,scope=?,updated_at=? WHERE target_kind='artifact' AND target=? AND status='queued'", to, after, now, from); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET target=?,scope=?,updated_at=? WHERE target_kind='artifact' AND target=? AND state='queued' AND event_id IN (SELECT id FROM events WHERE artifact_id='')`, to, after, now, from); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END,updated_at=? WHERE state IN ('queued','claimed') AND event_id IN (SELECT id FROM events WHERE artifact_id IN (?,?))`, now, from, to); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE events SET artifact_id=? WHERE artifact_id=?", to, from); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM execution_bindings WHERE artifact_id IN (?,?)", from, to); err != nil {
+		return err
+	}
+	return Rebind(ctx, tx, to)
+}
+
+// RetireObservations removes superseded facts from future consideration while
+// retaining the historical Event and any already-captured run input.
+func RetireObservations(ctx context.Context, tx *sql.Tx, artifact, kind, key string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE events SET retired=1 WHERE artifact_id=? AND kind=? AND actionable AND json_extract(payload,'$.key')=?`, artifact, kind, key); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE state='queued' AND event_id IN (SELECT id FROM events WHERE artifact_id=? AND kind=? AND retired)`, nowStamp(), artifact, kind)
+	return err
+}
+
+func scanString(s scanner) (string, error) {
+	var x string
+	err := s.Scan(&x)
+	return x, err
+}
+
+func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error) {
+	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
+		d := request
+		if d.RequestID != "" {
+			var body, id string
+			err := tx.QueryRowContext(ctx, "SELECT request_json,run_id FROM dispatch_requests WHERE request_id=?", d.RequestID).Scan(&body, &id)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return Run{}, err
+			}
+			if err == nil {
+				if body != marshal(request) {
+					return Run{}, conflict("request_id already belongs to a different dispatch")
+				}
+				return getRun(ctx, tx, id)
+			}
+		}
+		if err := normalizeDispatch(ctx, tx, &d, false); err != nil {
+			return Run{}, err
+		}
+		if strings.TrimSpace(d.Prompt) == "" {
+			return Run{}, invalid("prompt is required")
+		}
+		now, id := nowStamp(), platform.ID("R")
+		scope, err := dispatchScope(ctx, tx, d, id)
+		if err != nil {
+			return Run{}, err
+		}
+		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?)) AND (status IN ('queued','starting','running','unknown') OR needs_review) ORDER BY CASE status WHEN 'queued' THEN 1 ELSE 0 END,created_at LIMIT 1`, scope, scope))
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			r, err = createRun(ctx, tx, d, id, scope, now)
+			if err != nil {
+				return Run{}, err
+			}
+		case err != nil:
+			return Run{}, err
+		}
+		if d.RequestID != "" {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO dispatch_requests(request_id,request_json,run_id) VALUES(?,?,?)", d.RequestID, marshal(request), r.ID); err != nil {
+				return Run{}, err
+			}
+		}
+		var exists int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pending_events p JOIN events e ON e.id=p.event_id WHERE p.scope=? AND e.kind='manual' AND p.prompt=? AND p.state IN ('queued','claimed')`, scope, d.Prompt).Scan(&exists); err != nil {
+			return Run{}, err
+		}
+		if exists == 0 {
+			event, _, err := insertEvent(ctx, tx, "manual:"+id, "manual", "", marshal(d), true, now)
+			if err != nil {
+				return Run{}, err
+			}
+			preferred := ""
+			if r.Status == "queued" {
+				preferred = r.ID
+			}
+			if _, err = enqueue(ctx, tx, d, scope, event, "", 0, preferred, now); err != nil {
+				return Run{}, err
+			}
+		}
+		return r, nil
+	})
+}
+
+func createRun(ctx context.Context, tx *sql.Tx, d Dispatch, id, scope, now string) (Run, error) {
+	_, err := tx.ExecContext(ctx, `INSERT INTO runs(id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?)`, id, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, now, now)
+	if err != nil {
+		return Run{}, err
+	}
+	if _, reason := loadRuntime().available(roleProfile(d)); reason != "" {
+		if _, err := tx.ExecContext(ctx, "UPDATE runs SET error=? WHERE id=?", reason, id); err != nil {
+			return Run{}, err
+		}
+	}
+	if err := platform.Activity(ctx, tx, "run.queued", id, "Queued PMC execution"); err != nil {
+		return Run{}, err
+	}
+	return getRun(ctx, tx, id)
+}

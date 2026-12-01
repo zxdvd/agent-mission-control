@@ -42,3 +42,7 @@ dsh --profile headless --json --session-id "$session" 'Reply ready again'
 ```
 
 An HC terminal address identifies a process. Each harness supplies its own native conversation identifier. A process exit is separate from a PMC checkpoint and from completion of a business responsibility. DSH background-job survival across SDK turns and paid model behavior require separate validation.
+
+## PMC dispatch and checkpoint
+
+A real HC terminal launched the Codex CLI with a private Codex home and a loopback Responses API fixture. The fixture returned a shell tool call. The real Codex shell ran the built PMC CLI to fetch its assigned inputs and submit a checkpoint to the running server. With access to the PMC endpoint, the saved run ended in `finished`, with the tool's checkpoint summary and the observed session ID. With the default workspace-write network restriction, loopback access failed and PMC surfaced the missing checkpoint after its recovery attempt.

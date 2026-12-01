@@ -39,28 +39,32 @@ Open Attention when the user still needs to provide a decision, information, or 
 
 Read a natural-language response across all relevant open questions. Identify the actual answers and independently confirm any claimed external results before recording those as facts. Keep ambiguous or unanswered questions open when they still require the user. Record explicit choices and evidence-based withdrawals in one request, then work through the separate execution follow-ups. A resolved question means the user has provided an answer. Verify implementation or external outcomes independently.
 
-Use `pmc attention resolve --input decisions.json --json` with the actual IDs and current revisions. The request below records an answer and a separate withdrawal justified by already recorded evidence. A later execution Result can reference the decision update ID returned by the batch. A repeated request keeps its request ID and payload.
+Use `pmc attention resolve --input decisions.json --json` with the actual IDs and current revisions. A later execution Result can reference the `decision_update_id` returned by the batch. A repeated request keeps its request ID and payload.
 
-```json
-{
-  "request_id": "conversation-32-message-1",
-  "actor": "manager",
-  "decisions": [
-    {
-      "attention_id": "AT_cache_example",
-      "expected_revision": 3,
-      "state": "resolved",
-      "answer": "Use the compatibility fallback."
-    },
-    {
-      "attention_id": "AT_frontend_example",
-      "expected_revision": 2,
-      "state": "withdrawn",
-      "reason": "The change was already merged in source control.",
-      "evidence_refs": ["U_observed_merge_example"]
-    }
-  ]
-}
+This runnable example uses synthetic questions and a synthetic merge observation. Point the CLI at a disposable PMC server before running it with Bash and `jq`.
+
+```bash
+(
+  set -e
+  demo_dir=$(mktemp -d)
+  trap 'rm -rf "$demo_dir"' EXIT
+  pmc attention add --question 'Which compatibility strategy should we use?' --json > "$demo_dir/cache.json"
+  pmc attention add --question 'Can the frontend change merge?' --json > "$demo_dir/frontend.json"
+  pmc update add --kind fact --summary 'Fixture: source control shows the frontend change merged.' \
+    --actor manager-demo --json > "$demo_dir/merge.json"
+  jq -n --slurpfile cache "$demo_dir/cache.json" --slurpfile frontend "$demo_dir/frontend.json" \
+    --slurpfile merge "$demo_dir/merge.json" '{
+      request_id: ("manager-demo-" + $cache[0].id),
+      actor: "manager-demo",
+      decisions: [
+        {attention_id: $cache[0].id, expected_revision: $cache[0].revision,
+         state: "resolved", answer: "Use the compatibility fallback."},
+        {attention_id: $frontend[0].id, expected_revision: $frontend[0].revision,
+         state: "withdrawn", reason: "Source control shows the change merged.", evidence_refs: [$merge[0].id]}
+      ]
+    }' > "$demo_dir/decisions.json"
+  pmc attention resolve --input "$demo_dir/decisions.json" --json
+)
 ```
 
 Report the important actual changes, remaining work, and specific items that still need the user in one update. For an automatically dispatched run, use `pmc checkpoint` to record the handoff after all required writes have succeeded. Preserve unprocessed inputs with `--unprocessed`.

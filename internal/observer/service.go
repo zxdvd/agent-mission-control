@@ -1,0 +1,428 @@
+package observer
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+const Migration = `
+-- +goose Up
+CREATE TABLE observer_discovery (
+    source_key TEXT PRIMARY KEY,
+    cursor TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL DEFAULT '',
+    queued_at TEXT NOT NULL DEFAULT '',
+    last_success_at TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    failures INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE observer_refresh (
+    artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+    queued_at TEXT NOT NULL DEFAULT '',
+    failures INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX observer_refresh_due_idx ON observer_refresh(next_attempt_at);
+`
+
+type settings struct {
+	watchInterval     time.Duration
+	terminalInterval  time.Duration
+	discoveryInterval time.Duration
+	history           time.Duration
+	overlap           time.Duration
+}
+
+type source struct {
+	provider         string
+	adapter          *adapter
+	discoveryEnabled bool
+	configError      string
+}
+
+func (s source) key() string {
+	return s.provider + ":" + s.adapter.instance() + ":" + s.adapter.user + ":" + strings.Join(s.adapter.projects, ",")
+}
+
+type service struct {
+	db       *sql.DB
+	sources  []source
+	settings settings
+}
+
+func loadService(db *sql.DB) service {
+	return service{
+		db:      db,
+		sources: []source{loadSource("gitlab"), loadSource("gerrit")},
+		settings: settings{
+			watchInterval:     envDuration("PMC_SCM_WATCH_INTERVAL", 5*time.Minute),
+			terminalInterval:  envDuration("PMC_SCM_TERMINAL_INTERVAL", time.Hour),
+			discoveryInterval: envDuration("PMC_SCM_DISCOVERY_INTERVAL", 15*time.Minute),
+			history:           envDuration("PMC_SCM_HISTORY", 7*24*time.Hour),
+			overlap:           envDuration("PMC_SCM_OVERLAP", 2*time.Minute),
+		},
+	}
+}
+
+func envDuration(name string, fallback time.Duration) time.Duration {
+	if value, err := time.ParseDuration(strings.TrimSpace(os.Getenv(name))); err == nil && value > 0 {
+		return value
+	}
+	return fallback
+}
+
+func envList(name string) []string {
+	var result []string
+	for _, entry := range strings.Split(os.Getenv(name), ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			result = append(result, entry)
+		}
+	}
+	return result
+}
+
+func loadSource(provider string) source {
+	s := source{provider: provider}
+	prefix := "PMC_" + strings.ToUpper(provider) + "_"
+	base := strings.TrimSpace(os.Getenv(prefix + "URL"))
+	if base == "" {
+		return s
+	}
+	account := strings.TrimSpace(os.Getenv(prefix + "USER"))
+	a, err := newAdapter(sourceConfig{
+		provider: provider, rawURL: base, user: account, token: os.Getenv(prefix + "TOKEN"),
+		projects: envList(prefix + "PROJECTS"), botUsers: envList(prefix + "BOT_USERS"),
+	})
+	if err != nil {
+		s.configError = err.Error()
+		return s
+	}
+	s.adapter = a
+	discovery := strings.TrimSpace(os.Getenv(prefix + "DISCOVERY"))
+	enabled, _ := strconv.ParseBool(discovery)
+	s.discoveryEnabled = account != "" && (discovery == "" || enabled)
+	return s
+}
+
+func timestamp(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
+
+func timeValue(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return timestamp(t)
+}
+
+func afterRetry(interval time.Duration, count int, err error) time.Duration {
+	delay := max(time.Second, min(interval, time.Minute))
+	for remaining := count - 1; remaining > 0 && delay < time.Hour; remaining-- {
+		delay *= 2
+	}
+	delay = min(delay, time.Hour)
+	var status *httpStatusError
+	if errors.As(err, &status) {
+		delay = max(delay, status.retryAfter)
+	}
+	return delay
+}
+
+// Start resumes discovery and watch queues and closes the returned channel on shutdown.
+func Start(ctx context.Context, db *sql.DB) <-chan struct{} {
+	s := loadService(db)
+	done := make(chan struct{})
+	configured := false
+	for _, src := range s.sources {
+		configured = configured || src.adapter != nil
+	}
+	if !configured {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		var workers sync.WaitGroup
+		workers.Go(func() { s.loop(ctx, s.runDiscovery) })
+		workers.Go(func() { s.loop(ctx, s.runWatch) })
+		workers.Wait()
+	}()
+	return done
+}
+
+func (s service) loop(ctx context.Context, run func(context.Context) error) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if err := run(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("observer could not update local state")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+type discoveryState struct {
+	cursor        string
+	checkedAt     string
+	queuedAt      string
+	lastSuccessAt string
+	lastError     string
+	failures      int
+	nextAttemptAt string
+}
+
+func (s service) discoveryState(ctx context.Context, src source) (discoveryState, error) {
+	var state discoveryState
+	err := s.db.QueryRowContext(ctx, `
+		SELECT cursor, checked_at, queued_at, last_success_at, last_error, failures, next_attempt_at
+		FROM observer_discovery WHERE source_key = ?`, src.key()).Scan(
+		&state.cursor, &state.checkedAt, &state.queuedAt, &state.lastSuccessAt, &state.lastError, &state.failures, &state.nextAttemptAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return state, err
+}
+
+func (s service) runDiscovery(ctx context.Context) error {
+	for _, src := range s.sources {
+		if src.adapter == nil || src.adapter.user == "" {
+			continue
+		}
+		state, err := s.discoveryState(ctx, src)
+		if err != nil {
+			return err
+		}
+		if !src.discoveryEnabled && state.queuedAt == "" || state.nextAttemptAt > timestamp(time.Now()) {
+			continue
+		}
+		if err := s.discover(ctx, src, state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s service) discover(ctx context.Context, src source, state discoveryState) error {
+	started := time.Now()
+	cursor, _ := time.Parse(time.RFC3339Nano, state.cursor)
+	if !cursor.IsZero() {
+		cursor = cursor.Add(-s.settings.overlap)
+	}
+	items, fetchErr := src.adapter.discover(ctx, cursor, started, s.settings.history)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if fetchErr != nil {
+		checked := time.Now()
+		_, err := s.db.ExecContext(ctx, `
+			INSERT INTO observer_discovery (source_key, checked_at, last_error, failures, next_attempt_at) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(source_key) DO UPDATE SET checked_at = excluded.checked_at,
+			  last_error = excluded.last_error, failures = excluded.failures, next_attempt_at = excluded.next_attempt_at
+			WHERE observer_discovery.checked_at <= ? AND observer_discovery.queued_at <= ?`,
+			src.key(), timestamp(checked), fetchErr.Error(), state.failures+1,
+			timestamp(checked.Add(afterRetry(s.settings.discoveryInterval, state.failures+1, fetchErr))),
+			timestamp(started), timestamp(started),
+		)
+		return err
+	}
+	for _, item := range items {
+		if err := s.registerDiscovered(ctx, src, item, started); err != nil {
+			return err
+		}
+	}
+	checked := time.Now()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO observer_discovery (source_key, cursor, checked_at, last_success_at, next_attempt_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(source_key) DO UPDATE SET cursor = excluded.cursor, checked_at = excluded.checked_at,
+		  last_success_at = excluded.last_success_at, last_error = '', failures = 0,
+		  queued_at = CASE WHEN observer_discovery.queued_at <= excluded.cursor THEN '' ELSE observer_discovery.queued_at END,
+		  next_attempt_at = CASE WHEN observer_discovery.queued_at <= excluded.cursor THEN excluded.next_attempt_at ELSE '' END
+		WHERE observer_discovery.checked_at <= excluded.cursor`,
+		src.key(), timestamp(started), timestamp(checked), timestamp(checked),
+		timestamp(checked.Add(s.settings.discoveryInterval)),
+	)
+	return err
+}
+
+func (s service) registerDiscovered(ctx context.Context, src source, item reviewRef, started time.Time) error {
+	ctx = platform.WithActor(ctx, "observer:"+src.provider)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	record, err := ledger.RegisterArtifact(ctx, tx, ledger.ArtifactInput{
+		Kind: src.adapter.kind(), URI: item.uri, Title: item.title, CanonicalKey: item.key,
+		Project: item.project, Account: src.adapter.user, DiscoveryReasons: item.reasons,
+	})
+	if err != nil {
+		return err
+	}
+	if !record.Hidden && item.open && isTerminal(record.Snapshot) {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO observer_refresh (artifact_id, queued_at) VALUES (?, ?)
+			ON CONFLICT(artifact_id) DO UPDATE SET queued_at = excluded.queued_at, next_attempt_at = ''
+			WHERE observer_refresh.failures = 0 AND observer_refresh.queued_at < excluded.queued_at`,
+			record.ID, timestamp(started),
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type watchTask struct {
+	id       string
+	ref      reviewRef
+	src      source
+	failures int
+}
+
+func (s service) runWatch(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, a.kind, a.uri, a.canonical_key, COALESCE(r.failures, 0)
+		FROM artifacts a LEFT JOIN observer_refresh r ON r.artifact_id = a.id
+		WHERE a.observation_supported = 1 AND a.hidden = 0
+		  AND COALESCE(r.next_attempt_at, '') <= ?
+		ORDER BY (COALESCE(r.queued_at, '') <> '') DESC, COALESCE(r.queued_at, ''), a.checked_at, a.id`,
+		timestamp(time.Now()),
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var tasks []watchTask
+	for len(tasks) < 20 && rows.Next() {
+		var id, kind, uri, key string
+		var failures int
+		if err := rows.Scan(&id, &kind, &uri, &key, &failures); err != nil {
+			return err
+		}
+		src, ref, found := s.artifactSource(kind, uri, key)
+		if found {
+			tasks = append(tasks, watchTask{id, ref, src, failures})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if err := s.watch(ctx, task); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s service) artifactSource(kind, uri, key string) (source, reviewRef, bool) {
+	for _, src := range s.sources {
+		a := src.adapter
+		if a == nil || a.kind() != kind {
+			continue
+		}
+		canonical, stable := strings.CutPrefix(key, a.provider+":"+a.instance()+"/")
+		if parsed, ok := a.refFromURL(uri); ok {
+			if stable && a.provider == "gitlab" {
+				projectID, number, _ := strings.Cut(canonical, "!")
+				if n := reviewNumber(number, "/"); n == parsed.number {
+					parsed.projectID = reviewNumber(projectID, "/")
+				}
+			}
+			return src, parsed, true
+		}
+	}
+	return source{}, reviewRef{}, false
+}
+
+func (s service) watch(ctx context.Context, task watchTask) error {
+	ctx = platform.WithActor(ctx, "observer:"+task.src.provider)
+	started := time.Now()
+	snapshot, fetchErr := task.src.adapter.fetch(ctx, task.ref)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	checked := time.Now()
+	observation := ledger.Observation{ObservedAt: timestamp(started), CheckedAt: timestamp(checked), Status: "synced"}
+	if fetchErr == nil {
+		var err error
+		observation.Snapshot, err = json.Marshal(snapshot.fields)
+		if err != nil {
+			return err
+		}
+		observation.CanonicalKey = snapshot.ref.key
+		observation.URI = snapshot.ref.uri
+		observation.Title = snapshot.ref.title
+		observation.Project = snapshot.ref.project
+		observation.Account = task.src.adapter.user
+		observation.ExternalUpdatedAt = timeValue(snapshot.updatedAt)
+	} else {
+		observation.Status = "error"
+		observation.Error = fetchErr.Error()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	record, err := ledger.Observe(ctx, tx, task.id, observation)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	failures := 0
+	delay := s.settings.watchInterval
+	if isTerminal(record.Snapshot) {
+		delay = s.settings.terminalInterval
+	}
+	if fetchErr != nil {
+		failures = task.failures + 1
+		delay = afterRetry(delay, failures, fetchErr)
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO observer_refresh (artifact_id, failures, next_attempt_at) VALUES (?, ?, ?)
+		ON CONFLICT(artifact_id) DO UPDATE SET
+		  queued_at = CASE WHEN ? = 0 THEN '' ELSE observer_refresh.queued_at END,
+		  failures = excluded.failures, next_attempt_at = excluded.next_attempt_at
+		WHERE observer_refresh.queued_at <= ?`,
+		record.ID, failures, timestamp(checked.Add(delay)), failures, timestamp(started),
+	)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func isTerminal(snapshot json.RawMessage) bool {
+	var fields struct {
+		Merge string `json:"merge"`
+	}
+	_ = json.Unmarshal(snapshot, &fields)
+	switch fields.Merge {
+	case "merged", "closed", "abandoned":
+		return true
+	default:
+		return false
+	}
+}

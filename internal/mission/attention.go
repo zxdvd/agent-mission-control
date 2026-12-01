@@ -128,7 +128,7 @@ func validateAttention(ctx context.Context, tx *sql.Tx, item record) error {
 	default:
 		return bad("state must be open, resolved, or withdrawn")
 	}
-	if err := validateTarget(ctx, tx, stringValue(item, "target_type"), stringValue(item, "target_id")); err != nil {
+	if err := validateTarget(ctx, tx, item); err != nil {
 		return err
 	}
 	return validateEvidence(ctx, tx, item["evidence_refs"].([]string))
@@ -144,6 +144,7 @@ func saveAttention(ctx context.Context, tx *sql.Tx, current record, edit attenti
 	if err := validateAttention(ctx, tx, item); err != nil {
 		return nil, nil, err
 	}
+	keepCanonicalTarget(fields, current, item)
 	if len(fields) == 0 {
 		return current, nil, nil
 	}

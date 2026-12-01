@@ -283,7 +283,8 @@ var targets = map[string]string{
 	"verification": "verifications", "work": "work_items", "event": "events",
 }
 
-func validateTarget(ctx context.Context, tx *sql.Tx, kind, id string) error {
+func validateTarget(ctx context.Context, tx *sql.Tx, item record) error {
+	kind, id := stringValue(item, "target_type"), stringValue(item, "target_id")
 	if kind == "" && id == "" {
 		return nil
 	}
@@ -291,7 +292,51 @@ func validateTarget(ctx context.Context, tx *sql.Tx, kind, id string) error {
 	if !known || id == "" {
 		return bad("target_type and target_id must identify a supported object")
 	}
+	if kind == "artifact" {
+		var err error
+		id, err = canonicalArtifact(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		item["target_id"] = id
+	}
 	return reference(ctx, tx, table, id, "target")
+}
+
+type rowQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func canonicalArtifact(ctx context.Context, q rowQueryer, id string) (string, error) {
+	var canonical string
+	err := q.QueryRowContext(ctx, "SELECT artifact_id FROM artifact_redirects WHERE id=?", id).Scan(&canonical)
+	if errors.Is(err, sql.ErrNoRows) {
+		return id, nil
+	}
+	return canonical, err
+}
+
+func keepCanonicalTarget(fields, current, item record) {
+	if item["target_id"] == current["target_id"] {
+		delete(fields, "target_id")
+	} else {
+		fields["target_id"] = item["target_id"]
+	}
+}
+
+// RepointArtifact moves references to an absorbed artifact within its merge
+// transaction. Existing evidence IDs remain valid through the artifact redirect.
+func RepointArtifact(ctx context.Context, tx *sql.Tx, from, to string) error {
+	stamp := now()
+	for _, table := range []string{"plan_entries", "attentions"} {
+		_, err := tx.ExecContext(ctx, "UPDATE "+table+` SET target_id=?, revision=revision+1, updated_at=?
+			WHERE target_type='artifact' AND target_id=?`, to, stamp, from)
+		if err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE updates SET target_id=? WHERE target_type='artifact' AND target_id=?", to, from)
+	return err
 }
 
 func reference(ctx context.Context, tx *sql.Tx, table, id, label string) error {
@@ -328,6 +373,13 @@ func (s store) list(w http.ResponseWriter, r *http.Request, table string, filter
 	}
 	for _, field := range filters {
 		if value := q.Get(field); value != "" {
+			if field == "target_id" && (q.Get("target_type") == "artifact" || (q.Get("target_type") == "" && strings.HasPrefix(value, "A_"))) {
+				value, err = canonicalArtifact(ctx, s.db, value)
+				if err != nil {
+					fail(w, err)
+					return
+				}
+			}
 			where = append(where, field+"=?")
 			args = append(args, value)
 		}

@@ -4,15 +4,15 @@ var missionFields = []option{
 	field("title", "Mission title"), field("kind", "goal, project or service"),
 	keyedField("parent", "parent_id", "Parent mission ID"), field("objective", "Mission objective"),
 	field("success-criteria", "What successful completion means"), field("context-md", "Mission context"),
-	field("status", "open, active, paused, done or cancelled"), field("priority", "Priority"),
+	field("status", "open, active, paused, done or cancelled"), number("priority", "Priority"),
 	field("target-date", "Target date"), field("health", "Health assessment"), field("value", "Expected value"),
 }
 
 var planFields = []option{
 	field("title", "Plan title"), field("scope", "Scope of this plan"),
-	field("period-start", "Start of this plan period"), field("period-end", "End of this plan period"),
+	field("period-start", "Start of the plan period (YYYY-MM-DD)"), field("period-end", "End of the plan period (YYYY-MM-DD)"),
 	field("summary-md", "Plan summary"), field("expected-outcomes", "Planned outcomes"),
-	field("status", "draft, active, closed or archived"),
+	field("status", "draft, active, closed or archived"), field("reason", "Reason for creating or replacing this plan"),
 }
 
 var planEntryFields = []option{
@@ -32,7 +32,8 @@ var attentionFields = []option{
 	field("question", "Question or decision needed"), field("context", "Background for the question"),
 	field("recommendation", "Recommended answer"), field("impact", "Potential impact"),
 	field("state", "open, resolved or withdrawn"), field("answer", "Explicit answer to the question"),
-	field("reason", "Reason for withdrawing the question"),
+	field("reason", "Reason for withdrawing the question"), field("actor", "Source of this decision"),
+	repeated("evidence-ref", "evidence_refs", "ID of an evidence record"),
 }
 
 var missionCommands = []command{
@@ -44,12 +45,13 @@ var missionCommands = []command{
 	{name: "mission update", description: "Patch an existing mission.", method: "PATCH", path: "/missions/{id}", args: "id", input: true,
 		options: append(append([]option{}, missionFields...), number("expected-revision", "Only edit this revision"))},
 	{name: "plan list", description: "List plans.", method: "GET", path: "/plans",
-		options: page("after", filter("q", "Search title and summary"), filter("status", "Plan status"), filter("scope", "Plan scope"))},
+		options: page("after", filter("q", "Search title and summary"), filter("status", "Plan status"), filter("scope", "Plan scope"), toggleFilter("current", "Show current plans"))},
 	{name: "plan get", description: "Read a plan and its entries.", method: "GET", path: "/plans/{id}", args: "id"},
 	{name: "plan add", description: "Record a rolling plan.", method: "POST", path: "/plans", input: true, options: planFields,
-		example: "pmc plan add --title 'This week' --input plan.json"},
+		example: "pmc plan add --title 'This week' --period-start 2026-12-01 --period-end 2026-12-07"},
 	{name: "plan update", description: "Patch an existing plan.", method: "PATCH", path: "/plans/{id}", args: "id", input: true,
 		options: append(append([]option{}, planFields...), number("expected-revision", "Only edit this revision"))},
+	{name: "plan entry list", description: "Read all entries for a plan.", method: "GET", path: "/plans/{plan}/entries", args: "plan"},
 	{name: "plan entry add", description: "Add a target or decision to a plan.", method: "POST", path: "/plans/{plan}/entries", args: "plan", input: true,
 		options: planEntryFields, example: "pmc plan entry add P-123 --target-type mission --target-id M-321 --title 'Improve delivery'"},
 	{name: "plan entry update", description: "Patch a plan entry.", method: "PATCH", path: "/plans/{plan}/entries/{entry}", args: "plan entry", input: true,

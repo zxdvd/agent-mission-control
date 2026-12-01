@@ -56,8 +56,8 @@ func normalizeServer(value string) (string, error) {
 	default:
 		address.Host = host
 	}
-	address.Path = strings.TrimRight(address.Path, "/")
-	address.RawPath = strings.TrimRight(address.RawPath, "/")
+	address.RawPath = strings.TrimRight(address.EscapedPath(), "/")
+	address.Path, _ = url.PathUnescape(address.RawPath)
 	return address.String(), nil
 }
 

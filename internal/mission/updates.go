@@ -86,9 +86,6 @@ func addUpdate(ctx context.Context, tx *sql.Tx, input updateInput, identity iden
 	if input.TargetType == "" && input.TargetID == "" {
 		input.TargetType, input.TargetID = identity.targetType, identity.targetID
 	}
-	if err := validateTarget(ctx, tx, input.TargetType, input.TargetID); err != nil {
-		return nil, err
-	}
 	if identity.runID != "" {
 		if input.RunID != "" && input.RunID != identity.runID {
 			return nil, bad("run_id must match the current execution")
@@ -107,11 +104,14 @@ func addUpdate(ctx context.Context, tx *sql.Tx, input updateInput, identity iden
 		"id": platform.ID("U"), "target_type": input.TargetType, "target_id": input.TargetID, "kind": input.Kind,
 		"summary": input.Summary, "evidence_refs": refs, "actor": identity.actor, "run_id": input.RunID,
 	}
+	if err := validateTarget(ctx, tx, fields); err != nil {
+		return nil, err
+	}
 	item, err := add(ctx, tx, "updates", "", "", fields)
 	if err != nil {
 		return nil, err
 	}
-	objectID := input.TargetID
+	objectID := item["target_id"].(string)
 	if objectID == "" {
 		objectID = item["id"].(string)
 	}
@@ -136,6 +136,13 @@ func validateEvidence(ctx context.Context, tx *sql.Tx, refs []string) error {
 		table := evidenceTables[kind]
 		if table == "" {
 			return bad("evidence_refs must contain PMC object IDs: " + ref)
+		}
+		if kind == "A" {
+			var err error
+			ref, err = canonicalArtifact(ctx, tx, ref)
+			if err != nil {
+				return err
+			}
 		}
 		if err := reference(ctx, tx, table, ref, "evidence"); err != nil {
 			return err

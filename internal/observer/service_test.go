@@ -1,0 +1,278 @@
+package observer
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/execution"
+	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+func testObserverService(t *testing.T) (*http.ServeMux, func()) {
+	t.Helper()
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), ledger.Migration, execution.Migration, Migration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	r := chi.NewRouter()
+	ledger.Register(r, db)
+	Register(r, db)
+	router := http.NewServeMux()
+	router.Handle("/", r)
+	return router, func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := Start(ctx, db)
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+	}
+}
+
+func request(t *testing.T, handler http.Handler, method, path, body string, status int, out any) {
+	t.Helper()
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != status {
+		t.Fatalf("%s %s: HTTP %d, want %d: %s", method, path, w.Code, status, w.Body.String())
+	}
+	if out != nil && json.Unmarshal(w.Body.Bytes(), out) != nil {
+		t.Fatalf("could not decode %s response: %s", path, w.Body.String())
+	}
+}
+
+func awaitArtifact(t *testing.T, h http.Handler, id, status, merge string) ledger.Artifact {
+	t.Helper()
+	var a ledger.Artifact
+	var fields map[string]any
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		request(t, h, http.MethodGet, "/artifacts/"+id, "", http.StatusOK, &a)
+		if err := json.Unmarshal(a.Snapshot, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if a.SyncStatus == status && fields["merge"] == merge {
+			return a
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("want artifact status %s/%s, got %s (%s) with %s", status, merge, a.SyncStatus, a.LastError, a.Snapshot)
+	return a
+}
+
+func TestWatchRetainsLastConfirmationThroughFailureAndSeesReopen(t *testing.T) {
+	var phase atomic.Int32
+	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("observer sent a write: %s", r.Method)
+		}
+		current := phase.Load()
+		switch {
+		case r.URL.EscapedPath() == "/api/v4/projects/team%2Frepo/merge_requests/2",
+			r.URL.EscapedPath() == "/api/v4/projects/8/merge_requests/2":
+			state := "merged"
+			if current >= 2 {
+				state = "opened"
+			}
+			fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":%q,"title":"Review","sha":"c123","updated_at":"2026-12-01T15:00:0%dZ"}`, state, current)
+		case r.URL.Path == "/api/v4/projects/8/merge_requests/2/discussions":
+			if current == 1 {
+				if r.URL.Query().Get("page") == "1" {
+					w.Header().Set("X-Next-Page", "2")
+				} else {
+					http.Error(w, "temporary paging failure", http.StatusBadGateway)
+					return
+				}
+			}
+			fmt.Fprint(w, `[{"id":"thread-5","notes":[{"id":5,"body":"Please review","author":{"username":"reviewer"}}]}]`)
+		case r.URL.Path == "/api/v4/projects/8/merge_requests/2/approvals":
+			fmt.Fprint(w, "{}")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer scm.Close()
+
+	t.Setenv("PMC_GITLAB_URL", scm.URL)
+	t.Setenv("PMC_GITLAB_USER", "")
+	t.Setenv("PMC_GITLAB_TOKEN", "")
+	t.Setenv("PMC_GERRIT_URL", "")
+	h, start := testObserverService(t)
+	var artifact ledger.Artifact
+	request(t, h, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q}`, scm.URL+"/team/repo/-/merge_requests/2"), http.StatusCreated, &artifact)
+	if artifact.ID == "" {
+		t.Fatal("register did not return the artifact ID")
+	}
+	path := "/artifacts/" + artifact.ID + "/refresh"
+	var accepted map[string]any
+	request(t, h, http.MethodPost, path, "", http.StatusAccepted, &accepted)
+	if accepted["status"] != "accepted" {
+		t.Fatalf("refresh must report accepted, got %v", accepted)
+	}
+	start()
+	merged := awaitArtifact(t, h, artifact.ID, "synced", "merged")
+	phase.Store(1)
+	request(t, h, http.MethodPost, path, "", http.StatusAccepted, nil)
+	stale := awaitArtifact(t, h, artifact.ID, "error", "merged")
+	if stale.ObservedAt != merged.ObservedAt || stale.CheckedAt <= merged.CheckedAt || string(stale.Snapshot) != string(merged.Snapshot) {
+		t.Fatalf("failed pagination changed last confirmation: original=%+v stale=%+v", merged, stale)
+	}
+	phase.Store(2)
+	request(t, h, http.MethodPost, path, "", http.StatusAccepted, nil)
+	reopened := awaitArtifact(t, h, artifact.ID, "synced", "open")
+	if reopened.ObservedAt <= merged.ObservedAt || reopened.CanonicalKey != "gitlab:"+scm.URL+"/8!2" {
+		t.Fatalf("reopen should refresh the same stable record: %+v", reopened)
+	}
+}
+
+// TestPublicReadOnlyRefresh runs only when public SCM smoke verification is requested.
+func TestPublicReadOnlyRefresh(t *testing.T) {
+	if testing.Short() || os.Getenv("PMC_TEST_PUBLIC_SCM") != "1" {
+		t.Skip("set PMC_TEST_PUBLIC_SCM=1 to read public SCM records")
+	}
+	t.Setenv("PMC_GITLAB_URL", "https://gitlab.com")
+	t.Setenv("PMC_GITLAB_USER", "")
+	t.Setenv("PMC_GITLAB_TOKEN", "")
+	t.Setenv("PMC_GERRIT_URL", "https://gerrit-review.googlesource.com")
+	t.Setenv("PMC_GERRIT_USER", "")
+	t.Setenv("PMC_GERRIT_TOKEN", "")
+	h, start := testObserverService(t)
+
+	for _, uri := range []string{
+		"https://gitlab.com/gitlab-org/gitlab/-/merge_requests/1",
+		"https://gerrit-review.googlesource.com/c/gerrit/+/473661",
+	} {
+		var artifact ledger.Artifact
+		request(t, h, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q}`, uri), http.StatusCreated, &artifact)
+		request(t, h, http.MethodPost, "/artifacts/"+artifact.ID+"/refresh", "", http.StatusAccepted, nil)
+	}
+	start()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/artifacts", nil))
+	var list struct{ Items []ledger.Artifact }
+	if err := json.NewDecoder(w.Body).Decode(&list); err != nil || len(list.Items) != 2 {
+		body, _ := io.ReadAll(w.Body)
+		t.Fatalf("expected two registered public reviews: %v %s", err, body)
+	}
+	for _, artifact := range list.Items {
+		merged := awaitArtifact(t, h, artifact.ID, "synced", "merged")
+		var snapshot struct {
+			Revision           string
+			DiscussionCoverage string `json:"discussion_coverage"`
+		}
+		if err := json.Unmarshal(merged.Snapshot, &snapshot); err != nil || snapshot.Revision == "" {
+			t.Fatalf("expected a confirmed revision for %s: %s", merged.URI, merged.Snapshot)
+		}
+		t.Logf("%s confirmed %s at revision %s; discussion coverage=%s", merged.Kind, merged.CanonicalKey, snapshot.Revision, snapshot.DiscussionCoverage)
+	}
+}
+
+func TestDiscoveryKeepsCursorAndDoesNotRegisterPartialPages(t *testing.T) {
+	var broken atomic.Bool
+	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("observer sent a write: %s", r.Method)
+		}
+		switch r.URL.Path {
+		case "/changes/":
+			query := r.URL.Query().Get("q")
+			start := r.URL.Query().Get("S")
+			fmt.Fprintln(w, ")]}'")
+			switch {
+			case strings.Contains(query, `owner:"alice" status:open`) && broken.Load() && start == "0":
+				fmt.Fprint(w, `[{"_number":99,"project":"review","subject":"Partial discovery","status":"NEW","_more_changes":true}]`)
+			case strings.Contains(query, `owner:"alice" status:open`) && broken.Load() && start == "1":
+				// A server can advertise another page and then return a successful empty response.
+				fmt.Fprint(w, "[]")
+			case strings.Contains(query, `owner:"alice" status:open`):
+				fmt.Fprint(w, `[{"_number":3,"project":"review","subject":"My change","status":"NEW"}]`)
+			case strings.Contains(query, `reviewer:"alice" status:open`):
+				fmt.Fprint(w, `[{"_number":4,"project":"review","subject":"Review assigned to me","status":"NEW"}]`)
+			default:
+				fmt.Fprint(w, "[]")
+			}
+		case "/changes/3/detail", "/changes/4/detail":
+			number := strings.Split(r.URL.Path, "/")[2]
+			fmt.Fprintln(w, ")]}'")
+			fmt.Fprintf(w, `{"_number":%s,"project":"review","subject":"Change %s","status":"NEW"}`, number, number)
+		case "/changes/3/comments", "/changes/4/comments":
+			fmt.Fprintln(w, ")]}'")
+			fmt.Fprint(w, "{}")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer scm.Close()
+
+	t.Setenv("PMC_GITLAB_URL", "")
+	t.Setenv("PMC_GERRIT_URL", scm.URL)
+	t.Setenv("PMC_GERRIT_USER", "alice")
+	t.Setenv("PMC_GERRIT_TOKEN", "")
+	t.Setenv("PMC_GERRIT_DISCOVERY", "true")
+	t.Setenv("PMC_GERRIT_PROJECTS", "review")
+	t.Setenv("PMC_SCM_DISCOVERY_INTERVAL", "1h")
+	h, start := testObserverService(t)
+	start()
+
+	initial := awaitDiscovery(t, h, "gerrit", "synced")
+	if initial.Cursor == "" || initial.LastSuccessAt == "" {
+		t.Fatalf("successful discovery should persist confirmation: %+v", initial)
+	}
+	var list struct{ Items []ledger.Artifact }
+	request(t, h, http.MethodGet, "/artifacts", "", http.StatusOK, &list)
+	reasons := make(map[string]string)
+	for _, a := range list.Items {
+		if a.ManagementMode != "tracked" || len(a.DiscoveryReasons) != 1 {
+			t.Fatalf("unexpected discovery record: %+v", a)
+		}
+		reasons[a.CanonicalKey] = a.DiscoveryReasons[0]
+	}
+	if len(reasons) != 2 || reasons["gerrit:"+scm.URL+"/3"] != "owned" || reasons["gerrit:"+scm.URL+"/4"] != "review_requested" {
+		t.Fatalf("unexpected discovery roles: %v", reasons)
+	}
+
+	broken.Store(true)
+	request(t, h, http.MethodPost, "/discovery/refresh?provider=gerrit", "", http.StatusAccepted, nil)
+	failed := awaitDiscovery(t, h, "gerrit", "error")
+	if failed.Cursor != initial.Cursor || failed.LastSuccessAt != initial.LastSuccessAt || failed.NextAttemptAt == "" {
+		t.Fatalf("failure changed cursor or did not schedule a retry: initial=%+v failed=%+v", initial, failed)
+	}
+	request(t, h, http.MethodGet, "/artifacts", "", http.StatusOK, &list)
+	if len(list.Items) != 2 {
+		t.Fatalf("pagination failure changed the discovered set: %+v", list.Items)
+	}
+}
+
+func awaitDiscovery(t *testing.T, h http.Handler, provider, status string) SourceStatus {
+	t.Helper()
+	var current SourceStatus
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		var response struct{ Items []SourceStatus }
+		request(t, h, http.MethodGet, "/discovery", "", http.StatusOK, &response)
+		for _, item := range response.Items {
+			if item.Provider == provider {
+				current = item
+			}
+		}
+		if current.Status == status {
+			return current
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("want %s discovery status %s, got %+v", provider, status, current)
+	return current
+}

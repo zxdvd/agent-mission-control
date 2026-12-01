@@ -1,0 +1,580 @@
+package execution
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+type queuedInput struct {
+	id, event, artifact, schedule, preferredRun, scope string
+	revision, size                                     int
+	Dispatch
+}
+
+const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload)`
+
+func scanQueued(s scanner) (queuedInput, error) {
+	var p queuedInput
+	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size)
+	return p, err
+}
+
+type launchPlan struct {
+	run     Run
+	session Session
+	token   string
+}
+
+func token() (string, error) {
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(secret[:]), nil
+}
+
+// Start reconciles durable runtime intentions and dispatches due work until
+// the context is cancelled. It does not terminate externally hosted work.
+func Start(ctx context.Context, db *sql.DB) <-chan struct{} {
+	done := make(chan struct{})
+	cfg := loadRuntime()
+	go func() {
+		defer close(done)
+		t := time.NewTicker(750 * time.Millisecond)
+		defer t.Stop()
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := workCycle(ctx, db, cfg); err != nil && ctx.Err() == nil {
+				slog.Error("execution cycle failed", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return done
+}
+
+func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
+	if err := retireInactiveWorkSchedules(ctx, db); err != nil {
+		return err
+	}
+	if err := checkRunning(ctx, db, cfg); err != nil {
+		return err
+	}
+	if err := tickSchedules(ctx, db, time.Now()); err != nil {
+		return err
+	}
+	if cfg.disabled {
+		return nil
+	}
+	candidates, err := scanList(ctx, db, "SELECT "+queueColumns+pendingJoin+`
+        WHERE p.state='queued' AND p.updated_at<=?
+        AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
+        AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id)) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+        AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE prior.event_id=p.event_id AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+        ORDER BY p.urgent DESC,p.created_at,p.id LIMIT 500`, scanQueued, nowStamp())
+	if err != nil {
+		return err
+	}
+	attempted := map[string]bool{}
+	for _, p := range candidates {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		key := p.scope + "|" + p.Role + "|" + p.Profile
+		if attempted[key] {
+			continue
+		}
+		attempted[key] = true
+		plan, err := claim(ctx, db, cfg, p)
+		if err != nil {
+			return err
+		}
+		if plan.run.ID != "" {
+			if err = startAttempt(ctx, db, cfg, plan); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func retireInactiveWorkSchedules(ctx context.Context, db *sql.DB) error {
+	// A paused work item pauses future direct schedules; they remain visible
+	// and may be resumed explicitly. Artifact follow-ups are independent.
+	_, err := record(ctx, db, func(tx *sql.Tx) (struct{}, error) {
+		now := nowStamp()
+		_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE schedule_id IN (
+          SELECT s.id FROM schedules s JOIN work_items w ON w.id=s.target WHERE s.target_kind='work' AND w.status IN ('paused','done','cancelled')
+        ) AND state IN ('queued','claimed')`, now)
+		if err != nil {
+			return struct{}{}, err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET state=CASE WHEN (SELECT status FROM work_items w WHERE w.id=schedules.target)='paused' THEN 'paused' ELSE 'cancelled' END,revision=revision+1,updated_at=?
+           WHERE state='active' AND target_kind='work' AND target IN (SELECT id FROM work_items WHERE status IN ('paused','done','cancelled'))`, now)
+		return struct{}{}, err
+	})
+	return err
+}
+
+func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
+	if p.schedule != "" {
+		var count int
+		err := tx.QueryRowContext(ctx, "SELECT count(*) FROM schedules WHERE id=? AND revision=? AND state IN ('active','completed')", p.schedule, p.revision).Scan(&count)
+		if err != nil || count != 1 {
+			return false, err
+		}
+	}
+	if p.artifact != "" {
+		d, err := currentBinding(ctx, tx, p.artifact)
+		return err == nil && d.TargetKind == p.TargetKind && d.Target == p.Target && d.Profile == p.Profile, err
+	}
+	d := p.Dispatch
+	if err := normalizeDispatch(ctx, tx, &d, false); err != nil {
+		var invalidTarget rejection
+		if errors.As(err, &invalidTarget) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedInput) (launchPlan, error) {
+	return record(ctx, db, func(tx *sql.Tx) (launchPlan, error) {
+		var empty launchPlan
+		live, err := scanQueued(tx.QueryRowContext(ctx, "SELECT "+queueColumns+pendingJoin+" WHERE p.id=? AND p.state='queued'", candidate.id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return empty, nil
+		}
+		if err != nil {
+			return empty, err
+		}
+		valid, err := validInput(ctx, tx, live)
+		if err != nil || !valid {
+			return empty, err
+		}
+		d := live.Dispatch
+		var r Run
+		r, err = scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+" FROM runs WHERE scope=? AND role=? AND (profile='' OR ?='' OR profile=?) AND status='queued' ORDER BY created_at LIMIT 1", live.scope, d.Role, d.Profile, d.Profile))
+		if err == nil {
+			existing := r.Dispatch
+			valid := normalizeDispatch(ctx, tx, &existing, false)
+			if valid == nil {
+				d = existing
+			} else {
+				var targetError rejection
+				if !errors.As(valid, &targetError) {
+					return empty, valid
+				}
+				r = Run{}
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return empty, err
+		}
+		if d.Profile == "" {
+			d.Profile = roleProfile(d)
+		}
+		if _, why := cfg.available(d.Profile); why != "" {
+			if r.ID != "" && r.Error != why {
+				_, err = tx.ExecContext(ctx, "UPDATE runs SET error=?,updated_at=? WHERE id=?", why, nowStamp(), r.ID)
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+			}
+			return empty, err
+		}
+
+		var s Session
+		if d.CWD == "" {
+			d.CWD = cfg.cwd
+		}
+		if d.SessionID != "" {
+			s, err = getSession(ctx, tx, d.SessionID)
+			if err != nil {
+				return empty, err
+			}
+			if s.Host != cfg.host || s.Harness != d.Profile || s.CWD != d.CWD || s.StoreRef != cfg.store(d.Profile) || s.Paused {
+				return empty, nil
+			}
+		} else {
+			sessionID, err := scanString(tx.QueryRowContext(ctx, `SELECT s.id FROM sessions s JOIN runs r ON r.session_id=s.id
+                 WHERE r.scope=? AND r.status='finished' AND r.profile=? AND s.host=? AND s.cwd=? AND s.store_ref=? AND s.native_id<>'' AND s.paused=0
+                   AND NOT EXISTS (SELECT 1 FROM runs bad WHERE bad.session_id=s.id AND (bad.needs_review OR bad.status IN ('failed','unknown')))
+                 ORDER BY r.ended_at DESC LIMIT 1`, live.scope, d.Profile, cfg.host, d.CWD, cfg.store(d.Profile)))
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return empty, err
+			}
+			if sessionID != "" {
+				s, err = getSession(ctx, tx, sessionID)
+				if err != nil {
+					return empty, err
+				}
+				d.SessionID = sessionID
+			}
+		}
+
+		var busy int
+		err = tx.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?) OR (?<>'' AND session_id=?)) AND (status IN ('starting','running','unknown') OR needs_review OR manual_hold)`, live.scope, live.scope, d.SessionID, d.SessionID).Scan(&busy)
+		if err != nil || busy > 0 {
+			return empty, err
+		}
+		slot, err := availableSlot(ctx, tx, cfg, d)
+		if err != nil || slot == "" {
+			return empty, err
+		}
+
+		inputs, err := scanList(ctx, tx, "SELECT "+queueColumns+pendingJoin+`
+          WHERE p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND (p.session_id='' OR p.session_id=?)
+            AND (p.profile='' OR p.profile=?)
+            AND (p.cwd='' OR p.cwd=?)
+            AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE prior.event_id=p.event_id AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.SessionID, d.Profile, d.CWD)
+		if err != nil {
+			return empty, err
+		}
+		selected := []queuedInput{}
+		aggregateBytes := 0
+		for _, p := range inputs {
+			if aggregateBytes+p.size > 8<<20 && len(selected) != 0 {
+				break
+			}
+			valid, err := validInput(ctx, tx, p)
+			if err != nil {
+				return empty, err
+			}
+			if valid {
+				selected = append(selected, p)
+				aggregateBytes += p.size
+			}
+		}
+		if len(selected) == 0 {
+			return empty, nil
+		}
+
+		now := nowStamp()
+		if s.ID == "" {
+			s = Session{ID: platform.ID("Ssn"), Harness: d.Profile, Host: cfg.host, CWD: d.CWD, Profile: d.Profile, StoreRef: cfg.store(d.Profile), CreatedAt: now, UpdatedAt: now}
+			_, err = tx.ExecContext(ctx, `INSERT INTO sessions(id,harness,host,cwd,profile,store_ref,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`, s.ID, s.Harness, s.Host, s.CWD, s.Profile, s.StoreRef, now, now)
+			if err != nil {
+				return empty, err
+			}
+			d.SessionID = s.ID
+		}
+		if r.ID == "" {
+			r, err = createRun(ctx, tx, d, platform.ID("R"), live.scope, now)
+			if err != nil {
+				return empty, err
+			}
+		}
+		for _, p := range selected {
+			if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state='claimed',updated_at=? WHERE id=?", now, p.id); err != nil {
+				return empty, err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO run_inputs(run_id,pending_id) VALUES(?,?)", r.ID, p.id); err != nil {
+				return empty, err
+			}
+		}
+		secret, err := token()
+		if err != nil {
+			return empty, err
+		}
+		hash := hashToken(secret)
+		if _, err = tx.ExecContext(ctx, "INSERT INTO run_contexts(hash,run_id,attempt) VALUES(?,?,1)", hash, r.ID); err != nil {
+			return empty, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE runs SET status='starting',error='',profile=?,session_id=?,cwd=?,requested_at=?,updated_at=?,attempt=1,context_hash=?,slot=?,execution_host=? WHERE id=?`, d.Profile, s.ID, d.CWD, now, now, hash, slot, cfg.host, r.ID); err != nil {
+			return empty, err
+		}
+		if err := platform.Activity(ctx, tx, "run.starting", r.ID, "Claimed fixed input batch for execution"); err != nil {
+			return empty, err
+		}
+		r, err = getRun(ctx, tx, r.ID)
+		return launchPlan{r, s, secret}, err
+	})
+}
+
+func availableSlot(ctx context.Context, tx *sql.Tx, cfg runtimeConfig, d Dispatch) (string, error) {
+	var work, urgent, manager int
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(slot='work'),0),COALESCE(SUM(slot='urgent'),0),COALESCE(SUM(slot='manager'),0) FROM runs WHERE status IN ('starting','running','unknown')`).Scan(&work, &urgent, &manager)
+	switch {
+	case err != nil:
+		return "", err
+	case d.Role == "manager":
+		if manager < cfg.managerSlots {
+			return "manager", nil
+		}
+	case work < cfg.workSlots:
+		return "work", nil
+	case d.Urgent && urgent < cfg.urgentSlots:
+		return "urgent", nil
+	}
+	return "", nil
+}
+
+func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launchPlan) error {
+	r := plan.run
+	script, err := cfg.prepare(r, plan.session, plan.token)
+	if err != nil {
+		return failRun(ctx, db, r, "failed", "Runtime preparation failed: "+err.Error(), true)
+	}
+	// Reconcile or cancel may have taken ownership while the launch was prepared.
+	defer lockRunMutation(r.ID)()
+	latest, err := getRun(ctx, db, r.ID)
+	if err != nil {
+		return err
+	}
+	if latest.Status != "starting" || latest.ManualHold || latest.Attempt != r.Attempt {
+		_ = os.Remove(script)
+		return nil
+	}
+	var currentInputs int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM run_inputs i JOIN pending_events p ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed'`, r.ID).Scan(&currentInputs); err != nil {
+		return err
+	}
+	if currentInputs == 0 {
+		_ = os.Remove(script)
+		return cancelBeforeLaunch(ctx, db, r)
+	}
+	terminal, err := cfg.launch(ctx, r, script)
+	if err != nil {
+		return failRun(ctx, db, r, "unknown", "Runtime launch receipt is uncertain: "+err.Error(), false)
+	}
+	_, err = db.ExecContext(ctx, `UPDATE runs SET status='running',execution_ref=?,submitted_at=?,updated_at=? WHERE id=? AND attempt=? AND status IN ('starting','unknown') AND manual_hold=0`, terminal.Address, nowStamp(), nowStamp(), r.ID, r.Attempt)
+	return err
+}
+
+func cancelBeforeLaunch(ctx context.Context, db *sql.DB, r Run) error {
+	_, err := record(ctx, db, func(tx *sql.Tx) (struct{}, error) {
+		now := nowStamp()
+		result, err := tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',slot='',error='All execution inputs were withdrawn before launch',ended_at=?,updated_at=? WHERE id=? AND attempt=? AND status='starting' AND manual_hold=0`, now, now, r.ID, r.Attempt)
+		if err != nil {
+			return struct{}{}, err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil || affected == 0 {
+			return struct{}{}, err
+		}
+		if r.Attempt > 1 {
+			if _, err = tx.ExecContext(ctx, "UPDATE runs SET status='failed',needs_review=1,error='Checkpoint reminder could not start after the original inputs were withdrawn' WHERE id=?", r.ID); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, platform.Activity(ctx, tx, "run.withdrawn", r.ID, "All inputs were withdrawn before launching this attempt")
+	})
+	return err
+}
+
+func failRun(ctx context.Context, db *sql.DB, stale Run, status, reason string, inactive bool) error {
+	_, err := record(ctx, db, func(tx *sql.Tx) (struct{}, error) {
+		r, err := getRun(ctx, tx, stale.ID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if r.Attempt != stale.Attempt || r.ManualHold || (r.Status != "starting" && r.Status != "running" && r.Status != "unknown") {
+			return struct{}{}, nil
+		}
+		if r.Status == status && r.Error == reason {
+			return struct{}{}, nil
+		}
+		slot, ended := r.slot, r.EndedAt
+		if inactive {
+			slot, ended = "", nowStamp()
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,error=?,needs_review=1,slot=?,ended_at=?,updated_at=? WHERE id=?", status, reason, slot, ended, nowStamp(), r.ID); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, platform.Activity(ctx, tx, "run."+status, r.ID, reason)
+	})
+	return err
+}
+
+func checkRunning(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
+	runs, err := scanList(ctx, db, "SELECT "+runColumns+" FROM runs WHERE status IN ('starting','running','unknown') AND attempt>0 ORDER BY created_at", scanRun)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if r.ManualHold {
+			continue
+		}
+		term, err := cfg.inspect(ctx, r)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := failRun(ctx, db, r, "unknown", "Runtime evidence unavailable: "+err.Error(), false); err != nil {
+				return err
+			}
+			continue
+		}
+		plan, err := observeAttempt(ctx, db, cfg, r, term, cfg.evidence(r))
+		if err != nil {
+			return err
+		}
+		if plan.run.ID != "" {
+			if err = startAttempt(ctx, db, cfg, plan); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Run, t terminal, e runtimeEvidence) (launchPlan, error) {
+	errReason := ""
+	var inactive bool
+	plan, err := record(ctx, db, func(tx *sql.Tx) (launchPlan, error) {
+		var empty launchPlan
+		r, err := getRun(ctx, tx, stale.ID)
+		if err != nil {
+			return empty, err
+		}
+		if r.Attempt != stale.Attempt || r.ManualHold || (r.Status != "starting" && r.Status != "running" && r.Status != "unknown") {
+			return empty, nil
+		}
+		s, err := getSession(ctx, tx, r.SessionID)
+		if err != nil {
+			return empty, err
+		}
+		now := nowStamp()
+		if e.nativeID != "" {
+			if s.NativeID != "" && s.NativeID != e.nativeID {
+				inactive = t.State == "finished"
+				errReason = "Harness reported a different native Session from the selected Session"
+				return empty, nil
+			}
+			if s.NativeID == "" {
+				if _, err = tx.ExecContext(ctx, "UPDATE sessions SET native_id=?,updated_at=? WHERE id=?", e.nativeID, now, s.ID); err != nil {
+					return empty, err
+				}
+				s.NativeID = e.nativeID
+			}
+		}
+		submitted, started := r.SubmittedAt, r.StartedAt
+		if submitted == "" {
+			submitted = now
+		}
+		if started == "" && e.started {
+			started = now
+		}
+		if t.State == "live" {
+			if r.Status == "running" && r.ExecutionRef == t.Address && r.StartedAt == started {
+				return empty, nil
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE runs SET status='running',error='',needs_review=0,execution_ref=?,submitted_at=?,started_at=?,updated_at=? WHERE id=?`, t.Address, submitted, started, now, r.ID)
+			return empty, err
+		}
+		if t.State != "finished" {
+			errReason = "Herdr Core returned an unrecognized process state"
+			return empty, nil
+		}
+		inactive = true
+		if _, err := tx.ExecContext(ctx, "UPDATE runs SET execution_ref=?,submitted_at=?,started_at=?,updated_at=? WHERE id=?", t.Address, submitted, started, now, r.ID); err != nil {
+			return empty, err
+		}
+		if t.ExitCode == nil || *t.ExitCode != 0 || !e.completed || e.failed || e.nativeID == "" {
+			errReason = "Process ended without confirmed successful Harness completion"
+			if t.ExitCode != nil {
+				errReason = fmt.Sprintf("%s (exit %d)", errReason, *t.ExitCode)
+			}
+			return empty, nil
+		}
+		if len(r.Checkpoint) > 0 {
+			if err = finishRun(ctx, tx, r, t.Address, submitted, started, now); err != nil {
+				return empty, err
+			}
+			return empty, nil
+		}
+		if r.Attempt > 1 || cfg.disabled {
+			errReason = "Harness completed without a checkpoint"
+			return empty, nil
+		}
+		if _, why := cfg.available(r.Profile); why != "" {
+			errReason = "Harness completed without a checkpoint; reminder unavailable: " + why
+			return empty, nil
+		}
+		secret, err := token()
+		if err != nil {
+			return empty, err
+		}
+		hash := hashToken(secret)
+		if _, err = tx.ExecContext(ctx, "INSERT INTO run_contexts(hash,run_id,attempt) VALUES(?,?,?)", hash, r.ID, r.Attempt+1); err != nil {
+			return empty, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE runs SET status='starting',needs_review=0,error='',attempt=attempt+1,context_hash=?,execution_ref='',submitted_at='',started_at='',updated_at=? WHERE id=?`, hash, now, r.ID); err != nil {
+			return empty, err
+		}
+		if err = platform.Activity(ctx, tx, "run.checkpoint_reminder", r.ID, "Harness exited successfully without a checkpoint; requesting the handoff once"); err != nil {
+			return empty, err
+		}
+		next, err := getRun(ctx, tx, r.ID)
+		return launchPlan{next, s, secret}, err
+	})
+	if err != nil || errReason == "" {
+		return plan, err
+	}
+	status := "unknown"
+	if inactive {
+		status = "failed"
+	}
+	return launchPlan{}, failRun(ctx, db, stale, status, errReason, inactive)
+}
+
+func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, started, now string) error {
+	var cp checkpoint
+	if err := json.Unmarshal(r.Checkpoint, &cp); err != nil {
+		return err
+	}
+	unprocessed := map[string]bool{}
+	for _, id := range cp.Unprocessed {
+		unprocessed[id] = true
+	}
+	pending, err := scanList(ctx, tx, "SELECT "+pendingColumns+pendingJoin+` JOIN run_inputs i ON i.pending_id=p.id WHERE i.run_id=? AND p.state IN ('claimed','revoked')`, scanPending, r.ID)
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		state := "handled"
+		if unprocessed[p.ID] {
+			state = "queued"
+			if p.State == "revoked" {
+				state = "cancelled"
+			}
+		}
+		until := now
+		if state == "queued" {
+			until = stamp(time.Now().Add(30 * time.Second))
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state=?,preferred_run='',updated_at=? WHERE id=?", state, until, p.ID); err != nil {
+			return err
+		}
+		if state == "handled" && p.State == "revoked" && p.ArtifactID != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE event_id=? AND state='queued'", now, p.EventID); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='finished',needs_review=0,error='',slot='',execution_ref=?,submitted_at=?,started_at=?,ended_at=?,updated_at=? WHERE id=?`, address, submitted, started, now, now, r.ID); err != nil {
+		return err
+	}
+	return platform.Activity(ctx, tx, "run.finished", r.ID, "Harness ended and the fixed input batch was settled")
+}
