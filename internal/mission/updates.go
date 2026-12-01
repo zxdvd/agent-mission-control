@@ -1,0 +1,157 @@
+package mission
+
+import (
+	"context"
+	"database/sql"
+	"net/http"
+	"strings"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+type updateInput struct {
+	TargetType   string   `json:"target_type"`
+	TargetID     string   `json:"target_id"`
+	Kind         string   `json:"kind"`
+	Summary      string   `json:"summary"`
+	EvidenceRefs []string `json:"evidence_refs"`
+	Actor        string   `json:"actor"`
+	RunID        string   `json:"run_id"`
+}
+
+type identity struct {
+	actor      string
+	runID      string
+	targetType string
+	targetID   string
+}
+
+func identityFor(ctx context.Context, tx *sql.Tx, actor string) (identity, error) {
+	known := platform.Actor(ctx)
+	result := identity{actor: actor}
+	if known != "" {
+		result.actor = known
+	}
+	if !strings.HasPrefix(known, "R_") {
+		return result, nil
+	}
+	var kind, target string
+	if err := tx.QueryRowContext(ctx, "SELECT target_kind,target FROM runs WHERE id=?", known).Scan(&kind, &target); err != nil {
+		return identity{}, err
+	}
+	result.runID = known
+	if _, supported := targets[kind]; supported && target != "" {
+		result.targetType, result.targetID = kind, target
+	}
+	return result, nil
+}
+
+func (s store) listUpdates(w http.ResponseWriter, r *http.Request) {
+	s.queryUpdates(w, r, "")
+}
+
+func (s store) queryUpdates(w http.ResponseWriter, r *http.Request, forcedKind string) {
+	filters := []string{"target_type", "target_id", "actor", "run_id"}
+	if forcedKind != "" {
+		s.list(w, r, "updates", filters, []string{"summary"}, "kind=?", forcedKind)
+		return
+	}
+	s.list(w, r, "updates", append(filters, "kind"), []string{"summary"}, "")
+}
+
+func (s store) createUpdate(w http.ResponseWriter, r *http.Request) {
+	var input updateInput
+	if !platform.Decode(w, r, &input) {
+		return
+	}
+	s.write(w, r, http.StatusCreated, func(ctx context.Context, tx *sql.Tx) (record, error) {
+		identity, err := identityFor(ctx, tx, input.Actor)
+		if err != nil {
+			return nil, err
+		}
+		return addUpdate(ctx, tx, input, identity)
+	})
+}
+
+func addUpdate(ctx context.Context, tx *sql.Tx, input updateInput, identity identity) (record, error) {
+	if strings.TrimSpace(input.Summary) == "" {
+		return nil, bad("summary is required")
+	}
+	if input.Kind == "" {
+		input.Kind = "progress"
+	}
+	if !oneOf(input.Kind, "progress", "fact", "finding", "evidence", "result", "decision", "highlight") {
+		return nil, bad("kind must be progress, fact, finding, evidence, result, decision, or highlight")
+	}
+	if input.TargetType == "" && input.TargetID == "" {
+		input.TargetType, input.TargetID = identity.targetType, identity.targetID
+	}
+	if err := validateTarget(ctx, tx, input.TargetType, input.TargetID); err != nil {
+		return nil, err
+	}
+	if identity.runID != "" {
+		if input.RunID != "" && input.RunID != identity.runID {
+			return nil, bad("run_id must match the current execution")
+		}
+		input.RunID = identity.runID
+	} else if input.RunID != "" {
+		if err := reference(ctx, tx, "runs", input.RunID, "run"); err != nil {
+			return nil, err
+		}
+	}
+	refs := dedupe(input.EvidenceRefs)
+	if err := validateEvidence(ctx, tx, refs); err != nil {
+		return nil, err
+	}
+	fields := record{
+		"id": platform.ID("U"), "target_type": input.TargetType, "target_id": input.TargetID, "kind": input.Kind,
+		"summary": input.Summary, "evidence_refs": refs, "actor": identity.actor, "run_id": input.RunID,
+	}
+	item, err := add(ctx, tx, "updates", "", "", fields)
+	if err != nil {
+		return nil, err
+	}
+	objectID := input.TargetID
+	if objectID == "" {
+		objectID = item["id"].(string)
+	}
+	ctx = platform.WithActor(ctx, identity.actor)
+	if err := platform.Activity(ctx, tx, "update."+input.Kind, objectID, input.Summary); err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
+var evidenceTables = map[string]string{
+	"A": "artifacts", "AT": "attentions", "E": "events", "M": "missions", "P": "plans",
+	"PE": "plan_entries", "R": "runs", "S": "schedules", "U": "updates", "V": "verifications", "W": "work_items",
+}
+
+func validateEvidence(ctx context.Context, tx *sql.Tx, refs []string) error {
+	if len(refs) > 100 {
+		return bad("evidence_refs supports up to 100 objects per record")
+	}
+	for _, ref := range refs {
+		kind, _, _ := strings.Cut(ref, "_")
+		table := evidenceTables[kind]
+		if table == "" {
+			return bad("evidence_refs must contain PMC object IDs: " + ref)
+		}
+		if err := reference(ctx, tx, table, ref, "evidence"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func dedupe(refs []string) []string {
+	unique := make([]string, 0, len(refs))
+	seen := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		if !seen[ref] {
+			unique = append(unique, ref)
+			seen[ref] = true
+		}
+	}
+	return unique
+}

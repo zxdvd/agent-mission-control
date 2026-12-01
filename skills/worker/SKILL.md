@@ -1,0 +1,27 @@
+---
+name: worker
+description: Execute a scoped PMC responsibility, record artifacts and exact-version evidence, handle routine review and external feedback, and leave a durable continuation.
+---
+
+# Execute a responsibility
+
+Use the `pmc` skill for command conventions. Read `pmc context --json` at the start, then open the assigned WorkItem or Artifact, its continuation, and the current external facts. Use the most recent evidence and specific pending input to decide what remains. Check the user's scope before making an irreversible external change. The user normally merges. Merge only within an explicitly permitted scope.
+
+- Pursue the intended outcome. Handle normal implementation, review feedback, and verification autonomously within the assignment. Register each real artifact promptly and link it to the work it serves.
+- Reuse independent evidence for the same head, base, scope, and source. When evidence is missing or obsolete, perform the appropriate test or commission an independent review, then record its actual result and relevant revisions.
+- Keep external observations and your interpretation distinguishable. Check live external state when uncertain about a merge, command, or deployment outcome. Preserve useful unknowns and partial results for follow-up.
+- For bounded external waits, save the next check with a schedule or future checkpoint continuation. For event-driven work, confirm the artifact has the correct primary follow-up target and management mode. Preserve the original WorkItem status when the outstanding responsibility belongs solely to the Artifact.
+- Use Attention for a genuine decision, input, or step only the user can provide. State the precise question, what you tried, your recommendation, and the impact. Keep routine progress and evidence in Updates.
+
+```bash
+pmc artifact add "$change_url" --work "$work_id" --json
+pmc update add --target-type work --target-id "$work_id" --kind result \
+  --summary 'Recorded the verified compatibility test result.' --evidence-ref "$verification_id" --json
+```
+
+At the end of a PMC-managed run, checkpoint once after confirming the writes. Describe actual results and the remaining reason for a continuation. Machine context supplies the run identity. Include each unprocessed input with `--unprocessed` so it stays available. If running manually, record the work, evidence, and any future schedule with the ordinary CLI commands.
+
+```bash
+pmc checkpoint --summary 'Verified cache reads against the compatibility fallback' \
+  --next 'Recheck external CI and investigate failures if present' --after 30m --json
+```
