@@ -362,7 +362,7 @@ function HomeRail({ desk, highlights }: { desk: ViewResult<Desk>; highlights: Vi
 function OpsFooter({ desk, summary }: { desk: ViewResult<Desk>; summary: ViewResult<DeliverySummary> }) {
   const { navigate } = useApp()
   const operations = desk.data?.operations
-  const sync = summary.data?.all.counts.sync
+  const sync = summary.error ? undefined : summary.data?.all.counts.sync
   const diagnostics = params({ view: 'diagnostics' })
   return <div className="ops-strip">
     <div className="row ops-primary">

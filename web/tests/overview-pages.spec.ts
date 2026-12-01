@@ -1,0 +1,50 @@
+import { expect, test } from '@playwright/test'
+
+const token = 'browser-test-token'
+const headers = { Authorization: 'Bearer ' + token }
+
+test('overview lists reach records past the first hundred and retain batch selections while paging', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  const seed = async (index: number) => {
+    const suffix = index.toString().padStart(3, '0')
+    const rows = [
+      ['/attentions', { question: '分页问题 ' + suffix }],
+      ['/work', { title: '分页工作 ' + suffix, status: 'open' }],
+      ['/artifacts', { uri: 'https://gitlab.example.org/pagination/demo/-/merge_requests/' + (index + 31000), title: '分页产物 ' + suffix }],
+    ] as const
+    await Promise.all(rows.map(async ([path, data]) => {
+      const response = await request.post('/api/v1' + path, { data, headers })
+      expect(response.ok(), await response.text()).toBeTruthy()
+    }))
+  }
+  await seed(0)
+  for (let index = 1; index <= 103; index += 12) {
+    await Promise.all(Array.from({ length: Math.min(12, 104 - index) }, (_, offset) => seed(index + offset)))
+  }
+  await seed(104)
+  await page.addInitScript((credential) => window.sessionStorage.setItem('pmc.apiToken', credential), token)
+  await page.goto('/#/overview')
+
+  const oldestQuestion = page.getByRole('button', { name: '分页问题 000，查看详情' })
+  await expect(oldestQuestion).toHaveCount(0)
+  await page.getByRole('button', { name: '批量记录', exact: true }).click()
+  const latest = page.getByRole('checkbox', { name: '分页问题 104' })
+  await latest.check()
+  for (let index = 0; index < 4; index++) await page.getByRole('button', { name: '显示更多问题' }).click()
+  await expect(oldestQuestion).toBeVisible()
+  await expect(latest).toBeChecked()
+  await page.getByRole('checkbox', { name: '分页问题 000' }).check()
+  await expect(page.getByRole('button', { name: '提交 2 项决定' })).toBeVisible()
+  await page.getByRole('button', { name: '关闭批量记录' }).click()
+
+  const oldestWork = page.getByRole('tabpanel').getByRole('button', { name: /分页工作 000/ })
+  await expect(oldestWork).toHaveCount(0)
+  for (let index = 0; index < 4; index++) await page.getByRole('button', { name: '显示更多工作' }).click()
+  await expect(oldestWork).toBeVisible()
+
+  await page.getByRole('tab', { name: '代码交付' }).click()
+  const oldestArtifact = page.getByRole('tabpanel').getByRole('button', { name: /分页产物 000/ })
+  await expect(oldestArtifact).toHaveCount(0)
+  for (let index = 0; index < 4; index++) await page.getByRole('button', { name: '显示更多产物' }).click()
+  await expect(oldestArtifact).toBeVisible()
+})
