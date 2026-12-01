@@ -183,7 +183,7 @@ echo '{"type":"turn.completed"}'
 		t.Fatal(err)
 	}
 	dbPath := filepath.Join(root, "pmc.db")
-	db, err := platform.Open(dbPath, workFixtureMigration, execution.Migration)
+	db, err := platform.Open(dbPath, workFixtureMigration, execution.Migration, execution.ConcurrencyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ echo '{"type":"turn.completed"}'
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = platform.Open(dbPath, workFixtureMigration, execution.Migration)
+	db, err = platform.Open(dbPath, workFixtureMigration, execution.Migration, execution.ConcurrencyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

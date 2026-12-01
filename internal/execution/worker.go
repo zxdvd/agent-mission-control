@@ -350,18 +350,25 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 }
 
 func availableSlot(ctx context.Context, tx *sql.Tx, cfg runtimeConfig, d Dispatch) (string, error) {
+	if cfg.disabled {
+		return "", nil
+	}
+	limits, err := currentConcurrency(ctx, tx, cfg)
+	if err != nil {
+		return "", err
+	}
 	var work, urgent, manager int
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(slot='work'),0),COALESCE(SUM(slot='urgent'),0),COALESCE(SUM(slot='manager'),0) FROM runs WHERE status IN ('starting','running','unknown')`).Scan(&work, &urgent, &manager)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(slot='work'),0),COALESCE(SUM(slot='urgent'),0),COALESCE(SUM(slot='manager'),0) FROM runs WHERE status IN ('starting','running','unknown')`).Scan(&work, &urgent, &manager)
 	switch {
 	case err != nil:
 		return "", err
 	case d.Role == "manager":
-		if manager < cfg.managerSlots {
+		if manager < limits.Manager {
 			return "manager", nil
 		}
-	case work < cfg.workSlots:
+	case work < limits.Work:
 		return "work", nil
-	case d.Urgent && urgent < cfg.urgentSlots:
+	case d.Urgent && urgent < limits.Urgent:
 		return "urgent", nil
 	}
 	return "", nil

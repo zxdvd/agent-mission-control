@@ -20,7 +20,7 @@ trap 'exit 1' HUP INT TERM
 export PMC_API_TOKEN=smoke-token
 export PMC_RUNTIME_DISABLED=1
 export PMC_GITLAB_URL= PMC_GERRIT_URL=
-unset PMC_EXECUTION_CONTEXT PMC_SERVER
+unset PMC_EXECUTION_CONTEXT PMC_SERVER PMC_WEB_DIR
 
 server() {
     bin/pmc-server --listen 127.0.0.1:0 "$@" >"$log" 2>&1 &
@@ -95,5 +95,19 @@ stop
 server --db "$restored" --resume-runtime
 pmc doctor | jq -e '.restore_pending == false' >/dev/null
 stop
+web="$scratch/web"
+mkdir "$web"
+printf '%s\n' '<!doctype html><title>PMC smoke web</title>' >"$web/index.html"
+server --db "$primary" --web-dir "$web"
+curl --silent --fail --max-time 1 "http://$address/work/$work" >"$scratch/web-page.html"
+grep -q 'PMC smoke web' "$scratch/web-page.html"
+stop
+
+PMC_WEB_DIR="$web" server --db "$primary"
+curl --silent --fail --max-time 1 "http://$address/" >"$scratch/web-page.html"
+grep -q 'PMC smoke web' "$scratch/web-page.html"
+pmc work get "$work" | jq -e --arg work "$work" '.id == $work' >/dev/null
+stop
+
 rm -f -- "$log"
 printf '%s\n' 'CLI smoke check passed.'

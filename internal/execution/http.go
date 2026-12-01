@@ -172,6 +172,7 @@ func Register(router chi.Router, db *sql.DB) {
 	router.Get("/runtime", func(w http.ResponseWriter, r *http.Request) {
 		platform.JSON(w, 200, Status(r.Context(), db))
 	})
+	registerConcurrency(router, db)
 }
 
 func reply[T any](w http.ResponseWriter, status int, v T, err error) {
@@ -367,12 +368,17 @@ func readScopedContext(ctx context.Context, db *sql.DB, token, kind, id string, 
 
 func Status(ctx context.Context, db *sql.DB) map[string]any {
 	cfg := loadRuntime()
+	limits, concurrencyErr := currentConcurrency(ctx, db, cfg)
 	_, workerReason := cfg.available("codex")
 	_, managerReason := cfg.available("dsh")
 	out := map[string]any{
 		"worker":  map[string]any{"profile": "codex", "available": workerReason == "", "reason": workerReason},
 		"manager": map[string]any{"profile": "dsh", "available": managerReason == "", "reason": managerReason},
-		"slots":   map[string]int{"work": cfg.workSlots, "urgent": cfg.urgentSlots, "manager": cfg.managerSlots},
+		"slots":   map[string]int{"work": limits.Work, "urgent": limits.Urgent, "manager": limits.Manager},
+	}
+	if concurrencyErr != nil {
+		slog.ErrorContext(ctx, "read runtime concurrency", "error", concurrencyErr)
+		out["concurrency_error"] = "could not read persisted limits"
 	}
 	for key, query := range map[string]string{
 		"pending":      "SELECT COUNT(*) FROM pending_events WHERE state IN ('queued','claimed','parked')",

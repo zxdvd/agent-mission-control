@@ -41,6 +41,7 @@ func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("pmc-server", flag.ContinueOnError)
 	listen := flags.String("listen", envOr("PMC_LISTEN", "127.0.0.1:8080"), "HTTP listen address")
 	database := flags.String("db", defaultDatabase(), "SQLite database path")
+	webDir := flags.String("web-dir", os.Getenv("PMC_WEB_DIR"), "compiled web directory (default: web/dist when present)")
 	resume := flags.Bool("resume-runtime", false, "enable normal scheduling after verifying a restored backup")
 	showVersion := flags.Bool("version", false, "print the server build version")
 	flags.Usage = func() {
@@ -58,7 +59,11 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println(version)
 		return nil
 	}
-	return serve(ctx, *listen, *database, *resume)
+	site, err := openWeb(*webDir)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, *listen, *database, *resume, site)
 }
 
 func backup(ctx context.Context, args []string) error {
@@ -78,7 +83,7 @@ func backup(ctx context.Context, args []string) error {
 	return nil
 }
 
-func serve(ctx context.Context, listen, database string, resume bool) error {
+func serve(ctx context.Context, listen, database string, resume bool, site *webUI) error {
 	token := os.Getenv("PMC_API_TOKEN")
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -94,7 +99,7 @@ func serve(ctx context.Context, listen, database string, resume bool) error {
 		return err
 	}
 	defer release()
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration, execution.ScheduleReceiptsMigration)
+	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration)
 	if err != nil {
 		return err
 	}
@@ -124,7 +129,7 @@ func serve(ctx context.Context, listen, database string, resume bool) error {
 	defer stopWorkers()
 	workers := []<-chan struct{}{execution.Start(workerCtx, db), observer.Start(workerCtx, db)}
 	server := &http.Server{
-		Handler:           platform.Protect(router(db, restorePending), token),
+		Handler:           serverHandler(router(db, restorePending), site, token),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute,
