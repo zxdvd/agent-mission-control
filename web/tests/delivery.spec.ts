@@ -74,3 +74,94 @@ test('re-registering a managed artifact keeps its continuation binding', async (
   const detail = await request.get(`/api/v1/artifacts/${artifact.id}`, { headers })
   expect(await detail.json()).toMatchObject({ management_mode: 'managed', primary_followup_ref: artifact.id })
 })
+
+test('open Delivery observes source sync, a failed refresh and recovery without claiming a false zero', async ({ page }) => {
+  let state: 'initial' | 'confirmed' | 'error' = 'initial'
+  let checkedAt = ''
+  let successAt = ''
+  let queued = false
+  let acceptedAt = ''
+  let watchConfirmed = false
+  function transition(next: typeof state) {
+    state = next
+    checkedAt = new Date().toISOString()
+    if (next === 'confirmed') { successAt = checkedAt; queued = false }
+  }
+  const coverage = () => ({ state, scope: 'configured_discovery', confirmed_zero: state === 'confirmed' && !watchConfirmed })
+  const watched = {
+    id: 'A_synthetic', title: 'Watch confirmed this merge request', uri: 'https://fixture.invalid/team/repo/-/merge_requests/7',
+    project: 'team/repo', kind: 'gitlab_mr', management_mode: 'tracked', discovery_reasons: ['owned'], observation_supported: true,
+    delivery: { freshness: 'fresh', merge: 'open', review: 'approved', verification: 'unknown', deployment: 'unconfirmed' },
+  }
+  await page.route('**/api/v1/discovery/refresh', async route => {
+    queued = true
+    acceptedAt = new Date().toISOString()
+    await route.fulfill({ status: 202, json: { status: 'accepted', accepted_at: acceptedAt, providers: ['gitlab'] } })
+  })
+  await page.route('**/api/v1/discovery', route => route.fulfill({ json: { items: [{
+    provider: 'gitlab', configured: true, discovery_enabled: true, checked_at: checkedAt,
+    last_success_at: successAt, refresh_queued: queued, status: state === 'error' ? 'error'
+      : queued ? 'queued' : state === 'initial' ? 'pending_initial_sync' : 'synced',
+  }] } }))
+  await page.route(/\/api\/v1\/delivery\?/, route => route.fulfill({ json: { items: watchConfirmed ? [watched] : [], next_cursor: '', coverage: coverage() } }))
+  await page.route(/\/api\/v1\/delivery\/summary\?/, route => route.fulfill({ json: {
+    mine: { counts: { all: Number(watchConfirmed), ready: Number(watchConfirmed) }, coverage: coverage() },
+  } }))
+  await connect(page)
+  const main = page.getByRole('main')
+  const ready = main.getByRole('button', { name: /^待合并/ })
+  await ready.click()
+  await expect(main.getByText('正在首次同步，数量尚未确认')).toBeVisible()
+  await expect(ready).not.toContainText('0')
+
+  transition('confirmed')
+  await expect(ready).toContainText('0', { timeout: 8000 })
+  await expect(main.getByText('0 个产物')).toBeVisible()
+  await main.getByRole('button', { name: '刷新缓存', exact: true }).click()
+  await expect(main.getByText('正在刷新 SCM 缓存，数量待核对')).toBeVisible()
+  await expect(ready).not.toContainText('0')
+
+  transition('error')
+  await expect(main.getByText('SCM 同步失败，保留缓存产物')).toBeVisible({ timeout: 8000 })
+  await expect(ready).not.toContainText('0')
+  await expect(main.getByText('当前数量未知')).toBeVisible()
+
+  transition('confirmed')
+  await expect(ready).toContainText('0', { timeout: 8000 })
+  await expect(main.getByText('0 个产物')).toBeVisible()
+  await expect(main.getByText('SCM 同步失败，保留缓存产物')).toBeHidden()
+
+  // A Watch completion changes readiness without another Discovery status transition.
+  watchConfirmed = true
+  await expect(main.getByText(watched.title, { exact: true })).toBeVisible({ timeout: 8000 })
+  await expect(ready).toContainText('1')
+})
+
+test('uses merge readiness coverage independently of incomplete review coverage', async ({ page }) => {
+  const confirmed = { state: 'confirmed', confirmed_zero: true }
+  const partial = { state: 'partial', confirmed_zero: false }
+  await page.route(/\/api\/v1\/delivery(?:\?|\/summary|$)/, route => {
+    if (new URL(route.request().url()).pathname.endsWith('/summary')) {
+      const counts = { all: 1, open: 1, ready: 0, pending: 0, feedback: 0, unrequested: 0, unconfirmed: 0, sync: 0 }
+      return route.fulfill({ json: {
+        mine: { counts, coverage: partial, ready_coverage: confirmed },
+        review: { counts: { ...counts, open: 0 }, coverage: partial, ready_coverage: confirmed },
+        all: { counts, coverage: partial, ready_coverage: confirmed },
+      } })
+    }
+    return route.fulfill({ json: { items: [], next_cursor: '', coverage: confirmed } })
+  })
+  await connect(page)
+  const main = page.getByRole('main')
+  const ready = main.getByRole('button', { name: /^待合并/ })
+  await ready.click()
+  await expect(ready).toContainText('0')
+  await expect(main.getByText('0 个产物')).toBeVisible()
+  await expect(main.getByRole('button', { name: /^未请求 Review/ })).not.toContainText('0')
+
+  await page.goto('/#/overview?homeScope=mine&homeDelivery=ready')
+  const overviewReady = main.getByRole('button', { name: /待我合并/ })
+  await expect(overviewReady).toContainText('0')
+  await expect(main.getByRole('button', { name: /待我评审/ })).toContainText('未知')
+  await expect(main.getByRole('tabpanel', { name: '代码交付' }).getByText('没有符合当前筛选的产物')).toBeVisible()
+})

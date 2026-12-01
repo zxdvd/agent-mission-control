@@ -4,6 +4,11 @@ import { Icon } from './shared'
 
 export type Page<T> = { items: T[]; next_cursor: string }
 export type Coverage = { state: string; confirmed_zero: boolean }
+export type DeliveryScope = { counts: Record<string, number>; coverage: Coverage; ready_coverage?: Coverage }
+
+export function coverageFor(scope: DeliveryScope, view: string) {
+  return view === 'ready' ? scope.ready_coverage ?? scope.coverage : scope.coverage
+}
 export type WorkLink = { work_id: string; artifact_id: string; relation: string; title?: string; note?: string }
 export type Artifact = {
   id: string; title: string; uri: string; project: string; kind: string; revision: number
@@ -12,7 +17,7 @@ export type Artifact = {
   observation_supported: boolean; observed_at: string; checked_at: string; last_error: string
   snapshot: { revision?: string; base_revision?: string; external_labels?: string[] | Record<string, unknown> }
   delivery: {
-    review: string; merge: string; mergeability: string; freshness: string; verification: string
+    review: string; review_assignment?: string; merge: string; mergeability: string; freshness: string; verification: string
     deployment: string; environment: string; ever_deployed: boolean; deployment_observed_at: string
   }
   work?: WorkLink[]

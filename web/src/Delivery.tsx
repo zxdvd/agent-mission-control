@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
-import { artifactRef, DeliveryLabel, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
-import type { Artifact, Coverage, Option, Page } from './delivery-ui'
+import { artifactRef, coverageFor, DeliveryLabel, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
+import type { Artifact, Coverage, DeliveryScope, Option, Page } from './delivery-ui'
+import { useDiscoveryStatus } from './delivery-sources'
 import './delivery.css'
 
 export { ArtifactCreate, ArtifactDetail, VerificationDetail } from './Artifact'
 
-type Source = { provider: string; configured: boolean; discovery_enabled: boolean; status: string; last_success_at?: string }
-type ScopeSummary = { counts: Record<string, number>; coverage: Coverage }
+type DiscoveryRequest = { accepted_at: string; providers: string[] }
+type PendingDiscovery = DiscoveryRequest & { timedOut: boolean }
 type DeliveryList = Page<Artifact> & { coverage?: Coverage }
 type BatchResult = { items: { index: number; ok: boolean; error?: { message: string } }[] }
 
@@ -31,10 +32,10 @@ function withScope(params: URLSearchParams, scope: string) {
   return params
 }
 
-function viewCount(summary: ScopeSummary | undefined, view: string, local: boolean) {
+function viewCount(summary: DeliveryScope | undefined, view: string, local: boolean) {
   if (!summary || summary.counts[view] === undefined) return '—'
   const count = summary.counts[view]
-  if (local || ['all', 'sync', 'unknown', 'rollback'].includes(view) || summary.coverage.state === 'confirmed') return String(count)
+  if (local || ['all', 'sync', 'unknown', 'rollback'].includes(view) || coverageFor(summary, view).state === 'confirmed') return String(count)
   return count > 0 ? `≥${count}` : '—'
 }
 
@@ -61,6 +62,7 @@ export function Delivery() {
   const [compact, setCompact] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
+  const [pendingDiscovery, setPendingDiscovery] = useState<PendingDiscovery>()
   const [flashedErrors, setFlashedErrors] = useState<string[]>([])
   const [confirmManage, setConfirmManage] = useState(false)
   const searchQuery = query.get('q') || ''
@@ -91,8 +93,22 @@ export function Delivery() {
   const requestPath = `/delivery?${params}`
   const list = useData<DeliveryList>(requestPath, signal => api(requestPath, { signal }))
   const summaryPath = `/delivery/summary?${new URLSearchParams({ environment })}`
-  const summary = useData<Record<string, ScopeSummary>>(summaryPath, signal => api(summaryPath, { signal }))
-  const sources = useData<Page<Source>>('delivery:discovery', signal => api('/discovery', { signal }))
+  const summary = useData<Record<string, DeliveryScope>>(summaryPath, signal => api(summaryPath, { signal }))
+  const sources = useDiscoveryStatus(() => { list.reload(); summary.reload() }, Boolean(pendingDiscovery && !pendingDiscovery.timedOut))
+  const sourceItems = sources.data?.items
+
+  useEffect(() => {
+    if (!pendingDiscovery || pendingDiscovery.timedOut) return
+    const timer = window.setTimeout(() => setPendingDiscovery({ ...pendingDiscovery, timedOut: true }), 15000)
+    return () => window.clearTimeout(timer)
+  }, [pendingDiscovery])
+
+  useEffect(() => {
+    if (!pendingDiscovery || !sourceItems || sources.error) return
+    const completed = pendingDiscovery.providers.every(provider => sourceItems.some(source =>
+      source.provider === provider && Boolean(source.checked_at && source.checked_at >= pendingDiscovery.accepted_at)))
+    if (completed) setPendingDiscovery(undefined)
+  }, [pendingDiscovery, sourceItems, sources.error])
   const repoOptions = useData(`delivery:repositories:${scope}:${advanced}`, signal => advanced ? repositories(scope, signal) : Promise.resolve([]))
   const records = list.data?.items ?? []
   const selectCount = records.filter(a => selected.has(a.id)).length
@@ -114,17 +130,19 @@ export function Delivery() {
   const coverage = list.data?.coverage?.state
   const readyUnknown = view === 'ready' && !list.data?.coverage?.confirmed_zero && coverage !== 'confirmed'
   const provider = query.get('platform')
-  const scms = (sources.data?.items ?? []).filter(source => !provider || source.provider === provider)
+  const scms = (sourceItems ?? []).filter(source => !provider || source.provider === provider)
   const lastSuccess = scms.map(source => source.last_success_at).filter(Boolean).sort().at(-1)
   const availability = provider === 'other' || scope === 'hidden' ? undefined
+    : pendingDiscovery && (!provider || pendingDiscovery.providers.includes(provider)) ? pendingDiscovery.timedOut ? 'timeout' : 'refreshing'
     : coverage === 'unconfigured' ? 'unconfigured'
-    : coverage === 'error' || scms.some(source => source.status === 'error' || source.status === 'misconfigured') ? 'error'
+    : sources.error || coverage === 'error' || scms.some(source => source.status === 'error' || source.status === 'misconfigured') ? 'error'
     : coverage === 'initial' || scms.some(source => source.configured && !source.last_success_at && ['pending_initial_sync', 'queued'].includes(source.status)) ? 'initial'
     : coverage === 'partial' && (!records.length || !scms.some(source => source.discovery_enabled)) ? 'partial'
     : undefined
-  const noCount = list.loading || Boolean(list.error) || !list.data || (!records.length && (readyUnknown || Boolean(availability)))
+  const noCount = Boolean(list.error) || !list.data || (!records.length && (readyUnknown || Boolean(availability)))
+  const refreshLocked = saving || Boolean(pendingDiscovery && !pendingDiscovery.timedOut)
 
-  function visibleCount(rollup: ScopeSummary | undefined, key: string, local = false) {
+  function visibleCount(rollup: DeliveryScope | undefined, key: string, local = false) {
     if (availability && !local && rollup?.counts[key] === 0) return '—'
     return viewCount(rollup, key, local)
   }
@@ -164,14 +182,19 @@ export function Delivery() {
   }
 
   async function refreshCache() {
-    if (saving) return
+    if (refreshLocked) return
     setSaving(true)
     setFlashedErrors([])
     try {
-      await write('POST', '/discovery/refresh')
+      const suffix = provider === 'gitlab' || provider === 'gerrit' ? `?provider=${provider}` : ''
+      const receipt = await write<DiscoveryRequest>('POST', `/discovery/refresh${suffix}`)
+      setPendingDiscovery({ ...receipt, timedOut: false })
+      sources.reload()
       notify('已提交缓存刷新，等待同步')
-      refresh()
-    } catch (error) { setFlashedErrors([errorText(error)]) }
+    } catch (error) {
+      setFlashedErrors([errorText(error)])
+      sources.reload()
+    }
     finally { setSaving(false) }
   }
 
@@ -205,7 +228,7 @@ export function Delivery() {
       <span className="grow" />
       <span className="tiny muted result-count">{noCount ? '数量未确认' : `${records.length}${list.data?.next_cursor ? '+' : ''} 个产物`}</span>
       <button className="btn density-btn" onClick={() => setCompact(!compact)}><Icon name="list" size="sm" />{compact ? '舒适' : '紧凑'}</button>
-      <button className="btn small" onClick={refreshCache} disabled={saving}><Icon name="refresh" size="sm" />刷新缓存</button>
+      <button className="btn small" onClick={refreshCache} disabled={refreshLocked}><Icon name="refresh" size="sm" />刷新缓存</button>
     </div>
     {advanced ? <div className="advanced-filters">
       {fields.map(([key, label, options]) => <label key={key}><span>{label}</span><select className="details-field" aria-label={`${label}筛选`} value={query.get(key) || ''}
@@ -218,14 +241,18 @@ export function Delivery() {
       </button>)}
     </div>}
     {availability && <div className="inline-alert delivery-source-notice" role="status">
-      <Icon name={availability === 'initial' ? 'clock' : 'alert'} size="sm" />
+      <Icon name={['initial', 'refreshing', 'timeout'].includes(availability) ? 'clock' : 'alert'} size="sm" />
       <div className="grow">
-        <div>{availability === 'unconfigured' ? '尚未配置 SCM' : availability === 'initial' ? '正在首次同步，数量尚未确认' : availability === 'partial' ? 'SCM 覆盖范围未确认' : 'SCM 同步失败，保留缓存产物'}</div>
+        <div>{{
+          unconfigured: '尚未配置 SCM', initial: '正在首次同步，数量尚未确认', partial: 'SCM 覆盖范围未确认',
+          error: 'SCM 同步失败，保留缓存产物', refreshing: '正在刷新 SCM 缓存，数量待核对',
+          timeout: 'SCM 同步尚未完成，数量待核对',
+        }[availability]}</div>
         {lastSuccess && <div className="tiny muted">最近成功同步 {formatDate(lastSuccess)}</div>}
         {availability === 'unconfigured' && <div className="tiny muted">可手工登记产物，或运行 <code>{'pmc artifact add <URL>'}</code></div>}
       </div>
       {availability === 'unconfigured' && <button className="btn small" onClick={() => navigate('settings')}>前往设置</button>}
-      {availability === 'error' && <button className="btn small" disabled={saving} onClick={refreshCache}>重试同步</button>}
+      {['error', 'timeout'].includes(availability) && <button className="btn small" disabled={refreshLocked} onClick={refreshCache}>重试同步</button>}
     </div>}
     {view === 'sync' && <div className="inline-alert"><Icon name="alert" size="sm" /><span>保留上次成功快照。未知和陈旧状态不计入已确认的可操作数量。</span></div>}
     {flashedErrors.length > 0 && <State error={flashedErrors.join('；')} />}
@@ -260,13 +287,13 @@ function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Ar
   const uri = externalURL(a.uri)
   const managed = a.management_mode === 'managed'
   const issue = ['initial', 'stale'].includes(a.delivery.freshness)
-  const needsReview = a.discovery_reasons.includes('review_requested') && !a.discovery_reasons.includes('owned')
+  const needsReview = a.delivery.review_assignment === 'assigned' && a.delivery.merge === 'open' && !a.discovery_reasons.includes('owned')
   return <tr className={`${issue ? 'sync-alert' : ''} ${!a.observation_supported ? 'no-deploy' : ''}`} tabIndex={0} onClick={onOpen}
     onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); onOpen() } }}>
     <td className="select-col"><input type="checkbox" className="check select-artifact" aria-label={`选择 ${ref}`} checked={selected} onClick={event => event.stopPropagation()} onChange={onSelect} /></td>
     <td className="title-cell"><div className="row">
       <div className="platform-icon" title={platformName(a)}><Icon name={a.observation_supported ? 'git' : 'file'} /></div>
-      <div className="grow"><strong>{a.title}</strong><div className="sub"><span className="mono">{ref}</span>{a.project && <><span>·</span><span className="truncate">{a.project}</span></>}{needsReview && <span className="scope-sub">待我评审</span>}</div></div>
+      <div className="grow"><strong>{a.title}</strong><div className="sub"><span className="mono">{ref}</span>{a.project && <><span>·</span><span className="truncate">{a.project}</span></>}{needsReview && <span className="scope-sub">{a.delivery.freshness === 'stale' ? '上次待我评审' : '待我评审'}</span>}</div></div>
       {uri && <a className="external-link" href={uri} target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()} aria-label={`打开 ${ref} 外部链接`}><Icon name="external" size="sm" /></a>}
     </div></td>
     <td data-label="外部评审"><DeliveryLabel artifact={a} field="review" /></td>

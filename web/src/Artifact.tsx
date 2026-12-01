@@ -138,7 +138,7 @@ export function ArtifactDetail({ id }: { id: string }) {
   const reasons = a.discovery_reasons
   const discovery = [
     reasons.includes('owned') ? '我的交付' : '',
-    reasons.includes('review_requested') ? '待我评审' : '',
+    reasons.includes('review_requested') ? '曾列入我的评审范围' : '',
     reasons.includes('manual') ? '手工登记' : reasons.length ? '自动发现' : '',
   ].filter(Boolean).join(' · ')
   const externalCondition = !a.observation_supported ? '不适用' : a.delivery.merge === 'merged' && !stale ? '已合并'

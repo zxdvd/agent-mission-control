@@ -3,8 +3,9 @@ import type { ReactNode } from 'react'
 import { api, Icon, useApp, useData } from './shared'
 import type { Row } from './shared'
 import { BatchDecisions } from './overview-forms'
-import { artifactRef, DeliveryLabel } from './delivery-ui'
-import type { Artifact } from './delivery-ui'
+import { artifactRef, coverageFor, DeliveryLabel } from './delivery-ui'
+import { useDiscoveryStatus } from './delivery-sources'
+import type { Artifact, Coverage, DeliveryScope } from './delivery-ui'
 import './overview.css'
 
 export { AttentionDetail, UpdateDetail, AttentionCreate, UpdateCreate } from './overview-forms'
@@ -40,8 +41,6 @@ type Desk = {
   next_offset?: number
   operations: { active: number; queued: number; reconcile: number; last_dispatch_at: string; next_due_at: string }
 }
-type Coverage = { state: string; confirmed_zero: boolean }
-type DeliveryScope = { counts: Record<string, number>; coverage: Coverage }
 type DeliverySummary = { mine: DeliveryScope; review: DeliveryScope; all: DeliveryScope }
 type ViewResult<T> = { data: T | undefined; loading: boolean; error: string; reload(): void }
 
@@ -209,17 +208,18 @@ function actionCount(count: number, coverage: Coverage) {
 function HumanDelivery({ summary, show }: { summary: ViewResult<DeliverySummary>; show(scope: string, view: string): void }) {
   const ready = summary.data?.mine
   const review = summary.data?.review
-  const unavailable = summary.error || !ready || !review
+  const readyCoverage = ready && coverageFor(ready, 'ready')
+  const unavailable = summary.error || !ready || !review || !readyCoverage
   const hasKnown = Boolean(ready?.counts.ready || review?.counts.open)
-  const sameIncompleteState = ready && review && ready.coverage.state === review.coverage.state &&
-    ['unconfigured', 'initial', 'error'].includes(ready.coverage.state)
+  const sameIncompleteState = readyCoverage && review && readyCoverage.state === review.coverage.state &&
+    ['unconfigured', 'initial', 'error'].includes(readyCoverage.state)
 
   return <div className="human-delivery">
     <span className="muted small">交付操作</span>
     {unavailable ? <LoadNote {...summary} /> : sameIncompleteState && !hasKnown ?
-      <span className="small muted">{coverageLabel[ready.coverage.state]}</span> : <>
-        <button type="button" className="human-action" title={coverageLabel[ready.coverage.state]} onClick={() => show('mine', 'ready')}>
-          <Icon name="merge" size="sm" /><b>{actionCount(ready.counts.ready, ready.coverage)}</b> 待我合并 <Icon name="chevron" size="sm" />
+      <span className="small muted">{coverageLabel[readyCoverage.state]}</span> : <>
+        <button type="button" className="human-action" title={coverageLabel[readyCoverage.state]} onClick={() => show('mine', 'ready')}>
+          <Icon name="merge" size="sm" /><b>{actionCount(ready.counts.ready, readyCoverage)}</b> 待我合并 <Icon name="chevron" size="sm" />
         </button>
         <button type="button" className="human-action" title={coverageLabel[review.coverage.state]} onClick={() => show('review', 'all')}>
           <Icon name="git" size="sm" /><b>{actionCount(review.counts.open, review.coverage)}</b> 待我评审 <Icon name="chevron" size="sm" />
@@ -289,13 +289,13 @@ function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, co
   const count = summary?.counts[view]
   const rows = result.data?.items
   const label = deliveryFilters.find(([key]) => view === key)?.[2]
-  const coverage = summary?.coverage
+  const coverage = summary && coverageFor(summary, view)
   return <div className="home-data-panel" role="tabpanel" aria-labelledby="overview-delivery-tab">
     <div className="home-list-controls home-delivery-controls">
       <span className="home-list-label">{scope === 'review' ? '待我评审' : '我的交付'} · {label}</span>
       {deliveryFilters.map(([id, name]) => <button type="button" className={'home-filter ' + (view === id ? 'on' : '')}
         aria-pressed={view === id} onClick={() => show(scope, id)} key={id}>
-        {name} {summary && <span>{id === 'sync' ? summary.counts.sync : actionCount(summary.counts[id], summary.coverage)}</span>}
+        {name} {summary && <span>{id === 'sync' ? summary.counts.sync : actionCount(summary.counts[id], coverageFor(summary, id))}</span>}
       </button>)}
       {scope !== 'mine' && <button type="button" className="home-filter" onClick={() => show('mine', 'all')}>我的交付</button>}
     </div>
@@ -404,6 +404,7 @@ export function Overview() {
   const summary = useData('overview-delivery-summary', (signal) => api<DeliverySummary>('/delivery/summary', { signal }))
   const delivery = useData('overview-delivery:' + activeKey + ':' + limit, (signal) => isDelivery ?
     readPages<Artifact>('/delivery', { audience: scope, view }, limit, signal) : Promise.resolve(undefined))
+  useDiscoveryStatus(() => { summary.reload(); if (isDelivery) delivery.reload() })
   const highlights = useData('overview-highlights', (signal) => api<Page>('/highlights?limit=3', { signal }))
 
   function showWork(filter: WorkState) {
