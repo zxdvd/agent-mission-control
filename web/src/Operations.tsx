@@ -7,7 +7,6 @@ import {
   profileOf, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
   textError, timing, useList, whenDue, withQuery,
 } from './operations-ui'
-import type { ListPage } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
 import './operations.css'
 
@@ -162,9 +161,9 @@ const activityLabels: Record<string, string> = {
 
 function ActivityFeed({ tab, target, filter }: { tab: string; target: string; filter: string }) {
   const { open } = useApp()
-  const path = withQuery('/activity', { limit: '100', target, kind: filter })
-  const list = useData<ListPage>(path, () => api<ListPage>(path))
-  const rows = [...(list.data?.items || [])].reverse().filter(entry => tab === 'all' || Boolean(filter) || activityKind(entry) === tab)
+  const path = withQuery('/activity', { limit: '35', order: 'desc', target, kind: filter, category: filter ? undefined : tab })
+  const list = useList(path)
+  const rows = list.data?.items || []
   return <div className="panel activity-list">
     <div className="panel-head"><h3>{filter === 'update.highlight' ? '重要成果' : '近期动态'}</h3><span className="tiny muted">{rows.length} 条业务动态</span></div>
     <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无动态' : undefined} retry={list.reload} />
@@ -180,7 +179,7 @@ function ActivityFeed({ tab, target, filter }: { tab: string; target: string; fi
         <time className="act-time" dateTime={entry.created_at}>{stamp(entry.created_at)}</time>
       </div>
     })}
-    {(list.data?.items.length || 0) >= 100 && <div className="tablefoot"><span>展示最近 100 条记录中的匹配项</span></div>}
+    <Pagination previous={list.previous} next={list.next} />
   </div>
 }
 
@@ -215,6 +214,24 @@ const pendingLabels: Record<string, [string, string]> = {
   queued: ['待执行', ''], claimed: ['已认领', 'blue'], parked: ['保留 · 待核对', 'amber'],
 }
 
+const queueLabels: Record<string, [string, string]> = {
+  runtime_unavailable: ['执行环境不可用', 'amber'],
+  capacity: ['等待执行槽', 'blue'],
+  active_scope: ['等待当前执行收尾', 'blue'],
+  reconcile: ['待核对', 'amber'],
+  manual_hold: ['手动接管', 'amber'],
+  inactive_target: ['责任已暂停或结项', ''],
+}
+
+const queueDescriptions: Record<string, string> = {
+  runtime_unavailable: '请求已保留，执行环境可用后会重新判断派发条件。',
+  capacity: '适用的执行槽已用尽，请求会留在队列中。',
+  active_scope: '同一责任或 Session 仍有在途执行。',
+  reconcile: '核对原生进程及外部结果后再处理保留的输入。',
+  manual_hold: '自动处理处于暂停状态。',
+  inactive_target: '当前责任状态不允许自动派发。',
+}
+
 function pendingTitle(entry: Row) {
   const payload = entry.payload || {}
   return firstLine(payload.instruction || payload.prompt || payload.summary,
@@ -229,14 +246,17 @@ function PendingList({ target }: { target: string }) {
     <div className="panel-head"><h3>已保留的待执行请求</h3><span className="tiny muted">本页 {rows.length} 项</span></div>
     <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无待执行请求' : undefined} retry={list.reload} />
     {rows.map(entry => {
-      const [label, tone] = pendingLabels[entry.state] || [entry.state, '']
+      const reason = entry.waiting
+      const [label, tone] = queueLabels[reason?.code] || pendingLabels[entry.state] || [entry.state, '']
       return <div className="panel-row row" key={entry.id}>
         <div className="status-icon blue"><Icon name="clock" /></div>
         <div className="grow operations-min">
           <div className="small bold operations-title">{pendingTitle(entry)}</div>
           <div className="tiny muted">{entry.id} · {stamp(entry.created_at)}</div>
+          {reason?.code && <div className="source-note operations-error-line">{queueDescriptions[reason.code]} {reason.message}</div>}
           <div className="row operations-targets">
             {entry.target && <TargetLink row={entry} />}
+            {reason?.run_id && <button className="link" type="button" onClick={() => open('run', reason.run_id)}>查看关联执行</button>}
             {entry.schedule_id && <button className="link" type="button" onClick={() => open('schedule', entry.schedule_id)}>查看定时安排</button>}
             {entry.artifact_id && entry.artifact_id !== entry.target && <button className="link" type="button" onClick={() => open('artifact', entry.artifact_id)}>查看来源产物</button>}
           </div>
@@ -269,23 +289,19 @@ function sourceName(provider: string) { return provider === 'gitlab' ? 'GitLab' 
 
 function Diagnostics({ target }: { target: string }) {
   const { navigate } = useApp()
-  const diagnosticPath = withQuery('/runs', { target })
-  const runs = useData<Row[]>(`${diagnosticPath}:diagnostics`, async () => {
-    const pages = await Promise.all(['unknown', 'failed', 'cancelled'].map(status => api<ListPage>(withQuery('/runs', { limit: '25', target, status }))))
-    return pages.flatMap(page => page.items).filter(run => run.needs_review || run.status === 'unknown')
-      .sort((first, second) => String(second.updated_at).localeCompare(String(first.updated_at)))
-  })
+  const runs = useList(withQuery('/runs', { limit: '30', reconcile: 'true', target }))
   const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
   return <div className="stack operations-panels">
     <div className="panel">
       <div className="panel-head"><h3>待核对的执行</h3>
         <button className="link" type="button" onClick={runs.reload}><Icon name="refresh" size={13} /> 刷新</button>
       </div>
-      <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.loading && !runs.data?.length ? '暂无已知的待核对执行' : undefined} retry={runs.reload} />
-      <RunRows runs={runs.data || []} />
+      <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.loading && !runs.data?.items.length ? '暂无已知的待核对执行' : undefined} retry={runs.reload} />
+      <RunRows runs={runs.data?.items || []} />
+      <Pagination previous={runs.previous} next={runs.next} />
     </div>
     <div className="panel">
-      <div className="panel-head"><h3>外部数据同步</h3><button className="link" type="button" onClick={() => navigate('delivery', new URLSearchParams({ tab: 'sync' }))}>查看代码交付 <Icon name="chevron" size={13} /></button></div>
+      <div className="panel-head"><h3>外部数据同步</h3><button className="link" type="button" onClick={() => navigate('delivery', new URLSearchParams({ view: 'sync' }))}>查看代码交付 <Icon name="chevron" size={13} /></button></div>
       <State loading={system.loading && !system.data} error={system.error || system.data?.scm_error} retry={system.reload} />
       {(system.data?.scm || []).map(source => <div className="panel-row row" key={source.provider}>
         <Icon name="git" size={15} />
@@ -325,8 +341,8 @@ export function Activity() {
     {target && <div className="toolbar"><Tag>{target}</Tag><button className="link" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab }))}>清除关联筛选</button></div>}
     {tab === 'runs' ? <RunsList key={target} target={target} />
       : tab === 'pending' ? <PendingList key={target} target={target} />
-      : tab === 'diagnostics' ? <Diagnostics target={target} />
-      : <ActivityFeed tab={tab} target={target} filter={kind} />}
+      : tab === 'diagnostics' ? <Diagnostics key={target} target={target} />
+      : <ActivityFeed key={JSON.stringify([tab, target, kind])} tab={tab} target={target} filter={kind} />}
   </>
 }
 
@@ -355,10 +371,12 @@ export function RunDetail({ id }: { id: string }) {
   const session = sessionRecord.data
   const ended = Boolean(run.ended_at)
   const canCancel = run.status === 'queued' || runtimeActive(run)
-  const canReconcile = Boolean(run.needs_review || run.status === 'unknown')
+  const canReconcile = Boolean(run.needs_review || run.status === 'unknown' || (run.waiting?.code === 'reconcile' && run.waiting.run_id === run.id))
   const canTakeOver = !run.manual_hold && ['queued', 'starting', 'running'].includes(run.status)
   const canResume = run.manual_hold && !run.needs_review && run.status !== 'unknown' && !run.error?.startsWith('cancellation requested')
   const instruction = run.checkpoint
+  const waiting = run.waiting
+  const waitLabel = queueLabels[waiting?.code]?.[0]
   const copyAttach = async () => {
     try {
       await navigator.clipboard.writeText(run.attach)
@@ -375,6 +393,10 @@ export function RunDetail({ id }: { id: string }) {
     {runRecord.error && <ErrorNote>{runRecord.error}</ErrorNote>}
     {run.error && <ErrorNote>{run.error}</ErrorNote>}
     {error && <ErrorNote>{error}</ErrorNote>}
+    {waitLabel && <Section title={waitLabel}><div className="note">
+      {queueDescriptions[waiting.code]} {waiting.message && waiting.message !== run.error ? waiting.message : ''}
+      {waiting.run_id && waiting.run_id !== run.id && <div className="operations-targets"><button className="link" type="button" onClick={() => open('run', waiting.run_id)}>查看关联执行</button></div>}
+    </div></Section>}
     <Facts entries={[
       ['Run', <code>{run.id}</code>], ['关联责任', <TargetLink row={run} />], ['执行载体', run.execution_ref || undefined],
       ['原生会话', session?.native_id ? <code>{session.native_id}</code> : sessionID ? '尚未获取原生 Session ID' : undefined],
@@ -395,7 +417,10 @@ export function RunDetail({ id }: { id: string }) {
         {run.attach ? <>
           <p className="operations-native">{run.execution_host && <span className="muted">{run.execution_host} · </span>}<code>{run.attach}</code></p>
           <button className="link" type="button" onClick={() => void copyAttach()}><Icon name="copy" size={14} /> 复制 Attach 指令</button>
-        </> : '尚无可用的 Attach 引用。'}
+        </> : <>
+          <div>{run.status === 'queued' ? '尚未启动原生执行。' : '当前没有已确认的原生执行入口。'}</div>
+          <p className="source-note">查询执行事实 · <code>pmc run get {run.id}</code></p>
+        </>}
       </div>
     </Section>
     {control === 'reconcile' && <Section title="核对执行">

@@ -357,21 +357,11 @@ func availableSlot(ctx context.Context, tx *sql.Tx, cfg runtimeConfig, d Dispatc
 	if err != nil {
 		return "", err
 	}
-	var work, urgent, manager int
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(slot='work'),0),COALESCE(SUM(slot='urgent'),0),COALESCE(SUM(slot='manager'),0) FROM runs WHERE status IN ('starting','running','unknown')`).Scan(&work, &urgent, &manager)
-	switch {
-	case err != nil:
+	slots, err := readSlotUsage(ctx, tx)
+	if err != nil {
 		return "", err
-	case d.Role == "manager":
-		if manager < limits.Manager {
-			return "manager", nil
-		}
-	case work < limits.Work:
-		return "work", nil
-	case d.Urgent && urgent < limits.Urgent:
-		return "urgent", nil
 	}
-	return "", nil
+	return slots.firstAvailable(limits, d), nil
 }
 
 func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launchPlan) error {

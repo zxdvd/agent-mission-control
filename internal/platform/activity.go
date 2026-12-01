@@ -52,14 +52,24 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		Error(w, http.StatusBadRequest, "invalid_limit", err.Error())
 		return
 	}
+	order := query.Get("order")
+	if order != "" && order != "desc" {
+		Error(w, http.StatusBadRequest, "invalid_order", "activity order must be desc")
+		return
+	}
+	older := order == "desc"
 	cursor := query.Get("cursor")
+	if older && query.Get("after_id") != "" {
+		Error(w, http.StatusBadRequest, "invalid_cursor", "use cursor for older activity pages")
+		return
+	}
 	if cursor == "" {
 		cursor = query.Get("after_id")
 	}
-	var after int64
+	var boundary int64
 	if cursor != "" {
-		after, err = strconv.ParseInt(cursor, 10, 64)
-		if err != nil || after < 0 {
+		boundary, err = strconv.ParseInt(cursor, 10, 64)
+		if err != nil || boundary < 0 {
 			Error(w, http.StatusBadRequest, "invalid_cursor", "activity cursor must be a nonnegative integer")
 			return
 		}
@@ -83,18 +93,42 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		}
 	}
 	statement := `SELECT id, kind, object_id, summary, actor, created_at FROM activity
-		WHERE id > ? AND (? = '' OR object_id = ?) AND (? = '' OR kind = ?) AND (? = '' OR actor = ?)`
-	args := []any{after, objectID, objectID, kind, kind, actor, actor}
+		WHERE (? = '' OR object_id = ?) AND (? = '' OR kind = ?) AND (? = '' OR actor = ?)`
+	args := []any{objectID, objectID, kind, kind, actor, actor}
+	switch query.Get("category") {
+	case "", "all":
+	case "results":
+		statement += ` AND (kind LIKE 'verification.%' OR kind='update.highlight')`
+	case "external":
+		statement += ` AND kind LIKE 'artifact.%' AND kind NOT IN ('artifact.registered','artifact.updated','artifact.merged','artifact.binding_conflict')`
+	case "operations":
+		statement += ` AND (kind LIKE 'update.%' OR kind LIKE 'attention.%' OR kind LIKE 'mission.%' OR kind LIKE 'plan.%' OR kind LIKE 'schedule.%')`
+	default:
+		Error(w, http.StatusBadRequest, "invalid_category", "activity category must be results, external or operations")
+		return
+	}
+	if older && cursor != "" {
+		statement += " AND id < ?"
+		args = append(args, boundary)
+	} else if !older {
+		statement += " AND id > ?"
+		args = append(args, boundary)
+	}
 	if !since.IsZero() {
 		statement += " AND julianday(created_at) >= julianday(?)"
 		args = append(args, since.UTC().Format(time.RFC3339Nano))
 	}
-	if cursor == "" {
+	switch {
+	case older:
+		statement += " ORDER BY id DESC LIMIT ?"
+		args = append(args, limit+1)
+	case cursor == "":
 		statement = "SELECT * FROM (" + statement + " ORDER BY id DESC LIMIT ?) ORDER BY id"
-	} else {
+		args = append(args, limit)
+	default:
 		statement += " ORDER BY id LIMIT ?"
+		args = append(args, limit)
 	}
-	args = append(args, limit)
 	rows, err := db.QueryContext(r.Context(), statement, args...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "activity_unavailable", "could not read activity")
@@ -106,7 +140,13 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		Error(w, http.StatusInternalServerError, "activity_unavailable", "could not read activity")
 		return
 	}
-	if len(items) > 0 {
+	if older {
+		cursor = ""
+		if len(items) > limit {
+			items = items[:limit]
+			cursor = strconv.FormatInt(items[limit-1].ID, 10)
+		}
+	} else if len(items) > 0 {
 		cursor = strconv.FormatInt(items[len(items)-1].ID, 10)
 	}
 	JSON(w, http.StatusOK, page[activityEntry]{Items: items, NextCursor: cursor})

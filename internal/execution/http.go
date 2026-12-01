@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,8 +19,18 @@ import (
 func Register(router chi.Router, db *sql.DB) {
 	id := func(r *http.Request) string { return chi.URLParam(r, "id") }
 	router.Get("/runs", func(w http.ResponseWriter, r *http.Request) {
-		query, args := addListFilters("SELECT "+runColumns+" FROM runs WHERE 1=1", nil, r.URL.Query(),
+		values := r.URL.Query()
+		query, args := addListFilters("SELECT "+runColumns+" FROM runs WHERE 1=1", nil, values,
 			listFilter{"target_kind", "target_kind"}, listFilter{"target", "target"}, listFilter{"status", "status"})
+		if flag := values.Get("reconcile"); flag != "" {
+			value, err := strconv.ParseBool(flag)
+			if err != nil {
+				reply[any](w, 0, nil, invalid("reconcile must be a boolean"))
+				return
+			}
+			query += " AND (needs_review OR status='unknown' OR (manual_hold AND error=?))=?"
+			args = append(args, cancellationPending, value)
+		}
 		sendListPage(w, r, db, query, args, pageOrder{"created_at", "id", true}, scanRun,
 			func(run Run) (string, string) { return run.CreatedAt, run.ID })
 	})
@@ -55,7 +66,7 @@ func Register(router chi.Router, db *sql.DB) {
 		platform.JSON(w, 200, map[string]any{"items": out})
 	})
 	router.Get("/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		run, err := getRun(r.Context(), db, id(r))
+		run, err := readRunStatus(r.Context(), db, id(r))
 		reply(w, 200, run, err)
 	})
 	router.Post("/runs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +167,16 @@ func Register(router chi.Router, db *sql.DB) {
 			query += " AND p.state=?"
 			args = append(args, state)
 		}
-		sendListPage(w, r, db, query, args, pendingOrder, scanPending, pendingKey)
+		page, err := readListPage(values)
+		if err != nil {
+			reply[any](w, 0, nil, err)
+			return
+		}
+		result, err := selectListPage(r.Context(), db, query, args, pendingOrder, page, scanPending, pendingKey)
+		if err == nil {
+			err = annotatePending(r.Context(), db, result.Items)
+		}
+		reply(w, http.StatusOK, result, err)
 	})
 	router.Post("/checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		var c checkpoint

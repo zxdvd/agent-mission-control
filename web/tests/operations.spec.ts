@@ -49,9 +49,15 @@ test('shows a Manager delegation as a durable queued request', async ({ page, re
   expect(items.some((entry: { state: string; payload?: { prompt?: string } }) =>
     entry.state === 'queued' && entry.payload?.prompt === prompt)).toBe(true)
 
+  await page.getByRole('button', { name: '待执行委托' }).click()
+  await expect(page.locator('.page').getByText('执行环境不可用', { exact: true })).toBeVisible()
+  await expect(page.locator('.page').getByText(prompt, { exact: true })).toBeVisible()
+  await page.goBack()
   await page.getByRole('button', { name: '查看执行', exact: true }).last().click()
   const drawer = page.getByRole('dialog', { name: '执行详情' })
   await expect(drawer).toContainText(prompt)
+  await expect(drawer.getByRole('heading', { name: '执行环境不可用' })).toBeVisible()
+  await expect(drawer.locator('code').filter({ hasText: /pmc run get R_/ })).toBeVisible()
   await drawer.getByRole('button', { name: '取消排队' }).click()
   await drawer.getByRole('button', { name: '取消执行请求' }).click()
   await expect(drawer.getByText('已取消', { exact: true })).toBeVisible()

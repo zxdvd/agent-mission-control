@@ -32,7 +32,8 @@ type Dispatch struct {
 }
 
 type Run struct {
-	ID string `json:"id"`
+	Waiting *QueueStatus `json:"waiting,omitempty"`
+	ID      string       `json:"id"`
 	Dispatch
 	Status                   string          `json:"status"`
 	Error                    string          `json:"error,omitempty"`
@@ -55,6 +56,9 @@ type Run struct {
 }
 
 type Pending struct {
+	Waiting    *QueueStatus `json:"waiting,omitempty"`
+	dispatch   Dispatch
+	scope      string
 	ID         string          `json:"id"`
 	EventID    string          `json:"event_id"`
 	Kind       string          `json:"kind"`

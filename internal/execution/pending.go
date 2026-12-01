@@ -10,13 +10,14 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-const pendingColumns = `p.id,e.id,e.kind,e.source_key,e.artifact_id,e.payload,p.target_kind,p.target,p.schedule_id,p.state,e.observed_at,p.created_at`
+const pendingColumns = `p.id,e.id,e.kind,e.source_key,e.artifact_id,e.payload,p.target_kind,p.target,p.schedule_id,p.state,e.observed_at,p.created_at,p.scope,p.role,p.profile,p.urgent,p.session_id`
 const pendingJoin = ` FROM pending_events p JOIN events e ON e.id=p.event_id `
 
 func scanPending(s scanner) (Pending, error) {
 	var p Pending
 	var payload string
-	err := s.Scan(&p.ID, &p.EventID, &p.Kind, &p.SourceKey, &p.ArtifactID, &payload, &p.TargetKind, &p.Target, &p.ScheduleID, &p.State, &p.ObservedAt, &p.CreatedAt)
+	err := s.Scan(&p.ID, &p.EventID, &p.Kind, &p.SourceKey, &p.ArtifactID, &payload, &p.TargetKind, &p.Target, &p.ScheduleID, &p.State, &p.ObservedAt, &p.CreatedAt, &p.scope, &p.dispatch.Role, &p.dispatch.Profile, &p.dispatch.Urgent, &p.dispatch.SessionID)
+	p.dispatch.TargetKind, p.dispatch.Target = p.TargetKind, p.Target
 	p.Payload = json.RawMessage(payload)
 	return p, err
 }
