@@ -4,3 +4,7 @@
 *.db-shm
 *.db-wal
 .env
+/web/dist/
+/web/node_modules/
+/web/playwright-report/
+/web/test-results/

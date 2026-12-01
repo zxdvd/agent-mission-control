@@ -1,7 +1,8 @@
 GO ?= go
+NPM ?= npm
 export CGO_ENABLED = 0
 
-.PHONY: build test vet smoke check
+.PHONY: build test vet smoke check web check-web
 
 build:
 	mkdir -p bin
@@ -18,3 +19,10 @@ smoke: build
 	./scripts/smoke.sh
 
 check: test vet smoke
+
+web:
+	$(NPM) --prefix web ci
+	$(NPM) --prefix web run build
+
+check-web: build web
+	$(NPM) --prefix web run test:e2e

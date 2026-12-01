@@ -2,22 +2,23 @@
 
 Personal Mission Control (PMC) helps a person and their agents keep track of ongoing responsibilities, delivered artifacts, verification evidence and the next action. An agent can record an artifact even when it started the work outside PMC.
 
-The v3 implementation starts with a self-hosted Go HTTP server, a local SQLite database and a standalone HTTP CLI. The server owns durable state. A workstation or an external agent can use the CLI against the same server. Source-control observation and agent execution are optional capabilities.
+PMC v3 includes a self-hosted Go HTTP server, a local SQLite database, a web workspace and a standalone HTTP CLI. The browser and CLI share the server’s durable state. Source-control observation and agent execution are optional.
 
-Development follows the v1.3 product design. The HTTP API supplies the delivery, attention, schedule and execution facts used by the v1.3.3 UI preview. The web interface is being developed separately.
+The implementation follows the v1.3 product design and the v1.3.3 workspace preview.
 
 ## Run locally
 
-Build from the v3 branch with the Go version in `go.mod`. The CLI and server are separate binaries.
+Build from the v3 branch with the Go version in `go.mod`. The optional browser build uses Node 20.19+ on the 20.x line or Node 22.12+. Use `make build` alone for the Go server and CLI.
 
 ```sh
 git clone --single-branch --branch v3 https://github.com/zxdvd/agent-mission-control.git
 cd agent-mission-control
-mkdir -p bin data
-CGO_ENABLED=0 go build -o bin/pmc-server ./cmd/pmc-server
-CGO_ENABLED=0 go build -o bin/pmc ./cmd/pmc
+make build
+make web
 ./bin/pmc-server --db ./data/pmc.db
 ```
+
+Open `http://127.0.0.1:8080` in a browser. The server detects `web/dist` from its working directory. To serve a build in another location, use `--web-dir DIR` or `PMC_WEB_DIR`, with the flag taking precedence. An explicitly configured directory must contain the built `index.html`. The server and CLI work without a browser build or Node at runtime.
 
 In another terminal, create a responsibility and register its output. The example uses `jq` to pass the returned ID to the next command.
 
@@ -33,9 +34,29 @@ Run `pmc --help` for command groups and `pmc <group> <command> --help` for flags
 
 ## Connecting clients
 
-The default address is `http://127.0.0.1:8080`. Use `pmc config set server URL` for a persistent address or `pmc --server URL …` for one invocation. `PMC_SERVER` overrides local configuration. A non-loopback listener requires `PMC_API_TOKEN`; set the same bearer token for the CLI and use HTTPS through a reverse proxy or an SSH tunnel when crossing a network.
+The default address is `http://127.0.0.1:8080`. Use `pmc config set server URL` for a persistent address or `pmc --server URL …` for one invocation. `PMC_SERVER` overrides local configuration. A non-loopback listener requires `PMC_API_TOKEN`. Use that token in the browser’s connection setup and as the CLI’s `PMC_API_TOKEN`. When crossing a network, use an SSH tunnel or an HTTPS reverse proxy that preserves the requested Host.
 
-The HTTP API lives under `/api/v1`. For example, `GET /api/v1/overview` provides a bounded summary and `GET /api/v1/work/{id}` returns a work item with its related artifacts. Poll `GET /api/v1/activity` for changes. A UI can use these same endpoints.
+The HTTP API lives under `/api/v1`. For example, `GET /api/v1/overview` provides a bounded summary and `GET /api/v1/work/{id}` returns a work item with its related artifacts. Poll `GET /api/v1/activity` for changes.
+
+## Develop the web workspace
+
+Run the development server against a separate database to keep test writes separate from day-to-day work.
+
+```sh
+make build
+PMC_RUNTIME_DISABLED=1 ./bin/pmc-server --listen 127.0.0.1:8081 --db ./data/dev.db
+```
+
+In another terminal, install the locked dependencies and start Vite with hot reload.
+
+```sh
+npm --prefix web ci
+PMC_DEV_API_TARGET=http://127.0.0.1:8081 npm --prefix web run dev
+```
+
+Open `http://127.0.0.1:5173`. Vite proxies `/api` and `/healthz` to `PMC_DEV_API_TARGET`, which defaults to `http://127.0.0.1:8080`.
+
+For production, deploy the contents of `web/dist` together. After initial startup with a build present, an atomic switch of the configured release-directory symlink picks up the next build without restarting Go. Keep prior fingerprinted assets available while clients may still be loading the previous build.
 
 ## Checks
 
@@ -43,7 +64,16 @@ The HTTP API lives under `/api/v1`. For example, `GET /api/v1/overview` provides
 make check
 ```
 
-The full check runs unit tests, vet, both CGO-free builds and a CLI/server smoke test. The smoke test uses jq, curl and GNU timeout.
+The Go check runs unit tests, vet, both CGO-free builds and a CLI/server smoke test. The smoke test uses jq, curl and GNU timeout.
+
+`make web` installs the locked JavaScript dependencies, type-checks the workspace and builds `web/dist`. To run the browser smoke tests against a real server, build both parts and install Playwright’s Chromium.
+
+```sh
+make build web
+(cd web && npx playwright install chromium && npm run test:e2e)
+```
+
+After Chromium is installed, `make check-web` rebuilds both parts and runs the browser tests.
 
 [Native runtime probes and tested versions](docs/runtime-checks.md)
 
@@ -77,5 +107,7 @@ To check a backup, start the server with `--db` pointing at a copy of the backup
 Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless manager on the server host. Put `pmc` on the agent shell’s PATH and confirm the shell can reach `PMC_SERVER`. Set `PMC_AGENT_CWD` to the working directory for new sessions. Override binary paths with `PMC_HC_BIN`, `PMC_CODEX_BIN` or `PMC_DSH_BIN`. Run `pmc runtime status` to inspect profiles and concurrency. Use `PMC_RUNTIME_DISABLED=1` to operate in manual mode.
 
 Codex's standard workspace-write sandbox can block loopback HTTP. For automated runs, configure the worker's network policy to permit its PMC endpoint. For the local integration check, a dedicated test Codex profile used `[sandbox_workspace_write]` with `network_access = true`; this permits network access from that test sandbox. The server preserves the configured sandbox policy.
+
+The Run settings panel can save work slots from 1 to 100 and urgent slots from 0 to 50. Saved limits apply to new execution claims and persist across restarts. Active runs continue when a limit is lowered. The manager limit comes from `PMC_MANAGER_SLOTS`. Manual mode holds these settings until automatic execution is enabled.
 
 An agent reads `pmc context` for its assigned inputs and submits `pmc checkpoint --summary '…'` before its turn ends. The launcher binds those commands to the run attempt and server. Use `pmc run get ID` to inspect the recorded session, runtime outcome and checkpoint.
