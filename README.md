@@ -53,6 +53,15 @@ Set `PMC_GITLAB_URL` or `PMC_GERRIT_URL` to the instance URL before starting the
 
 Use a read-only account credential in `PMC_GITLAB_TOKEN` or `PMC_GERRIT_TOKEN` where required. For Gerrit, supply the account name with its HTTP credential. Some public GitLab instances allow anonymous MR reads while restricting discussions. Inspect the returned snapshot's coverage and last successful observation time.
 
+For the v1.3.3 delivery views, list fresh changes the SCM reports as eligible to merge, or switch to the reviewer's queue.
+
+```sh
+./bin/pmc delivery --audience mine --view ready --json
+./bin/pmc delivery --audience review --merge open --json
+```
+
+Delivery returns `items` and `coverage`. Use `coverage.confirmed_zero` for the empty ready-to-merge view. A source that is unconfigured, still syncing, or inaccessible can return an empty list while the actual count is unknown.
+
 ## Backup and restore
 
 Stop the server, then run the following command with a new destination path.

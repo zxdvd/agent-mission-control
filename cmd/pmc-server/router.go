@@ -42,7 +42,9 @@ func router(db *sql.DB, restorePending bool) http.Handler {
 		api.Get("/healthz", health)
 		api.Get("/doctor", func(w http.ResponseWriter, r *http.Request) { doctor(w, r, db, restorePending) })
 		platform.Register(api, db)
-		ledger.Register(api, db)
+		ledger.Register(api, db, ledger.WithSCMCoverage(func(ctx context.Context, provider string) (string, error) {
+			return observer.Coverage(ctx, db, provider)
+		}))
 		mission.Register(api, db)
 		execution.Register(api, db)
 		observer.Register(api, db)

@@ -94,7 +94,7 @@ func serve(ctx context.Context, listen, database string, resume bool) error {
 		return err
 	}
 	defer release()
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration)
+	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration, execution.ScheduleReceiptsMigration)
 	if err != nil {
 		return err
 	}

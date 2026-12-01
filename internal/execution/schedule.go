@@ -1,226 +1,307 @@
 package execution
 
 import (
-    "context"
-    "database/sql"
-    "errors"
-    "fmt"
-    "strings"
-    "time"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
 
-    "github.com/robfig/cron/v3"
-    "github.com/zxdvd/agent-mission-control/internal/platform"
+	"github.com/robfig/cron/v3"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 type Schedule struct {
-    ID string `json:"id"`
-    Dispatch
-    Skill string `json:"skill,omitempty"`
-    TimingKind string `json:"timing_kind"`
-    TimingSpec string `json:"timing_spec"`
-    Timezone string `json:"timezone"`
-    NextDueAt string `json:"next_due_at,omitempty"`
-    LastDispatchAt string `json:"last_dispatch_at,omitempty"`
-    State string `json:"state"`
-    Revision int `json:"revision"`
-    CreatedAt string `json:"created_at"`
-    UpdatedAt string `json:"updated_at"`
+	ID string `json:"id"`
+	Dispatch
+	Skill          string `json:"skill,omitempty"`
+	TimingKind     string `json:"timing_kind"`
+	TimingSpec     string `json:"timing_spec"`
+	Timezone       string `json:"timezone"`
+	NextDueAt      string `json:"next_due_at,omitempty"`
+	LastDispatchAt string `json:"last_dispatch_at,omitempty"`
+	State          string `json:"state"`
+	Revision       int    `json:"revision"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 type scheduleChange struct {
-    TargetKind *string `json:"target_kind"`
-    Target *string `json:"target"`
-    Role *string `json:"role"`
-    Profile *string `json:"profile"`
-    SessionID *string `json:"session_id"`
-    Prompt *string `json:"prompt"`
-    Skill *string `json:"skill"`
-    CWD *string `json:"cwd"`
-    At *string `json:"at"`
-    After *string `json:"after"`
-    Every *string `json:"every"`
-    Cron *string `json:"cron"`
-    Timezone *string `json:"timezone"`
-    State *string `json:"state"`
-    Revision *int `json:"revision"`
+	TargetKind *string `json:"target_kind"`
+	Target     *string `json:"target"`
+	Role       *string `json:"role"`
+	Profile    *string `json:"profile"`
+	SessionID  *string `json:"session_id"`
+	Prompt     *string `json:"prompt"`
+	Skill      *string `json:"skill"`
+	CWD        *string `json:"cwd"`
+	At         *string `json:"at"`
+	After      *string `json:"after"`
+	Every      *string `json:"every"`
+	Cron       *string `json:"cron"`
+	Timezone   *string `json:"timezone"`
+	State      *string `json:"state"`
+	Revision   *int    `json:"revision"`
+	RequestID  string  `json:"request_id"`
 }
 
 const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at`
-func scanSchedule(s scanner)(Schedule,error) {
-    var x Schedule
-    err:=s.Scan(&x.ID,&x.TargetKind,&x.Target,&x.Role,&x.Profile,&x.SessionID,&x.Prompt,&x.Skill,&x.CWD,&x.TimingKind,&x.TimingSpec,&x.Timezone,&x.NextDueAt,&x.LastDispatchAt,&x.State,&x.Revision,&x.CreatedAt,&x.UpdatedAt)
-    return x,err
+
+func scanSchedule(s scanner) (Schedule, error) {
+	var x Schedule
+	err := s.Scan(&x.ID, &x.TargetKind, &x.Target, &x.Role, &x.Profile, &x.SessionID, &x.Prompt, &x.Skill, &x.CWD, &x.TimingKind, &x.TimingSpec, &x.Timezone, &x.NextDueAt, &x.LastDispatchAt, &x.State, &x.Revision, &x.CreatedAt, &x.UpdatedAt)
+	return x, err
 }
-func getSchedule(ctx context.Context,q queryer,id string)(Schedule,error) {
-    return scanSchedule(q.QueryRowContext(ctx,"SELECT "+scheduleColumns+" FROM schedules WHERE id=?",id))
+func getSchedule(ctx context.Context, q queryer, id string) (Schedule, error) {
+	return scanSchedule(q.QueryRowContext(ctx, "SELECT "+scheduleColumns+" FROM schedules WHERE id=?", id))
 }
 
-var cronParser = cron.NewParser(cron.Minute|cron.Hour|cron.Dom|cron.Month|cron.Dow|cron.Descriptor)
-func cronSchedule(spec,zone string)(cron.Schedule,error) {
-    if strings.HasPrefix(spec,"CRON_TZ=") || strings.HasPrefix(spec,"TZ=") || strings.HasPrefix(spec,"@every") {
-        return nil,invalid("use timezone and every fields for timezone and fixed intervals")
-    }
-    schedule,err:=cronParser.Parse("CRON_TZ="+zone+" "+spec)
-    if err!=nil { return nil,invalid("invalid cron expression: "+err.Error()) }
-    return schedule,nil
+var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+
+func cronSchedule(spec, zone string) (cron.Schedule, error) {
+	if strings.HasPrefix(spec, "CRON_TZ=") || strings.HasPrefix(spec, "TZ=") || strings.HasPrefix(spec, "@every") {
+		return nil, invalid("use timezone and every fields for timezone and fixed intervals")
+	}
+	schedule, err := cronParser.Parse("CRON_TZ=" + zone + " " + spec)
+	if err != nil {
+		return nil, invalid("invalid cron expression: " + err.Error())
+	}
+	return schedule, nil
 }
 
-func scheduleDue(s Schedule,now time.Time)(time.Time,error) {
-    zone,err:=time.LoadLocation(s.Timezone)
-    if err!=nil || s.Timezone=="Local" { return time.Time{},invalid("timezone must be UTC or an IANA timezone") }
-    switch s.TimingKind {
-    case "after","every":
-        interval,err:=time.ParseDuration(s.TimingSpec)
-        if err!=nil || interval<=0 { return time.Time{},invalid("interval must be a positive Go duration") }
-        return now.Add(interval),nil
-    case "at":
-        t,err:=time.Parse(time.RFC3339,s.TimingSpec)
-        if err==nil { return t,nil }
-        for _,layout:=range []string{"2006-01-02T15:04:05","2006-01-02T15:04"} {
-            if t,err=time.ParseInLocation(layout,s.TimingSpec,zone); err==nil { return t,nil }
-        }
-        return time.Time{},invalid("at must be RFC3339 or a local date and time")
-    case "cron":
-        c,err:=cronSchedule(s.TimingSpec,s.Timezone)
-        if err!=nil { return time.Time{},err }
-        next:=c.Next(now)
-        if next.IsZero() { return time.Time{},invalid("cron expression has no upcoming occurrence") }
-        return next,nil
-    default:
-        return time.Time{},invalid("provide one of at, after, every or cron")
-    }
+func scheduleDue(s Schedule, now time.Time) (time.Time, error) {
+	zone, err := time.LoadLocation(s.Timezone)
+	if err != nil || s.Timezone == "Local" {
+		return time.Time{}, invalid("timezone must be UTC or an IANA timezone")
+	}
+	switch s.TimingKind {
+	case "after", "every":
+		interval, err := time.ParseDuration(s.TimingSpec)
+		if err != nil || interval <= 0 {
+			return time.Time{}, invalid("interval must be a positive Go duration")
+		}
+		return now.Add(interval), nil
+	case "at":
+		t, err := time.Parse(time.RFC3339, s.TimingSpec)
+		if err == nil {
+			return t, nil
+		}
+		for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02T15:04"} {
+			if t, err = time.ParseInLocation(layout, s.TimingSpec, zone); err == nil {
+				return t, nil
+			}
+		}
+		return time.Time{}, invalid("at must be RFC3339 or a local date and time")
+	case "cron":
+		c, err := cronSchedule(s.TimingSpec, s.Timezone)
+		if err != nil {
+			return time.Time{}, err
+		}
+		next := c.Next(now)
+		if next.IsZero() {
+			return time.Time{}, invalid("cron expression has no upcoming occurrence")
+		}
+		return next, nil
+	default:
+		return time.Time{}, invalid("provide one of at, after, every or cron")
+	}
 }
 
-func applyScheduleChange(s *Schedule,c scheduleChange,now time.Time)(bool,error) {
-    previousZone:=s.Timezone
-    fields:=[]struct{dst *string;src *string}{
-        {&s.TargetKind,c.TargetKind},{&s.Target,c.Target},{&s.Role,c.Role},{&s.Profile,c.Profile},{&s.SessionID,c.SessionID},{&s.Prompt,c.Prompt},{&s.Skill,c.Skill},{&s.CWD,c.CWD},{&s.Timezone,c.Timezone},
-    }
-    changed:=false
-    for _,f:=range fields {
-        if f.src!=nil && *f.dst!=*f.src {
-            *f.dst=*f.src
-            changed=true
-        }
-    }
-    if s.Timezone=="" { s.Timezone="UTC" }
-    choices:=[]struct{kind string;value *string}{{"at",c.At},{"after",c.After},{"every",c.Every},{"cron",c.Cron}}
-    timingChanged:=false
-    for _,choice:=range choices {
-        if choice.value==nil { continue }
-        if timingChanged { return false,invalid("provide one of at, after, every or cron") }
-        s.TimingKind=choice.kind
-        s.TimingSpec=strings.TrimSpace(*choice.value)
-        timingChanged=true
-    }
-    if timingChanged || (previousZone!=s.Timezone && (s.TimingKind=="at" || s.TimingKind=="cron")) {
-        next,err:=scheduleDue(*s,now)
-        if err!=nil { return false,err }
-        s.NextDueAt=stamp(next)
-        changed=true
-    } else if _,err:=time.LoadLocation(s.Timezone); err!=nil || s.Timezone=="Local" {
-        return false,invalid("timezone must be UTC or an IANA timezone")
-    }
-    if c.State!=nil && *c.State!=s.State {
-        switch *c.State {
-        case "active","paused","cancelled":
-            if *c.State=="active" && s.NextDueAt=="" { return false,conflict("provide new timing to reschedule a one-time schedule") }
-            s.State=*c.State
-            changed=true
-        default:
-            return false,invalid("state must be active, paused or cancelled")
-        }
-    }
-    return changed,nil
+func applyScheduleChange(s *Schedule, c scheduleChange, now time.Time) (bool, error) {
+	previousZone := s.Timezone
+	fields := []struct {
+		dst *string
+		src *string
+	}{
+		{&s.TargetKind, c.TargetKind}, {&s.Target, c.Target}, {&s.Role, c.Role}, {&s.Profile, c.Profile}, {&s.SessionID, c.SessionID}, {&s.Prompt, c.Prompt}, {&s.Skill, c.Skill}, {&s.CWD, c.CWD}, {&s.Timezone, c.Timezone},
+	}
+	changed := false
+	for _, f := range fields {
+		if f.src != nil && *f.dst != *f.src {
+			*f.dst = *f.src
+			changed = true
+		}
+	}
+	if s.Timezone == "" {
+		s.Timezone = "UTC"
+	}
+	choices := []struct {
+		kind  string
+		value *string
+	}{{"at", c.At}, {"after", c.After}, {"every", c.Every}, {"cron", c.Cron}}
+	timingChanged := false
+	for _, choice := range choices {
+		if choice.value == nil {
+			continue
+		}
+		if timingChanged {
+			return false, invalid("provide one of at, after, every or cron")
+		}
+		s.TimingKind = choice.kind
+		s.TimingSpec = strings.TrimSpace(*choice.value)
+		timingChanged = true
+	}
+	if timingChanged || (s.NextDueAt != "" && previousZone != s.Timezone && (s.TimingKind == "at" || s.TimingKind == "cron")) {
+		next, err := scheduleDue(*s, now)
+		if err != nil {
+			return false, err
+		}
+		s.NextDueAt = stamp(next)
+		changed = true
+	} else if _, err := time.LoadLocation(s.Timezone); err != nil || s.Timezone == "Local" {
+		return false, invalid("timezone must be UTC or an IANA timezone")
+	}
+	if c.State != nil && *c.State != s.State {
+		switch *c.State {
+		case "active", "paused", "cancelled":
+			if *c.State == "active" && s.NextDueAt == "" {
+				return false, conflict("provide new timing to reschedule a one-time schedule")
+			}
+			s.State = *c.State
+			changed = true
+		default:
+			return false, invalid("state must be active, paused or cancelled")
+		}
+	}
+	return changed, nil
 }
 
-func upsertSchedule(ctx context.Context,tx *sql.Tx,id string,c scheduleChange,now time.Time)(Schedule,error) {
-    var s Schedule
-    created:=id==""
-    at:=stamp(now)
-    if created {
-        s=Schedule{ID:platform.ID("S"), State:"active",Revision:1,CreatedAt:at}
-    } else {
-        var err error
-        s,err=getSchedule(ctx,tx,id)
-        if err!=nil { return s,err }
-        if c.Revision!=nil && *c.Revision!=s.Revision { return s,conflict("schedule revision has changed") }
-    }
-    initial:=s
-    changed,err:=applyScheduleChange(&s,c,now)
-    if err!=nil { return s,err }
-    if !created && !changed { return s,nil }
-    if s.State=="active" {
-        if err:=normalizeDispatch(ctx,tx,&s.Dispatch,false); err!=nil { return s,err }
-    }
-    if strings.TrimSpace(s.Prompt)=="" && strings.TrimSpace(s.Skill)=="" { return s,invalid("prompt or skill is required") }
-    if s.TimingKind=="" { return s,invalid("provide one of at, after, every or cron") }
-    s.UpdatedAt=at
-    if created {
-        _,err=tx.ExecContext(ctx,`INSERT INTO schedules(id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,s.ID,s.TargetKind,s.Target,s.Role,s.Profile,s.SessionID,s.Prompt,s.Skill,s.CWD,s.TimingKind,s.TimingSpec,s.Timezone,s.NextDueAt,s.LastDispatchAt,s.State,s.Revision,s.CreatedAt,s.UpdatedAt)
-    } else {
-        s.Revision++
-        if initial.State=="completed" && s.State=="completed" && s.NextDueAt!="" { s.State="active" }
-        _,err=tx.ExecContext(ctx,`UPDATE schedules SET target_kind=?,target=?,role=?,profile=?,session_id=?,prompt=?,skill=?,cwd=?,timing_kind=?,timing_spec=?,timezone=?,next_due_at=?,state=?,revision=?,updated_at=? WHERE id=?`,s.TargetKind,s.Target,s.Role,s.Profile,s.SessionID,s.Prompt,s.Skill,s.CWD,s.TimingKind,s.TimingSpec,s.Timezone,s.NextDueAt,s.State,s.Revision,s.UpdatedAt,s.ID)
-        if err==nil {
-            _,err=tx.ExecContext(ctx,`UPDATE pending_events SET state='cancelled',updated_at=? WHERE schedule_id=? AND state IN ('queued','claimed')`,at,s.ID)
-        }
-    }
-    if err!=nil { return s,err }
-    kind:="schedule.updated"
-    if created { kind="schedule.created" }
-    return s,platform.Activity(ctx,tx,kind,s.ID,"Execution schedule "+s.State)
+func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange, now time.Time) (Schedule, error) {
+	var s Schedule
+	created := id == ""
+	at := stamp(now)
+	if created {
+		s = Schedule{ID: platform.ID("S"), State: "active", Revision: 1, CreatedAt: at}
+	} else {
+		var err error
+		s, err = getSchedule(ctx, tx, id)
+		if err != nil {
+			return s, err
+		}
+		if c.Revision != nil && *c.Revision != s.Revision {
+			return s, conflict("schedule revision has changed")
+		}
+	}
+	initial := s
+	changed, err := applyScheduleChange(&s, c, now)
+	if err != nil {
+		return s, err
+	}
+	if !created && !changed {
+		return s, nil
+	}
+	if initial.State == "completed" && s.State == "completed" && s.NextDueAt != "" {
+		s.State = "active"
+	}
+	if s.State == "active" {
+		if err := normalizeDispatch(ctx, tx, &s.Dispatch, false); err != nil {
+			return s, err
+		}
+	}
+	if strings.TrimSpace(s.Prompt) == "" && strings.TrimSpace(s.Skill) == "" {
+		return s, invalid("prompt or skill is required")
+	}
+	if s.TimingKind == "" {
+		return s, invalid("provide one of at, after, every or cron")
+	}
+	s.UpdatedAt = at
+	if created {
+		_, err = tx.ExecContext(ctx, `INSERT INTO schedules(id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, s.ID, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.LastDispatchAt, s.State, s.Revision, s.CreatedAt, s.UpdatedAt)
+	} else {
+		s.Revision++
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET target_kind=?,target=?,role=?,profile=?,session_id=?,prompt=?,skill=?,cwd=?,timing_kind=?,timing_spec=?,timezone=?,next_due_at=?,state=?,revision=?,updated_at=? WHERE id=?`, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.State, s.Revision, s.UpdatedAt, s.ID)
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE schedule_id=? AND state IN ('queued','claimed')`, at, s.ID)
+		}
+	}
+	if err != nil {
+		return s, err
+	}
+	kind := "schedule.updated"
+	if created {
+		kind = "schedule.created"
+	}
+	return s, platform.Activity(ctx, tx, kind, s.ID, "Execution schedule "+s.State)
 }
 
 func stringPointer(s string) *string { return &s }
 
-func tickSchedules(ctx context.Context,db *sql.DB,now time.Time) error {
-    _,err:=record(ctx,db,func(tx *sql.Tx)(struct{},error) {
-        due,err:=scanList(ctx,tx,"SELECT "+scheduleColumns+
-            ` FROM schedules s WHERE s.state='active' AND s.next_due_at<>'' AND s.next_due_at<=? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.handoff_schedule=s.id AND (r.status IN ('starting','running','unknown') OR r.needs_review)) ORDER BY s.next_due_at LIMIT 50`,scanSchedule,stamp(now))
-        if err!=nil { return struct{}{},err }
-        for _,s:=range due {
-            if err:=dispatchSchedule(ctx,tx,s,now); err!=nil { return struct{}{},err }
-        }
-        return struct{}{},nil
-    })
-    return err
+func tickSchedules(ctx context.Context, db *sql.DB, now time.Time) error {
+	_, err := record(ctx, db, func(tx *sql.Tx) (struct{}, error) {
+		due, err := scanList(ctx, tx, "SELECT "+scheduleColumns+
+			` FROM schedules s WHERE s.state='active' AND s.next_due_at<>'' AND s.next_due_at<=? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.handoff_schedule=s.id AND (r.status IN ('starting','running','unknown') OR r.needs_review)) ORDER BY s.next_due_at LIMIT 50`, scanSchedule, stamp(now))
+		if err != nil {
+			return struct{}{}, err
+		}
+		for _, s := range due {
+			if err := dispatchSchedule(ctx, tx, s, now); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
-func dispatchSchedule(ctx context.Context,tx *sql.Tx,s Schedule,now time.Time) error {
-    planned,err:=time.Parse(timestamp,s.NextDueAt)
-    if err!=nil { return err }
-    missed:=int64(0)
-    next,state:="","completed"
-    switch s.TimingKind {
-    case "every":
-        interval,err:=time.ParseDuration(s.TimingSpec)
-        if err!=nil { return err }
-        missed=int64(now.Sub(planned)/interval)
-        next,state=stamp(now.Add(interval-now.Sub(planned)%interval)),"active"
-    case "cron":
-        c,err:=cronSchedule(s.TimingSpec,s.Timezone)
-        if err!=nil { return err }
-        for t:=c.Next(planned); !t.IsZero() && !t.After(now) && missed<10000; t=c.Next(t) { missed++ }
-        if t:=c.Next(now); !t.IsZero() { next,state=stamp(t),"active" }
-    }
-    nowText:=stamp(now)
-    var queued int
-    if err=tx.QueryRowContext(ctx,"SELECT COUNT(*) FROM pending_events WHERE schedule_id=? AND state='queued'",s.ID).Scan(&queued); err!=nil { return err }
-    key:=fmt.Sprintf("schedule:%s:%d:%s",s.ID,s.Revision,s.NextDueAt)
-    event,created,err:=insertEvent(ctx,tx,key,"schedule.due","",marshal(map[string]any{"schedule_id":s.ID,"planned_at":s.NextDueAt,"missed":missed,"coalesced":queued!=0,"instruction":s.Prompt,"skill":s.Skill}),true,nowText)
-    if err!=nil { return err }
-    if created && queued==0 {
-        d:=s.Dispatch
-        if s.Skill!="" { d.Prompt=strings.TrimSpace(d.Prompt+"\nUse the "+s.Skill+" skill.") }
-        scope,err:=dispatchScope(ctx,tx,d,s.ID)
-        if errors.Is(err,sql.ErrNoRows) { scope=scopeFor(d.TargetKind,d.Target) }
-        if err!=nil && !errors.Is(err,sql.ErrNoRows) { return err }
-        if _,err=enqueue(ctx,tx,d,scope,event,s.ID,s.Revision,"",nowText); err!=nil { return err }
-    }
-    if _,err=tx.ExecContext(ctx,"UPDATE schedules SET next_due_at=?,state=?,last_dispatch_at=?,updated_at=? WHERE id=?",next,state,nowText,nowText,s.ID); err!=nil { return err }
-    if created && (queued==0 || missed>0) {
-        return platform.Activity(ctx,tx,"schedule.due",s.ID,"Scheduled occurrence recorded")
-    }
-    return nil
+func dispatchSchedule(ctx context.Context, tx *sql.Tx, s Schedule, now time.Time) error {
+	planned, err := time.Parse(timestamp, s.NextDueAt)
+	if err != nil {
+		return err
+	}
+	missed := int64(0)
+	next, state := "", "completed"
+	switch s.TimingKind {
+	case "every":
+		interval, err := time.ParseDuration(s.TimingSpec)
+		if err != nil {
+			return err
+		}
+		missed = int64(now.Sub(planned) / interval)
+		next, state = stamp(now.Add(interval-now.Sub(planned)%interval)), "active"
+	case "cron":
+		c, err := cronSchedule(s.TimingSpec, s.Timezone)
+		if err != nil {
+			return err
+		}
+		for t := c.Next(planned); !t.IsZero() && !t.After(now) && missed < 10000; t = c.Next(t) {
+			missed++
+		}
+		if t := c.Next(now); !t.IsZero() {
+			next, state = stamp(t), "active"
+		}
+	}
+	nowText := stamp(now)
+	var queued int
+	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM pending_events WHERE schedule_id=? AND state='queued'", s.ID).Scan(&queued); err != nil {
+		return err
+	}
+	key := fmt.Sprintf("schedule:%s:%d:%s", s.ID, s.Revision, s.NextDueAt)
+	event, created, err := insertEvent(ctx, tx, key, "schedule.due", "", marshal(map[string]any{"schedule_id": s.ID, "planned_at": s.NextDueAt, "missed": missed, "coalesced": queued != 0, "instruction": s.Prompt, "skill": s.Skill}), true, nowText)
+	if err != nil {
+		return err
+	}
+	if created && queued == 0 {
+		d := s.Dispatch
+		if s.Skill != "" {
+			d.Prompt = strings.TrimSpace(d.Prompt + "\nUse the " + s.Skill + " skill.")
+		}
+		scope, err := dispatchScope(ctx, tx, d, s.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			scope = scopeFor(d.TargetKind, d.Target)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err = enqueue(ctx, tx, d, scope, event, s.ID, s.Revision, "", nowText); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE schedules SET next_due_at=?,state=?,last_dispatch_at=?,updated_at=? WHERE id=?", next, state, nowText, nowText, s.ID); err != nil {
+		return err
+	}
+	if created && (queued == 0 || missed > 0) {
+		return platform.Activity(ctx, tx, "schedule.due", s.ID, "Scheduled occurrence recorded")
+	}
+	return nil
 }

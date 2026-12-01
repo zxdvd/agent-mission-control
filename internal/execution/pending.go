@@ -197,7 +197,7 @@ func RetireObservations(ctx context.Context, tx *sql.Tx, artifact, kind, key str
 	if _, err := tx.ExecContext(ctx, `UPDATE events SET retired=1 WHERE artifact_id=? AND kind=? AND actionable AND json_extract(payload,'$.key')=?`, artifact, kind, key); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE state='queued' AND event_id IN (SELECT id FROM events WHERE artifact_id=? AND kind=? AND retired)`, nowStamp(), artifact, kind)
+	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE state IN ('queued','parked') AND event_id IN (SELECT id FROM events WHERE artifact_id=? AND kind=? AND retired)`, nowStamp(), artifact, kind)
 	return err
 }
 

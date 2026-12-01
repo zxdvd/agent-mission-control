@@ -13,9 +13,16 @@ import (
 
 func TestScheduleRetriesReturnTheOriginalReceipt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pmc.db")
+	beforeReceipts, err := platform.Open(path, execution.Migration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := beforeReceipts.Close(); err != nil {
+		t.Fatal(err)
+	}
 	open := func() (http.Handler, func() error) {
 		t.Helper()
-		db, err := platform.Open(path, execution.Migration)
+		db, err := platform.Open(path, execution.Migration, execution.ScheduleReceiptsMigration)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +57,7 @@ func TestScheduleRetriesReturnTheOriginalReceipt(t *testing.T) {
 
 func TestReschedulingACompletedScheduleValidatesItsDispatch(t *testing.T) {
 	t.Setenv("PMC_RUNTIME_DISABLED", "1")
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), workFixtureMigration, execution.Migration, execution.ScheduleReceiptsMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

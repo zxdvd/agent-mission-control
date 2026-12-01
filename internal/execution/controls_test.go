@@ -2,6 +2,8 @@ package execution_test
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -71,5 +73,58 @@ func TestUnknownRunMustBeConfirmedInactiveBeforeRetry(t *testing.T) {
 	claimed := request(t, router, http.MethodGet, "/pending?target=weekly&state=claimed", "", "", http.StatusOK)["items"].([]any)
 	if len(claimed) != 1 || claimed[0].(map[string]any)["id"] != inputID {
 		t.Fatalf("replaying the old reconciliation altered the new run's input: %v", claimed)
+	}
+}
+
+func TestActiveCancellationKeepsItsHoldUntilRuntimeConfirmsExit(t *testing.T) {
+	db, router := pagingRouter(t)
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	hc := filepath.Join(root, "fixture-hc")
+	script := `#!/bin/sh
+case "$1" in
+ls) printf '{"terminals":[{"address":"local:one"}]}' ;;
+get)
+	if [ -f "$PMC_TEST_CTL_DIR/finished" ]; then status=finished; else status=live; fi
+	printf '{"address":"local:one","state":"%s"}' "$status" ;;
+kill) printf 'requested' > "$PMC_TEST_CTL_DIR/stop" ;;
+*) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(hc, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_RUNTIME_DISABLED", "0")
+	t.Setenv("PMC_HC_BIN", hc)
+	t.Setenv("PMC_TEST_CTL_DIR", root)
+
+	run := request(t, router, http.MethodPost, "/runs", `{"target_kind":"manager","target":"weekly","prompt":"Review deliveries"}`, "", http.StatusAccepted)
+	id := run["id"].(string)
+	path := "/runs/" + id
+	fixture(t, db, `UPDATE runs SET status='running',attempt=1,execution_host=?,execution_ref='local:one',slot='manager' WHERE id=?`, host, id)
+
+	request(t, router, http.MethodPost, path+"/cancel", "", "", http.StatusConflict)
+	if _, err := os.Stat(filepath.Join(root, "stop")); err != nil {
+		t.Fatal("runtime did not receive a stop request")
+	}
+	held := request(t, router, http.MethodGet, path, "", "", http.StatusOK)
+	if held["status"] != "running" || held["manual_hold"] != true {
+		t.Fatalf("unconfirmed cancellation released the active run: %v", held)
+	}
+	request(t, router, http.MethodPost, path+"/resume", "", "", http.StatusConflict)
+
+	if err := os.WriteFile(filepath.Join(root, "finished"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cancelled := request(t, router, http.MethodPost, path+"/cancel", "", "", http.StatusOK)
+	if cancelled["status"] != "cancelled" || cancelled["needs_review"] != true {
+		t.Fatalf("terminal exit incorrectly completed the work: %v", cancelled)
+	}
+	reconciled := request(t, router, http.MethodPost, path+"/reconcile", `{"confirmed_inactive":true}`, "", http.StatusOK)
+	if reconciled["manual_hold"] != false || reconciled["needs_review"] != false {
+		t.Fatalf("confirmed reconciliation did not release the hold: %v", reconciled)
 	}
 }

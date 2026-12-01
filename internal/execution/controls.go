@@ -3,11 +3,46 @@ package execution
 import (
 	"context"
 	"database/sql"
+	"sync"
 
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-const cancellationPending = "cancellation requested; verify that the execution stopped"
+const cancellationPending = "cancellation requested. Verify that the execution stopped"
+
+// Launch and explicit controls share this per-run lock across their external calls.
+// SQLite transactions remain short, and unrelated executions can proceed concurrently.
+type runMutationLock struct {
+	sync.Mutex
+	users int
+}
+
+var runMutationLocks = struct {
+	sync.Mutex
+	byID map[string]*runMutationLock
+}{byID: make(map[string]*runMutationLock)}
+
+func lockRunMutation(id string) func() {
+	runMutationLocks.Lock()
+	entry := runMutationLocks.byID[id]
+	if entry == nil {
+		entry = &runMutationLock{}
+		runMutationLocks.byID[id] = entry
+	}
+	entry.users++
+	runMutationLocks.Unlock()
+	entry.Lock()
+
+	return func() {
+		entry.Unlock()
+		runMutationLocks.Lock()
+		defer runMutationLocks.Unlock()
+		entry.users--
+		if entry.users == 0 {
+			delete(runMutationLocks.byID, id)
+		}
+	}
+}
 
 type reconcileRequest struct {
 	ConfirmedInactive bool `json:"confirmed_inactive"`
@@ -31,6 +66,7 @@ func setManualHold(ctx context.Context, tx *sql.Tx, run Run, hold bool, now stri
 }
 
 func holdRun(ctx context.Context, db *sql.DB, id string, hold bool) (Run, error) {
+	defer lockRunMutation(id)()
 	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
 		run, err := getRun(ctx, tx, id)
 		if err != nil {
@@ -80,6 +116,7 @@ func disarmHandoffs(ctx context.Context, tx *sql.Tx, run Run, now string) error 
 }
 
 func cancelRun(ctx context.Context, db *sql.DB, id string) (Run, error) {
+	defer lockRunMutation(id)()
 	run, err := record(ctx, db, func(tx *sql.Tx) (Run, error) {
 		run, err := getRun(ctx, tx, id)
 		if err != nil {
@@ -163,7 +200,8 @@ func cancelQueued(ctx context.Context, tx *sql.Tx, run Run) (Run, error) {
 
 func cancelPreferredInputs(ctx context.Context, tx *sql.Tx, id, now string) error {
 	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
-		WHERE preferred_run=? AND state IN ('queued','claimed','parked')`, now, id)
+		WHERE preferred_run=? AND state IN ('queued','claimed','parked')
+		AND EXISTS (SELECT 1 FROM events e WHERE e.id=pending_events.event_id AND e.kind='manual')`, now, id)
 	return err
 }
 
@@ -172,21 +210,22 @@ func closeCancelledAttempt(ctx context.Context, tx *sql.Tx, run Run) (Run, error
 	if err := cancelPreferredInputs(ctx, tx, run.ID, now); err != nil {
 		return Run{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='parked',updated_at=? WHERE state='claimed'
-		AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, now, run.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='parked',preferred_run=?,updated_at=? WHERE state='claimed'
+		AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, run.ID, now, run.ID); err != nil {
 		return Run{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',error='execution stopped; review its result',slot='',
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',error='execution stopped. Review its result',slot='',
 		needs_review=1,ended_at=?,updated_at=? WHERE id=?`, now, now, run.ID); err != nil {
 		return Run{}, err
 	}
-	if err := platform.Activity(ctx, tx, "run.cancelled", run.ID, "Confirmed that the execution stopped; its result still requires review"); err != nil {
+	if err := platform.Activity(ctx, tx, "run.cancelled", run.ID, "Confirmed that the execution stopped. Its result still requires review"); err != nil {
 		return Run{}, err
 	}
 	return getRun(ctx, tx, run.ID)
 }
 
 func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequest) (Run, error) {
+	defer lockRunMutation(id)()
 	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
 		run, err := getRun(ctx, tx, id)
 		if err != nil {
@@ -205,17 +244,20 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 
 		status, note := run.Status, run.Error
 		if active {
-			status, note = "failed", "operator confirmed the execution is inactive; result unverified"
+			status, note = "failed", "operator confirmed the execution is inactive. Result unverified"
 			if run.Error == cancellationPending {
 				status, note = "cancelled", "operator confirmed that the cancelled execution is inactive"
 			}
 		}
 
 		now := nowStamp()
+		unsettled := active || run.NeedsReview
 		// Preserve the fixed input membership. Revoked inputs already have a replacement binding.
-		if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
-			WHERE state='revoked' AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, now, id); err != nil {
-			return Run{}, err
+		if unsettled {
+			if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
+				WHERE state='revoked' AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, now, id); err != nil {
+				return Run{}, err
+			}
 		}
 		if status == "cancelled" {
 			if err := cancelPreferredInputs(ctx, tx, id, now); err != nil {
@@ -223,13 +265,16 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 			}
 		}
 
-		pendingState := "parked"
+		pendingState, preferred := "parked", id
 		if body.Retry {
-			pendingState = "queued"
+			pendingState, preferred = "queued", ""
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE pending_events SET state=?,preferred_run='',updated_at=?
-			WHERE state IN ('claimed','parked') AND state<>? AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`,
-			pendingState, now, pendingState, id)
+		// An archived run can requeue its own parked inputs. Later executions may
+		// already have claimed the same IDs through a previous retry.
+		result, err := tx.ExecContext(ctx, `UPDATE pending_events SET state=?,preferred_run=?,updated_at=?
+			WHERE ((state='claimed' AND ?) OR (state='parked' AND preferred_run=?)) AND state<>?
+				AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`,
+			pendingState, preferred, now, unsettled, id, pendingState, id)
 		if err != nil {
 			return Run{}, err
 		}
@@ -255,7 +300,7 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 			ended_at=CASE WHEN ended_at='' THEN ? ELSE ended_at END,updated_at=? WHERE id=?`, status, note, now, now, id); err != nil {
 			return Run{}, err
 		}
-		message := "Confirmed the inactive execution; retained unhandled input"
+		message := "Confirmed the inactive execution and retained unhandled input"
 		if body.Retry {
 			message = "Confirmed the inactive execution and requeued its unhandled input"
 		}

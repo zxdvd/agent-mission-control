@@ -31,6 +31,52 @@ func Status(ctx context.Context, db *sql.DB) ([]SourceStatus, error) {
 	return loadService(db).status(ctx)
 }
 
+// Coverage reports whether the configured discovery sources have recently run a
+// complete successful scan. An empty provider selects all configured sources.
+func Coverage(ctx context.Context, db *sql.DB, provider string) (string, error) {
+	s := loadService(db)
+	statuses, err := s.status(ctx)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	grace := max(time.Second, min(30*time.Second, s.settings.discoveryInterval/10))
+	var configured, initial, confirmed int
+	for _, status := range statuses {
+		if provider != "" && status.Provider != provider {
+			continue
+		}
+		if status.Status == "misconfigured" || status.Status == "error" {
+			return "error", nil
+		}
+		if !status.Configured {
+			continue
+		}
+		configured++
+		if !status.DiscoveryEnabled {
+			continue
+		}
+		if status.LastSuccessAt == "" {
+			initial++
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, status.LastSuccessAt)
+		if err == nil && !at.After(now.Add(grace)) && now.Before(at.Add(s.settings.discoveryInterval+grace)) {
+			confirmed++
+		}
+	}
+	switch {
+	case configured == 0:
+		return "unconfigured", nil
+	case configured == confirmed:
+		return "confirmed", nil
+	case configured == initial:
+		return "initial", nil
+	default:
+		return "partial", nil
+	}
+}
+
 func (s service) status(ctx context.Context) ([]SourceStatus, error) {
 	statuses := make([]SourceStatus, 0, len(s.sources))
 	for _, src := range s.sources {

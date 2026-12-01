@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/platform"
@@ -86,7 +87,7 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
         WHERE p.state='queued' AND p.updated_at<=?
         AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
         AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id)) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-        AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE prior.event_id=p.event_id AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+        AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
         ORDER BY p.urgent DESC,p.created_at,p.id LIMIT 500`, scanQueued, nowStamp())
 	if err != nil {
 		return err
@@ -125,8 +126,16 @@ func retireInactiveWorkSchedules(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return struct{}{}, err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE schedules SET state=CASE WHEN (SELECT status FROM work_items w WHERE w.id=schedules.target)='paused' THEN 'paused' ELSE 'cancelled' END,revision=revision+1,updated_at=?
-           WHERE state='active' AND target_kind='work' AND target IN (SELECT id FROM work_items WHERE status IN ('paused','done','cancelled'))`, now)
+		if _, err = tx.ExecContext(ctx, `UPDATE schedules SET state=CASE WHEN (SELECT status FROM work_items w WHERE w.id=schedules.target)='paused' THEN 'paused' ELSE 'cancelled' END,revision=revision+1,updated_at=?
+           WHERE state='active' AND target_kind='work' AND target IN (SELECT id FROM work_items WHERE status IN ('paused','done','cancelled'))`, now); err != nil {
+			return struct{}{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE state IN ('queued','parked') AND target_kind='work'
+          AND target IN (SELECT id FROM work_items WHERE status IN ('done','cancelled')) AND event_id IN (SELECT id FROM events WHERE artifact_id='')`, now); err != nil {
+			return struct{}{}, err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',error='Work item ended before execution began',ended_at=?,updated_at=?
+          WHERE status='queued' AND target_kind='work' AND manual_hold=0 AND target IN (SELECT id FROM work_items WHERE status IN ('done','cancelled'))`, now, now)
 		return struct{}{}, err
 	})
 	return err
@@ -151,6 +160,19 @@ func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
 			return false, nil
 		}
 		return false, err
+	}
+	if d.TargetKind == "artifact" {
+		scope, err := dispatchScope(ctx, tx, d, "")
+		if err != nil || scope != p.scope {
+			return false, err
+		}
+		if strings.HasPrefix(scope, "work:") {
+			state, err := scanString(tx.QueryRowContext(ctx, "SELECT status FROM work_items WHERE id=?", strings.TrimPrefix(scope, "work:")))
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			return err == nil && state != "paused" && state != "cancelled", err
+		}
 	}
 	return true, nil
 }
@@ -243,7 +265,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
           WHERE p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND (p.session_id='' OR p.session_id=?)
             AND (p.profile='' OR p.profile=?)
             AND (p.cwd='' OR p.cwd=?)
-            AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE prior.event_id=p.event_id AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+            AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
           ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.SessionID, d.Profile, d.CWD)
 		if err != nil {
 			return empty, err

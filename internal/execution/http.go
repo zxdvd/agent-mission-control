@@ -318,7 +318,17 @@ func readScopedContext(ctx context.Context, db *sql.DB, token, kind, id string, 
 	if id != "" && scopeFor(kind, id) != run.scope && (kind != run.TargetKind || id != run.Target) {
 		return nil, invalid("the selected object is outside this execution context")
 	}
-	result, err := scopedContext(ctx, tx, run.TargetKind, run.Target, run.scope, page.limit)
+	target := run.Target
+	if run.TargetKind == "artifact" {
+		var current string
+		err := tx.QueryRowContext(ctx, "SELECT artifact_id FROM artifact_redirects WHERE id=?", target).Scan(&current)
+		if err == nil {
+			target = current
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	result, err := scopedContext(ctx, tx, run.TargetKind, target, run.scope, page.limit)
 	if err != nil {
 		return nil, err
 	}
