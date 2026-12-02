@@ -204,11 +204,15 @@ func (n nativeReasoner) decide(ctx context.Context, input ReasoningInput, system
 		err = unavailable("The selected Manager conversation runtime is unsupported.")
 	}
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return Decision{}, ctx.Err()
+		}
+		var dshErr *dshFailure
+		if errors.As(err, &dshErr) {
+			return Decision{}, dshErr
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return Decision{}, &Failure{Code: "reasoner_timeout", Message: "The Manager model did not respond in time."}
-		}
-		if ctx.Err() != nil {
-			return Decision{}, ctx.Err()
 		}
 		return Decision{}, err
 	}

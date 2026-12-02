@@ -163,6 +163,11 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	if ctx.Err() != nil {
 		return true, ctx.Err()
 	}
+	var dshErr *dshFailure
+	if errors.As(err, &dshErr) {
+		logDSHFailure(ctx, current, "decision", dshErr)
+		return true, s.fail(ctx, current, dshErr.Failure)
+	}
 	if reasonCtx.Err() != nil {
 		return true, s.fail(ctx, current, &Failure{Code: "reasoner_timeout", Message: "Manager did not finish the response in time."})
 	}
@@ -182,6 +187,23 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 		return true, s.fail(ctx, current, publicFailure(err, "action_failed", "The conversation action could not be saved."))
 	}
 	return true, nil
+}
+
+func logDSHFailure(ctx context.Context, current job, call string, failure *dshFailure) {
+	attributes := []slog.Attr{
+		slog.String("turn_id", current.TurnID),
+		slog.Int64("attempt", current.Attempt),
+		slog.String("code", failure.Code),
+		slog.String("phase", failure.phase),
+		slog.String("call", call),
+	}
+	if failure.exitCode > 0 {
+		attributes = append(attributes, slog.Int("exit_code", failure.exitCode))
+	}
+	if failure.signal > 0 {
+		attributes = append(attributes, slog.Int("signal", failure.signal))
+	}
+	slog.LogAttrs(ctx, slog.LevelWarn, "Manager chat DSH request failed", attributes...)
 }
 
 func publicFailure(err error, code, message string) *Failure {

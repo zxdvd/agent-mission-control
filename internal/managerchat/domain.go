@@ -372,6 +372,10 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 			if text, err := reasoner.summarizeDomainResult(ctx, summary.Reasoning, summary.Call, result); err == nil && text != "" && !containsPrivateValue(text) {
 				reply = text
 			} else {
+				var dshErr *dshFailure
+				if ctx.Err() == nil && errors.As(err, &dshErr) {
+					logDSHFailure(ctx, current, "summary", dshErr)
+				}
 				reply = localizedDomain(current, "The query ran, but I could not complete an evidence-based answer to your question. The requested conclusions remain unverified.", "查询已完成，但未能根据返回的证据整理出答案。你问到的条件和判断仍待核实。")
 			}
 		}
