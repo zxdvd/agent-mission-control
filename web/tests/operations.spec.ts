@@ -113,7 +113,7 @@ test('explicit Run details retain their blocker and distinguish an unstarted exe
 test('persists concurrency settings and rejects a stale editor', async ({ page, context, request }) => {
   await connect(page, 'settings')
   const stale = await context.newPage()
-  await connect(stale, 'settings')
+  await stale.goto('/#/settings')
   await expect(stale.getByLabel('普通执行槽')).toBeEnabled()
   const work = page.getByLabel('普通执行槽')
   const urgent = page.getByLabel('加急执行槽')
