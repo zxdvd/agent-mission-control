@@ -14,7 +14,7 @@ func overviewOperations() []Operation {
 			"kind": option("mission", "plan", "work", "artifact", "verification", "run", "schedule", "attention", "update"),
 		})},
 		{Name: "list_activity", Description: "Read workspace activity or the timeline of a record", Method: get, Route: "/activity", Query: merge(page, "kind actor since object_id target after_id", map[string]Field{
-			"category": option("all", "results", "external", "operations", "planning"), "order": option("desc"),
+			"category": option("all", "feed", "results", "external", "operations", "planning"), "order": option("desc"),
 		})},
 	}
 }

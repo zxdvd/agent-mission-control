@@ -15,6 +15,7 @@ var workFields = []option{
 var artifactFilters = page("cursor",
 	filter("q", "Search title or URI"), filter("kind", "Artifact kind"), filter("audience", "mine, review or all"),
 	filter("project", "SCM project"), filter("account", "SCM account"), filter("review", "Review status"),
+	filter("personal-review", "awaiting_review, re_review, reviewed, review_satisfied or unknown"),
 	filter("merge", "Merge status"), filter("deployment", "Deployment status"),
 	filter("environment", "Deployment environment"), filter("verification", "Verification verdict"),
 	filter("sync-status", "Synchronization state"), repeatedFilter("label", "Only artifacts with this PMC label"),

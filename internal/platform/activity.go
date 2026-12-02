@@ -46,6 +46,10 @@ func Register(r chi.Router, db *sql.DB) {
 	r.Get("/search", func(w http.ResponseWriter, r *http.Request) { search(w, r, db) })
 }
 
+// Older releases recorded terminal transitions using the ordinary update kind.
+const WorkCompletionSQL = `(kind='work.completed' OR (kind='work.updated' AND (summary GLOB '* moved from open to done' OR summary GLOB '* moved from paused to done' OR summary GLOB '* moved from backlog to done' OR summary GLOB '* moved from cancelled to done')))`
+const externalActivitySQL = `kind LIKE 'artifact.%' AND kind NOT IN ('artifact.registered','artifact.updated','artifact.merged','artifact.binding_conflict')`
+
 func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	query := r.URL.Query()
 	limit, err := pageLimit(query.Get("limit"), 50)
@@ -103,8 +107,21 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	args := []any{objectID, objectID, kind, kind, actor, actor}
 	switch category {
 	case "", "all":
+	case "feed":
+		// The reader can inspect individual observations in the external facts tab.
+		// Group before applying the page limit so SCM bursts cannot displace business activity.
+		filter := "SELECT * FROM activity WHERE (?='' OR object_id=?) AND (?='' OR kind=?) AND (?='' OR actor=?)"
+		if !since.IsZero() {
+			filter += " AND julianday(created_at)>=julianday(?)"
+			args = append(args, since.UTC().Format(time.RFC3339Nano))
+		}
+		statement = `WITH filtered AS (` + filter + `),
+        feed AS (SELECT * FROM filtered WHERE NOT (` + externalActivitySQL + `)
+        UNION ALL SELECT max(id),'scm.digest','','SCM 同步 · '||count(*)||' 条观察','',max(created_at) FROM filtered
+        WHERE ` + externalActivitySQL + ` GROUP BY date(created_at))
+        SELECT id,kind,object_id,summary,actor,created_at FROM feed WHERE 1=1`
 	case "results":
-		statement += ` AND (kind LIKE 'verification.%' OR kind='update.highlight')`
+		statement += ` AND (kind LIKE 'verification.%' OR kind IN ('update.highlight','update.result') OR ` + WorkCompletionSQL + `)`
 	case "external":
 		statement += ` AND kind LIKE 'artifact.%' AND kind NOT IN ('artifact.registered','artifact.updated','artifact.merged','artifact.binding_conflict')`
 	case "operations":
@@ -112,7 +129,7 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	case "planning":
 		statement += ` AND kind IN ('plan.updated','plan.entry.updated')`
 	default:
-		Error(w, http.StatusBadRequest, "invalid_category", "activity category must be results, external, operations or planning")
+		Error(w, http.StatusBadRequest, "invalid_category", "activity category must be all, feed, results, external, operations or planning")
 		return
 	}
 	if older && cursor != "" {
@@ -122,7 +139,7 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		statement += " AND id > ?"
 		args = append(args, boundary)
 	}
-	if !since.IsZero() {
+	if category != "feed" && !since.IsZero() {
 		statement += " AND julianday(created_at) >= julianday(?)"
 		args = append(args, since.UTC().Format(time.RFC3339Nano))
 	}

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
-import { DeliveryLabel, Freshness } from './delivery-ui'
+import { DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
 import { RunTag, runTitle, scheduleTitle, useList } from './operations-ui'
 import { retainedInputLabel, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
@@ -167,7 +167,7 @@ export function Work() {
           <div className="group-label"><Icon name={item.icon} size="sm" />{item.title}<span className="faint num">{rows.length}</span></div>
           {rows.map(work => {
             const next = work.next_step ? workNextStepText(work.next_step)
-              : work.continuation_md || work.phase || (work.next_due_at && displayDate(work.next_due_at, true)) ||
+              : (work.continuation_md && '上次交接 · ' + work.continuation_md) || work.phase || (work.next_due_at && displayDate(work.next_due_at, true)) ||
                 (work.operational_reason === 'parked' && '等待后续安排')
             return <button type="button" className="work-row planning-button-row" key={work.id} onClick={() => open('work', work.id)}>
               <span className={`status-icon ${item.color ?? ''}`}><Icon name={item.icon} /></span>
@@ -601,9 +601,9 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
             }}><Icon name="x" size="sm" /></button>}
           </div>
           {artifact && <div className="work-delivery" aria-label="产物交付状态">
-            {artifact.observation_supported && <span className="row">合并 <DeliveryLabel artifact={artifact} field="merge" /></span>}
+            {artifact.observation_supported && <><span className="row">合并 <DeliveryLabel artifact={artifact} field="merge" /></span><span className="row">独立审查 <DeliveryLabel artifact={artifact} field="verification" /></span></>}
             {(artifact.observation_supported || artifact.delivery.deployment !== 'unconfirmed') && <span className="row">部署 <DeliveryLabel artifact={artifact} field="deployment" /></span>}
-            <Freshness artifact={artifact} />
+            <ReviewNext artifact={artifact} /><Freshness artifact={artifact} />
           </div>}
         </div>
       })}
@@ -750,6 +750,27 @@ function WorkContinuationLinks({ work, evidenceArtifactID }: { work: Row; eviden
   </div>
 }
 
+function WorkProgressFacts({ work }: { work: Row }) {
+  const progress = work.progress
+  if (!progress) return null
+  const owners: Record<string, string> = { human: '我', agent: 'Agent', closed: '工作已结束', unknown: '未登记' }
+  const sources: Record<string, string> = { attention: '已答复', run: 'Agent 交接', update: '进展记录' }
+  return <>
+    <Facts values={[
+      ['下一步由谁做', <>{owners[progress.next_owner] ?? progress.next_owner} {progress.next_evidence_id && <TargetLink kind="verification" id={progress.next_evidence_id}>{progress.next_action}</TargetLink>}</>],
+      ...(['deployment', 'acceptance'] as const).map(kind => {
+        const rows = (progress.stages as Row[]).filter(f => f.kind === kind)
+        const label = kind === 'deployment' ? '环境发布' : '场景验收'
+        return [label, rows.length ? rows.map(f => <div key={f.id + f.target}><TargetLink kind="verification" id={f.id}>{[f.environment, f.title, optionLabel(kind === 'deployment' ? deploymentVerdicts : verificationVerdicts, f.verdict)].filter(Boolean).join(' · ')}</TargetLink>
+          <div className="small">{f.summary}</div>{f.next && <div>记录的下一步 · {[f.next_owner, f.next].filter(Boolean).join(' · ')}</div>}
+          <time className="tiny muted">{displayDate(f.recorded_at, true)}</time></div>) : '未同步到对应记录'] as [string, ReactNode]
+      }),
+    ]} />
+    {(progress.latest as Row[]).map(f => <div className="panel-row" key={f.id}><TargetLink kind={f.kind} id={f.id}>{sources[f.kind]} · {displayDate(f.recorded_at, true)}</TargetLink><RichText value={f.summary} />{f.next && <div className="small">当时记录的下一步 · {f.next}</div>}</div>)}
+    {!progress.latest.some((f: Row) => f.kind === 'run') && <div className="source-note">未同步到与这项工作关联的原 Agent 会话交接。</div>}
+  </>
+}
+
 export function WorkDetail({ id }: DetailProps) {
   const { open, detailTab: tab, setDetailTab } = useApp()
   const path = `/work/${segment(id)}`
@@ -773,7 +794,8 @@ export function WorkDetail({ id }: DetailProps) {
         reload={() => { setEdit(false); data.reload() }}><WorkFields work={work} /></RecordForm>
     </Section> : <>
       <Section title="实际接续安排">
-        <div className="continuation-box"><div className="row"><Icon name="link" size="sm" /><span className="grow">{step ? workNextStepText(step) : work.continuation_md ? '已记录接续' : '暂无接续摘要'}</span>{work.operational && <WorkOperationalTag work={work} />}<button type="button" className="link" onClick={() => setEdit(true)}>编辑接续</button></div>
+        <WorkProgressFacts work={work} />
+        <div className="continuation-box"><div className="row"><Icon name="link" size="sm" /><span className="grow">{step ? workNextStepText(step) : work.continuation_md ? '上次记录的交接' : '暂无接续摘要'}</span>{work.operational && <WorkOperationalTag work={work} />}<button type="button" className="link" onClick={() => setEdit(true)}>编辑接续</button></div>
           <WorkContinuationLinks work={work} evidenceArtifactID={step?.artifact_id} />
           {step && <>
             <div className="small muted"><TargetLink kind="artifact" id={step.artifact_id}>{step.artifact_title}</TargetLink> · {workLifecycleLabels[step.kind]} · {workLifecycleSources[step.source]} · {displayDate(step.recorded_at, true)}</div>
@@ -792,7 +814,7 @@ export function WorkDetail({ id }: DetailProps) {
         ...(work.parent_id ? [['上级工作', <TargetLink kind="work" id={work.parent_id} />] as [string, ReactNode]] : []),
         ['最近更新', displayDate(work.updated_at, true)],
         ['代码交付', work.delivery?.total > 0 ? `${work.delivery.merged}/${work.delivery.total} 已合并 · ${work.delivery.deployed}/${work.delivery.total} 确认部署` : '暂无代码产物'],
-        ...(work.health ? [['健康判断', [work.health, work.health_reason].filter(Boolean).join(' · ')] as [string, ReactNode]] : []),
+        ...(work.health ? [['上次健康判断', [displayDate(work.health_updated_at, true), work.health, work.health_reason].filter(Boolean).join(' · ')] as [string, ReactNode]] : []),
       ]} />
       <State error={mutation.error} retry={data.reload} />
       <div className="planning-detail-actions">

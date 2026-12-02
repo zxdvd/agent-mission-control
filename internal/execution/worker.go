@@ -28,6 +28,9 @@ const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_rev
 // Artifact. Its process still owns that input until it settles or is reviewed.
 const queuedArtifact = `CASE WHEN e.artifact_id<>'' THEN e.artifact_id WHEN p.target_kind='artifact' THEN p.target ELSE '' END`
 
+// A remote process with no confirmed exit can still own the same scope.
+var blocksScopeOnThisHost = `(r.status IN ('starting','running','unknown') OR ` + platform.RunLocationSQL("r") + `='')`
+
 const activeArtifactRun = `(
     (r.target_kind='artifact' AND r.target=` + queuedArtifact + `)
     OR EXISTS (
@@ -105,11 +108,11 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	}
 	cutoff := platform.SCMActivityCutoff(time.Now())
 	candidates, err := scanList(ctx, db, "SELECT "+queueColumns+pendingJoin+`
-        WHERE p.state='queued' AND p.updated_at<=?
+        WHERE `+platform.LocalPendingSQL+` AND p.state='queued' AND p.updated_at<=?
         AND NOT (p.schedule_id<>'' AND p.target_kind='artifact' AND `+blockedSCMArtifactSQL("p.target")+`)
         AND NOT `+blockedSCMObservationSQL()+`
         AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
-        AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id) OR `+activeArtifactRun+` OR `+managerFamilyBlock("p.target_kind", "p.target", "p.scope")+`) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+        AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+blocksScopeOnThisHost+` AND (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id) OR `+activeArtifactRun+` OR `+managerFamilyBlock("p.target_kind", "p.target", "p.scope")+`) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
         AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
         ORDER BY p.urgent DESC,p.created_at,p.id LIMIT 500`, scanQueued, nowStamp(), cutoff, cutoff, cutoff)
 	if err != nil {
@@ -216,7 +219,7 @@ func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
 func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedInput) (launchPlan, error) {
 	return record(ctx, db, func(tx *sql.Tx) (launchPlan, error) {
 		var empty launchPlan
-		live, err := scanQueued(tx.QueryRowContext(ctx, "SELECT "+queueColumns+pendingJoin+" WHERE p.id=? AND p.state='queued'", candidate.id))
+		live, err := scanQueued(tx.QueryRowContext(ctx, "SELECT "+queueColumns+pendingJoin+" WHERE "+platform.LocalPendingSQL+" AND p.id=? AND p.state='queued'", candidate.id))
 		if errors.Is(err, sql.ErrNoRows) {
 			return empty, nil
 		}
@@ -237,7 +240,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		}
 		matchArgs := append([]any{live.scope, preferred, preferred, isDistinctInput(live.kind)}, bindingArgs(d, cfg.cwd)...)
 		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
-            WHERE scope=? AND status='queued' AND (?='' OR id=?) AND (? OR NOT `+ownsChatInputSQL+`) AND `+runBindingSQL+`
+            WHERE `+platform.RunLocationSQL("runs")+`='' AND scope=? AND status='queued' AND (?='' OR id=?) AND (? OR NOT `+ownsChatInputSQL+`) AND `+runBindingSQL+`
             ORDER BY created_at LIMIT 1`, matchArgs...))
 		if err == nil {
 			existing := r.Dispatch
@@ -309,7 +312,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			artifact = live.Target
 		}
 		err = tx.QueryRowContext(ctx, `SELECT count(*) FROM runs r
-            WHERE (r.scope=? OR r.scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?)
+            WHERE `+blocksScopeOnThisHost+` AND (r.scope=? OR r.scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?)
               OR (?<>'' AND r.session_id=?) OR (r.target_kind='artifact' AND r.target=?) OR `+
 			managerFamilyBlock("?", "?", "?")+`)
             AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold)`,
@@ -323,7 +326,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		}
 
 		inputs, err := scanList(ctx, tx, "SELECT "+queueColumns+pendingJoin+`
-          WHERE p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND p.project_id=? AND (p.session_id='' OR p.session_id=?)
+          WHERE `+platform.LocalPendingSQL+` AND p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND p.project_id=? AND (p.session_id='' OR p.session_id=?)
             AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
             AND COALESCE(NULLIF(p.cwd,''),?)=?
             AND p.model_selection=?
@@ -507,7 +510,7 @@ func recordRunFailure(ctx context.Context, tx *sql.Tx, r Run, status, reason str
 }
 
 func checkRunning(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
-	runs, err := scanList(ctx, db, "SELECT "+runColumns+" FROM runs WHERE status IN ('starting','running','unknown') AND attempt>0 ORDER BY created_at", scanRun)
+	runs, err := scanList(ctx, db, "SELECT "+runColumns+" FROM runs WHERE status IN ('starting','running','unknown') AND "+platform.RunLocationSQL("runs")+"='' AND attempt>0 ORDER BY created_at", scanRun)
 	if err != nil {
 		return err
 	}

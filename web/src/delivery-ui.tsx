@@ -17,7 +17,7 @@ export type Artifact = {
   observation_supported: boolean; observed_at: string; checked_at: string; last_error: string
   snapshot: { revision?: string; base_revision?: string; external_created_at?: string; external_labels?: string[] | Record<string, unknown> }
   delivery: {
-    review: string; review_assignment?: string; mine?: boolean; merge: string; merge_source?: string; mergeability: string; freshness: string; verification: string
+    review_steps?: string[]; personal_review?: string; review: string; review_assignment?: string; mine?: boolean; merge: string; merge_source?: string; mergeability: string; freshness: string; verification: string
     deployment: string; environment: string; ever_deployed: boolean; deployment_observed_at: string
   }
   work?: WorkLink[]
@@ -62,6 +62,21 @@ export function Options({ values }: { values: Option[] }) {
 
 export function Tag({ children, color = '', icon, title }: { children: ReactNode; color?: string; icon?: string; title?: string }) {
   return <span className={`tag ${color}`.trim()} title={title}>{icon && <Icon name={icon} size="sm" />}{children}</span>
+}
+
+export function ReviewNext({ artifact }: { artifact: Artifact }) {
+  const d = artifact.delivery
+  if (d.merge !== 'open') return null
+  const steps: Record<string, string> = {
+    changes_requested: '需要修改', unresolved_discussion: '行内讨论待处理',
+    waiting_review: artifact.kind === 'gerrit_change' ? '等人评审（Code-Review）' : '等人评审',
+    waiting_checks: artifact.kind === 'gerrit_change' ? '等必需检查（Verified）' : '等必需检查',
+    ci_in_progress: 'CI 运行中', ci_failed: 'CI 未通过', ready: '已满足合并条件', unknown: '提交条件待同步',
+  }
+  const personal: Record<string, string> = { review_satisfied: '外部评审已满足', reviewed: '我已审过此版本', re_review: '新版本待我重审', awaiting_review: '当前版本待我评审' }
+  const vote = personal[d.personal_review ?? ''] ?? (d.review_assignment === 'assigned' ? '已指派给我，个人评审记录待同步' : '')
+  const labels = [...(d.review_steps ?? []).map(step => steps[step] ?? step), vote && (d.freshness === 'fresh' ? vote : '上次记录 · ' + vote)].filter(Boolean)
+  return labels.length ? <div className="evidence-caption">{labels.join(' · ')}</div> : null
 }
 
 export function DeliveryLabel({ artifact: a, field }: { artifact: Artifact; field: 'review' | 'merge' | 'verification' | 'deployment' }) {

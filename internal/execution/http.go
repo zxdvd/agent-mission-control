@@ -36,7 +36,7 @@ func Register(router chi.Router, db *sql.DB) {
 				reply[any](w, 0, nil, invalid(option.name+" must be a boolean"))
 				return
 			}
-			filter += " AND (" + option.predicate + ")=?"
+			filter += " AND (" + platform.RunLocationSQL("runs") + "='' AND (" + option.predicate + "))=?"
 			args = append(args, value)
 		}
 		page, err := readListPage(values)
@@ -205,11 +205,16 @@ func Register(router chi.Router, db *sql.DB) {
 			listFilter{"target", "p.target"}, listFilter{"target_kind", "p.target_kind"}, listFilter{"scope", "p.scope"})
 		switch state := values.Get("state"); state {
 		case "all":
+		case "history":
+			filter += " AND NOT " + platform.LocalPendingSQL
 		case "":
-			filter += " AND p.state IN ('queued','claimed','parked')"
+			filter += " AND " + platform.LocalPendingSQL + " AND p.state IN ('queued','claimed','parked')"
 		default:
 			filter += " AND p.state=?"
 			args = append(args, state)
+			if state == "queued" || state == "claimed" || state == "parked" {
+				filter += " AND " + platform.LocalPendingSQL
+			}
 		}
 		page, err := readListPage(values)
 		if err != nil {
@@ -475,11 +480,11 @@ func Status(ctx context.Context, db *sql.DB) map[string]any {
 		out["concurrency_error"] = "could not read persisted limits"
 	}
 	for key, query := range map[string]string{
-		"pending":      "SELECT COUNT(*) FROM pending_events WHERE state IN ('queued','claimed','parked')",
-		"queued":       "SELECT COUNT(*) FROM runs WHERE status='queued'",
-		"active":       "SELECT COUNT(*) FROM runs WHERE status IN ('starting','running')",
-		"unknown":      "SELECT COUNT(*) FROM runs WHERE status='unknown'",
-		"needs_review": "SELECT COUNT(*) FROM runs WHERE needs_review",
+		"pending":      "SELECT COUNT(*) FROM pending_events p WHERE " + platform.LocalPendingSQL + " AND state IN ('queued','claimed','parked')",
+		"queued":       "SELECT COUNT(*) FROM runs WHERE " + platform.RunLocationSQL("runs") + "='' AND status='queued'",
+		"active":       "SELECT COUNT(*) FROM runs WHERE " + platform.RunLocationSQL("runs") + "='' AND status IN ('starting','running')",
+		"unknown":      "SELECT COUNT(*) FROM runs WHERE " + platform.RunLocationSQL("runs") + "='' AND status='unknown'",
+		"needs_review": "SELECT COUNT(*) FROM runs WHERE " + platform.RunLocationSQL("runs") + "='' AND needs_review",
 		"schedules":    "SELECT COUNT(*) FROM schedules WHERE state='active'",
 	} {
 		var n int

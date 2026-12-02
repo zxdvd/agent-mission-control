@@ -315,6 +315,7 @@ func (a *adapter) fetchGitLab(ctx context.Context, ref reviewRef) (externalSnaps
 			}
 		}
 	}
+	fields["approvals"] = map[string]any{}
 	if approvalErr == nil {
 		fields["approvals"] = approval
 		if approval.Approved != nil && *approval.Approved {
@@ -329,7 +330,7 @@ func (a *adapter) fetchGitLab(ctx context.Context, ref reviewRef) (externalSnaps
 		}
 		seenDiscussion[discussion.ID] = true
 		for _, note := range discussion.Notes {
-			if note.ID == 0 || note.System || note.Body == "" || a.ignoreActor(note.Author.Username) {
+			if note.ID == 0 || note.System || note.Author.Bot || note.Body == "" || a.ignoreActor(note.Author.Username) {
 				continue
 			}
 			if mr.Author != nil && note.Author.ID != 0 && note.Author.ID == mr.Author.ID {

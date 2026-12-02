@@ -53,7 +53,12 @@ func (s store) listUpdates(w http.ResponseWriter, r *http.Request) {
 func (s store) queryUpdates(w http.ResponseWriter, r *http.Request, forcedKind string) {
 	filters := []string{"target_type", "target_id", "actor", "run_id"}
 	if forcedKind != "" {
-		s.list(w, r, "updates", filters, []string{"summary"}, "kind=?", forcedKind)
+		source := `(SELECT id,target_type,target_id,kind,summary,evidence_refs,actor,run_id,created_at,'' completion_note FROM updates WHERE kind IN ('highlight','result')
+        UNION ALL SELECT 'completed-'||a.id,'work',a.object_id,'work.completed',a.summary,'[]',a.actor,'',a.created_at,
+            coalesce((SELECT u.summary FROM updates u WHERE u.target_type='work' AND u.target_id=a.object_id AND u.kind='result'
+                AND u.created_at<=a.created_at ORDER BY u.created_at DESC,u.id DESC LIMIT 1),'')
+        FROM activity a WHERE ` + platform.WorkCompletionSQL + `)`
+		s.list(w, r, source, filters, []string{"summary"}, "")
 		return
 	}
 	s.list(w, r, "updates", append(filters, "kind"), []string{"summary"}, "")

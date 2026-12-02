@@ -14,19 +14,21 @@ import (
 )
 
 type artifactDelivery struct {
-	Mergeability     string `json:"mergeability"`
-	Freshness        string `json:"freshness"`
-	Review           string `json:"review"`
-	ReviewAssignment string `json:"review_assignment"`
-	Mine             bool   `json:"mine"`
-	Merge            string `json:"merge"`
-	MergeSource      string `json:"merge_source"`
-	Verification     string `json:"verification"`
-	Deployment       string `json:"deployment"`
-	Environment      string `json:"environment"`
-	EverDeployed     bool   `json:"ever_deployed"`
-	DeploymentID     string `json:"deployment_id"`
-	DeploymentAt     string `json:"deployment_observed_at"`
+	PersonalReview   string   `json:"personal_review"`
+	ReviewSteps      []string `json:"review_steps,omitempty"`
+	Mergeability     string   `json:"mergeability"`
+	Freshness        string   `json:"freshness"`
+	Review           string   `json:"review"`
+	ReviewAssignment string   `json:"review_assignment"`
+	Mine             bool     `json:"mine"`
+	Merge            string   `json:"merge"`
+	MergeSource      string   `json:"merge_source"`
+	Verification     string   `json:"verification"`
+	Deployment       string   `json:"deployment"`
+	Environment      string   `json:"environment"`
+	EverDeployed     bool     `json:"ever_deployed"`
+	DeploymentID     string   `json:"deployment_id"`
+	DeploymentAt     string   `json:"deployment_observed_at"`
 	detailConflict   bool
 }
 
@@ -133,7 +135,7 @@ const reviewAssignmentSQL = `CASE WHEN coalesce(json_extract(a.snapshot_json,'$.
 		WHEN 'assigned' THEN 'assigned' WHEN 'not_assigned' THEN 'not_assigned' ELSE 'unknown' END
 	ELSE 'unknown' END`
 
-var reviewQueueSQL = `((` + reviewAssignmentSQL + `)='assigned' AND ` + openMergeSQL + `)`
+var reviewQueueSQL = `((` + reviewAssignmentSQL + `)='assigned' AND NOT ` + personalVoteSQL + ` AND (` + reviewStateSQL + `)<>'approved' AND ` + openMergeSQL + `)`
 
 var reviewQueueIncompleteSQL = `(((` + reviewAssignmentSQL + `)='assigned' OR ` + historicalReviewSQL + `)
 	AND (` + unsettledMergeSQL + ` OR NOT ` + currentLifecycleSQL + `) AND ((` + freshnessSQL + `)<>'fresh' OR (` + mergeStateSQL + `)='unknown'
@@ -145,13 +147,13 @@ func currentDetailSQL(field string) string {
 	return `CASE WHEN a.observed_at='' OR (` + detailConflictSQL + `) THEN 'unknown' ELSE (` + field + `) END`
 }
 
-var deploymentColumns = currentDetailSQL(reviewStateSQL) + `,` + currentDetailSQL(reviewAssignmentSQL) + `,` + mineSQL + `,` + mergeStateSQL + `,` + mergeSourceSQL + `,` + currentDetailSQL(mergeabilityStateSQL) + `,` + freshnessSQL + `,` + detailConflictSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
+var deploymentColumns = currentDetailSQL(personalReviewSQL) + `,` + currentDetailSQL(reviewStateSQL) + `,` + currentDetailSQL(reviewAssignmentSQL) + `,` + mineSQL + `,` + mergeStateSQL + `,` + mergeSourceSQL + `,` + currentDetailSQL(mergeabilityStateSQL) + `,` + freshnessSQL + `,` + detailConflictSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
 	EXISTS(SELECT 1 FROM verification_targets t JOIN verifications v ON v.id=t.verification_id
 	WHERE t.target_kind='artifact' AND t.target_id=a.id AND v.kind='deployment' AND v.environment=? AND v.verdict='confirmed'),
 	COALESCE((SELECT v.id` + deploymentEffectiveSQL + `),''), COALESCE((SELECT v.observed_at` + deploymentEffectiveSQL + `),'')`
 
 func (d *artifactDelivery) destinations() []any {
-	return []any{&d.Review, &d.ReviewAssignment, &d.Mine, &d.Merge, &d.MergeSource, &d.Mergeability, &d.Freshness, &d.detailConflict, &d.Verification, &d.Deployment, &d.EverDeployed, &d.DeploymentID, &d.DeploymentAt}
+	return []any{&d.PersonalReview, &d.Review, &d.ReviewAssignment, &d.Mine, &d.Merge, &d.MergeSource, &d.Mergeability, &d.Freshness, &d.detailConflict, &d.Verification, &d.Deployment, &d.EverDeployed, &d.DeploymentID, &d.DeploymentAt}
 }
 
 func deliveryContext() []any {
@@ -248,7 +250,11 @@ func env(q url.Values) string {
 func artDelivery(ctx context.Context, db queryer, a *Artifact, environment string) error {
 	a.Delivery.Environment = environment
 	args := append(deliveryContext(), environment, environment, environment, environment, a.ID)
-	return db.QueryRowContext(ctx, deliveryContextSQL+"SELECT "+deploymentColumns+" FROM artifacts a WHERE a.id=?", args...).Scan(a.Delivery.destinations()...)
+	err := db.QueryRowContext(ctx, deliveryContextSQL+"SELECT "+deploymentColumns+" FROM artifacts a WHERE a.id=?", args...).Scan(a.Delivery.destinations()...)
+	if err == nil {
+		a.Delivery.ReviewSteps = reviewSteps(a.Delivery, a.Snapshot)
+	}
+	return err
 }
 
 // GetArtifactDelivery returns the artifact with the same delivery and freshness facts as the detail API.
@@ -292,11 +298,24 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	if audience == "" && delivery {
 		audience = "mine"
 	}
+	personal := q.Get("personal_review")
+	if personal != "" {
+		if !isOneOf(personal, "awaiting_review", "re_review", "reviewed", "review_satisfied", "unknown") {
+			respond(w, 0, nil, invalid("unknown personal review state"))
+			return
+		}
+		filter += " AND (" + currentDetailSQL(personalReviewSQL) + ")=?"
+		filterArgs = append(filterArgs, personal)
+	}
 	switch audience {
 	case "mine":
 		filter += " AND " + mineSQL
 	case "review":
-		filter += " AND " + reviewQueueSQL
+		if personal == "reviewed" || personal == "review_satisfied" {
+			filter += " AND " + openMergeSQL + " AND (" + reviewAssignmentSQL + ")='assigned'"
+		} else {
+			filter += " AND " + reviewQueueSQL
+		}
 	case "all", "":
 	default:
 		respond(w, 0, nil, invalid("audience must be mine, review or all"))
@@ -491,6 +510,7 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 			respond(w, 0, nil, err)
 			return
 		}
+		d.ReviewSteps = reviewSteps(d, a.Snapshot)
 		a.Delivery = d
 		a.listSortKey = sortKey
 		a.Snapshot = snapshotSummary(a.Snapshot, a.ObservedAt != "" && !d.detailConflict)

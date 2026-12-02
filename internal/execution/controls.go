@@ -69,6 +69,9 @@ func holdRun(ctx context.Context, db *sql.DB, id string, hold bool) (Run, error)
 	defer lockRunMutation(id)()
 	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
 		run, err := getRun(ctx, tx, id)
+		if err == nil && run.LocationReason != "" {
+			return Run{}, conflict("historical execution is unavailable on this host")
+		}
 		if err != nil {
 			return Run{}, err
 		}
@@ -119,6 +122,9 @@ func cancelRun(ctx context.Context, db *sql.DB, id string) (Run, error) {
 	defer lockRunMutation(id)()
 	run, err := record(ctx, db, func(tx *sql.Tx) (Run, error) {
 		run, err := getRun(ctx, tx, id)
+		if err == nil && run.LocationReason != "" {
+			return Run{}, conflict("historical execution is unavailable on this host")
+		}
 		if err != nil {
 			return Run{}, err
 		}
@@ -234,6 +240,9 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 	defer lockRunMutation(id)()
 	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
 		run, err := getRun(ctx, tx, id)
+		if err == nil && run.LocationReason != "" {
+			return Run{}, conflict("historical execution is unavailable on this host")
+		}
 		if err != nil {
 			return Run{}, err
 		}

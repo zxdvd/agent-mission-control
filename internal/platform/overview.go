@@ -100,10 +100,11 @@ var overviewQuery = `WITH objects(group_name, kind, id, title, status, summary, 
   UNION ALL SELECT 'artifacts', 'artifact', id, title, sync_status, uri, updated_at, 0 FROM artifacts a
     WHERE hidden = 0 AND (` + SCMEffectiveMergeSQL("a") + `) NOT IN ('merged', 'closed', 'abandoned')
   UNION ALL SELECT 'runs', 'run', id, target, status, role, updated_at, 0 FROM runs
-    WHERE status IN ('queued', 'starting', 'running', 'unknown')
+    WHERE ` + RunLocationSQL("runs") + `='' AND status IN ('queued', 'starting', 'running', 'unknown')
   UNION ALL SELECT 'schedules', 'schedule', id, target, state, prompt, next_due_at, 0 FROM schedules WHERE state = 'active'
   UNION ALL SELECT 'attentions', 'attention', id, question, state, context, updated_at, 0 FROM attentions WHERE state = 'open'
-  UNION ALL SELECT 'highlights', 'update', id, summary, kind, '', created_at, 0 FROM updates WHERE kind = 'highlight'
+  UNION ALL SELECT 'highlights', 'update', id, summary, kind, '', created_at, 0 FROM updates WHERE kind IN ('highlight','result')
+  UNION ALL SELECT 'highlights','work',object_id,summary,'done','',created_at,0 FROM activity WHERE ` + WorkCompletionSQL + `
 ), ranked AS (
   SELECT group_name, kind, id, title, status, summary, time,
     COUNT(*) OVER (PARTITION BY group_name) AS total,

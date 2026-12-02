@@ -187,7 +187,7 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focu
 }
 
 // WorkOperationalSQL derives the current execution state independently of business status.
-const WorkOperationalSQL = `WITH facts AS (
+var WorkOperationalSQL = `WITH facts AS (
 	SELECT w.id, w.title, w.status AS business_status, w.mission_id, coalesce(m.title,'') AS mission_title,
 		substr(w.continuation_md,1,240) AS continuation, w.updated_at,
 		coalesce((SELECT min(nullif(s.next_due_at,'')) FROM schedules s
@@ -196,13 +196,13 @@ const WorkOperationalSQL = `WITH facts AS (
 		EXISTS(SELECT 1 FROM attentions a WHERE a.target_type='work' AND a.target_id=w.id AND a.state='open') AS attention,
 		EXISTS(SELECT 1 FROM artifacts a WHERE a.primary_followup_kind='work' AND a.primary_followup_ref=w.id
 			AND a.management_mode='managed' AND a.hidden=0) AS managed,
-		EXISTS(SELECT 1 FROM pending_events p WHERE p.target_kind='work' AND p.target=w.id AND p.state='queued') AS pending,
-		EXISTS(SELECT 1 FROM pending_events p WHERE p.target_kind='work' AND p.target=w.id AND p.state='parked') AS parked,
+		EXISTS(SELECT 1 FROM pending_events p WHERE p.target_kind='work' AND p.target=w.id AND p.state='queued' AND ` + LocalPendingSQL + `) AS pending,
+		EXISTS(SELECT 1 FROM pending_events p WHERE p.target_kind='work' AND p.target=w.id AND p.state='parked' AND ` + LocalPendingSQL + `) AS parked,
 		COALESCE(r.status,'') AS run_status, COALESCE(r.needs_review,0) AS needs_review,
 		COALESCE(substr(r.error,1,300),'') AS run_error
 	FROM work_items w LEFT JOIN missions m ON m.id=w.mission_id
 	LEFT JOIN runs r ON r.id=(
-		SELECT q.id FROM runs q WHERE q.target_kind='work' AND q.target=w.id
+		SELECT q.id FROM runs q WHERE q.target_kind='work' AND q.target=w.id AND ` + RunLocationSQL("q") + `=''
 			AND (q.status IN ('starting','running','unknown','queued') OR q.needs_review)
 		ORDER BY CASE WHEN q.status IN ('starting','running') THEN 0 WHEN q.status='unknown' OR q.needs_review THEN 1 ELSE 2 END,
 			q.updated_at DESC,q.id DESC LIMIT 1
@@ -266,15 +266,15 @@ func readDeskCounters(ctx context.Context, tx *sql.Tx, result *deskPage) error {
 	return tx.QueryRowContext(ctx, `
 		SELECT
 			(SELECT count(*) FROM attentions WHERE state='open'),
-			(SELECT count(*) FROM runs WHERE `+RunInProgressSQL+`),
-			(SELECT count(*) FROM runs WHERE status='queued') + (
+			(SELECT count(*) FROM runs WHERE `+RunLocationSQL("runs")+`='' AND `+RunInProgressSQL+`),
+			(SELECT count(*) FROM runs WHERE `+RunLocationSQL("runs")+`='' AND status='queued') + (
 				SELECT count(DISTINCT CASE WHEN p.preferred_run='' THEN 'pending:' || p.id ELSE 'run:' || p.preferred_run END)
-				FROM pending_events p WHERE p.state IN ('queued','parked') AND NOT EXISTS (
+				FROM pending_events p WHERE `+LocalPendingSQL+` AND p.state IN ('queued','parked') AND NOT EXISTS (
 					SELECT 1 FROM runs q WHERE q.id=p.preferred_run AND q.status='queued'
 				)
 			),
-			(SELECT count(*) FROM pending_events WHERE state='queued'),
-			(SELECT count(*) FROM runs WHERE `+RunReconcileSQL+`),
+			(SELECT count(*) FROM pending_events p WHERE `+LocalPendingSQL+` AND state='queued'),
+			(SELECT count(*) FROM runs WHERE `+RunLocationSQL("runs")+`='' AND `+RunReconcileSQL+`),
 			coalesce((SELECT max(last_dispatch_at) FROM schedules WHERE role='manager'),''),
 			coalesce((SELECT min(nullif(next_due_at,'')) FROM schedules WHERE role='manager' AND state='active'),'')
 	`).Scan(&result.AttentionCount, &result.Operations.Active, &result.Operations.Queued, &result.Operations.WaitingInputs, &result.Operations.Reconcile,

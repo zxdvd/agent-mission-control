@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { api, Icon, useApp, useData } from './shared'
 import type { Row } from './shared'
 import { BatchDecisions } from './overview-forms'
-import { artifactRef, coverageFor, DeliveryLabel, reviewOptions } from './delivery-ui'
+import { artifactRef, coverageFor, ReviewNext, DeliveryLabel, reviewOptions } from './delivery-ui'
 import { useDiscoveryStatus } from './delivery-sources'
 import type { Artifact, Coverage, DeliveryScope } from './delivery-ui'
 import { retainedInputLabel, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
@@ -28,7 +28,7 @@ type WorkRow = {
 }
 type ResumeWork = Pick<WorkRow, 'id' | 'title' | 'continuation' | 'reason' | 'next_step'> & {
   evidence?: {
-    kind: 'update' | 'verification' | 'artifact'
+    kind: 'update' | 'verification' | 'artifact' | 'run' | 'attention'
     id: string
     summary: string
     fact: string
@@ -83,7 +83,7 @@ const workLabels: Record<string, [string, string, string]> = {
   unarranged: ['待安排', '', 'circle'],
 }
 const resumeFactLabels: Record<string, string> = {
-  manager_draft: '阅读 Manager 草稿', update: '进展记录', deployment: '部署记录', linked_change: '关联 CR / MR',
+  manager_draft: '阅读 Manager 草稿', decision: '已答复', checkpoint: 'Agent 交接', update: '进展记录', deployment: '部署记录', linked_change: '关联 CR / MR',
   'artifact.revision': '代码版本变化', 'artifact.base_revision': '目标分支基线变化',
   'artifact.review': '评审状态变化', 'artifact.feedback': '评审意见变化',
   'artifact.merge': '合并状态变化', 'artifact.ci': 'CI 状态变化',
@@ -260,7 +260,7 @@ function HumanDelivery({ summary, scope, view, show }: { summary: ViewResult<Del
           <Icon name="merge" size="sm" /><b>{actionCount(ready.counts.ready, readyCoverage, true)}</b> 可合并的我的交付 <Icon name="chevron" size="sm" />
         </button>
         <button type="button" className="human-action" aria-pressed={scope === 'review' && view === 'open'}
-          title={['当前活动范围内，近期已确认开放且指派给当前账户的变更', coverageLabel[review.coverage.state]].filter(Boolean).join(' · ')}
+          title={['近期已确认开放、指派给我且尚未完成评审的变更', coverageLabel[review.coverage.state]].filter(Boolean).join(' · ')}
           onClick={() => show('review', 'open')}>
           <Icon name="git" size="sm" /><b>{actionCount(review.counts.open, review.coverage, true)}</b> 指派给我评审 <Icon name="chevron" size="sm" />
         </button>
@@ -273,7 +273,7 @@ function HumanDelivery({ summary, scope, view, show }: { summary: ViewResult<Del
 function WorkFact({ item }: { item: WorkRow }) {
   const [label, color, icon] = workLabels[item.reason] ?? workLabels.unarranged
   const next: Record<string, string> = {
-    run: (!item.next_step && item.continuation) || '本轮执行中',
+    run: '本轮执行中',
     reconcile: '核对上轮执行与外部事实',
     queued_run: /automatic runtime is disabled|Herdr Core executable is unavailable|runtime profile is unsupported|harness executable is unavailable|harness path cannot be resolved/i.test(item.run_error || '')
       ? '待执行环境 · 请求已保留' : '执行请求已保留',
@@ -281,8 +281,8 @@ function WorkFact({ item }: { item: WorkRow }) {
     schedule: item.next_due_at ? timeText(item.next_due_at) + ' · 计划接续' : '已记录接续安排',
     attention: '等待回复',
     external: '已绑定产物事件接续',
-    parked: item.next_step ? workNextStepText(item.next_step) : item.continuation || '等待后续安排',
-    unarranged: item.next_step ? workNextStepText(item.next_step) : item.continuation || '尚无明确接续安排',
+    parked: item.next_step ? workNextStepText(item.next_step) : (item.continuation && '上次交接 · ' + item.continuation) || '等待后续安排',
+    unarranged: item.next_step ? workNextStepText(item.next_step) : (item.continuation && '上次交接 · ' + item.continuation) || '尚无明确接续安排',
   }
   return <>
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
@@ -298,7 +298,7 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
       {rows.map(({ id, title, continuation, reason, evidence, next_step: step }) => <li key={id} className="home-resume-row">
         <button type="button" className="home-resume-work" onClick={() => open('work', id)}>
           <span className="grow"><span className="home-primary truncate" title={title}>{title}</span>
-            <span className="home-sub" title={step ? workNextStepText(step) : continuation || undefined}>{step ? workNextStepText(step) : continuation || workLabels[reason]?.[0]}</span>
+            <span className="home-sub" title={step ? workNextStepText(step) : continuation || undefined}>{step ? workNextStepText(step) : (continuation && '上次交接 · ' + continuation) || workLabels[reason]?.[0]}</span>
           </span>
           <Icon name="chevron" size="sm" />
         </button>
@@ -389,7 +389,7 @@ function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, co
         return <button type="button" className="home-artifact-row" key={row.id} onClick={() => open('artifact', row.id)}>
           <span className="home-work-title"><span className="home-primary">{row.title}</span>
             <span className="home-sub">{[row.project, reference, freshness].filter(Boolean).join(' · ')}</span></span>
-          <span className="home-artifact-review"><DeliveryLabel artifact={row} field="review" /></span>
+          <span className="home-artifact-review"><DeliveryLabel artifact={row} field="review" /><ReviewNext artifact={row} /></span>
           <span className="home-artifact-state"><DeliveryLabel artifact={row} field={delivery.merge === 'merged' ? 'deployment' : 'verification'} /></span>
           <Icon name="chevron" size="sm" />
         </button>
@@ -413,13 +413,13 @@ function HomeRail({ desk, highlights, showFocus }: { desk: ViewResult<Desk>; hig
   const focusCount = desk.error ? undefined : desk.data?.focus_count
   const hasNextFocus = focusCount !== undefined && nextFocus < focusCount
   return <aside className="home-rail">
-    <HomeSection title="近期重要成果" className="home-rail-section" action={<DeskLink page="activity" query={params({ view: 'updates', kind: 'highlight' })}>全部成果</DeskLink>}>
+    <HomeSection title="近期重要成果" className="home-rail-section" action={<DeskLink page="activity" query={params({ tab: 'results' })}>全部成果</DeskLink>}>
       <div className="home-rail-list">
         {!highlights.data || highlights.error ? <LoadNote {...highlights} /> : highlights.data.items.length ? highlights.data.items.map((row) =>
-          <button type="button" className="home-result" key={row.id} onClick={() => open('update', row.id)}>
+          <button type="button" className="home-result" key={row.id} onClick={() => row.kind === 'work.completed' ? open('work', row.target_id) : open('update', row.id)}>
             <span className="home-result-icon"><Icon name="spark" size="sm" /></span>
             <span className="home-result-main"><span className="home-result-title">{row.summary}</span>
-              {(row.target_id || row.actor) && <span className="home-result-desc">{[row.target_id, row.actor].filter(Boolean).join(' · ')}</span>}
+              {(row.target_id || row.actor) && <span className="home-result-desc">{[row.completion_note || row.target_id, row.actor].filter(Boolean).join(' · ')}</span>}
             </span>
             <span className="home-result-time">{timeText(row.created_at)}</span>
           </button>) : <div className="home-quiet">暂无重要成果</div>}

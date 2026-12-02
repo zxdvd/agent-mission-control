@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
 import {
-  artifactRef, DeliveryLabel, deploymentVerdicts, errorText, externalLabels, externalURL,
+  artifactRef, ReviewNext, DeliveryLabel, deploymentVerdicts, errorText, externalLabels, externalURL,
   Facts, formatDate, Freshness, independenceOptions, optionLabel, Options, platformName,
   relations, Section, Tag, verificationKinds, verificationVerdicts,
 } from './delivery-ui'
@@ -187,7 +187,7 @@ export function ArtifactDetail({ id }: { id: string }) {
           {a.primary_followup_kind === 'work' ? <button className="link" onClick={() => open('work', followup)}>{work.data?.title || followup}</button> : <span>产物自身 · {a.id}</span>}
           <button className="btn small ghost" onClick={() => setFollowupOpen(!followupOpen)}>改绑</button>
         </div> : '无自动跟进'],
-        ['外部合并条件', externalCondition],
+        ['外部合并条件', <>{externalCondition}<ReviewNext artifact={a} /></>],
         ['最近确认版本', <span className="mono">{a.snapshot.revision || '—'}</span>],
         ['同步状态', <Freshness artifact={a} />],
         ['关联工作', <div className="artifact-relations">

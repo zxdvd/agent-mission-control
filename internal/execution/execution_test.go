@@ -327,17 +327,18 @@ func TestDispatchKeepsIncompatibleManagerRequestsSeparate(t *testing.T) {
 		return request(t, r, "POST", "/runs", `{"target_kind":"manager","target":"switch","role":"manager","prompt":"Same instruction"`+fields+`}`, "", 202)["id"].(string)
 	}
 	dsh := dispatch(`,"request_id":"default-profile"`)
-	codex := dispatch(`,"profile":"codex","cwd":"/isolated/workspace-a","request_id":"explicit-profile"`)
+	workspaceA, workspaceB := t.TempDir(), t.TempDir()
+	codex := dispatch(`,"profile":"codex","cwd":"` + workspaceA + `","request_id":"explicit-profile"`)
 	if codex == dsh {
 		t.Fatal("explicit Codex dispatch was absorbed by an unavailable default DSH Run")
 	}
-	if got := dispatch(`,"profile":"codex","cwd":"/isolated/workspace-a","request_id":"explicit-profile"`); got != codex {
+	if got := dispatch(`,"profile":"codex","cwd":"` + workspaceA + `","request_id":"explicit-profile"`); got != codex {
 		t.Fatalf("same request lost original receipt %q: %s", codex, got)
 	}
-	if got := dispatch(`,"profile":"codex","cwd":"/isolated/workspace-a","request_id":"ordinary-coalescing"`); got != codex {
+	if got := dispatch(`,"profile":"codex","cwd":"` + workspaceA + `","request_id":"ordinary-coalescing"`); got != codex {
 		t.Fatalf("compatible requests did not coalesce with %q: %s", codex, got)
 	}
-	differentWorkspace := dispatch(`,"profile":"codex","cwd":"/isolated/workspace-b"`)
+	differentWorkspace := dispatch(`,"profile":"codex","cwd":"` + workspaceB + `"`)
 	if differentWorkspace == codex || differentWorkspace == dsh {
 		t.Fatal("explicit working directory was absorbed by a different queued Run")
 	}

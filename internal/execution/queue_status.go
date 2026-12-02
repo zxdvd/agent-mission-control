@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 	"strings"
 	"time"
 )
@@ -19,7 +20,7 @@ type slotUsage struct{ work, urgent, manager int }
 func readSlotUsage(ctx context.Context, q queryer) (slotUsage, error) {
 	var s slotUsage
 	err := q.QueryRowContext(ctx, `SELECT COALESCE(SUM(slot='work'),0),COALESCE(SUM(slot='urgent'),0),COALESCE(SUM(slot='manager'),0)
-	  FROM runs WHERE status IN ('starting','running','unknown')`).Scan(&s.work, &s.urgent, &s.manager)
+	  FROM runs WHERE `+platform.RunLocationSQL("runs")+`='' AND status IN ('starting','running','unknown')`).Scan(&s.work, &s.urgent, &s.manager)
 	return s, err
 }
 
@@ -68,7 +69,7 @@ func (s queueSnapshot) waiting(ctx context.Context, q queryer, d Dispatch, scope
 	var runID, status, runError string
 	var review, hold bool
 	err := q.QueryRowContext(ctx, `SELECT r.id,r.status,r.error,r.needs_review,r.manual_hold FROM runs r
-	  WHERE r.id<>? AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold)
+	  WHERE `+blocksScopeOnThisHost+` AND r.id<>? AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold)
 	    AND (r.scope=? OR (?<>'' AND r.session_id=?) OR (r.target_kind='artifact' AND r.target=?)
 	         OR r.scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?) OR `+
 		managerFamilyBlock("?", "?", "?")+`)
@@ -115,6 +116,9 @@ func readRunStatus(ctx context.Context, db *sql.DB, id string) (Run, error) {
 }
 
 func annotateRunStatus(ctx context.Context, q queryer, s queueSnapshot, r *Run) error {
+	if r.LocationReason != "" {
+		return nil
+	}
 	switch {
 	case r.NeedsReview || r.Status == "unknown" || r.Error == cancellationPending:
 		r.Waiting = &QueueStatus{Code: "reconcile", RunID: r.ID}
@@ -132,6 +136,9 @@ func annotatePending(ctx context.Context, db *sql.DB, items []Pending) error {
 	s := readQueueSnapshot(ctx, db)
 	for i := range items {
 		p := &items[i]
+		if p.Historical {
+			continue
+		}
 		switch p.State {
 		case "expired":
 			p.Waiting = &QueueStatus{Code: "artifact_outside_window"}

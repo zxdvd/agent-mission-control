@@ -40,8 +40,11 @@ SSH 别名决定登录主机、端口和 SSH 用户。浏览器地址用于产�
 ./bin/pmc discovery status --json
 ./bin/pmc discovery refresh --json
 ./bin/pmc delivery --audience mine --merge open --json
-./bin/pmc delivery --audience review --merge open --json
+./bin/pmc delivery --audience review --view open --json
+./bin/pmc delivery --audience review --view open --personal-review reviewed --json
 ```
+
+指派给我评审的默认队列会排除当前版本已登记本人审批或外部评审已满足的变更。在「筛选 → 我的评审」中可单独查看已审或新版本待重审的变更。Gerrit 的提交条件和 PMC 独立审查结果分别展示。
 
 刷新请求会登记后台检查。等 `discovery status` 显示完成后再看结果。用 `--platform gitlab` 或 `--platform gerrit` 分别核对两个来源。例如，`pmc delivery --platform gitlab --audience mine --view ready --json` 返回 `coverage.confirmed_zero: true` 时，表示已核实该范围内待合并数量为零。首次同步、权限不足或分页中断时，可查看 `coverage.state` 和上次成功时间。要查看已经移出评审队列的记录，可在 **全部纳管** 搜索或按原产物 ID 打开详情。
 

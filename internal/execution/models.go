@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/executionchannel"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 const Header = "X-PMC-Execution-Context"
@@ -36,8 +37,10 @@ type Dispatch struct {
 }
 
 type Run struct {
-	Waiting *QueueStatus `json:"waiting,omitempty"`
-	ID      string       `json:"id"`
+	LocationReason string       `json:"location_reason,omitempty"`
+	WorkID         string       `json:"work_id,omitempty"`
+	Waiting        *QueueStatus `json:"waiting,omitempty"`
+	ID             string       `json:"id"`
 	Dispatch
 	ModelSelection           *ModelSelection `json:"model_selection,omitempty"`
 	Status                   string          `json:"status"`
@@ -62,6 +65,7 @@ type Run struct {
 }
 
 type Pending struct {
+	Historical     bool         `json:"historical,omitempty"`
 	Waiting        *QueueStatus `json:"waiting,omitempty"`
 	dispatch       Dispatch
 	scope          string
@@ -119,12 +123,12 @@ func nowStamp() string         { return stamp(time.Now()) }
 
 type scanner interface{ Scan(...any) error }
 
-const runColumns = `id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,error,execution_ref,execution_host,attempt,context_hash,checkpoint,handoff_schedule,handoff_pending,slot,needs_review,manual_hold,requested_at,submitted_at,started_at,ended_at,created_at,updated_at,project_id,model_selection`
+var runColumns = `id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,error,execution_ref,execution_host,attempt,context_hash,checkpoint,handoff_schedule,handoff_pending,slot,needs_review,manual_hold,requested_at,submitted_at,started_at,ended_at,created_at,updated_at,project_id,model_selection,` + platform.RunLocationSQL("runs")
 
 func scanRun(s scanner) (Run, error) {
 	var r Run
 	var cp, model string
-	err := s.Scan(&r.ID, &r.TargetKind, &r.Target, &r.scope, &r.Role, &r.Profile, &r.SessionID, &r.Prompt, &r.CWD, &r.Urgent, &r.Status, &r.Error, &r.ExecutionRef, &r.ExecutionHost, &r.Attempt, &r.contextHash, &cp, &r.HandoffSchedule, &r.HandoffPending, &r.slot, &r.NeedsReview, &r.ManualHold, &r.RequestedAt, &r.SubmittedAt, &r.StartedAt, &r.EndedAt, &r.CreatedAt, &r.UpdatedAt, &r.ProjectID, &model)
+	err := s.Scan(&r.ID, &r.TargetKind, &r.Target, &r.scope, &r.Role, &r.Profile, &r.SessionID, &r.Prompt, &r.CWD, &r.Urgent, &r.Status, &r.Error, &r.ExecutionRef, &r.ExecutionHost, &r.Attempt, &r.contextHash, &cp, &r.HandoffSchedule, &r.HandoffPending, &r.slot, &r.NeedsReview, &r.ManualHold, &r.RequestedAt, &r.SubmittedAt, &r.StartedAt, &r.EndedAt, &r.CreatedAt, &r.UpdatedAt, &r.ProjectID, &model, &r.LocationReason)
 	if err != nil {
 		return r, err
 	}
@@ -132,7 +136,14 @@ func scanRun(s scanner) (Run, error) {
 	r.ModelSelection = r.model
 	r.Checkpoint = json.RawMessage(cp)
 	r.Independent = isIndependentManagerScope(r.scope)
-	r.Attach = attach(r)
+	if r.LocationReason == "" {
+		r.Attach = attach(r)
+	}
+	if strings.HasPrefix(r.scope, "work:") {
+		r.WorkID = strings.TrimPrefix(r.scope, "work:")
+	} else if r.TargetKind == "work" {
+		r.WorkID = r.Target
+	}
 	return r, err
 }
 

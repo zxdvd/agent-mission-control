@@ -167,7 +167,7 @@ export function ScheduleDetail({ id }: { id: string }) {
 function activityKind(entry: Row) {
   const kind = String(entry.kind || '')
   if (kind.startsWith('artifact.') && !['artifact.registered', 'artifact.updated', 'artifact.merged'].includes(kind)) return 'external'
-  if (kind.startsWith('verification.') || ['update.highlight', 'work.completed'].includes(kind)) return 'results'
+  if (kind.startsWith('verification.') || ['update.highlight', 'update.result', 'work.completed'].includes(kind)) return 'results'
   if (/^(update|attention|mission|plan|schedule)\./.test(kind)) return 'operations'
   return 'all'
 }
@@ -182,7 +182,7 @@ const activityLabels: Record<string, string> = {
   'artifact.ci': '外部 CI 更新', 'artifact.review': '外部评审更新', 'artifact.status': '外部状态更新',
   'artifact.merge': '外部合并事实', 'artifact.external_labels': '外部标签更新', 'artifact.sync_failed': '外部同步失败',
   'artifact.registered': '登记产物', 'artifact.updated': '更新产物', 'artifact.merged': '合并重复产物档案',
-  'update.highlight': '重要成果', 'update.progress': '进展', 'update.decision': '决定',
+  'scm.digest': '外部事实汇总', 'work.completed': '完成工作', 'update.result': '交付结果', 'update.highlight': '重要成果', 'update.progress': '进展', 'update.decision': '决定',
   'verification.recorded': '登记验证证据', 'verification.target_linked': '关联验证证据',
   'run.checkpoint': '登记执行交接', 'run.finished': '执行结算', 'run.queued': '已登记执行请求',
   'run.starting': '已认领执行', 'run.unknown': '执行状态未知', 'run.failed': '执行异常',
@@ -193,8 +193,8 @@ const activityLabels: Record<string, string> = {
 }
 
 function ActivityFeed({ category, target, filter }: { category: string; target: string; filter: string }) {
-  const { open } = useApp()
-  const path = withQuery('/activity', { limit: '35', order: 'desc', target, kind: filter, category: filter ? undefined : category })
+  const { open, navigate } = useApp()
+  const path = withQuery('/activity', { limit: '35', order: 'desc', target, kind: filter, category: filter ? undefined : category === 'all' && !target ? 'feed' : category })
   const list = useList(path)
   const rows = list.data?.items || []
   return <div className="panel activity-list">
@@ -202,10 +202,10 @@ function ActivityFeed({ category, target, filter }: { category: string; target: 
     <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无动态' : undefined} retry={list.reload} />
     {rows.map(entry => {
       const kind = entry.plan_id ? 'plan' : objectKind(entry.object_id)
-      const detail = () => { if (kind) open(kind, entry.plan_id || entry.object_id) }
+      const detail = () => { if (entry.kind === 'scm.digest') navigate('activity', new URLSearchParams({ tab: 'external' })); else if (kind) open(kind, entry.plan_id || entry.object_id) }
       const icon = ({ results: 'spark', external: 'git', operations: 'calendar' } as Record<string, string>)[activityKind(entry)] || 'activity'
-      return <div className="activity-row" key={entry.id} role={kind ? 'button' : undefined} tabIndex={kind ? 0 : undefined}
-        onClick={kind ? detail : undefined} onKeyDown={event => rowKey(event, detail)}>
+      return <div className="activity-row" key={entry.id} role={kind || entry.kind === 'scm.digest' ? 'button' : undefined} tabIndex={kind || entry.kind === 'scm.digest' ? 0 : undefined}
+        onClick={kind || entry.kind === 'scm.digest' ? detail : undefined} onKeyDown={event => rowKey(event, detail)}>
         <div className="act-icon"><Icon name={icon} size={16} /></div>
         <div><div className="act-title">{entry.summary || activityLabels[entry.kind] || entry.kind}</div>
           <div className="act-meta">{[activityLabels[entry.kind] || entry.kind, entry.object_id, entry.actor].filter(Boolean).join(' · ')}</div></div>
@@ -228,7 +228,7 @@ function RunRows({ runs }: { runs: Row[] }) {
         <div className="tiny muted">{run.id} · {profileOf(run)} · {rowTarget(run)}</div>
         {run.error && !waiting && <div className="source-note operations-error-line">{run.error}</div>}
       </div>
-      {waiting ? <Tag tone={waiting[1]}>{waiting[0]}</Tag> : <RunTag run={run} />}
+      {run.location_reason ? <Tag>历史 · 本机不可接续</Tag> : waiting ? <Tag tone={waiting[1]}>{waiting[0]}</Tag> : <RunTag run={run} />}
       <time className="tiny muted operations-time" dateTime={run.started_at || run.created_at}>{stamp(run.started_at || run.created_at)}</time>
       <Icon name="chevron" size={14} />
     </button>
@@ -576,7 +576,7 @@ export function RunDetail({ id }: { id: string }) {
   const [control, setControl] = useState<'cancel' | 'reconcile' | ''>('')
   const [inactive, setInactive] = useState(false)
   const [retry, setRetry] = useState(false)
-  useRunRefresh(Boolean(run && ['queued', 'starting', 'running'].includes(run.status)), runRecord.reload)
+  useRunRefresh(Boolean(run && !run.location_reason && ['queued', 'starting', 'running'].includes(run.status)), runRecord.reload)
   if (!run) return <State loading={runRecord.loading} error={runRecord.error} retry={runRecord.reload} />
   const session = sessionRecord.data
   const ended = Boolean(run.ended_at)
@@ -609,7 +609,7 @@ export function RunDetail({ id }: { id: string }) {
   return <>
     <div className="eyebrow">{profileOf(run)}{run.role === 'manager' ? ' · 自动 Manager' : ''}{run.independent ? ' · 独立委托' : ''}</div>
     <h1>{runTitle(run)}</h1>
-    <div className="row operations-targets"><RunTag run={run} showStatus /></div>
+    <div className="row operations-targets"><RunTag run={run} showStatus />{run.location_reason && <Tag>历史 · 本机不可接续</Tag>}</div>
     {run.prompt && <p className="desc operations-preserve">{run.prompt}</p>}
     {runRecord.error && <ErrorNote>{runRecord.error}</ErrorNote>}
     {historical && <HistoricalRunFacts review={historical} run={run} />}
@@ -621,6 +621,9 @@ export function RunDetail({ id }: { id: string }) {
     <Facts entries={[
       ['Run', <code>{run.id}</code>], ['关联责任', historical && run.target_kind === 'work' ? undefined : <TargetLink row={run} />], ['执行载体', run.execution_ref || undefined],
       ...modelFacts,
+      ['归属工作', run.work_id ? <button type="button" className="link" onClick={() => open('work', run.work_id)}>{run.work_id}</button> : '未关联具体工作'],
+      ['原执行主机', run.execution_host || session?.host], ['工作目录', run.cwd || session?.cwd],
+      ['本机接续', run.location_reason === 'foreign_host' ? '历史记录 · 原会话位于其他主机' : run.location_reason === 'missing_directory' ? '历史记录 · 原工作目录不可用' : run.attach ? '可打开本机执行入口' : run.status === 'queued' ? '已排队，尚未启动' : '暂无已确认的本机执行入口'],
       ['原生会话', session?.native_id ? <code>{session.native_id}</code> : sessionID ? '尚未获取原生 Session ID' : undefined],
       ['请求时间', stamp(run.requested_at || run.created_at)], ['提交时间', stamp(run.submitted_at)],
       ['开始时间', stamp(run.started_at)], ['结束时间', stamp(run.ended_at)],
@@ -669,7 +672,7 @@ export function RunDetail({ id }: { id: string }) {
         }}>{run.status === 'queued' ? '取消执行请求' : '确认停止'}</button>
       </div>
     </Section>}
-    {!control && <div className="modal-actions operations-actions">
+    {!control && !run.location_reason && <div className="modal-actions operations-actions">
       <button className="btn" type="button" onClick={runRecord.reload}><Icon name="refresh" size={14} /> 刷新</button>
       {canCancel && <button className="btn" type="button" disabled={Boolean(busy)} onClick={() => setControl('cancel')}>{run.status === 'queued' ? '取消排队' : '停止执行'}</button>}
       {canTakeOver && <button className="btn" type="button" disabled={Boolean(busy)} onClick={() => void act(`${path}/takeover`, '已暂停自动处理')}>手动接管</button>}

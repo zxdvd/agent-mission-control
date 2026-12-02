@@ -11,13 +11,14 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-const pendingColumns = `p.id,e.id,e.kind,e.source_key,e.artifact_id,e.payload,p.target_kind,p.target,p.schedule_id,p.state,e.observed_at,p.created_at,p.scope,p.role,p.profile,p.urgent,p.session_id,p.model_selection`
+var pendingColumns = `p.id,e.id,e.kind,e.source_key,e.artifact_id,e.payload,p.target_kind,p.target,p.schedule_id,p.state,e.observed_at,p.created_at,p.scope,p.role,p.profile,p.urgent,p.session_id,p.model_selection, NOT ` + platform.LocalPendingSQL
+
 const pendingJoin = ` FROM pending_events p JOIN events e ON e.id=p.event_id `
 
 func scanPending(s scanner) (Pending, error) {
 	var p Pending
 	var payload, model string
-	err := s.Scan(&p.ID, &p.EventID, &p.Kind, &p.SourceKey, &p.ArtifactID, &payload, &p.TargetKind, &p.Target, &p.ScheduleID, &p.State, &p.ObservedAt, &p.CreatedAt, &p.scope, &p.dispatch.Role, &p.dispatch.Profile, &p.dispatch.Urgent, &p.dispatch.SessionID, &model)
+	err := s.Scan(&p.ID, &p.EventID, &p.Kind, &p.SourceKey, &p.ArtifactID, &payload, &p.TargetKind, &p.Target, &p.ScheduleID, &p.State, &p.ObservedAt, &p.CreatedAt, &p.scope, &p.dispatch.Role, &p.dispatch.Profile, &p.dispatch.Urgent, &p.dispatch.SessionID, &model, &p.Historical)
 	if err != nil {
 		return p, err
 	}
@@ -297,7 +298,7 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		}
 		matchArgs := append([]any{scope, scope}, bindingArgs(d, defaultCWD)...)
 		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
-            WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?))
+            WHERE `+platform.RunLocationSQL("runs")+`='' AND (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?))
               AND `+eligible+" AND "+runBindingSQL+`
               AND NOT `+ownsChatInputSQL+`
             ORDER BY CASE status WHEN 'queued' THEN 1 ELSE 0 END,created_at LIMIT 1`, matchArgs...))
@@ -317,7 +318,7 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		}
 		var exists int
 		duplicate := `SELECT COUNT(*) FROM pending_events p JOIN events e ON e.id=p.event_id
-            WHERE p.scope=? AND e.kind='manual' AND p.prompt=? AND p.state IN ('queued','claimed') AND p.role=?
+            WHERE ` + platform.LocalPendingSQL + ` AND p.scope=? AND e.kind='manual' AND p.prompt=? AND p.state IN ('queued','claimed') AND p.role=?
               AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
               AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=? AND p.project_id=? AND p.model_selection=?`
 		duplicateArgs := []any{scope, d.Prompt, d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.ProjectID, modelSelectionJSON(d.model)}

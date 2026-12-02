@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
-import { artifactRef, coverageFor, DeliveryLabel, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
+import { artifactRef, coverageFor, ReviewNext, DeliveryLabel, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
 import type { Artifact, Coverage, DeliveryScope, Option, Page } from './delivery-ui'
 import { discoveryProviderName, useDiscoveryStatus } from './delivery-sources'
 import './delivery.css'
@@ -21,6 +21,7 @@ const filterFields: [string, string, Option[]][] = [
   ['management_mode', '纳管', [['', '全部方式'], ['tracked', '仅观察'], ['managed', '持续跟进']]],
   ['verification', '独立审查', [['', '全部证据'], ['passed', '有通过记录'], ['historical', '旧版本'], ['none', '未确认'], ['failed', '有未解决发现']]],
   ['freshness', '同步', [['', '全部状态'], ['fresh', '最近确认'], ['issues', '待核对'], ['unsupported', '不支持观察']]],
+  ['personal_review', '我的评审', [['', '默认范围'], ['awaiting_review', '当前版本待我评审'], ['re_review', '新版本待我重审'], ['reviewed', '我已审过此版本'], ['review_satisfied', '外部评审已满足']]],
   ['review', '外部评审', [['', '全部评审'], ...reviewOptions]],
   ['merge', '合并', [['', '全部'], ['open', 'Open'], ['merged', 'Merged'], ['unknown', '未知']]],
   ['deployment', '生产部署', [['', '全部'], ['confirmed', '已确认部署'], ['unconfirmed', '部署未确认'], ['rolled_back', '已知回滚'], ['na', '无记录 / 不适用']]],
@@ -355,14 +356,14 @@ function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Ar
     <td className="select-col"><input type="checkbox" className="check select-artifact" aria-label={`选择 ${ref}`} checked={selected} onClick={event => event.stopPropagation()} onChange={onSelect} /></td>
     <td className="title-cell"><div className="row">
       <div className="platform-icon" title={platformName(a)}><Icon name={a.observation_supported ? 'git' : 'file'} /></div>
-      <div className="grow"><strong>{a.title}</strong><div className="sub"><span className="mono">{ref}</span>{a.project && <><span>·</span><span className="truncate">{a.project}</span></>}{assignedReview && <span className="scope-sub">{a.delivery.freshness === 'stale' ? '上次确认指派给我' : '指派给我评审'}</span>}</div></div>
+      <div className="grow"><strong>{a.title}</strong><div className="sub"><span className="mono">{ref}</span>{a.project && <><span>·</span><span className="truncate">{a.project}</span></>}{assignedReview && <span className="scope-sub">{a.delivery.freshness === 'stale' ? '上次确认指派给我' : ['reviewed', 'review_satisfied'].includes(a.delivery.personal_review ?? '') ? '仍在评审名单' : '指派给我评审'}</span>}</div></div>
       {uri && <a className="external-link" href={uri} target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()} aria-label={`打开 ${ref} 外部链接`}><Icon name="external" size="sm" /></a>}
     </div></td>
     <td className="delivery-created" aria-label={knownCreationTime ? undefined : '创建时间未知'}>
       <span className="delivery-created-label">创建时间</span>
       {knownCreationTime ? <time dateTime={createdAt}>{formatDate(createdAt)}</time> : <span className="faint">—</span>}
     </td>
-    <td data-label="外部评审"><DeliveryLabel artifact={a} field="review" /></td>
+    <td data-label="外部评审"><DeliveryLabel artifact={a} field="review" /><ReviewNext artifact={a} /></td>
     <td data-label="独立审查"><DeliveryLabel artifact={a} field="verification" /></td>
     <td data-label="合并"><DeliveryLabel artifact={a} field="merge" /></td>
     <td data-label="生产部署"><DeliveryLabel artifact={a} field="deployment" />{a.delivery.deployment === 'confirmed' && <div className="evidence-caption">最近确认 · 非实时</div>}</td>

@@ -118,6 +118,18 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 		return getArtifact(ctx, tx, current.ID)
 	}
 	after := mergeSnapshot(before, incoming)
+	if head := snapshotString(before, "revision"); head != "" && head != snapshotString(after, "revision") {
+		var reviewed bool
+		var account string
+		err := tx.QueryRowContext(ctx, deliveryContextSQL+" SELECT "+personalVoteSQL+","+configuredAccountSQL+" FROM artifacts a WHERE a.id=?", append(deliveryContext(), current.ID)...).Scan(&reviewed, &account)
+		if err != nil {
+			return Artifact{}, err
+		}
+		if reviewed {
+			after["previous_review_head"] = head
+			after["previous_review_account"] = account
+		}
+	}
 	if o.ExternalUpdatedAt != "" && !changedAfter(current.observationStartedAt, o.ObservedAt) {
 		delete(after, "scm_detail_activity_unconfirmed")
 	}
@@ -202,9 +214,21 @@ func mergeSnapshot(before, incoming map[string]any) map[string]any {
 		after[field] = value
 	}
 	if v := snapshotString(incoming, "revision"); v != "" && v != snapshotString(before, "revision") {
+		for _, key := range []string{"approvals", "external_labels", "submit_records", "submit_requirements", "feedback", "review", "review_assignment", "patchset", "gitlab_detailed_merge_status"} {
+			delete(after, key)
+		}
 		delete(after, "ci")
 		delete(after, "base_revision")
 		delete(after, "mergeability")
+	}
+	// These are per-fetch provider gates and votes. Missing coverage cannot confirm
+	// that an older vote or submit requirement is still in effect on the same head.
+	if snapshotString(incoming, "provider") == "gerrit" {
+		for _, key := range []string{"external_labels", "submit_records", "submit_requirements"} {
+			if _, ok := incoming[key]; !ok {
+				delete(after, key)
+			}
+		}
 	}
 	for field, value := range incoming {
 		if value != nil && field != "ci" && field != "external_created_at" {
@@ -232,7 +256,7 @@ func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, befor
 		payload := json.RawMessage(jsonValue(fields))
 		digest := sha256.Sum256(append([]byte(observedAt), payload...))
 		source := fmt.Sprintf("observer:%s:%s:%x", id, kind, digest)
-		if previous == nil && (kind == "feedback" && feedbackObserved || kind == "ci" && revisionObserved) {
+		if previous == nil && (kind == "feedback" && (feedbackObserved || revisionObserved) || kind == "ci" && revisionObserved) {
 			// Capture the prior snapshot alongside the event while preserving its existing identity.
 			fields["prior_observation"] = true
 			payload = json.RawMessage(jsonValue(fields))
@@ -267,6 +291,14 @@ func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, befor
 		if !actionable {
 			kind = "feedback_removed"
 		}
+		if data, ok := current.(map[string]any); ok {
+			patch, _ := after["patchset"].(json.Number)
+			n, _ := patch.Int64()
+			// Legacy facts without a provider are still accepted at the generic observation interface.
+			if snapshotString(after, "provider") != "" {
+				actionable = feedbackStep(json.RawMessage(jsonValue(data)), snapshotString(after, "revision"), int(n)) != ""
+			}
+		}
 		if err := emit(kind, key, previous, current, actionable); err != nil {
 			return err
 		}
@@ -293,7 +325,7 @@ func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, befor
 		if ci, ok := value.(map[string]any); field == "ci" && ok {
 			actionable = isOneOf(snapshotString(ci, "status"), "failed", "failure", "error")
 		}
-		if _, available := after["feedback"]; field == "review" && value == "feedback" && !available {
+		if _, available := after["feedback"]; field == "review" && value == "feedback" && !available && snapshotString(after, "provider") == "" {
 			actionable = true
 		}
 		if err := emit(field, field, previous, value, actionable); err != nil {

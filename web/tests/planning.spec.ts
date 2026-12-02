@@ -269,3 +269,22 @@ test('an existing project prepares a draft while the workspace is closed', async
   const saved = await (await request.get('/api/v1/work/' + work.id, { headers })).json()
   expect(saved).toMatchObject({ status: 'open', continuation_md: '用一次真实换班核对这三个字段。' })
 })
+
+test('Work distinguishes the saved handoff, answered question, release and outstanding acceptance', async ({ page, request }) => {
+  const work = await create(request, '/work', { title: '灰度服务交接', continuation_md: '上次等待确认 Artifact 权限' })
+  const attention = await create(request, '/attentions', { target_type: 'work', target_id: work.id, question: 'Artifact 权限范围？' })
+  const answer = await request.patch('/api/v1/attentions/' + attention.id, { headers, data: { expected_revision: 1, state: 'resolved', answer: 'public，继续' } })
+  expect(answer.ok()).toBeTruthy()
+  const a = await create(request, '/artifacts', { uri: 'https://example.org/canary-service-release', title: '内部服务灰度', work_id: work.id })
+  await create(request, '/verifications', { kind: 'deployment', source_work: work.id, target_refs: [a.id], environment: 'canary', verdict: 'confirmed',
+    summary: '前后端灰度已就绪', evidence_refs: ['https://example.org/release/checked'],
+    details: { next_owner: 'human', next_action: '用团队账号完成回跳并运行一条真实任务' } })
+  await connect(page, '#/work/work/' + work.id)
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  await expect(detail.getByText('上次记录的交接')).toBeVisible()
+  await expect(detail.getByText(/Artifact 权限范围？ → public，继续/)).toBeVisible()
+  await expect(detail.getByText('前后端灰度已就绪')).toBeVisible()
+  await expect(detail.getByText('未同步到对应记录', { exact: true })).toHaveCount(1)
+  await expect(detail.getByText(/未同步到与这项工作关联的原 Agent/)).toBeVisible()
+  await expect(detail.getByRole('button', { name: '用团队账号完成回跳并运行一条真实任务' })).toBeVisible()
+})

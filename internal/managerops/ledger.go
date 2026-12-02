@@ -8,7 +8,8 @@ func ledgerOperations() []Operation {
 	artifactLink := map[string]Field{"id": required(reference("work")), "artifactID": required(reference("artifact"))}
 	relation := option("produces", "related", "reference", "covers")
 	artifactFilters := merge(page, "q kind project account sync_status management_mode freshness review merge mergeability verification deployment label external_label", map[string]Field{
-		"environment": environment, "audience": option("mine", "review", "all"), "hidden": option("true", "false", "any"),
+		"personal_review": option("awaiting_review", "re_review", "reviewed", "review_satisfied", "unknown"),
+		"environment":     environment, "audience": option("mine", "review", "all"), "hidden": option("true", "false", "any"),
 		"platform": option("gitlab", "gerrit", "other", "all"),
 		"view":     option("all", "open", "ready", "unrequested", "feedback", "pending", "unconfirmed", "merged", "unknown", "sync", "rollback"),
 		"sort":     option("newest", "oldest", "updated", "observed", "title", "repo", "attention"),

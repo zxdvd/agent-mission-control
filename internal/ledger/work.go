@@ -39,6 +39,7 @@ type Work struct {
 	NextDueAt         string         `json:"next_due_at,omitempty"`
 	Delivery          workDelivery   `json:"delivery"`
 	Artifacts         []artifactLink `json:"artifacts,omitempty"`
+	Progress          *workProgress  `json:"progress,omitempty"`
 	Dependencies      []dependency   `json:"dependencies,omitempty"`
 
 	NextStep *platform.WorkNextStep `json:"next_step,omitempty"`
@@ -137,7 +138,7 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 		args = append(args, operational)
 	}
 	if term := q.Get("q"); term != "" {
-		query += " AND instr(lower(title || ' ' || outcome || ' ' || id),lower(?))>0"
+		query += " AND EXISTS(SELECT 1 FROM work_items w WHERE w.id=work_items.id AND instr(lower(" + platform.WorkSearchTextSQL + "),lower(?))>0)"
 		args = append(args, term)
 	}
 	if q.Get("unarranged") == "true" {
@@ -213,6 +214,9 @@ func (s service) workDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		err = readWorkNextStep(ctx, tx, &item)
+	}
+	if err == nil {
+		item.Progress, err = readWorkProgress(ctx, tx, item)
 	}
 	if err == nil {
 		item.Dependencies, err = readDependencies(ctx, tx, item.ID)
@@ -327,6 +331,9 @@ func saveWorkInTx(ctx context.Context, tx *sql.Tx, id string, in workInput) (Wor
 		kind := "work.updated"
 		if creating {
 			kind = "work.created"
+		}
+		if after.Status == "done" && (creating || before.Status != "done") {
+			kind = "work.completed"
 		}
 		summary := after.Title
 		if before.Status != after.Status && !creating {

@@ -38,13 +38,17 @@ type gerritChange struct {
 			} `json:"parents"`
 		} `json:"commit"`
 	} `json:"revisions"`
-	Labels         *map[string]gerritLabel     `json:"labels"`
-	Reviewers      *map[string][]gerritAccount `json:"reviewers"`
-	Messages       *[]gerritComment            `json:"messages"`
-	HasMore        bool                        `json:"_more_changes"`
-	WorkInProgress *bool                       `json:"work_in_progress"`
-	Submittable    *bool                       `json:"submittable"`
-	Mergeable      *bool                       `json:"mergeable"`
+	Labels             *map[string]gerritLabel     `json:"labels"`
+	Reviewers          *map[string][]gerritAccount `json:"reviewers"`
+	Messages           *[]gerritComment            `json:"messages"`
+	HasMore            bool                        `json:"_more_changes"`
+	WorkInProgress     *bool                       `json:"work_in_progress"`
+	SubmitRequirements []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	} `json:"submit_requirements"`
+	Submittable *bool `json:"submittable"`
+	Mergeable   *bool `json:"mergeable"`
 }
 
 type gerritLabel struct {
@@ -242,8 +246,14 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	}
 	endpoint := a.changesEndpoint() + strconv.FormatInt(ref.number, 10)
 	var change gerritChange
-	options := url.Values{"o": {"CURRENT_REVISION", "CURRENT_COMMIT", "DETAILED_LABELS", "DETAILED_ACCOUNTS", "MESSAGES", "SUBMITTABLE"}}
-	if _, err := a.get(ctx, endpoint+"/detail", options, &change); err != nil {
+	options := url.Values{"o": {"CURRENT_REVISION", "CURRENT_COMMIT", "DETAILED_LABELS", "DETAILED_ACCOUNTS", "MESSAGES", "SUBMITTABLE", "SUBMIT_REQUIREMENTS"}}
+	_, err := a.get(ctx, endpoint+"/detail", options, &change)
+	var unsupported *httpStatusError
+	if errors.As(err, &unsupported) && unsupported.status == 400 {
+		options["o"] = options["o"][:len(options["o"])-1]
+		_, err = a.get(ctx, endpoint+"/detail", options, &change)
+	}
+	if err != nil {
 		return externalSnapshot{}, fmt.Errorf("Gerrit change: %w", err)
 	}
 	authoritative, err := a.gerritRef(change)
@@ -290,6 +300,9 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	}
 	if mergeable != nil {
 		fields["gerrit_mergeable"] = *mergeable
+	}
+	if change.SubmitRequirements != nil {
+		fields["submit_requirements"] = change.SubmitRequirements
 	}
 	fields["mergeability"] = gerritMergeability(change, draft, mergeable)
 	head := change.CurrentRevision

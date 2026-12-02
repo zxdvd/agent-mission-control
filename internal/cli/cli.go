@@ -208,7 +208,7 @@ var coreCommands = []command{
 	{name: "search", description: "Search across PMC objects.", method: "GET", path: "/search",
 		options: page("cursor", filter("q", "Text query"), filter("kind", "Object kind")), example: "pmc search --q 'release' --kind artifact --limit 10 --json"},
 	{name: "activity", description: "Read recent or incremental activity.", method: "GET", path: "/activity",
-		options: page("cursor", filter("kind", "Activity kind"), filter("category", "all, results, external, operations or planning"),
+		options: page("cursor", filter("kind", "Activity kind"), filter("category", "all, feed, results, external, operations or planning"),
 			filter("order", "Use desc to start with the newest activity"), filter("actor", "Actor"), filter("object-id", "Object ID"),
 			keyedFilter("after-id", "cursor", "Read after an activity ID"), filter("since", "Duration or RFC3339 time")),
 		example: "pmc activity --since 24h --json"},

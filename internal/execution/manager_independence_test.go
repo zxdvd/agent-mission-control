@@ -2,6 +2,7 @@ package execution_test
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,9 +30,13 @@ func reviewFixture(t *testing.T, db *sql.DB, r http.Handler, state, reason strin
 	t.Helper()
 	run := request(t, r, "POST", "/runs", `{"target_kind":"manager","target":"default","profile":"codex","prompt":"Original task"}`, "", 202)
 	id := run["id"].(string)
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Replay the durable fields recorded after a runtime outcome on the previous version.
 	if _, err := db.Exec(`INSERT INTO sessions(id,harness,host,cwd,native_id,profile,created_at,updated_at)
-		VALUES('Ssn_closed','codex','synthetic','/isolated','synthetic-session','codex','2026-06-30T00:00:00Z','2026-06-30T00:00:00Z')`); err != nil {
+		VALUES('Ssn_closed','codex',?,?,'synthetic-session','codex','2026-06-30T00:00:00Z','2026-06-30T00:00:00Z')`, host, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE runs SET status=?,error=?,attempt=2,session_id='Ssn_closed',execution_ref='t2',
@@ -235,4 +240,42 @@ echo '{"type":"turn.completed"}'
 	if len(items) != 1 || items[0].(map[string]any)["state"] != "claimed" || get(first)["needs_review"] != true {
 		t.Fatalf("fresh job modified A or its claimed input: %v", items)
 	}
+}
+
+func TestMigratedManagerRunIsHistoryOnThisHost(t *testing.T) {
+	t.Setenv("PMC_RUNTIME_DISABLED", "1")
+	db, app := managerRouter(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	post := func(prompt string) string {
+		return request(t, app, "POST", "/runs", `{"role":"manager","prompt":"`+prompt+`"}`, "", 202)["id"].(string)
+	}
+	old := post("old smoke test")
+	if _, err := db.Exec(`INSERT INTO sessions(id,harness,host,cwd,native_id,profile,created_at,updated_at)
+		VALUES('Ssn_mac','codex','old-mac.example.invalid','/Users/previous/work','original-native-id','codex','2025-01-01','2025-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE runs SET session_id='Ssn_mac',cwd='/Users/previous/work',execution_ref='old-terminal' WHERE id=?", old); err != nil {
+		t.Fatal(err)
+	}
+	current := post("current instruction")
+	if current == old {
+		t.Fatal("current dispatch attached to the imported run")
+	}
+	for _, path := range []string{"/runs?active=true", "/pending"} {
+		items := request(t, app, "GET", path, "", "", 200)["items"].([]any)
+		if len(items) != 1 || strings.Contains(fmt.Sprint(items), "old smoke test") {
+			t.Fatal(path, items)
+		}
+	}
+	for _, path := range []string{"/pending?state=history", "/pending?state=all"} {
+		items := request(t, app, "GET", path, "", "", 200)["items"].([]any)
+		if !strings.Contains(fmt.Sprint(items), "old smoke test") {
+			t.Fatal(path, items)
+		}
+	}
+	detail := request(t, app, "GET", "/runs/"+old, "", "", 200)
+	if detail["location_reason"] != "foreign_host" || detail["attach"] != nil || detail["work_id"] != nil || detail["session_id"] != "Ssn_mac" {
+		t.Fatal(detail)
+	}
+	request(t, app, "POST", "/runs/"+old+"/resume", `{}`, "", 409)
 }

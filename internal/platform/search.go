@@ -39,7 +39,7 @@ func search(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		return
 	}
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(term) + "%"
-	rows, err := db.QueryContext(r.Context(), searchQuery, kind, kind, lastKind, lastID, pattern, pattern, pattern, limit+1)
+	rows, err := db.QueryContext(r.Context(), searchQuery, sql.Named("kind", kind), sql.Named("lastKind", lastKind), sql.Named("lastID", lastID), sql.Named("pattern", pattern), sql.Named("term", term), sql.Named("lim", limit+1))
 	if err != nil {
 		slog.ErrorContext(r.Context(), "search objects", "error", err)
 		Error(w, http.StatusInternalServerError, "search_unavailable", "could not search objects")
@@ -68,6 +68,9 @@ func search(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	JSON(w, http.StatusOK, page[objectSummary]{Items: items, NextCursor: next})
 }
 
+// WorkSearchTextSQL includes the saved handoff and notes that commonly carry external ticket IDs.
+const WorkSearchTextSQL = `w.title || ' ' || w.outcome || ' ' || w.context_md || ' ' || w.continuation_md || ' ' || w.acceptance_md || ' ' || w.health_reason || ' ' || w.phase || ' ' || w.id || ' ' || coalesce((SELECT group_concat(note,' ') FROM artifact_links WHERE work_id=w.id),'') || ' ' || coalesce((SELECT group_concat(summary,' ') FROM updates WHERE target_type='work' AND target_id=w.id),'') || ' ' || coalesce((SELECT title FROM missions WHERE id=w.mission_id),'')`
+
 const searchQuery = `WITH objects(kind, id, title, status, summary, time) AS (
   SELECT 'mission', id, title, status, objective, updated_at FROM missions
   UNION ALL SELECT 'plan', id, title, status, summary_md, updated_at FROM plans
@@ -79,8 +82,14 @@ const searchQuery = `WITH objects(kind, id, title, status, summary, time) AS (
   UNION ALL SELECT 'attention', id, question, state, context, updated_at FROM attentions
   UNION ALL SELECT 'update', id, summary, kind, '', created_at FROM updates
 )
+ , ranked AS (
+  SELECT *, CASE WHEN id=:term COLLATE NOCASE THEN 0 WHEN kind IN ('mission','work') AND title=:term COLLATE NOCASE THEN 1
+    WHEN kind='mission' THEN 2 WHEN kind='work' THEN 3 WHEN title=:term COLLATE NOCASE THEN 4 ELSE 5 END AS priority
+  FROM objects WHERE (:kind='' OR kind=:kind)
+)
 SELECT kind, id, COALESCE(substr(title, 1, 240), ''), COALESCE(status, ''),
   COALESCE(substr(summary, 1, 240), ''), COALESCE(time, '')
-FROM objects WHERE (? = '' OR kind = ?) AND (kind, id) > (?, ?)
-  AND (id LIKE ? ESCAPE '\' OR title LIKE ? ESCAPE '\' OR summary LIKE ? ESCAPE '\')
-ORDER BY kind, id LIMIT ?`
+FROM ranked WHERE (:lastKind='' OR (priority,kind,id)>(coalesce((SELECT priority FROM ranked WHERE kind=:lastKind AND id=:lastID),5),:lastKind,:lastID))
+  AND (id LIKE :pattern ESCAPE '\' OR title LIKE :pattern ESCAPE '\' OR summary LIKE :pattern ESCAPE '\'
+    OR (kind='work' AND EXISTS(SELECT 1 FROM work_items w WHERE w.id=ranked.id AND (` + WorkSearchTextSQL + `) LIKE :pattern ESCAPE '\')))
+ORDER BY priority,kind,id LIMIT :lim`
