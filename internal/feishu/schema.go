@@ -61,3 +61,6 @@ CREATE TABLE feishu_outbox (
 );
 CREATE INDEX feishu_outbox_due ON feishu_outbox(app_id,next_attempt_at) WHERE sent_at='' AND abandoned_at='';
 `
+
+//go:embed private_chat.sql
+var PrivateChatMigration string

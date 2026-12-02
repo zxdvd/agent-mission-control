@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func (s *transportFixture) Reply(_ context.Context, original, text, uuid string)
 		s.failOnce = ""
 		return "", errors.New("synthetic response loss")
 	}
-	return "local-reply", nil
+	return "local-reply-" + uuid, nil
 }
 func (s *transportFixture) React(context.Context, string, string) error { return nil }
 func (s *transportFixture) recorded(original string) []replyCall {
@@ -61,9 +62,11 @@ func (s *transportFixture) recorded(original string) []replyCall {
 	return result
 }
 
+var bridgeBaseMigrations = []string{ledger.Migration, mission.Migration, execution.Migration, execution.ConcurrencyMigration, feishu.Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, feishu.DigestMigration}
+
 func openBridge(t *testing.T, path string, transport feishu.Transport) (*sql.DB, *feishu.Bridge, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, execution.ConcurrencyMigration, feishu.Migration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, feishu.DigestMigration)
+	db, err := platform.Open(path, append(bridgeBaseMigrations, feishu.PrivateChatMigration)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,21 +341,97 @@ func TestConfirmedFailureNoticeDoesNotReplaceResultAfterExplicitRetry(t *testing
 	}
 }
 
-func TestPrivateChatAcceptsOrdinaryTextAfterPairing(t *testing.T) {
+func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {
 	t.Setenv("PMC_RUNTIME_DISABLED", "1")
-	db, bridge, api := openBridge(t, filepath.Join(t.TempDir(), "test.db"), &transportFixture{appID: "local-app"})
+	cwd := t.TempDir()
+	t.Setenv("PMC_AGENT_CWD", cwd)
+	wire := &transportFixture{appID: "local-app", failOnce: "private-question"}
+	db, bridge, api := openBridge(t, filepath.Join(t.TempDir(), "test.db"), wire)
 	defer db.Close()
-	code := call(t, api, "POST", "/feishu/pairing", map[string]string{"label": "Private test chat"}, 201)
-	bind := event("private-bind", "private", code["command"].(string))
-	bind.ChatType = "p2p"
-	receive(t, bridge, bind)
-
-	message := event("private-task", "private", "A direct message without a bot mention")
-	message.ChatType = "p2p"
-	receive(t, bridge, message)
-	got := items(t, api, "/runs?target_kind=manager")
-	if len(got) != 1 || got[0].(map[string]any)["prompt"] != message.Text {
-		t.Fatalf("private chat message was not added to Manager: %v", got)
+	pair(t, bridge, api, "group", "pair-group")
+	id := items(t, api, "/feishu/bindings")[0].(map[string]any)["id"].(string)
+	call(t, api, "PUT", "/feishu/bindings/"+id+"/digest", map[string]any{"enabled": true, "revision": 1}, 200)
+	post := func(id, text, kind string) feishu.IncomingMessage {
+		msg := event(id, "private", text)
+		msg.ChatType = "p2p"
+		msg.MessageType = kind
+		return msg
+	}
+	code := call(t, api, "POST", "/feishu/pairing", map[string]string{"label": "Private test", "profile": "codex", "cwd": cwd}, 201)
+	receive(t, bridge, post("hello-too-soon", "你好", "text"))
+	receive(t, bridge, post("private-bind", code["command"].(string), "post"))
+	const question = "请只读检查当前工作目录，回复目录名即可。不要修改文件。"
+	const delegate = "请派 Worker 核对发布记录并登记结果。"
+	chat := managerchat.New(db, managerchat.Config{LoadFacts: managerchat.LoadFacts, ApplyAction: managerchat.ApplyAction, Reasoner: digestReasoner(func(in managerchat.ReasoningInput) managerchat.Decision {
+		switch in.Message.Text {
+		case question:
+			var facts struct {
+				Dir string `json:"verified_working_directory_name"`
+			}
+			if err := json.Unmarshal(in.Facts, &facts); err != nil || facts.Dir != filepath.Base(cwd) || in.Message.Profile != "codex" {
+				return managerchat.Decision{Kind: managerchat.ClarifyDecision, Reply: "missing directory evidence"}
+			}
+			return managerchat.Decision{Kind: managerchat.ReplyDecision, Reply: facts.Dir}
+		case delegate:
+			return managerchat.Decision{Kind: managerchat.CreateWorkDecision, Title: "核对发布", Instruction: delegate}
+		default:
+			return managerchat.Decision{Kind: managerchat.ReplyDecision, Reply: "你好"}
+		}
+	})})
+	web := chi.NewRouter()
+	chat.Register(web)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := chat.Start(ctx)
+	defer func() { cancel(); <-done }()
+	stop := runBridge(t, bridge)
+	defer stop()
+	webTurn := call(t, web, "POST", "/manager/chat/messages", map[string]string{"request_id": "web-check", "text": question, "profile": "codex", "cwd": cwd}, 202)
+	receive(t, bridge, post("hello", "你好", "text"))
+	receive(t, bridge, post("unsupported-post", "普通富文本", "post"))
+	msg := post("private-question", question, "text")
+	receive(t, bridge, msg)
+	receive(t, bridge, msg)
+	wait(t, func() bool { return len(wire.recorded("private-question")) == 2 })
+	replies := wire.recorded("private-question")
+	webResult := call(t, web, "GET", "/manager/chat/messages/"+webTurn["id"].(string), nil, 200)
+	if webResult["state"] != "answered" || replies[0].text != filepath.Base(cwd) || webResult["reply"] != replies[0].text || replies[1] != replies[0] || len(wire.recorded("hello")) != 1 {
+		t.Fatal(webResult, replies)
+	}
+	var turns, work, runs, privateCards int
+	err := db.QueryRow(`SELECT (SELECT count(*) FROM manager_chat_turns),(SELECT count(*) FROM work_items),(SELECT count(*) FROM runs),
+        (SELECT count(*) FROM feishu_digest_pending p JOIN feishu_inbox i ON i.turn_id=p.source WHERE p.kind='chat')`).Scan(&turns, &work, &runs, &privateCards)
+	if err != nil || turns != 3 || work != 0 || runs != 0 || privateCards != 0 {
+		t.Fatal(err, turns, work, runs, privateCards)
+	}
+	wait(t, func() bool {
+		var sent string
+		return db.QueryRow("SELECT reply_id FROM feishu_outbox WHERE message_id='private-question' AND kind='chat'").Scan(&sent) == nil && sent != ""
+	})
+	quoted := post("follow-up", "谢谢", "text")
+	quoted.ParentID = "local-reply-" + replies[0].uuid
+	receive(t, bridge, quoted)
+	var anchored bool
+	if err := db.QueryRow(`SELECT json_extract(f.request_json,'$.reply_to_turn')=i.turn_id FROM manager_chat_turns f JOIN feishu_inbox i ON i.message_id='private-question' WHERE f.text='谢谢'`).Scan(&anchored); err != nil || !anchored {
+		t.Fatal("quoted private turn", err, anchored)
+	}
+	task := post("worker", delegate, "text")
+	receive(t, bridge, task)
+	receive(t, bridge, task)
+	wait(t, func() bool { return len(wire.recorded("worker")) == 1 })
+	records := items(t, api, "/runs")
+	if len(records) != 1 {
+		t.Fatal(records, wire.recorded("worker"))
+	}
+	r := records[0].(map[string]any)
+	rid := r["id"].(string)
+	ack := wire.recorded("worker")[0].text
+	if r["role"] != "worker" || r["profile"] != "codex" || r["cwd"] != cwd || !strings.Contains(ack, rid) || !strings.Contains(ack, r["target"].(string)) {
+		t.Fatal(r, ack)
+	}
+	settle(t, db, rid, "已核对发布记录", true)
+	wait(t, func() bool { return len(wire.recorded("worker")) == 2 })
+	if got := wire.recorded("worker")[1].text; got != "已核对发布记录" {
+		t.Fatal(got)
 	}
 }
 
@@ -404,4 +483,77 @@ func (s *transportFixture) SendCard(ctx context.Context, chatID, content, uuid s
 		return "", err
 	}
 	return "om_card_" + uuid, nil
+}
+
+func TestPrivateChatUpgradeRecoveryAndRevokedBinding(t *testing.T) {
+	t.Setenv("PMC_RUNTIME_DISABLED", "1")
+	path := filepath.Join(t.TempDir(), "restore.db")
+	wire := &transportFixture{appID: "private-test"}
+	old, err := platform.Open(path, bridgeBaseMigrations...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge := feishu.New(old, wire)
+	admin := chi.NewRouter()
+	bridge.Register(admin)
+	bind := func(id string) {
+		c := call(t, admin, "POST", "/feishu/pairing", map[string]string{"label": id}, 201)
+		msg := event("pair-"+id, id, c["command"].(string))
+		msg.ChatType = "p2p"
+		receive(t, bridge, msg)
+	}
+	bind("active")
+	bind("revoked")
+	var uuid string
+	if err := old.QueryRow("SELECT uuid FROM feishu_outbox WHERE message_id='pair-active'").Scan(&uuid); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, bridge, router := openBridge(t, path, wire)
+	msg := event("original", "active", "你好")
+	msg.ChatType = "p2p"
+	receive(t, bridge, msg)
+	other := event("before-pause", "revoked", "still queued")
+	other.ChatType = "p2p"
+	receive(t, bridge, other)
+	var id string
+	if err := db.QueryRow("SELECT id FROM feishu_bindings WHERE chat_id='revoked'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	call(t, router, "PATCH", "/feishu/bindings/"+id, map[string]any{"enabled": false, "revision": 1}, 200)
+	other.ID = "while-paused"
+	receive(t, bridge, other)
+	call(t, router, "PATCH", "/feishu/bindings/"+id, map[string]any{"enabled": true, "revision": 2}, 200)
+	receive(t, bridge, other)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, bridge, _ = openBridge(t, path, wire)
+	defer db.Close()
+	receive(t, bridge, msg)
+	chat := managerchat.New(db, managerchat.Config{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := chat.Start(ctx)
+	defer func() { cancel(); <-done }()
+	stop := runBridge(t, bridge)
+	defer stop()
+	wait(t, func() bool { return len(wire.recorded("original")) == 1 && len(wire.recorded("pair-active")) == 1 })
+	if got := wire.recorded("pair-active")[0].uuid; got != uuid {
+		t.Fatal("migration changed pending provider receipt", got, uuid)
+	}
+	if got := wire.recorded("original")[0].text; !strings.Contains(got, "网页 Manager Chat") {
+		t.Fatal(got)
+	}
+	wait(t, func() bool {
+		var count int
+		return db.QueryRow("SELECT count(*) FROM manager_chat_turns WHERE state='failed'").Scan(&count) == nil && count == 2
+	})
+	var failed, queued, revokedReplies int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM manager_chat_turns WHERE state='failed'),
+		(SELECT count(*) FROM runs),(SELECT count(*) FROM feishu_outbox WHERE message_id IN ('before-pause','while-paused'))`).Scan(&failed, &queued, &revokedReplies); err != nil || failed != 2 || queued != 0 || revokedReplies != 0 {
+		t.Fatal(err, failed, queued, revokedReplies)
+	}
 }

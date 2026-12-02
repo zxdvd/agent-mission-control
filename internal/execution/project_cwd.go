@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 )
 
 // A child Work item can inherit its owner's mission. An explicit mission on
@@ -98,6 +100,23 @@ func resolveDispatchCWD(ctx context.Context, q queryer, d *Dispatch) error {
 		}
 	}
 	return err
+}
+
+// ManagerDirectoryName checks just the selected directory entry, using the
+// same explicit, project and host defaults as a Manager dispatch.
+func ManagerDirectoryName(ctx context.Context, q queryer, projectID, cwd string) (string, error) {
+	d := Dispatch{TargetKind: "manager", ProjectID: projectID, CWD: cwd}
+	if err := resolveDispatchCWD(ctx, q, &d); err != nil {
+		return "", err
+	}
+	dir, err := filepath.Abs(effectiveCWD(d.CWD, loadRuntime().cwd))
+	if err != nil {
+		return "", nil
+	}
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		return filepath.Base(dir), nil
+	}
+	return "", nil
 }
 
 // Only a new selection needs a currently classified Project. Accepted inputs

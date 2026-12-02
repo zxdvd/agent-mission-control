@@ -21,7 +21,7 @@ flowchart TB
     native -->|通过 pmc 读上下文、写交接| cli
 ```
 
-图中 API、观察器、飞书接入和调度器都运行在同一个 `pmc-server` 进程中。Web Manager 的普通问答由服务内的对话模块调用模型；受理执行委托后才走调度器。外部使用者通过 HTTP 访问工作区，SQLite 文件由服务进程锁定。前端构建由 Go 按需提供，单独使用 CLI 时无需 Node。[进程装配](../cmd/pmc-server/main.go) · [路由](../cmd/pmc-server/router.go) · [Web 托管](../cmd/pmc-server/web.go)
+图中 API、观察器、飞书接入和调度器都运行在同一个 `pmc-server` 进程中。网页 Manager 和已配对飞书私聊的普通问答由同一对话模块调用模型；受理执行委托后才走调度器。外部使用者通过 HTTP 访问工作区，SQLite 文件由服务进程锁定。前端构建由 Go 按需提供，单独使用 CLI 时无需 Node。[进程装配](../cmd/pmc-server/main.go) · [路由](../cmd/pmc-server/router.go) · [Web 托管](../cmd/pmc-server/web.go)
 
 | 要改变的行为 | 先看哪里 | 谁持有对应状态 |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ flowchart TB
 | 核对“是什么时候、从哪里看到的” | [observer](../internal/observer) | 外部系统持有 MR / CR 的事实；观察器负责只读发现、按项观察及同步进度，通过账本更新快照。 |
 | 排队、按目标领取、续跑或核对中断的执行 | [execution](../internal/execution) | PMC 保存 Schedule、Pending、Run、尝试和交接。Herdr Core 报告进程状况，原生工具提供会话身份。 |
 | 从 Web Manager 问答、改项目或委托工作 | [managerchat](../internal/managerchat) · [managerops](../internal/managerops) | 对话模块保存消息、引用与回执，操作目录描述可调用的工作区操作。浏览器执行导航、复制等本地动作。 |
-| 从已配对飞书会话派活，或回复个人群的工作台摘要 | [feishu](../internal/feishu) | 接入模块保存配对关系、入站去重、摘要条目和回复状态。直接委托关联到相应执行；引用摘要的回复按条目指向原对话、问题或业务对象。[配对与摘要用法](feishu-manager.md) |
+| 与已配对飞书私聊对话、从群聊派活，或回复工作台摘要 | [feishu](../internal/feishu) | 接入模块保存配对关系、入站去重、摘要条目和回复状态。私聊入站消息关联到 Manager 对话轮次，群聊直接委托关联到相应执行。引用摘要的回复按条目指向原对话、问题或业务对象。[配对与摘要用法](feishu-manager.md) |
 | 数据库升级、备份、总览和活动流 | [platform](../internal/platform) · [localconfig](../internal/localconfig) | 平台层管理数据库和跨领域读取。用户在设置页保存的集成配置另存于数据库旁的文件。 |
 
 ## 一条外部 MR 怎样进入工作台

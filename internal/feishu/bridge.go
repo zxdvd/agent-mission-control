@@ -133,10 +133,13 @@ const maxInput = 64 << 10
 func (b *Bridge) Receive(ctx context.Context, msg IncomingMessage) error {
 	if !b.enabled() || (msg.AppID != "" && msg.AppID != b.appID) || msg.SenderType != "user" || msg.SenderID == "" ||
 		msg.ID == "" || msg.ChatID == "" || (msg.ChatType != "group" && msg.ChatType != "p2p") ||
-		msg.MessageType != "text" || len(msg.Text) > maxInput || !utf8.ValidString(msg.Text) {
+		(msg.MessageType != "text" && msg.MessageType != "post") || len(msg.Text) > maxInput || !utf8.ValidString(msg.Text) {
 		return nil
 	}
 	text := strings.TrimSpace(msg.Text)
+	if code, _ := addressedPair(text); msg.MessageType == "post" && code == "" {
+		return nil
+	}
 	if text == "" {
 		return nil
 	}
@@ -188,6 +191,9 @@ func (b *Bridge) Receive(ctx context.Context, msg IncomingMessage) error {
 				return "", err
 			}
 		}
+		if msg.ChatType == "p2p" {
+			return current.ID, b.receivePrivate(ctx, tx, current, msg, now)
+		}
 		id := "feishu:" + keyDigest(b.appID+"\x00"+msg.ID)
 		_, pending, err := execution.DispatchManagerMessage(ctx, tx, current.ID, execution.Dispatch{
 			Profile: current.Profile, CWD: current.CWD, Prompt: msg.Text, RequestID: id,
@@ -234,5 +240,5 @@ func (b *Bridge) acceptPair(ctx context.Context, tx *sql.Tx, msg IncomingMessage
 	if _, err := tx.ExecContext(ctx, "INSERT INTO feishu_inbox(app_id,message_id,binding_id,received_at) VALUES(?,?,?,?)", b.appID, msg.ID, id, now); err != nil {
 		return err
 	}
-	return b.addReply(ctx, tx, msg.ID, "pair", "此测试会话已连接到 PMC Manager。现在可直接发送委托。", now)
+	return b.addReply(ctx, tx, msg.ID, "pair", "此会话已连接到 PMC Manager。", now)
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
@@ -168,17 +169,18 @@ func retainsWorkContext(focus *Reference) bool {
 }
 
 type conversationFacts struct {
-	ReadAt        string             `json:"read_at"`
-	Focus         *Reference         `json:"focus,omitempty"`
-	References    messageReferences  `json:"message_references"`
-	CurrentWorkID string             `json:"current_work_id,omitempty"`
-	CurrentRunID  string             `json:"current_run_id,omitempty"`
-	Projects      []projectFact      `json:"projects,omitempty"`
-	Work          []workFact         `json:"work,omitempty"`
-	Artifacts     []artifactFact     `json:"artifacts,omitempty"`
-	Runs          []runFact          `json:"runs,omitempty"`
-	Verifications []verificationFact `json:"verifications,omitempty"`
-	Details       []detailFact       `json:"details,omitempty"`
+	WorkingDirectoryName string             `json:"verified_working_directory_name,omitempty"`
+	ReadAt               string             `json:"read_at"`
+	Focus                *Reference         `json:"focus,omitempty"`
+	References           messageReferences  `json:"message_references"`
+	CurrentWorkID        string             `json:"current_work_id,omitempty"`
+	CurrentRunID         string             `json:"current_run_id,omitempty"`
+	Projects             []projectFact      `json:"projects,omitempty"`
+	Work                 []workFact         `json:"work,omitempty"`
+	Artifacts            []artifactFact     `json:"artifacts,omitempty"`
+	Runs                 []runFact          `json:"runs,omitempty"`
+	Verifications        []verificationFact `json:"verifications,omitempty"`
+	Details              []detailFact       `json:"details,omitempty"`
 }
 
 type detailFact struct {
@@ -283,6 +285,10 @@ func LoadFacts(ctx context.Context, db *sql.DB, input ReasoningInput) (json.RawM
 	}
 	defer tx.Rollback()
 	facts := conversationFacts{ReadAt: time.Now().UTC().Format(time.RFC3339Nano), CurrentWorkID: input.CurrentWorkID, CurrentRunID: input.CurrentRunID}
+	facts.WorkingDirectoryName, err = execution.ManagerDirectoryName(ctx, tx, input.Message.ProjectID, input.Message.CWD)
+	if err != nil {
+		return nil, err
+	}
 	facts.References, err = readMessageReferences(ctx, tx, input.Message.Text)
 	if err != nil {
 		return nil, err

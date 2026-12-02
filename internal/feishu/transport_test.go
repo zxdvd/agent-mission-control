@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 )
 
@@ -253,5 +254,28 @@ func TestFeishuReplyAndReactionUseOriginalMessage(t *testing.T) {
 	var rejected *FeishuAPIError
 	if !errors.As(err, &rejected) || rejected.HTTPStatus != http.StatusForbidden || rejected.Code != 230002 || strings.Contains(err.Error(), appSecret) {
 		t.Fatalf("Feishu rejection did not preserve safe error codes: %v", err)
+	}
+}
+
+func TestIncomingCodeFormattedPairCommand(t *testing.T) {
+	const command = "/pmc pair ABCDEFG234567"
+	for _, item := range []struct{ name, content, want string }{
+		{"inline", `{"title":"","content":[[{"tag":"text","style":["code"],"text":"/pmc pair ABCDEFG234567"}]]}`, command},
+		{"localized code block", `{"zh_cn":{"title":"","content":[[{"tag":"code_block","language":"PlainText","text":"/pmc pair ABCDEFG234567\n"}]]}}`, command},
+		{"ordinary post", `{"content":[[{"tag":"text","text":"你好"}]]}`, ""},
+		{"attachment", `{"content":[[{"tag":"text","text":"/pmc pair ABCDEFG234567"},{"tag":"img"}]]}`, ""},
+		{"another paragraph", `{"content":[[{"tag":"text","text":"/pmc pair ABCDEFG234567"}],[{"tag":"text","text":"example"}]]}`, ""},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			var event larkim.P2MessageReceiveV1
+			data := fmt.Sprintf(`{"schema":"2.0","header":{"app_id":"app"},"event":{"sender":{"sender_type":"user","sender_id":{"open_id":"ou"}}, "message":{"message_id":"om_original","chat_id":"oc","chat_type":"p2p","message_type":"post","content":%q}}}`, item.content)
+			if err := json.Unmarshal([]byte(data), &event); err != nil {
+				t.Fatal(err)
+			}
+			msg, ok := incomingMessage("app", &event)
+			if !ok || msg.MessageType != "post" || msg.Text != item.want {
+				t.Fatal(msg, ok)
+			}
+		})
 	}
 }

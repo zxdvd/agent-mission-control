@@ -150,6 +150,8 @@ func incomingMessage(appID string, event *larkim.P2MessageReceiveV1) (IncomingMe
 			return IncomingMessage{}, false
 		}
 		result.Text = content.Text
+	} else if result.MessageType == "post" {
+		result.Text = pairedPostCommand(deref(message.Content))
 	}
 	if millis, err := strconv.ParseInt(deref(message.CreateTime), 10, 64); err == nil && millis > 0 {
 		result.CreatedAt = time.UnixMilli(millis).UTC()
@@ -267,4 +269,44 @@ func (t *WireTransport) SendCard(ctx context.Context, chatID, content, uuid stri
 		return "", errors.New("Feishu card returned no message receipt")
 	}
 	return deref(response.Data.MessageId), nil
+}
+
+// pairedPostCommand accepts only a standalone pairing command pasted by the
+// Feishu editor (inline text/code or one code block). Other posts stay inert.
+func pairedPostCommand(raw string) string {
+	if len(raw) > maxInput {
+		return ""
+	}
+	type paragraph struct {
+		Title   string                         `json:"title"`
+		Content [][]struct{ Tag, Text string } `json:"content"`
+	}
+	var post paragraph
+	if json.Unmarshal([]byte(raw), &post) != nil {
+		return ""
+	}
+	if post.Content == nil {
+		var locales map[string]paragraph
+		if json.Unmarshal([]byte(raw), &locales) != nil || len(locales) != 1 {
+			return ""
+		}
+		for _, p := range locales {
+			post = p
+		}
+	}
+	if strings.TrimSpace(post.Title) != "" || len(post.Content) != 1 {
+		return ""
+	}
+	var line strings.Builder
+	for _, part := range post.Content[0] {
+		if part.Tag != "text" && part.Tag != "code_block" {
+			return ""
+		}
+		line.WriteString(part.Text)
+	}
+	text := strings.TrimSpace(line.String())
+	if code, pair := addressedPair(text); !pair || code == "" {
+		return ""
+	}
+	return text
 }
