@@ -189,4 +189,12 @@ func TestDiscoveryActivityRevivesWatchWithoutReplacingDetail(t *testing.T) {
 		unconfirmed.ObservedAt != refreshed.ObservedAt {
 		t.Fatalf("malformed detailed time did not hold activity proof or retain history: %+v %s", unconfirmed, unconfirmed.Snapshot)
 	}
+	malformed.Store(false)
+	request(t, h, http.MethodPost, "/artifacts/"+a.ID+"/refresh", "", http.StatusAccepted, nil)
+	recovered := awaitArtifact(t, h, a.ID, "synced", "open")
+	var confirmed map[string]any
+	if err := json.Unmarshal(recovered.Snapshot, &confirmed); err != nil || confirmed["scm_detail_activity_unconfirmed"] == true ||
+		recovered.ObservedAt <= refreshed.ObservedAt {
+		t.Fatalf("valid detailed data did not restore activity confirmation: %+v %s", recovered, recovered.Snapshot)
+	}
 }
