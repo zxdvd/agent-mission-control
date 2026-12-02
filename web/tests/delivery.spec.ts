@@ -21,6 +21,41 @@ test('distinguishes absent SCM coverage from a confirmed empty list', async ({ p
   await expect(page).toHaveURL(/#\/settings$/)
 })
 
+test('switching Delivery scope clears previous filters and selection while preserving sort and density', async ({ page }) => {
+  const coverage = { state: 'confirmed', confirmed_zero: true }
+  const shared = {
+    id: 'A_shared-scope', title: '可在两个范围中显示的产物', uri: 'https://fixture.invalid/team/repo/-/merge_requests/3',
+    project: 'team/repo', kind: 'gitlab_mr', management_mode: 'tracked', discovery_reasons: ['owned'], observation_supported: true,
+    delivery: { freshness: 'fresh', merge: 'open', review: 'approved', verification: 'unknown', deployment: 'unconfirmed' },
+  }
+  const assigned = {
+    ...shared, id: 'A_review-scope', title: '待我评审的产物', uri: 'https://fixture.invalid/team/other/-/merge_requests/9',
+    project: 'team/other', discovery_reasons: ['review_requested'],
+    delivery: { ...shared.delivery, review_assignment: 'assigned' },
+  }
+  await page.route(/\/api\/v1\/delivery\?/, route => {
+    const params = new URL(route.request().url()).searchParams
+    const review = params.get('audience') === 'review'
+    const blockedByMineFilters = params.get('view') !== 'all' || ['q', 'project', 'platform', 'cursor'].some(key => params.has(key))
+    const items = review ? blockedByMineFilters ? [] : [shared, assigned] : [shared]
+    return route.fulfill({ json: { items, next_cursor: '', coverage } })
+  })
+  await connect(page)
+  await page.goto('/#/delivery?audience=mine&view=ready&q=我的项目&project=team%2Frepo&platform=gitlab&cursor=mine-cursor&sort=observed&compact=1')
+  const main = page.getByRole('main')
+  const sharedRow = main.getByRole('row', { name: /可在两个范围中显示的产物/ })
+  const selection = sharedRow.getByRole('checkbox')
+  await selection.check()
+  await expect(main.getByText('已选 1 项可见产物')).toBeVisible()
+  await main.getByRole('button', { name: /^待我评审/ }).click()
+
+  await expect(main.getByText(assigned.title, { exact: true })).toBeVisible()
+  await expect(selection).not.toBeChecked()
+  await expect(main.getByLabel('搜索产物')).toHaveValue('')
+  await expect(main.getByRole('button', { name: /^全部 / })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page).toHaveURL(/#\/delivery\?audience=review&sort=observed&compact=1$/)
+})
+
 test('registers an artifact, filters Delivery, and records linked verification through the UI', async ({ page, request }) => {
   await connect(page)
   await page.getByRole('button', { name: '登记产物', exact: true }).click()

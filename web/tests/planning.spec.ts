@@ -71,3 +71,52 @@ test('work details show deployment evidence for each linked output and mark an u
   await expect(unconfirmed).toContainText('部署未确认')
   await expect(unconfirmed).toContainText('等待首次同步')
 })
+
+test('Work continuation links open only active records from the top of the drawer', async ({ page, request }) => {
+  const work = await create(request, '/work', { title: '直接接续本地演练', continuation_md: '按当前记录核对接续' })
+  const target = { target_kind: 'work', target: work.id }
+  const stopped = await create(request, '/runs', { ...target, prompt: '已取消的执行' })
+  await create(request, `/runs/${stopped.id}/cancel`, {})
+  const run = await create(request, '/runs', { ...target, prompt: '排队中的演练执行' })
+  const schedule = await create(request, '/schedules', { ...target, after: '2h', prompt: '已启用的后续演练' })
+  const paused = await create(request, '/schedules', { ...target, after: '24h', prompt: '已暂停的安排' })
+  await create(request, `/schedules/${paused.id}/pause`, {})
+  const binding = { management_mode: 'managed', primary_followup_kind: 'work', primary_followup_ref: work.id }
+  const artifact = await create(request, '/artifacts', {
+    ...binding, title: '绑定事件接续的产物', uri: 'https://fixture.invalid/work-continuation/managed',
+  })
+  await create(request, '/artifacts', {
+    ...binding, hidden: true, title: '已隐藏的跟进产物', uri: 'https://fixture.invalid/work-continuation/hidden',
+  })
+  await create(request, '/artifacts', {
+    work_id: work.id, title: '仅观察的关联产物', uri: 'https://fixture.invalid/work-continuation/tracked',
+  })
+  const scope = { target_type: 'work', target_id: work.id }
+  const attention = await create(request, '/attentions', { ...scope, question: '是否继续演练？' })
+  const withdrawn = await create(request, '/attentions', { ...scope, question: '已撤回的问题' })
+  const withdrawal = await request.patch(`/api/v1/attentions/${withdrawn.id}`, { headers, data: {
+    state: 'withdrawn', reason: '演练结束', expected_revision: withdrawn.revision,
+  } })
+  expect(withdrawal.ok(), await withdrawal.text()).toBeTruthy()
+
+  await connect(page, '#/work/work/' + work.id)
+  const drawer = page.getByRole('dialog', { name: '工作详情' })
+  const continuation = drawer.locator('section').filter({ has: page.getByRole('heading', { name: '实际接续安排' }) })
+  const records = [
+    { title: run.prompt, kind: 'run', id: run.id, dialog: '执行详情' },
+    { title: schedule.prompt, kind: 'schedule', id: schedule.id, dialog: '定时安排详情' },
+    { title: artifact.title, kind: 'artifact', id: artifact.id, dialog: '产物详情' },
+    { title: attention.question, kind: 'attention', id: attention.id, dialog: '关注事项详情' },
+  ]
+  for (const record of records) await expect(continuation.getByRole('button', { name: record.title, exact: false })).toBeVisible()
+  for (const title of ['已取消的执行', '已暂停的安排', '已隐藏的跟进产物', '仅观察的关联产物', '已撤回的问题']) {
+    await expect(continuation.getByRole('button', { name: title, exact: false })).toHaveCount(0)
+  }
+  for (const record of records) {
+    await continuation.getByRole('button', { name: record.title, exact: false }).click()
+    await expect(page).toHaveURL(new RegExp(`/${record.kind}/${record.id}$`))
+    await expect(page.getByRole('dialog', { name: record.dialog })).toContainText(record.title)
+    await page.goBack()
+    await expect(drawer.getByRole('button', { name: '概况' })).toHaveAttribute('aria-pressed', 'true')
+  }
+})

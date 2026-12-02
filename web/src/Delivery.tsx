@@ -25,6 +25,8 @@ const filterFields: [string, string, Option[]][] = [
   ['merge', '合并', [['', '全部'], ['open', 'Open'], ['merged', 'Merged'], ['unknown', '未知']]],
   ['deployment', '生产部署', [['', '全部'], ['confirmed', '已确认部署'], ['unconfirmed', '部署未确认'], ['rolled_back', '已知回滚'], ['na', '无记录 / 不适用']]],
 ]
+const filterKeys = ['project', 'q', ...filterFields.map(([field]) => field)]
+const clearedFilters = Object.fromEntries([...filterKeys, 'view'].map(key => [key, '']))
 
 function withScope(params: URLSearchParams, scope: string) {
   params.set('audience', scope === 'hidden' ? 'all' : scope)
@@ -86,7 +88,7 @@ export function Delivery() {
   }, [search, searchQuery, query.toString()])
 
   const params = withScope(new URLSearchParams({ sort, view, environment }), scope)
-  for (const key of ['project', 'q', 'cursor', ...filterFields.map(([field]) => field)]) {
+  for (const key of [...filterKeys, 'cursor']) {
     const value = query.get(key)
     if (value) params.set(key, value)
   }
@@ -155,7 +157,16 @@ export function Delivery() {
   }
 
   function clearFilters() {
-    change({ ...Object.fromEntries(fields.map(([field]) => [field, ''])), view: '', q: '' })
+    setSearch('')
+    change(clearedFilters)
+  }
+
+  function changeScope(nextScope: string) {
+    const hidden = nextScope === 'hidden'
+    setSearch('')
+    setSelected(new Set())
+    setConfirmManage(false)
+    change({ ...clearedFilters, scope: '', hidden: hidden ? 'true' : '', audience: hidden ? 'all' : nextScope })
   }
 
   function toggle(id: string) {
@@ -212,7 +223,7 @@ export function Delivery() {
     <div className="scopebar" aria-label="交付范围">
       {scopes.filter(([key]) => key !== 'hidden' || scope === 'hidden' || Boolean(summary.data?.hidden?.counts.all)).map(([key, label]) =>
         <button key={key} className={`scope-option ${scope === key ? 'active' : ''}`} aria-pressed={scope === key}
-          onClick={() => change({ scope: '', hidden: key === 'hidden' ? 'true' : '', audience: key === 'hidden' ? 'all' : key })}>
+          onClick={() => changeScope(key)}>
           {label}<span className="scope-count">{visibleCount(summary.data?.[key], 'all', key === 'hidden')}</span>
         </button>)}
       <div className="scope-end row tiny muted">

@@ -22,6 +22,15 @@ func Register(router chi.Router, db *sql.DB) {
 		values := r.URL.Query()
 		query, args := addListFilters("SELECT "+runColumns+" FROM runs WHERE 1=1", nil, values,
 			listFilter{"target_kind", "target_kind"}, listFilter{"target", "target"}, listFilter{"status", "status"})
+		if flag := values.Get("active"); flag != "" {
+			value, err := strconv.ParseBool(flag)
+			if err != nil {
+				reply[any](w, 0, nil, invalid("active must be a boolean"))
+				return
+			}
+			query += " AND (status IN ('starting','running','unknown','queued') OR needs_review)=?"
+			args = append(args, value)
+		}
 		if flag := values.Get("reconcile"); flag != "" {
 			value, err := strconv.ParseBool(flag)
 			if err != nil {

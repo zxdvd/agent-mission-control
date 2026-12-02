@@ -4,6 +4,7 @@ import { api, APIError, Icon, PageHeader, State, useApp, useData, write } from '
 import type { Row } from './shared'
 import { DeliveryLabel, Freshness } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
+import { RunTag, runTitle, scheduleTitle, useList } from './operations-ui'
 import './planning.css'
 
 type Page = { items: Row[]; next_cursor?: string }
@@ -711,6 +712,34 @@ function WorkProgress({ work, onCancel }: { work: Row; onCancel(): void }) {
     <div className="modal-actions"><button type="button" className="btn" onClick={onCancel}>取消</button><button type="submit" className="btn primary" disabled={mutation.busy}>保存进展</button></div>
   </form>
 }
+
+function ContinuationLinks({ path, kind, label, icon, title }: { path: string; kind: string; label: string; icon: string; title(row: Row): ReactNode }) {
+  const records = useList(path)
+  if (records.error) return <button className="link" type="button" onClick={records.reload}>重试读取{label}</button>
+  return <>
+    {records.data?.items.map(row => <TargetLink key={row.id} kind={kind} id={row.id}>
+      <span className="row"><Icon size="sm" name={icon} />{title(row)}</span>
+    </TargetLink>)}
+    {records.previous && <button className="link" type="button" onClick={records.previous}>上一组{label}</button>}
+    {records.next && <button className="link" type="button" onClick={records.next}>下一组{label}</button>}
+  </>
+}
+
+function WorkContinuationLinks({ work }: { work: Row }) {
+  const target = { target_kind: 'work', target: work.id, limit: '4' }
+  return <div className="continuation-links">
+    {work.status === 'open' && <>
+      <ContinuationLinks path={endpoint('/runs', { ...target, active: 'true' })} kind="run" label="执行" icon="terminal"
+        title={run => <>{runTitle(run)} <RunTag run={run} /></>} />
+      <ContinuationLinks path={endpoint('/schedules', { ...target, state: 'active' })} kind="schedule" label="安排" icon="clock" title={scheduleTitle} />
+      <ContinuationLinks path={endpoint('/artifacts', { primary_followup_work_id: work.id, management_mode: 'managed', limit: '4' })}
+        kind="artifact" label="事件接续" icon="git" title={artifact => `${artifact.title || artifact.id} · 事件接续`} />
+    </>}
+    <ContinuationLinks path={endpoint('/attentions', { target_type: 'work', target_id: work.id, state: 'open', limit: '4' })}
+      kind="attention" label="待决定事项" icon="alert" title={attention => `待决定 · ${attention.question}`} />
+  </div>
+}
+
 export function WorkDetail({ id }: DetailProps) {
   const { open, detailTab: tab, setDetailTab } = useApp()
   const path = `/work/${segment(id)}`
@@ -734,6 +763,7 @@ export function WorkDetail({ id }: DetailProps) {
     </Section> : <>
       <Section title="实际接续安排">
         <div className="continuation-box"><div className="row"><Icon name="link" size="sm" /><span className="grow">{work.continuation_md ? '已记录接续' : '暂无接续摘要'}</span>{work.operational && <StateTag value={work.operational} options={operations} />}<button type="button" className="link" onClick={() => setEdit(true)}>编辑接续</button></div>
+          <WorkContinuationLinks work={work} />
           {work.continuation_md && <RichText value={work.continuation_md} />}
           {work.next_due_at && <div className="tiny muted">下次安排 · {displayDate(work.next_due_at, true)}</div>}
         </div>

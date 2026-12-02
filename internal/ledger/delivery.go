@@ -379,6 +379,15 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		filter += ` AND EXISTS(SELECT 1 FROM artifact_links l WHERE l.artifact_id=a.id AND l.work_id=?)`
 		filterArgs = append(filterArgs, workID)
 	}
+	if work := q.Get("primary_followup_work_id"); work != "" {
+		workID, err := findID(ctx, s.db, "work_items", work)
+		if err != nil {
+			respond(w, 0, nil, err)
+			return
+		}
+		filter += ` AND a.primary_followup_kind='work' AND a.primary_followup_ref=?`
+		filterArgs = append(filterArgs, workID)
+	}
 	if term := q.Get("q"); term != "" {
 		filter += ` AND (instr(lower(a.title || ' ' || a.uri || ' ' || a.project || ' ' || a.account || ' ' || a.id),lower(?))>0
 			OR EXISTS(SELECT 1 FROM artifact_labels l WHERE l.artifact_id=a.id AND instr(lower(l.label),lower(?))>0))`
