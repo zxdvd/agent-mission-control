@@ -92,12 +92,8 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 			return Artifact{}, err
 		}
 	}
-	if current.ObservedAt != "" && changedAfter(current.ObservedAt, o.ObservedAt) {
-		return getArtifact(ctx, tx, current.ID)
-	}
-	if o.ExternalUpdatedAt != "" && changedAfter(current.ExternalUpdatedAt, o.ExternalUpdatedAt) {
-		return getArtifact(ctx, tx, current.ID)
-	}
+	stale := changedAfter(current.ObservedAt, o.ObservedAt) ||
+		o.ExternalUpdatedAt != "" && changedAfter(current.ExternalUpdatedAt, o.ExternalUpdatedAt)
 	before, err := readSnapshot(current.Snapshot)
 	if err != nil {
 		return Artifact{}, err
@@ -107,15 +103,17 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 		return Artifact{}, err
 	}
 	conflict, terminal := detailLifecycleConflict(before, incoming, o.ExternalUpdatedAt)
-	if conflict && !terminal {
+	if stale || conflict && !terminal {
 		created, _ := time.Parse(time.RFC3339Nano, snapshotString(incoming, "external_created_at"))
 		if retainProviderCreation(before, created) {
 			if _, err := tx.ExecContext(ctx, "UPDATE artifacts SET snapshot_json=? WHERE id=?", jsonValue(before), current.ID); err != nil {
 				return Artifact{}, err
 			}
 		}
-		if err := setSyncError(ctx, tx, current, o.ObservedAt, o.CheckedAt, "provider detail has not caught up with its listed lifecycle"); err != nil {
-			return Artifact{}, err
+		if !stale {
+			if err := setSyncError(ctx, tx, current, o.ObservedAt, o.CheckedAt, "provider detail has not caught up with its listed lifecycle"); err != nil {
+				return Artifact{}, err
+			}
 		}
 		return getArtifact(ctx, tx, current.ID)
 	}

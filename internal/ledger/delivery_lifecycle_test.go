@@ -154,3 +154,21 @@ func recordDiscovery(t *testing.T, db *sql.DB, id string, evidence ledger.Discov
 		t.Fatal(err)
 	}
 }
+
+func TestDelayedDetailCanBackfillCreationWithoutChangingLifecycle(t *testing.T) {
+	app, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	id := createMR(t, app, 184, "")
+	at := time.Now().UTC().Truncate(time.Second)
+	creation := at.Add(-200 * 24 * time.Hour)
+	observe(t, db, id, ledger.Observation{ExternalUpdatedAt: at.Format(time.RFC3339Nano),
+		Snapshot: json.RawMessage(`{"merge":"merged","revision":"current"}`)})
+	observe(t, db, id, ledger.Observation{ExternalUpdatedAt: at.Add(-time.Minute).Format(time.RFC3339Nano),
+		Snapshot: json.RawMessage(fmt.Sprintf(`{"merge":"open","revision":"old","external_created_at":%q}`, creation.Format(time.RFC3339Nano)))})
+	row := request(t, app, http.MethodGet, "/artifacts/"+id, "", http.StatusOK)
+	snapshot := row["snapshot"].(map[string]any)
+	got, err := time.Parse(time.RFC3339Nano, fmt.Sprint(snapshot["external_created_at"]))
+	if err != nil || !got.Equal(creation) || snapshot["merge"] != "merged" || snapshot["revision"] != "current" || row["sync_status"] != "synced" {
+		t.Fatalf("late detail should supply only the missing creation date: %v", row)
+	}
+}
