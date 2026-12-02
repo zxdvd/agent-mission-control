@@ -6,6 +6,8 @@ PMC v3 includes a self-hosted Go HTTP server, a local SQLite database, a web wor
 
 The implementation follows the v1.3 product design and the v1.3.3 workspace preview.
 
+For the design history, current architecture and decision records, see the [PMC v3 design guide / 设计文档](docs/README.md). Contributors can start with the [repository constraints](AGENTS.md).
+
 ## Run locally
 
 Build from the v3 branch with the Go version in `go.mod`. The optional browser build uses Node 20.19+ on the 20.x line or Node 22.12+. Use `make build` alone for the Go server and CLI.
