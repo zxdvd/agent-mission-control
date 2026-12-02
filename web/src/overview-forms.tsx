@@ -268,7 +268,7 @@ function CreateFooter({ busy, disabled, label }: { busy: boolean; disabled: bool
 }
 
 export function AttentionCreate() {
-  const { open, close, refresh, notify } = useApp()
+  const { open, refresh, notify } = useApp()
   const [target, setTarget] = useState<TargetValue>({ type: '', id: '' })
   const action = useAction()
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -282,7 +282,6 @@ export function AttentionCreate() {
         context: String(form.get('context') ?? ''), recommendation: String(form.get('recommendation') ?? ''),
         impact: String(form.get('impact') ?? ''), evidence_refs: recordIDs(String(form.get('evidence') ?? '')), actor: rootActor,
       })
-      close()
       refresh()
       open('attention', row.id)
       notify('待决定问题已登记')
@@ -301,7 +300,7 @@ export function AttentionCreate() {
 }
 
 export function UpdateCreate() {
-  const { open, close, refresh, notify } = useApp()
+  const { open, refresh, notify } = useApp()
   const [target, setTarget] = useState<TargetValue>({ type: '', id: '' })
   const action = useAction()
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -314,7 +313,6 @@ export function UpdateCreate() {
         kind: String(form.get('kind')), summary, target_type: target.type, target_id: target.type ? target.id.trim() : '',
         evidence_refs: recordIDs(String(form.get('evidence') ?? '')), actor: rootActor,
       })
-      close()
       refresh()
       open('update', row.id)
       notify('更新已记录')

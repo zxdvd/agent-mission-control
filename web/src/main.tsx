@@ -53,6 +53,7 @@ type DrawerParent = { detail: Detail; title: string }
 type AppRoute = Route & {
   // An empty array means this drawer was opened from a list in this tab.
   drawerParents?: DrawerParent[]
+  createFromWorkspace?: boolean
   managerFromDrawer?: boolean
 }
 
@@ -62,6 +63,7 @@ function readAppRoute(): AppRoute {
   return {
     ...route,
     drawerParents: route.detail && Array.isArray(state?.drawerParents) ? state.drawerParents : undefined,
+    createFromWorkspace: Boolean(route.create && state?.createFromWorkspace === true),
     managerFromDrawer: route.page === 'manager' && state?.managerFromDrawer === true,
   }
 }
@@ -248,7 +250,11 @@ function App() {
   const navigateTo = useCallback((next: AppRoute, replace = false) => {
     const hash = routeHash(next)
     if (hash !== window.location.hash) {
-      const state = { drawerParents: next.drawerParents, managerFromDrawer: next.managerFromDrawer }
+      const state = {
+        drawerParents: next.drawerParents,
+        createFromWorkspace: next.createFromWorkspace,
+        managerFromDrawer: next.managerFromDrawer,
+      }
       if (replace) window.history.replaceState(state, '', hash)
       else window.history.pushState(state, '', hash)
     }
@@ -286,11 +292,16 @@ function App() {
         setModal({ kind: 'create', entity: id })
       } else {
         setModal(undefined)
-        navigateTo({ page: route.page, query: route.query, create: id })
+        navigateTo({ page: route.page, query: route.query, create: id, createFromWorkspace: true })
       }
       return
     }
     if (!isDetailKind(kind) || !id) return
+    const fromCreate = Boolean(route.create || ephemeralModal?.kind === 'create')
+    const current = fromCreate ? readRoute() : route
+    // Late saves may refresh the data. Only the submitting form can open the created detail.
+    if (fromCreate && (goingBack.current || !modalPanel?.isConnected || current.page !== route.page ||
+        current.create !== route.create || current.detail?.kind !== route.detail?.kind || current.detail?.id !== route.detail?.id)) return
     rememberFocus()
     setModal(undefined)
     if (detailKey === `${kind}:${id}`) {
@@ -298,13 +309,13 @@ function App() {
       return
     }
     // History state belongs to this tab's navigation. Copied detail URLs remain standalone links.
-    const drawerParents = route.create ? undefined : [...(route.drawerParents ?? [])]
+    const drawerParents = route.create && !route.createFromWorkspace ? undefined : [...(route.drawerParents ?? [])]
     if (route.detail && drawerParents) {
       const title = drawerPanel?.querySelector('h1')?.textContent?.trim() || details[route.detail.kind].label
       drawerParents.push({ detail: route.detail, title })
     }
-    navigateTo({ page: route.page, query: route.query, detail: { kind, id, tab }, drawerParents })
-  }, [detailKey, drawerPanel, navigateTo, rememberFocus, route, setDetailTab])
+    navigateTo({ page: route.page, query: current.query, detail: { kind, id, tab }, drawerParents }, Boolean(route.create))
+  }, [detailKey, drawerPanel, ephemeralModal?.kind, modalPanel, navigateTo, rememberFocus, route, setDetailTab])
 
   const showChat = useCallback((opener: HTMLButtonElement) => {
     opener.focus({ preventScroll: true })
@@ -340,7 +351,7 @@ function App() {
     }
     else if (ephemeralModal) setModal(undefined)
     else if (chatVisible) minimizeChat()
-    else if (route.drawerParents) goBack()
+    else if (route.drawerParents || route.createFromWorkspace) goBack()
     else if (route.create || route.detail) navigateTo({ page: route.page, query: route.query }, true)
     else setMenuOpen(false)
   }, [authOpen, chatVisible, connecting, ephemeralModal, goBack, minimizeChat, navigateTo, route])

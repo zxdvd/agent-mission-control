@@ -197,3 +197,155 @@ test('a reloaded nested detail keeps its return history and a standalone link cl
   await standaloneDrawer.getByRole('button', { name: '关闭详情' }).click()
   await expect(standalone).toHaveURL(list)
 })
+
+test('canceling a create form keeps browser Back pointed at the originating project', async ({ page, request }) => {
+  const project = await record(request, 'missions', { title: '取消创建后返回的项目', kind: 'project' })
+  const projectURL = `/#/missions/mission/${project.id}?kind=project`
+  const workURL = `/#/work?mission_id=${project.id}`
+  await page.goto(projectURL)
+  await connect(page)
+
+  const projectDrawer = page.getByRole('dialog', { name: '目标与项目详情' })
+  await projectDrawer.getByRole('button', { name: '筛选此项目的工作' }).click()
+  await expect(page).toHaveURL(workURL)
+  const launcher = page.getByRole('button', { name: '新建工作', exact: true })
+  await launcher.click()
+  const form = page.getByRole('dialog', { name: '新建工作' })
+  await form.getByRole('textbox', { name: '工作标题' }).fill('取消的草稿')
+  await form.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(page).toHaveURL(workURL)
+  await expect(launcher).toBeFocused()
+  await page.goBack()
+  await expect(page).toHaveURL(projectURL)
+  await expect(projectDrawer.getByRole('heading', { name: project.title })).toBeVisible()
+})
+
+test('browser Back from a saved record returns to the filtered list without reopening the form', async ({ page, request }) => {
+  const project = await record(request, 'missions', { title: '保存创建时关联的项目', kind: 'project' })
+  const workURL = `/#/work?mission_id=${project.id}`
+  await page.goto(workURL)
+  await connect(page)
+
+  const launcher = page.getByRole('button', { name: '新建工作', exact: true })
+  await launcher.click()
+  const form = page.getByRole('dialog', { name: '新建工作' })
+  await expect(form.getByRole('combobox', { name: '所属项目、目标或服务' })).toHaveValue(project.id)
+  const title = '已提交的新工作'
+  await form.getByRole('textbox', { name: '工作标题' }).fill(title)
+  await form.getByRole('button', { name: '新建工作', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '工作详情' })
+  await expect(drawer.getByRole('heading', { name: title })).toBeVisible()
+
+  await page.goBack()
+  await expect(page).toHaveURL(workURL)
+  await expect(form).toBeHidden()
+  await expect(launcher).toBeFocused()
+  await expect(page.getByRole('main').getByRole('button', { name: new RegExp(title) })).toBeVisible()
+
+  await page.goForward()
+  await expect(drawer.getByRole('heading', { name: title })).toBeVisible()
+  await drawer.getByRole('button', { name: '关闭详情' }).click()
+  await expect(page).toHaveURL(workURL)
+  await expect(launcher).toBeFocused()
+})
+
+test('saving a directly linked create form leaves a detail link with a list fallback', async ({ page }) => {
+  const list = '/#/overview?homeScope=review'
+  await page.goto('/#/work')
+  await connect(page)
+  await page.goto('/#/overview/create/update?homeScope=review')
+
+  const form = page.getByRole('dialog', { name: '补充进展' })
+  const summary = '从独立表单链接补充发布进展'
+  await form.getByRole('textbox', { name: '摘要' }).fill(summary)
+  await form.getByRole('button', { name: '记录更新' }).click()
+  const drawer = page.getByRole('dialog', { name: '进展详情' })
+  await expect(drawer.getByRole('heading', { name: summary })).toBeVisible()
+
+  await drawer.getByRole('button', { name: '关闭详情' }).click()
+  await expect(page).toHaveURL(list)
+  await page.goBack()
+  await expect(page).toHaveURL('/#/work')
+})
+
+async function holdWorkCreation(page: Page) {
+  let release!: () => void
+  const allowSave = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/work', async route => {
+    if (route.request().method() === 'POST') await allowSave
+    await route.continue()
+  })
+  const submitted = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/v1/work'))
+  return { submitted, release }
+}
+
+test('a pending save cannot replace a newly opened copy of the same form', async ({ page }) => {
+  const list = '/#/work?status=open'
+  await page.goto(list)
+  await connect(page)
+  const launcher = page.getByRole('main').getByRole('button', { name: '新建工作', exact: true })
+  await launcher.click()
+  const form = page.getByRole('dialog', { name: '新建工作' })
+  const draft = form.getByRole('textbox', { name: '工作标题' })
+  const formURL = page.url()
+  const title = '离开表单后保存的工作'
+  await draft.fill(title)
+
+  const save = await holdWorkCreation(page)
+  try {
+    await form.getByRole('button', { name: '新建工作', exact: true }).click()
+    await save.submitted
+    await page.goBack()
+    await expect(page).toHaveURL(list)
+    await launcher.click()
+    await expect(page).toHaveURL(formURL)
+    await draft.fill('第二张表单的草稿')
+  } finally {
+    save.release()
+  }
+  await expect(page.getByText('已创建记录', { exact: true })).toBeVisible()
+  await expect(draft).toHaveValue('第二张表单的草稿')
+  await form.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(page.getByRole('main').getByRole('button', { name: new RegExp(title) })).toBeVisible()
+  await expect(page).toHaveURL(list)
+})
+
+for (const goToProject of [false, true]) {
+  test(`a pending save from a dismissed related form preserves the ${goToProject ? 'project' : 'work'} detail`, async ({ page, request }) => {
+    const project = await record(request, 'missions', { title: '从临时表单返回的项目', kind: 'project' })
+    const work = await record(request, 'work', { title: '打开临时表单的工作', mission_id: project.id })
+    const projectURL = `/#/missions/mission/${project.id}`
+    const workURL = `/#/missions/work/${work.id}`
+    await page.goto(projectURL)
+    await connect(page)
+    const projectDrawer = page.getByRole('dialog', { name: '目标与项目详情' })
+    await projectDrawer.getByRole('button', { name: new RegExp(work.title) }).click()
+    const drawer = page.getByRole('dialog', { name: '工作详情' })
+    await drawer.getByRole('button', { name: '打开 Manager Chat' }).click()
+    const chat = page.getByRole('dialog', { name: 'Manager Chat' })
+    await chat.getByRole('textbox', { name: 'Manager 消息' }).fill('展示新建工作表单。')
+    await chat.getByRole('button', { name: '发送消息', exact: true }).click()
+    const form = page.getByRole('dialog', { name: '新建工作' })
+    await expect(form).toBeVisible({ timeout: 15_000 })
+    await expect(page).toHaveURL(workURL)
+    await form.getByRole('textbox', { name: '工作标题' }).fill('临时表单迟到的保存')
+
+    const expectedURL = goToProject ? projectURL : workURL
+    const save = await holdWorkCreation(page)
+    try {
+      await form.getByRole('button', { name: '新建工作', exact: true }).click()
+      await save.submitted
+      await page.keyboard.press('Escape')
+      await expect(form).toBeHidden()
+      await chat.getByRole('button', { name: '最小化 Manager Chat' }).click()
+      if (goToProject) await page.goBack()
+      await expect(page).toHaveURL(expectedURL)
+    } finally {
+      save.release()
+    }
+    await expect(page.getByText('已创建记录', { exact: true })).toBeVisible()
+    await expect(page).toHaveURL(expectedURL)
+    const expectedDrawer = goToProject ? projectDrawer : drawer
+    await expect(expectedDrawer.getByRole('heading', { name: goToProject ? project.title : work.title })).toBeVisible()
+  })
+}

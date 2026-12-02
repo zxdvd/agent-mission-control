@@ -26,6 +26,8 @@ function decision(input) {
       return domainAction('ui.open_secure_form', { path: { form: 'api-token' } })
     case '打开飞书字段表单。':
       return domainAction('ui.open_secure_form', { path: { form: 'feishu-settings' } })
+    case '展示新建工作表单。':
+      return domainAction('ui.open_form', { path: { form: 'work' } })
     case '打开待执行工作。':
       return domainAction('ui.navigate', { path: { page: 'work' }, query: { status: 'open', operational: 'queued' } })
     case '打开总览里指派给我的开放评审。':
