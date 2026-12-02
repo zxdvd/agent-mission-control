@@ -73,7 +73,7 @@ export function ReviewNext({ artifact }: { artifact: Artifact }) {
   const d = artifact.delivery
   if (d.merge !== 'open') return null
   const steps: Record<string, string> = {
-    changes_requested: '需要修改', unresolved_discussion: '行内讨论待处理',
+    merge_conflict: '合并冲突', rebase_required: '需要 rebase', changes_requested: '评审要求修改', unresolved_discussion: '行内讨论待处理',
     waiting_review: artifact.kind === 'gerrit_change' ? '等人评审（Code-Review）' : '等人评审',
     waiting_checks: artifact.kind === 'gerrit_change' ? '等必需检查（Verified）' : '等必需检查',
     ci_in_progress: 'CI 运行中', ci_failed: 'CI 未通过', ready: '已满足合并条件', unknown: '提交条件待同步',

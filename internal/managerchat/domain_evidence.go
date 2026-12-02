@@ -71,7 +71,8 @@ func compactArtifactEvidence(raw json.RawMessage) json.RawMessage {
 	var snapshot, delivery map[string]json.RawMessage
 	_ = json.Unmarshal(record["snapshot"], &snapshot)
 	_ = json.Unmarshal(record["delivery"], &delivery)
-	out["snapshot"], _ = json.Marshal(keep(snapshot, "revision", "ci", "author", "draft", "discovered_updated_at", "discovered_merge_updated_at", "scm_detail_activity_unconfirmed"))
+	out["snapshot"], _ = json.Marshal(keep(snapshot, "revision", "ci", "author", "draft", "gitlab_detailed_merge_status",
+		"blocking_discussions_resolved", "feedback_count", "discussion_coverage", "discovered_updated_at", "discovered_merge_updated_at", "scm_detail_activity_unconfirmed"))
 	out["delivery"], _ = json.Marshal(keep(delivery, "mine", "merge", "merge_source", "freshness", "personal_review", "review", "review_assignment", "review_steps", "mergeability", "verification", "deployment"))
 	row, _ := json.Marshal(out)
 	return row

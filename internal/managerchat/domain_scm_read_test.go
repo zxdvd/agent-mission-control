@@ -50,6 +50,18 @@ func TestManagerAnswersHistoricalSCMRead(t *testing.T) {
 			snapshot["gitlab_detailed_merge_status"] = "requested_changes"
 		case 1:
 			snapshot["submit_records"] = []any{map[string]any{"labels": []any{map[string]string{"label": "Verified", "status": "NEED"}}}}
+		case 2, 4:
+			snapshot["gitlab_detailed_merge_status"] = "conflict"
+			snapshot["blocking_discussions_resolved"] = true
+			snapshot["discussion_coverage"] = "complete"
+			snapshot["review"] = "not_requested"
+			snapshot["feedback"] = []any{}
+			if i == 4 {
+				snapshot["review"] = "feedback"
+				snapshot["feedback"] = []any{map[string]any{"kind": "comment", "body": "请说明兼容性", "resolvable": false}}
+			}
+		case 6:
+			snapshot["gitlab_detailed_merge_status"] = "need_rebase"
 		case 3:
 			date = ""
 			snapshot["discovered_updated_at"] = old
@@ -75,7 +87,7 @@ func TestManagerAnswersHistoricalSCMRead(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM activity").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	reply := fmt.Sprintf("需我处理\n- [变更 00](%s) · %s，已请求修改。\n等别人或等 CI\n- [变更 01](%s) · %s，Verified 门禁待通过。\n证据不足\n- [变更 03](%s) · %s，仅有列表活动记录，下一步由谁处理还不清楚。", link(0), old[:10], link(1), old[:10], link(3), old[:10])
+	reply := fmt.Sprintf("需我处理\n- [变更 00](%s) · %s，已请求修改。\n- [变更 02](%s) · %s，合并冲突，若还要继续请处理。\n- [变更 04](%s) · %s，有合并冲突，也有一条评审反馈；若继续推进，需分别核对。\n等别人或等 CI\n- [变更 01](%s) · %s，Verified 门禁待通过。\n证据不足\n- [变更 03](%s) · %s，仅有列表活动记录，下一步由谁处理还不清楚。", link(0), old[:10], link(2), old[:10], link(4), old[:10], link(1), old[:10], link(3), old[:10])
 	t.Setenv("PMC_TEST_MANAGER_SUMMARY", quotedDecision(t, map[string]any{"kind": "reply", "reply": reply}))
 	runningChat(t, chat)
 	requested := sendTurn(t, router, "old-scm", oldSCMQuestion)
@@ -123,6 +135,27 @@ func TestManagerAnswersHistoricalSCMRead(t *testing.T) {
 	}
 	if !slices.Contains(found[link(0)].Delivery.ReviewSteps, "changes_requested") || !slices.Contains(found[link(1)].Delivery.ReviewSteps, "waiting_checks") || !slices.Contains(found[link(3)].Delivery.ReviewSteps, "unknown") || !strings.Contains(string(found[link(3)].Snapshot), old) {
 		t.Fatal("the classification or discovery-only date was lost")
+	}
+	for _, tc := range []struct {
+		index, count int
+		review       string
+	}{{2, 0, "not_requested"}, {4, 1, "feedback"}} {
+		row := found[link(tc.index)]
+		var snapshot struct {
+			Status   string `json:"gitlab_detailed_merge_status"`
+			Count    *int   `json:"feedback_count"`
+			Resolved *bool  `json:"blocking_discussions_resolved"`
+		}
+		if err := json.Unmarshal(row.Snapshot, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(row.Delivery.ReviewSteps, []string{"merge_conflict"}) || row.Delivery.Review != tc.review ||
+			snapshot.Status != "conflict" || snapshot.Count == nil || *snapshot.Count != tc.count || snapshot.Resolved == nil || !*snapshot.Resolved {
+			t.Errorf("conflict and feedback not reported independently: steps=%v review=%s snapshot=%s", row.Delivery.ReviewSteps, row.Delivery.Review, row.Snapshot)
+		}
+	}
+	if row := found[link(6)]; !slices.Equal(row.Delivery.ReviewSteps, []string{"rebase_required"}) || strings.Contains(string(row.Snapshot), "feedback_count") {
+		t.Fatalf("unexpected rebase or feedback claim: %v %s", row.Delivery.ReviewSteps, row.Snapshot)
 	}
 	// A bad second-stage decision must never dispatch or masquerade as an answer.
 	t.Setenv("PMC_TEST_MANAGER_SUMMARY", quotedDecision(t, map[string]any{"kind": "create_work", "reply": "派工", "title": "unexpected", "instruction": "dispatch"}))

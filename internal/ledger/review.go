@@ -81,7 +81,13 @@ func reviewSteps(d artifactDelivery, raw json.RawMessage) []string {
 	}
 	var steps []string
 	discussion := false
-	change := s.Status == "requested_changes" || s.Status == "conflict" || s.Status == "need_rebase"
+	switch s.Status {
+	case "conflict":
+		steps = append(steps, "merge_conflict")
+	case "need_rebase":
+		steps = append(steps, "rebase_required")
+	}
+	change := s.Status == "requested_changes"
 	for _, f := range s.Feedback {
 		switch feedbackStep(f, s.Revision, s.Patchset) {
 		case "changes_requested":
@@ -92,9 +98,6 @@ func reviewSteps(d artifactDelivery, raw json.RawMessage) []string {
 	}
 	if change {
 		steps = append(steps, "changes_requested")
-	}
-	if discussion {
-		steps = append(steps, "unresolved_discussion")
 	}
 	review, checks := s.Status == "not_approved", false
 	switch s.Status {
@@ -123,8 +126,11 @@ func reviewSteps(d artifactDelivery, raw json.RawMessage) []string {
 		}
 	}
 	// Optional CI and discussions can continue after the provider has confirmed eligibility.
-	if d.Mergeability == "eligible" && !checks && !review && !change {
+	if d.Mergeability == "eligible" && !checks && !review && len(steps) == 0 {
 		return []string{"ready"}
+	}
+	if discussion {
+		steps = append(steps, "unresolved_discussion")
 	}
 	if review || (d.Review == "pending" && d.PersonalReview != "reviewed" && len(s.Submit) == 0 && len(s.Requirements) == 0 && d.Mergeability != "eligible") {
 		steps = append(steps, "waiting_review")

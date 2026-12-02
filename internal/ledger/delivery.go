@@ -576,7 +576,11 @@ func snapshotSummary(raw json.RawMessage, includeDetailState bool) json.RawMessa
 	fields := []string{"revision", "base_revision", "merge", "external_labels", "draft", "discussion_coverage", "state", "number", "author",
 		"discovered_merge", "discovered_merge_updated_at", "discovered_updated_at", "scm_detail_activity_unconfirmed", "external_created_at"}
 	if includeDetailState {
-		fields = append(fields, "review", "mergeability", "ci")
+		fields = append(fields, "review", "mergeability", "ci", "gitlab_detailed_merge_status", "blocking_discussions_resolved")
+		var feedback []json.RawMessage
+		if json.Unmarshal(snapshot["feedback"], &feedback) == nil && feedback != nil {
+			summary["feedback_count"] = json.RawMessage(strconv.Itoa(len(feedback)))
+		}
 	}
 	for _, field := range fields {
 		if value, ok := snapshot[field]; ok {
