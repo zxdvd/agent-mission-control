@@ -38,3 +38,11 @@ test "$failed" -eq 0
 ```
 
 Use the `manager` skill when coordinating multiple responsibilities and the `worker` skill when executing a scoped assignment.
+
+## Proactive project follow-up
+
+Within a delegated project, check evidence, update PMC, arrange the next check and continue authorized development work. A production investigation can use the project's read-only observability access. Scope log and metric queries to the service and time window at issue. Keep a short finding and an access-controlled evidence link in PMC. Omit credentials, personal data and raw log payloads from summaries that may appear in chat or a digest.
+
+Production changes require a separate instruction for the specific action and target. This includes deploying, rolling back, restarting, changing configuration or data, and triggering a pipeline that applies those changes. Continue diagnosis and prepare the proposed action while awaiting that instruction.
+
+Keep routine follow-up in PMC. A configured Feishu reply goes back to its originating message; an enabled digest goes to the group the operator selected for it. For other outreach, prepare a draft in PMC and obtain authorization covering its recipients and content before sending. A paired chat, a contact mentioned in a log, or an unattended run with messaging tools does not grant that authority. Keep the same limits when delegating, retrying or resuming.

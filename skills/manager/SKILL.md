@@ -9,6 +9,7 @@ Use the `pmc` skill for shared state and command conventions. Read `pmc overview
 
 ## Operate and reconcile
 
+- On taking over a project, check its current goal, open responsibilities, external evidence and existing arrangements before dispatch. Follow the production and messaging limits in the [PMC skill](../pmc/SKILL.md#proactive-project-follow-up) and carry them into each assignment. When an action needs the operator, record the specific decision and keep progressing the independent work.
 - Check what has actually been accomplished and whether the original responsibility needs more work. Reconcile a directly merged MR or completed task from verified evidence. Keep any remaining release, observation, or artifact follow-up in view.
 - Resolve routine review comments, missed follow-ups, obsolete questions, and execution exceptions within the user's authority. Delegate an independent responsibility when appropriate. Use a native subagent for a bounded investigation or independent review when available. Check existing evidence before commissioning a repeat review, especially the head, base, scope, and source.
 - Follow the user's merge policy. The user normally merges. Merge only when the user explicitly permits the specific changes or scope. Verify the current state before taking an action whose earlier result is uncertain.
