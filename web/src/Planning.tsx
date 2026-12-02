@@ -272,12 +272,12 @@ export function Plans() {
   const active = filtered.find(plan => plan.status === 'active' && plan.period_start <= today && plan.period_end >= today) ?? filtered[0]
   const rest = filtered.filter(plan => plan.id !== active?.id)
   const plan = useData(`rolling-detail:${active?.id ?? ''}`, async signal => active ? api(`/plans/${segment(active.id)}?include_related_missions=true`, { signal }) : undefined)
-  const activity = useData('plan-activity', signal => list('/activity?kind=plan.updated&limit=5', signal))
+  const activity = useData('plan-activity', signal => list('/activity?category=planning&order=desc&limit=5', signal))
   const entries: Row[] = plan.data?.entries ?? []
   const missions: Row[] = plan.data?.related_missions ?? []
   return <>
     <PageHeader title="滚动规划" subtitle="按实际结果安排近期重点、阶段成果和长期方向。">
-      <button type="button" className="btn optional" onClick={() => navigate('activity', new URLSearchParams({ kind: 'plan.updated' }))}><Icon name="activity" />查看动态</button>
+      <button type="button" className="btn optional" onClick={() => navigate('activity', new URLSearchParams({ tab: 'operations', category: 'planning' }))}><Icon name="activity" />查看动态</button>
       <CreateButton kind="plan">新建计划</CreateButton>
     </PageHeader>
     <TabBar label="计划时间范围" selected={selected} tabs={windows} choose={period => choose({ period })} />
@@ -308,7 +308,8 @@ export function Plans() {
         <div className="panel">
           <div className="panel-head"><h3>计划调整</h3><Icon name="calendar" size="sm" /></div>
           <State loading={activity.loading && !activity.data} error={activity.error} empty={activity.data?.items.length === 0 && '暂无计划调整'} retry={activity.reload} />
-          {activity.data?.items.slice().reverse().map(item => <button type="button" key={item.id} className="panel-row planning-button-row" onClick={() => open('plan', item.object_id)}>
+          {activity.data?.items.map(item => <button type="button" key={item.id} className="panel-row planning-button-row"
+            disabled={!item.plan_id} onClick={() => open('plan', item.plan_id)}>
             <strong className="small">{item.summary}</strong><span className="block tiny muted">{displayDate(item.created_at, true)}</span>
           </button>)}
         </div>

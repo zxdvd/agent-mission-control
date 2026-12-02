@@ -73,7 +73,7 @@ func readOverview(ctx context.Context, db *sql.DB, limit int) (map[string]any, e
 		return nil, err
 	}
 	defer recent.Close()
-	activity, err := readActivityRows(recent)
+	activity, err := readActivityRows(recent, false)
 	if err != nil {
 		return nil, err
 	}

@@ -120,3 +120,30 @@ test('Work continuation links open only active records from the top of the drawe
     await expect(drawer.getByRole('button', { name: '概况' })).toHaveAttribute('aria-pressed', 'true')
   }
 })
+
+test('a persisted entry adjustment appears in both Planning and Activity and opens its plan', async ({ page, request }) => {
+  const today = new Date()
+  const day = (offset: number) => new Date(today.getTime() + offset * 86400000).toISOString().slice(0, 10)
+  const plan = await create(request, '/plans', { title: '延期有原因的本周规划', scope: 'week', period_start: day(-1), period_end: day(5) })
+  const entry = await create(request, `/plans/${plan.id}/entries`, { title: '核对演练环境', status: 'committed' })
+  const reason = '测试数据尚未准备，顺延到下期'
+  const patch = await request.patch(`/api/v1/plans/${plan.id}/entries/${entry.id}`, { headers, data: {
+    status: 'deferred', reason, expected_revision: entry.revision,
+  } })
+  expect(patch.ok(), await patch.text()).toBeTruthy()
+
+  await connect(page, '#/plans')
+  const main = page.getByRole('main')
+  const adjustment = main.getByRole('button', { name: new RegExp(reason) })
+  await expect(adjustment).toBeVisible()
+  await adjustment.click()
+  const detail = page.getByRole('dialog', { name: '规划详情' })
+  await expect(page).toHaveURL(new RegExp(`/plan/${plan.id}$`))
+  await expect(detail).toContainText(reason)
+  await page.goBack()
+  await main.getByRole('button', { name: '查看动态', exact: true }).click()
+  await expect(main.getByRole('heading', { name: '计划调整', exact: true })).toBeVisible()
+  await main.getByRole('button', { name: new RegExp(reason) }).click()
+  await expect(page).toHaveURL(new RegExp(`/plan/${plan.id}\\?`))
+  await expect(detail).toContainText(reason)
+})

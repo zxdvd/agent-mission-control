@@ -36,6 +36,7 @@ type activityEntry struct {
 	Summary   string `json:"summary"`
 	Actor     string `json:"actor,omitempty"`
 	CreatedAt string `json:"created_at"`
+	PlanID    string `json:"plan_id,omitempty"`
 }
 
 func Register(r chi.Router, db *sql.DB) {
@@ -92,10 +93,15 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 			}
 		}
 	}
-	statement := `SELECT id, kind, object_id, summary, actor, created_at FROM activity
-		WHERE (? = '' OR object_id = ?) AND (? = '' OR kind = ?) AND (? = '' OR actor = ?)`
+	category := query.Get("category")
+	statement := `SELECT id, kind, object_id, summary, actor, created_at`
+	if category == "planning" {
+		statement += `, CASE WHEN kind='plan.updated' THEN object_id
+			ELSE coalesce((SELECT plan_id FROM plan_entries WHERE id=activity.object_id),'') END`
+	}
+	statement += ` FROM activity WHERE (? = '' OR object_id = ?) AND (? = '' OR kind = ?) AND (? = '' OR actor = ?)`
 	args := []any{objectID, objectID, kind, kind, actor, actor}
-	switch query.Get("category") {
+	switch category {
 	case "", "all":
 	case "results":
 		statement += ` AND (kind LIKE 'verification.%' OR kind='update.highlight')`
@@ -103,8 +109,10 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		statement += ` AND kind LIKE 'artifact.%' AND kind NOT IN ('artifact.registered','artifact.updated','artifact.merged','artifact.binding_conflict')`
 	case "operations":
 		statement += ` AND (kind LIKE 'update.%' OR kind LIKE 'attention.%' OR kind LIKE 'mission.%' OR kind LIKE 'plan.%' OR kind LIKE 'schedule.%')`
+	case "planning":
+		statement += ` AND kind IN ('plan.updated','plan.entry.updated')`
 	default:
-		Error(w, http.StatusBadRequest, "invalid_category", "activity category must be results, external or operations")
+		Error(w, http.StatusBadRequest, "invalid_category", "activity category must be results, external, operations or planning")
 		return
 	}
 	if older && cursor != "" {
@@ -135,7 +143,7 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		return
 	}
 	defer rows.Close()
-	items, err := readActivityRows(rows)
+	items, err := readActivityRows(rows, category == "planning")
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "activity_unavailable", "could not read activity")
 		return
@@ -152,11 +160,15 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	JSON(w, http.StatusOK, page[activityEntry]{Items: items, NextCursor: cursor})
 }
 
-func readActivityRows(rows *sql.Rows) ([]activityEntry, error) {
+func readActivityRows(rows *sql.Rows, withPlanID bool) ([]activityEntry, error) {
 	items := make([]activityEntry, 0)
 	for rows.Next() {
 		var entry activityEntry
-		if err := rows.Scan(&entry.ID, &entry.Kind, &entry.ObjectID, &entry.Summary, &entry.Actor, &entry.CreatedAt); err != nil {
+		fields := []any{&entry.ID, &entry.Kind, &entry.ObjectID, &entry.Summary, &entry.Actor, &entry.CreatedAt}
+		if withPlanID {
+			fields = append(fields, &entry.PlanID)
+		}
+		if err := rows.Scan(fields...); err != nil {
 			return nil, err
 		}
 		items = append(items, entry)

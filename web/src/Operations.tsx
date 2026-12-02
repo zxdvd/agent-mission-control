@@ -183,19 +183,20 @@ const activityLabels: Record<string, string> = {
   'run.starting': '已认领执行', 'run.unknown': '执行状态未知', 'run.failed': '执行异常',
   'run.reconciled': '执行已核对', 'schedule.due': '计划时间已到', 'schedule.created': '新建安排',
   'schedule.updated': '安排已更新', 'work.created': '创建工作', 'work.updated': '更新工作',
+  'plan.updated': '更新计划', 'plan.entry.updated': '调整计划条目',
 }
 
-function ActivityFeed({ tab, target, filter }: { tab: string; target: string; filter: string }) {
+function ActivityFeed({ category, target, filter }: { category: string; target: string; filter: string }) {
   const { open } = useApp()
-  const path = withQuery('/activity', { limit: '35', order: 'desc', target, kind: filter, category: filter ? undefined : tab })
+  const path = withQuery('/activity', { limit: '35', order: 'desc', target, kind: filter, category: filter ? undefined : category })
   const list = useList(path)
   const rows = list.data?.items || []
   return <div className="panel activity-list">
-    <div className="panel-head"><h3>{filter === 'update.highlight' ? '重要成果' : '近期动态'}</h3><span className="tiny muted">{rows.length} 条业务动态</span></div>
+    <div className="panel-head"><h3>{category === 'planning' ? '计划调整' : filter === 'update.highlight' ? '重要成果' : '近期动态'}</h3><span className="tiny muted">{rows.length} 条业务动态</span></div>
     <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无动态' : undefined} retry={list.reload} />
     {rows.map(entry => {
-      const kind = objectKind(entry.object_id)
-      const detail = () => { if (kind) open(kind, entry.object_id) }
+      const kind = entry.plan_id ? 'plan' : objectKind(entry.object_id)
+      const detail = () => { if (kind) open(kind, entry.plan_id || entry.object_id) }
       const icon = ({ results: 'spark', external: 'git', operations: 'calendar' } as Record<string, string>)[activityKind(entry)] || 'activity'
       return <div className="activity-row" key={entry.id} role={kind ? 'button' : undefined} tabIndex={kind ? 0 : undefined}
         onClick={kind ? detail : undefined} onKeyDown={event => rowKey(event, detail)}>
@@ -398,6 +399,7 @@ export function Activity() {
   const targetKind = executionTabs.includes(tab) ? query.get('target_kind') || '' : ''
   const requestedKind = query.get('kind') || ''
   const kind = requestedKind && !requestedKind.includes('.') && requestTab === 'updates' ? `update.${requestedKind}` : requestedKind
+  const category = query.get('category') === 'planning' && tab === 'operations' ? 'planning' : tab
   const executionFilterKey = JSON.stringify([target, targetKind])
   function selectTab(value: string) {
     const params = new URLSearchParams({ tab: value })
@@ -419,7 +421,7 @@ export function Activity() {
     {tab === 'runs' ? <RunsList key={executionFilterKey} target={target} targetKind={targetKind} />
       : tab === 'pending' ? <PendingList key={executionFilterKey} target={target} targetKind={targetKind} />
       : tab === 'diagnostics' ? <Diagnostics key={executionFilterKey} target={target} targetKind={targetKind} />
-      : <ActivityFeed key={JSON.stringify([tab, target, kind])} tab={tab} target={target} filter={kind} />}
+      : <ActivityFeed key={JSON.stringify([category, target, kind])} category={category} target={target} filter={kind} />}
   </>
 }
 
