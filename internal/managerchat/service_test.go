@@ -41,7 +41,7 @@ func openChat(t *testing.T, path string, config managerchat.Config) (*sql.DB, *m
 	t.Helper()
 	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration,
 		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration,
-		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration)
+		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +49,7 @@ func openChat(t *testing.T, path string, config managerchat.Config) (*sql.DB, *m
 	chat := managerchat.New(db, config)
 	router := chi.NewRouter()
 	ledger.Register(router, db)
+	mission.Register(router, db)
 	execution.Register(router, db)
 	chat.Register(router)
 	return db, chat, router

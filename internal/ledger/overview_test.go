@@ -138,6 +138,146 @@ func TestOverviewDeskAndWorkFilterShareLiveOperationalFacts(t *testing.T) {
 	}
 }
 
+func TestOverviewDeskResumesManualWorkFromRecordedEvidence(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+
+	createWork := func(title, status, continuation string) string {
+		t.Helper()
+		return request(t, app, http.MethodPost, "/work", fmt.Sprintf(
+			`{"title":%q,"status":%q,"continuation_md":%q}`, title, status, continuation), http.StatusCreated)["id"].(string)
+	}
+	id := createWork("Validate release manually", "open", "Compare the staging logs")
+	update := request(t, app, http.MethodPost, "/updates", fmt.Sprintf(
+		`{"target_type":"work","target_id":%q,"kind":"result","summary":"Staging deploy completed"}`, id), http.StatusCreated)
+	request(t, app, http.MethodPost, "/updates", fmt.Sprintf(
+		`{"target_type":"work","target_id":%q,"kind":"progress","summary":"Still working on this"}`, id), http.StatusCreated)
+	createWork("Nothing recorded", "open", "")
+	createWork("Already done", "done", "Old handoff")
+	blocked := createWork("Needs a decision", "open", "Pause on the question")
+	request(t, app, http.MethodPost, "/attentions", fmt.Sprintf(
+		`{"target_type":"work","target_id":%q,"question":"Which path should we take?"}`, blocked), http.StatusCreated)
+
+	desk := request(t, app, http.MethodGet, "/overview/desk", "", http.StatusOK)
+	items, ok := desk["resume"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("expected one actionable handoff, got %v", desk["resume"])
+	}
+	row := items[0].(map[string]any)
+	if row["id"] != id || row["continuation"] != "Compare the staging logs" {
+		t.Fatalf("manual handoff was lost: %v", row)
+	}
+	evidence, ok := row["evidence"].(map[string]any)
+	if !ok || evidence["kind"] != "update" || evidence["id"] != update["id"] || evidence["summary"] != "Staging deploy completed" {
+		t.Fatalf("recorded evidence was lost: %v", row)
+	}
+	if desk["attention_count"] != float64(1) {
+		t.Fatalf("decision was lost from the existing attention list: %v", desk)
+	}
+}
+
+func TestOverviewDeskShowsLinkedChangeAndDistinguishesUpdatesDuringWaiting(t *testing.T) {
+	app := chi.NewRouter()
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	work := request(t, app, http.MethodPost, "/work",
+		`{"title":"Track the release change","status":"open","continuation_md":"Recheck the review after CI"}`, http.StatusCreated)
+	id := work["id"].(string)
+	change := request(t, app, http.MethodPost, "/artifacts", fmt.Sprintf(
+		`{"uri":"https://gerrit.example.org/c/release/service/+/44","title":"Release check CR","work_id":%q}`, id), http.StatusCreated)
+	changeID := change["id"].(string)
+	readEvidence := func() map[string]any {
+		t.Helper()
+		desk := request(t, app, http.MethodGet, "/overview/desk", "", http.StatusOK)
+		rows, ok := desk["resume"].([]any)
+		if !ok || len(rows) != 1 {
+			t.Fatalf("expected the release handoff: %v", desk["resume"])
+		}
+		evidence, ok := rows[0].(map[string]any)["evidence"].(map[string]any)
+		if !ok || evidence["kind"] != "artifact" || evidence["id"] != changeID || evidence["summary"] != "Release check CR" {
+			t.Fatalf("linked CR was lost: %v", rows)
+		}
+		return evidence
+	}
+
+	request(t, app, http.MethodPost, "/schedules", fmt.Sprintf(
+		`{"target_kind":"work","target":%q,"role":"worker","after":"48h","prompt":"Recheck the release"}`, id), http.StatusCreated)
+	observe(t, db, changeID, ledger.Observation{Snapshot: json.RawMessage(`{
+		"revision":"original","merge":"open","review":"feedback",
+		"feedback":[{"key":"gerrit:comment:existing","kind":"comment","actor":"reviewer","body":"Already present","path":"README.md","unresolved":true}]
+	}`)})
+	if evidence := readEvidence(); evidence["fact"] != "linked_change" || evidence["changed_while_waiting"] == true {
+		t.Fatalf("first observation should link the existing CR without claiming a change: %v", evidence)
+	}
+	observe(t, db, changeID, ledger.Observation{Snapshot: json.RawMessage(`{"revision":"amended","merge":"open","review":"feedback"}`)})
+	changed := readEvidence()
+	if changed["fact"] != "artifact.revision" || changed["recorded_at"] == "" || changed["changed_while_waiting"] != true {
+		t.Fatalf("a new revision during the active wait was not surfaced: %v", changed)
+	}
+	observe(t, db, changeID, ledger.Observation{Snapshot: json.RawMessage(`{"revision":"amended","merge":"open","review":"feedback"}`)})
+	if again := readEvidence(); again["recorded_at"] != changed["recorded_at"] {
+		t.Fatalf("an unchanged poll refreshed the change timestamp: before=%v after=%v", changed, again)
+	}
+	observe(t, db, changeID, ledger.Observation{Snapshot: json.RawMessage(`{"feedback":[
+		{"key":"gerrit:comment:existing","kind":"comment","actor":"reviewer","body":"Already present","path":"README.md","unresolved":true},
+		{"key":"gerrit:comment:new","kind":"comment","actor":"reviewer","body":"Please check the staging logs","path":"README.md","unresolved":true}
+	]}`)})
+	if feedback := readEvidence(); feedback["fact"] != "artifact.feedback" || feedback["value"] != "new" || feedback["changed_while_waiting"] != true {
+		t.Fatalf("a new comment after the first complete observation should surface during the wait: %v", feedback)
+	}
+	observe(t, db, changeID, ledger.Observation{Snapshot: json.RawMessage(
+		`{"ci":{"revision":"amended","status":"running","id":15}}`)})
+	if running := readEvidence(); running["fact"] != "artifact.ci" || running["value"] != "running" {
+		t.Fatalf("the first CI status for a tracked revision was lost: %v", running)
+	}
+	observe(t, db, changeID, ledger.Observation{Snapshot: json.RawMessage(
+		`{"ci":{"revision":"amended","status":"success","id":15}}`)})
+	if completed := readEvidence(); completed["fact"] != "artifact.ci" || completed["value"] != "passed" {
+		t.Fatalf("the observed CI outcome should be readable from the desk: %v", completed)
+	}
+	observe(t, db, changeID, ledger.Observation{Snapshot: json.RawMessage(
+		`{"merge":"merged","mergeability":"blocked"}`)})
+	if merged := readEvidence(); merged["fact"] != "artifact.merge" || merged["value"] != "merged" {
+		t.Fatalf("a confirmed merge should surface its lifecycle state: %v", merged)
+	}
+}
+
+func TestOverviewDeskUsesRecentDeliveryEvidenceWithoutRevivingOldObservations(t *testing.T) {
+	app := chi.NewRouter()
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	work := request(t, app, http.MethodPost, "/work", `{"title":"Check the release"}`, http.StatusCreated)["id"].(string)
+	change := createMR(t, app, 301, work)
+	recordDeployment := func(summary, observedAt string) map[string]any {
+		t.Helper()
+		return request(t, app, http.MethodPost, "/verifications", fmt.Sprintf(
+			`{"kind":"deployment","target_refs":[%q],"environment":"production","summary":%q,"observed_at":%q,
+			"evidence_refs":["https://example.org/pipeline"],"verdict":"confirmed"}`, change, summary, observedAt), http.StatusCreated)
+	}
+	recordDeployment("Last month's release", time.Now().AddDate(0, -1, 0).UTC().Format(time.RFC3339Nano))
+	before := request(t, app, http.MethodGet, "/overview/desk", "", http.StatusOK)
+	if len(before["resume"].([]any)) != 0 {
+		t.Fatalf("an old observation should stay in delivery history: %v", before["resume"])
+	}
+	deployment := recordDeployment("Production deployment confirmed", time.Now().UTC().Format(time.RFC3339Nano))
+	desk := request(t, app, http.MethodGet, "/overview/desk", "", http.StatusOK)
+	rows := desk["resume"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["id"] != work {
+		t.Fatalf("recent delivery should surface the work it covers: %v", rows)
+	}
+	evidence, ok := rows[0].(map[string]any)["evidence"].(map[string]any)
+	if !ok || evidence["kind"] != "verification" || evidence["id"] != deployment["id"] || evidence["fact"] != "deployment" {
+		t.Fatalf("the current delivery record was lost: %v", rows)
+	}
+}
+
 func TestReadyCoverageIgnoresUnavailableExternalReviewStatus(t *testing.T) {
 	_, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
 	defer db.Close()

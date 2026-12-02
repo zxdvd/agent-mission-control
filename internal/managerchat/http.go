@@ -18,8 +18,20 @@ var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 
 func (s *Service) Register(router chi.Router) {
 	router.Get("/manager/chat", s.history)
+	router.Get("/manager/chat/unread", s.unread)
+	router.Post("/manager/chat/unread/{id}/read", s.readUnread)
 	router.Post("/manager/chat/messages", s.message)
+	router.Get("/manager/chat/messages/{id}", s.turn)
 	router.Post("/manager/chat/messages/{id}/retry", s.retry)
+}
+
+func (s *Service) turn(w http.ResponseWriter, r *http.Request) {
+	result, err := turnByID(r.Context(), s.db, chi.URLParam(r, "id"))
+	if err != nil {
+		chatError(w, err)
+		return
+	}
+	platform.JSON(w, http.StatusOK, result)
 }
 
 func (s *Service) history(w http.ResponseWriter, r *http.Request) {

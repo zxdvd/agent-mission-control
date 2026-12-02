@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { Overview, AttentionDetail, UpdateDetail, AttentionCreate, UpdateCreate } from './Overview'
 import { Delivery, ArtifactDetail, ArtifactCreate, VerificationDetail } from './Delivery'
 import { Work, Missions, Plans, WorkDetail, MissionDetail, PlanDetail, WorkCreate, MissionCreate, PlanCreate } from './Planning'
-import { Schedules, Activity, Settings, Manager, ManagerSession, RunDetail, ScheduleDetail, ScheduleCreate, RunCreate } from './Operations'
+import { Schedules, Activity, Settings, Manager, ManagerLauncher, ManagerSession, RunDetail, ScheduleDetail, ScheduleCreate, RunCreate } from './Operations'
+import type { ManagerDetailKind } from './ManagerConversation'
 import { automaticNav, createTitles, details, isCreateKind, isDetailKind, isPage, navItems, otherNav, readRoute, routeHash, workspaceNav } from './navigation'
 import type { CreateKind, DetailKind, DetailTab, Page, Route } from './navigation'
 import { AppContext, api, authRequiredEvent, hasSessionToken, Icon, setSessionToken, useData } from './shared'
@@ -284,7 +285,7 @@ function App() {
     if (route.page === 'manager') navigateTo(lastWorkspace.current, true)
   }, [navigateTo, route.page])
 
-  const showChatDetail = useCallback((kind: 'work' | 'artifact' | 'run', id: string) => {
+  const showChatDetail = useCallback((kind: ManagerDetailKind, id: string) => {
     const target = `${kind}:${id}`
     if (detailKey === target) {
       setChatDetailKey('')
@@ -402,7 +403,7 @@ function App() {
   }
 
   return <AppContext.Provider value={context}>
-    <ManagerSession enabled={chatStarted || !View} visible={chatVisible || (!View && !layered)}>
+    <ManagerSession enabled={chatStarted || !View} visible={chatVisible || (!View && !layered)} watchUnread={!authOpen}>
     <div className={`app${chatAllowed && !detail ? ' with-manager-launcher' : ''}`} inert={blocked}>
       <aside id="sidebar" className={`sidebar ${menuOpen ? 'mobile-open' : ''}`} ref={setMenuPanel}
         aria-label={menuOpen ? '主导航菜单' : undefined} aria-modal={menuOpen ? true : undefined}
@@ -431,8 +432,7 @@ function App() {
             {detail.id}<Icon name="copy" size="sm" />
           </button> : <span className="mono muted">{detail.id}</span>}</div>
         <div className="row">
-          {View && <button className="iconbtn drawer-chat-launcher" type="button" aria-label="打开 Manager Chat" title="Manager Chat" aria-haspopup="dialog"
-            ref={drawerLauncher} onClick={event => showChat(event.currentTarget)}><Icon name="chat" /></button>}
+          {View && <ManagerLauncher drawer buttonRef={drawerLauncher} onOpen={showChat} />}
           <button className="iconbtn" type="button" aria-label="复制详情链接" title="复制详情链接"
             onClick={() => void copyText(window.location.href, '已复制详情链接', '可从地址栏复制详情链接')}><Icon name="copy" size="sm" /></button>
           <button className="iconbtn" type="button" data-autofocus aria-label="关闭详情" onClick={close}><Icon name="x" /></button>
@@ -442,8 +442,7 @@ function App() {
         ? <DetailView key={detail.id} id={detail.id} />
         : <div className="drawer-main" key={detail.kind + ':' + detail.id}><DetailView id={detail.id} /></div>}
     </aside>}
-    {chatAllowed && !detail && !chatVisible && <button className="manager-launcher btn" type="button" aria-label="打开 Manager Chat"
-      aria-haspopup="dialog" ref={floatingLauncher} onClick={event => showChat(event.currentTarget)}><Icon name="chat" /> Manager Chat</button>}
+    {chatAllowed && !detail && !chatVisible && <ManagerLauncher buttonRef={floatingLauncher} onOpen={showChat} />}
     {chatVisible && <section className={`manager-float${chatOverDrawer ? ' manager-float-over-drawer' : ''}`} role="dialog"
       aria-labelledby="manager-float-title" aria-modal={chatOverDrawer || undefined} ref={setChatPanel} tabIndex={-1}>
       <Manager floating onOpenDetail={showChatDetail} onMinimize={minimizeChat}

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
-import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
+import type { FormEvent, KeyboardEvent, ReactNode, Ref } from 'react'
 import { api, Icon, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
 import {
@@ -667,8 +667,8 @@ export function Settings() {
   </>
 }
 
-function useManagerSession(enabled: boolean, visible: boolean) {
-  const history = useManagerConversation(enabled, visible)
+function useManagerSession(enabled: boolean, visible: boolean, watchUnread: boolean) {
+  const history = useManagerConversation(enabled, visible, watchUnread)
   const projects = useExecutionProjects(enabled)
   const modelSettings = useModelSettings(enabled)
   const [draft, setDraft] = useState('')
@@ -729,9 +729,26 @@ function useManagerSession(enabled: boolean, visible: boolean) {
 
 const ManagerContext = createContext<ReturnType<typeof useManagerSession> | null>(null)
 
-export function ManagerSession({ enabled, visible, children }: { enabled: boolean; visible: boolean; children: ReactNode }) {
-  const session = useManagerSession(enabled, visible)
+export function ManagerSession({ enabled, visible, watchUnread, children }: { enabled: boolean; visible: boolean; watchUnread: boolean; children: ReactNode }) {
+  const session = useManagerSession(enabled, visible, watchUnread)
   return <ManagerContext.Provider value={session}>{children}</ManagerContext.Provider>
+}
+
+export function ManagerLauncher({ drawer, buttonRef, onOpen }: {
+  drawer?: boolean; buttonRef: Ref<HTMLButtonElement>; onOpen(opener: HTMLButtonElement): void
+}) {
+  const session = useContext(ManagerContext)
+  if (!session) throw new Error('Manager session is missing')
+  const { unread } = session.history
+  return <button className={drawer ? 'iconbtn drawer-chat-launcher' : 'manager-launcher btn'} type="button"
+    aria-label="打开 Manager Chat" aria-description={unread.item ? '有未读结果或待处理事项' : undefined}
+    title={drawer ? 'Manager Chat' : undefined} aria-haspopup="dialog" ref={buttonRef}
+    onClick={event => { unread.openUnread(); onOpen(event.currentTarget) }}>
+    <span className="manager-launcher-icon" aria-hidden="true"><Icon name="chat" />
+      {unread.item && <span className="manager-unread-dot" />}
+    </span>
+    {!drawer && 'Manager Chat'}
+  </button>
 }
 
 export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, onMinimize }: {
@@ -748,7 +765,16 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
     busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision } = session
   const project = projects.data?.find(item => item.id === projectID)
   const focusComposer = floating && !busy && !window.matchMedia('(pointer: coarse)').matches
-  const conversation = <ManagerHistory history={history} floating={floating} submissionRevision={submissionRevision} onOpenDetail={onOpenDetail} />
+  const unreadItem = history.unread.item
+  const retryRead = history.unread.readError
+  const conversation = <>
+    {unreadItem && (retryRead || history.unread.selection?.item.id !== unreadItem.id) &&
+      <div className="manager-unread-jump"><button className="btn small" type="button" onClick={retryRead
+        ? () => void history.unread.markViewed(unreadItem.id, true) : history.unread.openUnread}>
+        <span className="manager-unread-dot" aria-hidden="true" />{retryRead ? '重试标记已读' : '查看未读事项'}
+      </button></div>}
+    <ManagerHistory history={history} floating={floating} submissionRevision={submissionRevision} onOpenDetail={onOpenDetail} />
+  </>
   const options = <>
     <div className="operations-fields operations-manager-options">
       <label className="form-row"><span>执行 Runtime</span>

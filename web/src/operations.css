@@ -66,6 +66,10 @@ button.operations-title:hover { color: var(--accent); }
 }
 .manager-launcher.btn:hover { background: var(--accent-soft); }
 .drawer-chat-launcher { flex-shrink: 0; }
+.manager-launcher-icon { position: relative; display: inline-flex; }
+.manager-unread-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.manager-launcher-icon .manager-unread-dot { position: absolute; inset-inline-end: -3px; inset-block-start: -3px; box-shadow: 0 0 0 2px var(--panel); }
+.manager-unread-jump { padding: 7px 12px 0; flex-shrink: 0; }
 .manager-float {
   display: flex;
   flex-direction: column;

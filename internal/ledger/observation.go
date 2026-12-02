@@ -225,10 +225,18 @@ func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, befor
 	if reflect.DeepEqual(before, after) {
 		return nil
 	}
+	_, feedbackObserved := before["feedback"].([]any)
+	revisionObserved := snapshotString(before, "revision") != ""
 	emit := func(kind, key string, previous, current any, actionable bool) error {
-		payload := json.RawMessage(jsonValue(map[string]any{"key": key, "previous": previous, "current": current}))
+		fields := map[string]any{"key": key, "previous": previous, "current": current}
+		payload := json.RawMessage(jsonValue(fields))
 		digest := sha256.Sum256(append([]byte(observedAt), payload...))
 		source := fmt.Sprintf("observer:%s:%s:%x", id, kind, digest)
+		if previous == nil && (kind == "feedback" && feedbackObserved || kind == "ci" && revisionObserved) {
+			// Capture the prior snapshot alongside the event while preserving its existing identity.
+			fields["prior_observation"] = true
+			payload = json.RawMessage(jsonValue(fields))
+		}
 		if err := execution.Observe(ctx, tx, source, "artifact."+kind, id, payload, actionable && !suppressContinuation); err != nil {
 			return err
 		}

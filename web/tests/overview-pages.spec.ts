@@ -3,6 +3,31 @@ import { expect, test } from '@playwright/test'
 const token = 'browser-test-token'
 const headers = { Authorization: 'Bearer ' + token }
 
+test('overview handoff opens the current work and its linked CR', async ({ page, request }) => {
+  const workResponse = await request.post('/api/v1/work', { headers, data: {
+    title: '继续核对发布验证', continuation_md: '从预发布环境的验证记录开始',
+  } })
+  expect(workResponse.ok(), await workResponse.text()).toBeTruthy()
+  const work = await workResponse.json()
+  const changeResponse = await request.post('/api/v1/artifacts', { headers, data: {
+    title: '发布验证代码变更', uri: 'https://gerrit.example.org/c/release/service/+/30941', work_id: work.id,
+  } })
+  expect(changeResponse.ok(), await changeResponse.text()).toBeTruthy()
+  const change = await changeResponse.json()
+  await page.addInitScript((credential) => window.sessionStorage.setItem('pmc.apiToken', credential), token)
+  await page.goto('/#/overview')
+
+  const resume = page.getByRole('region', { name: '今天从哪里接着做' })
+  await expect(resume).toContainText('从预发布环境的验证记录开始')
+  await resume.getByRole('button', { name: /继续核对发布验证/ }).click()
+  await expect(page.getByRole('dialog', { name: '工作详情' }).getByRole('heading', { name: '继续核对发布验证' })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp('/overview/work/' + work.id + '$'))
+  await page.getByRole('button', { name: '关闭详情' }).click()
+  await resume.getByRole('button', { name: /发布验证代码变更/ }).click()
+  await expect(page.getByRole('dialog', { name: '产物详情' }).getByRole('heading', { name: '发布验证代码变更' })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp('/overview/artifact/' + change.id + '$'))
+})
+
 test('overview lists reach records past the first hundred and retain batch selections while paging', async ({ page, request }) => {
   test.setTimeout(60_000)
   const seed = async (index: number) => {

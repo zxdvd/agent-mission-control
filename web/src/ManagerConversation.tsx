@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ErrorNote, RunTag, Tag, stamp, textError } from './operations-ui'
-import { api, Icon, State, useApp, useData, write } from './shared'
+import { api, Icon, readQuietly, State, useApp, useData, write } from './shared'
 
 const conversationPath = '/manager/chat?limit=30'
 export const managerMessagesPath = '/manager/chat/messages'
+const unreadPath = '/manager/chat/unread'
 
 export type ManagerTurn = {
   id: string
@@ -11,6 +12,7 @@ export type ManagerTurn = {
   sequence?: number
   text: string
   state: 'queued' | 'thinking' | 'answered' | 'dispatched' | 'failed'
+  decision?: string
   reply?: string
   error?: { code: string; message: string }
   focus?: ManagerFocus
@@ -29,8 +31,87 @@ export type ManagerTurn = {
 
 type ManagerPage = { items: ManagerTurn[]; next_cursor?: string; current_work_id?: string; current_run_id?: string }
 export type ManagerFocus = { kind: 'work' | 'artifact'; id: string }
-export type ManagerDetailKind = ManagerFocus['kind'] | 'run'
+export type ManagerDetailKind = ManagerFocus['kind'] | 'run' | 'attention'
 type LiveRun = { id: string; status: string; needs_review?: boolean; error?: string; checkpoint?: { summary?: string } }
+type UnreadItem = { id: string; turn_id: string; kind: 'attention' | 'run_review' | 'run_finished' | 'clarify' | 'chat_failed'; object_id?: string }
+type OpenQuestion = { id: string; state: string; question: string }
+type Selection = { item: UnreadItem }
+
+function useManagerUnread(enabled: boolean) {
+  const { authRevision } = useApp()
+  const [selection, setSelection] = useState<Selection>()
+  const [readIDs, setReadIDs] = useState(new Set<string>())
+  const [readErrors, setReadErrors] = useState(new Set<string>())
+  const readRequests = useRef(new Map<string, AbortController>())
+  const pollRequest = useRef<AbortSignal | null>(null)
+  const { data, reload } = useData<{ item: UnreadItem | null }>(unreadPath, async signal => {
+    pollRequest.current = signal
+    try {
+      return await readQuietly(unreadPath, signal)
+    } finally {
+      if (pollRequest.current === signal) pollRequest.current = null
+    }
+  }, enabled)
+  const item = enabled && data?.item && !readIDs.has(data.item.id) ? data.item : undefined
+
+  useLayoutEffect(() => {
+    setSelection(undefined)
+    setReadIDs(new Set())
+    setReadErrors(new Set())
+    return () => {
+      for (const request of readRequests.current.values()) request.abort()
+      readRequests.current.clear()
+    }
+  }, [authRevision])
+
+  useEffect(() => {
+    if (!enabled) return
+    const poll = () => {
+      if (document.visibilityState === 'visible' && !pollRequest.current) reload()
+    }
+    const timer = window.setInterval(poll, 5000)
+    document.addEventListener('visibilitychange', poll)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', poll)
+    }
+  }, [enabled, reload])
+
+  const destination = useData<{ turn: ManagerTurn; run?: LiveRun; question?: OpenQuestion }>(`manager-unread:${selection?.item.id ?? ''}`, async signal => {
+    const item = selection!.item
+    const [turn, run, question] = await Promise.all([
+      api<ManagerTurn>(`${managerMessagesPath}/${encodeURIComponent(item.turn_id)}`, { signal }),
+      item.object_id && (item.kind === 'run_finished' || item.kind === 'run_review')
+        ? api<LiveRun>(`/runs/${encodeURIComponent(item.object_id)}`, { signal }) : undefined,
+      item.object_id && item.kind === 'attention'
+        ? api<OpenQuestion>(`/attentions/${encodeURIComponent(item.object_id)}`, { signal }) : undefined,
+    ])
+    return { turn, run, question }
+  }, enabled && Boolean(selection))
+
+  function openUnread() {
+    setSelection(item ? { item } : undefined)
+  }
+
+  const markViewed = useCallback(async (id: string, retry = false) => {
+    if (readIDs.has(id) || readRequests.current.has(id) || (readErrors.has(id) && !retry)) return
+    const controller = new AbortController()
+    readRequests.current.set(id, controller)
+    try {
+      await api(`${unreadPath}/${encodeURIComponent(id)}/read`, { method: 'POST', signal: controller.signal })
+      if (!controller.signal.aborted) {
+        setReadIDs(previous => new Set(previous).add(id))
+        reload()
+      }
+    } catch {
+      if (!controller.signal.aborted) setReadErrors(previous => new Set(previous).add(id))
+    } finally {
+      if (readRequests.current.get(id) === controller) readRequests.current.delete(id)
+    }
+  }, [readIDs, readErrors, reload])
+
+  return { item, selection, destination, openUnread, markViewed, readError: Boolean(item && readErrors.has(item.id)) }
+}
 
 function runInProgress(status: string | undefined) {
   return status === 'queued' || status === 'starting' || status === 'running'
@@ -56,8 +137,9 @@ function mergeTurns(current: Map<string, ManagerTurn>, incoming: ManagerTurn[], 
   return updated
 }
 
-export function useManagerConversation(enabled: boolean, visible: boolean) {
+export function useManagerConversation(enabled: boolean, visible: boolean, watchUnread: boolean) {
   const { authRevision } = useApp()
+  const unread = useManagerUnread(watchUnread)
   const headRequest = useRef<AbortSignal | null>(null)
   const head = useData<ManagerPage>(conversationPath, async signal => {
     headRequest.current = signal
@@ -175,7 +257,7 @@ export function useManagerConversation(enabled: boolean, visible: boolean) {
     }
   }
 
-  return { head, turns, cursor, loadingOlder, olderError, loadOlder, record, retrying, retry }
+  return { head, turns, cursor, visible, loadingOlder, olderError, loadOlder, record, retrying, retry, unread }
 }
 
 type TaskCard = Pick<ManagerTurn, 'work_id' | 'work_title' | 'work_status' | 'run_id' | 'run_status' |
@@ -209,6 +291,23 @@ function taskCards(turns: ManagerTurn[]) {
 
 const workStatus: Record<string, string> = { open: '开放', backlog: '待安排', paused: '已暂停', done: '已完成', cancelled: '已取消' }
 
+function noticeMatches(item: UnreadItem | undefined, turn: ManagerTurn, card: TaskCard | undefined) {
+  if (item?.turn_id !== turn.id) return false
+  switch (item.kind) {
+    case 'clarify': return turn.decision === 'clarify' && Boolean(turn.reply)
+    case 'chat_failed': return turn.state === 'failed'
+    case 'run_finished': return item.object_id === card?.run_id && card?.run_status === 'finished'
+    case 'run_review': return item.object_id === card?.run_id && (card?.run_needs_review || card?.run_status === 'unknown')
+    default: return false
+  }
+}
+
+function matchingRun(item: UnreadItem | undefined, run: LiveRun | undefined) {
+  return run && item?.object_id === run.id &&
+    (item.kind === 'run_finished' && run.status === 'finished' ||
+      item.kind === 'run_review' && (run.needs_review || run.status === 'unknown')) ? run : undefined
+}
+
 export function ManagerHistory({ history, floating, submissionRevision, onOpenDetail }: {
   history: ReturnType<typeof useManagerConversation>; floating: boolean; submissionRevision: number
   onOpenDetail(kind: ManagerDetailKind, id: string): void
@@ -216,7 +315,14 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
   const panel = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
   const lastSubmission = useRef(submissionRevision)
-  const { turns, head, cursor, loadingOlder, olderError, loadOlder, retrying, retry } = history
+  const viewed = useRef<Selection>(undefined)
+  const { head, cursor, visible, loadingOlder, olderError, loadOlder, retrying, retry, unread } = history
+  const { selection, destination, markViewed } = unread
+  const turns = useMemo(() => {
+    const original = destination.data?.turn
+    if (!original || history.turns.some(turn => turn.id === original.id)) return history.turns
+    return [...history.turns, original].sort(compareTurns)
+  }, [history.turns, destination.data])
   const cards = useMemo(() => taskCards(turns), [turns])
   const latest = turns.at(-1)
 
@@ -226,8 +332,39 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       followLatest.current = true
     }
     const element = panel.current
-    if (element && followLatest.current) element.scrollTop = element.scrollHeight
-  }, [turns, submissionRevision])
+    if (!element) return
+    const reveal = () => {
+      if (!visible || !selection || viewed.current === selection || document.visibilityState !== 'visible') return false
+      const lastHeadID = head.data?.items?.at(-1)?.id
+      if ((!head.data && head.loading) || (lastHeadID && !history.turns.some(turn => turn.id === lastHeadID))) return false
+      const target = element.querySelector<HTMLElement>('[data-manager-unread-target]')
+      if (!target) return false
+      viewed.current = selection
+      followLatest.current = false
+      element.scrollTop += target.getBoundingClientRect().top - element.getBoundingClientRect().top
+      target.focus({ preventScroll: true })
+      void markViewed(selection.item.id)
+      return true
+    }
+    if (!reveal() && followLatest.current) element.scrollTop = element.scrollHeight
+    document.addEventListener('visibilitychange', reveal)
+    return () => document.removeEventListener('visibilitychange', reveal)
+  }, [turns, selection, visible, markViewed, submissionRevision, head.data, head.loading, history.turns])
+
+  useEffect(() => {
+    if (!visible || !unread.item || selection?.item.id === unread.item.id) return
+    const element = panel.current
+    const notice = element?.querySelector<HTMLElement>('[data-manager-readable-notice]')
+    if (!notice) return
+    const { id } = unread.item
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.intersectionRatio < 0.5 || document.visibilityState !== 'visible') return
+      observer.disconnect()
+      void markViewed(id)
+    }, { root: element, threshold: 0.5 })
+    observer.observe(notice)
+    return () => observer.disconnect()
+  }, [turns, visible, unread.item, selection, markViewed])
 
   return <div className={floating ? 'manager-float-history' : 'manager-page-history'} ref={panel}
     tabIndex={0} role="region" aria-label="Manager 对话记录"
@@ -236,6 +373,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       followLatest.current = element.scrollHeight - element.clientHeight - element.scrollTop < 24
     }}>
     <State loading={head.loading && !head.data} error={head.error} empty={!head.loading && !turns.length ? '暂无对话消息' : undefined} retry={head.reload} />
+    {selection && <State loading={destination.loading && !destination.data} error={destination.error} retry={destination.reload} />}
     {cursor && <div className="manager-history-earlier">
       <button className="btn small" type="button" disabled={loadingOlder} onClick={() => {
         followLatest.current = false
@@ -244,26 +382,38 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       {olderError && <ErrorNote>{olderError}</ErrorNote>}
     </div>}
     {turns.map(turn => {
+      const selected = destination.data?.turn.id === turn.id ? selection?.item : undefined
       const card = cards.get(turn.id)
+      const readable = noticeMatches(unread.item, turn, card) ? unread.item : undefined
+      const focus = noticeMatches(selected, turn, card) ? selected : undefined
+      const result = focus ? undefined : matchingRun(selected, destination.data?.run)
+      const question = selected?.kind === 'attention' && destination.data?.question?.state === 'open' ? destination.data.question : undefined
       const isRetrying = retrying?.id === turn.id && !retrying.error
       return <article key={turn.id} aria-label={turn.text} className="manager-turn">
         <div className="chat-msg user"><div className="chat-bubble operations-preserve"><span className="manager-speaker">你</span><div>{turn.text}</div></div></div>
         {turn.reply && <div className="chat-msg"><div className="avatar" aria-hidden="true">M</div>
-          <div className="chat-bubble operations-preserve" aria-live={latest?.id === turn.id ? 'polite' : undefined}>
+          <div className="chat-bubble operations-preserve" aria-live={latest?.id === turn.id ? 'polite' : undefined}
+            data-manager-unread-target={focus?.kind === 'clarify' || undefined} tabIndex={focus?.kind === 'clarify' ? -1 : undefined}
+            data-manager-readable-notice={readable?.kind === 'clarify' || undefined}>
             <span className="manager-speaker">{turn.work_id ? 'Manager · 提交时' : 'Manager'}</span><div>{turn.reply}</div>
           </div>
         </div>}
         {(turn.state === 'queued' || turn.state === 'thinking') && <p className="source-note" role="status">
           {turn.state === 'queued' ? '等待 Manager 处理' : 'Manager 正在处理'}
         </p>}
-        {turn.state === 'failed' && <div className="manager-conversation-error">
+        {turn.state === 'failed' && <div className="manager-conversation-error"
+          data-manager-unread-target={focus?.kind === 'chat_failed' || undefined} tabIndex={focus?.kind === 'chat_failed' ? -1 : undefined}
+          data-manager-readable-notice={readable?.kind === 'chat_failed' || undefined}>
           <ErrorNote>{turn.error?.message || 'Manager 未能处理此消息。'}</ErrorNote>
           {retrying?.id === turn.id && retrying.error && <ErrorNote>{retrying.error}</ErrorNote>}
           {latest?.id === turn.id && <button className="btn small" type="button" onClick={() => void retry(turn.id)} disabled={isRetrying}>
             {isRetrying ? '正在重试…' : '重试处理'}
           </button>}
         </div>}
-        {card && <section className="panel manager-task" aria-label={card.work_title || '关联工作'}>
+        {card && (!result || card.run_id !== result.id) && <section className="panel manager-task" aria-label={card.work_title || '关联工作'}
+          data-manager-unread-target={Boolean(focus?.object_id && focus.object_id === card.run_id) || undefined}
+          tabIndex={focus?.object_id && focus.object_id === card.run_id ? -1 : undefined}
+          data-manager-readable-notice={Boolean(readable?.object_id && readable.object_id === card.run_id) || undefined}>
           <div className="row operations-targets"><strong>{card.work_title || '关联工作'}</strong>
             {card.work_id && head.data?.current_work_id === card.work_id && <Tag>当前工作</Tag>}
             {card.run_status ? <RunTag run={{ status: card.run_status, needs_review: card.run_needs_review }} /> : <Tag>{workStatus[card.work_status ?? ''] || '已登记'}</Tag>}
@@ -276,6 +426,19 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
             {card.blocking_run_id && card.blocking_run_id !== card.run_id && <button className="btn small" type="button"
               onClick={() => onOpenDetail('run', card.blocking_run_id!)}>查看先前执行 <Icon name="chevron" size={13} /></button>}
           </div>
+        </section>}
+        {result && <section className="panel manager-task" aria-label="相关执行结果" data-manager-unread-target tabIndex={-1}>
+          <RunTag run={result} />
+          {result.checkpoint?.summary && <p className="operations-preserve">{result.checkpoint.summary}</p>}
+          {result.error && <p className="source-note operations-preserve">{result.error}</p>}
+          <button className="btn small" type="button" onClick={() => onOpenDetail('run', result.id)}>查看执行 <Icon name="chevron" size={13} /></button>
+        </section>}
+        {question && <section className="panel manager-task" aria-label="待决定事项"
+          data-manager-unread-target tabIndex={-1}>
+          <p className="operations-preserve">{question.question}</p>
+          <button className="btn small" type="button" onClick={() => onOpenDetail('attention', question.id)}>
+            查看待决定事项 <Icon name="chevron" size={13} />
+          </button>
         </section>}
         <div className="row manager-turn-time">
           <time className="tiny muted" dateTime={turn.created_at}>{stamp(turn.created_at)}</time>

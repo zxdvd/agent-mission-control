@@ -40,6 +40,7 @@ type deskOps struct {
 
 type deskPage struct {
 	Items          []deskWork     `json:"items"`
+	Resume         []deskResume   `json:"resume"`
 	Counts         map[string]int `json:"counts"`
 	Focus          []deskFocus    `json:"focus"`
 	FocusCount     int            `json:"focus_count"`
@@ -72,7 +73,7 @@ func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		Error(w, http.StatusBadRequest, "invalid_state", "invalid work desk state")
 		return
 	}
-	result, err := readDesk(r.Context(), db, state, limit, offset)
+	result, err := readDesk(r.Context(), db, state, limit, offset, q.Get("state") == "" && offset == 0)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "read work desk", "error", err)
 		Error(w, http.StatusInternalServerError, "overview_unavailable", "could not read work desk")
@@ -81,9 +82,9 @@ func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	JSON(w, http.StatusOK, result)
 }
 
-func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset int) (deskPage, error) {
+func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset int, includeResume bool) (deskPage, error) {
 	result := deskPage{
-		Items: []deskWork{}, Focus: []deskFocus{},
+		Items: []deskWork{}, Focus: []deskFocus{}, Resume: []deskResume{},
 		Counts: map[string]int{"all": 0, "running": 0, "waiting": 0, "queued": 0, "reconcile": 0, "other": 0},
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -138,6 +139,12 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset int) 
 	}
 	if err := readDeskSide(ctx, tx, &result); err != nil {
 		return result, err
+	}
+	if includeResume {
+		result.Resume, err = readDeskResume(ctx, tx)
+		if err != nil {
+			return result, err
+		}
 	}
 	return result, tx.Commit()
 }

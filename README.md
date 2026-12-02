@@ -161,11 +161,17 @@ To check a backup, start the server with `--db` pointing at a copy of the backup
 
 ## Automatic execution
 
+A Codex conversation you started yourself can keep a handoff on an existing Work. Save the next step with `pmc work update WORK_ID --continuation-md '…' --expected-revision REV` and link the actual change or evidence. The next conversation can retrieve it with `pmc context --work WORK_ID --json`. These ledger writes create no Run or Session. Native thread IDs shown by `pmc session get` come from PMC-managed executions.
+
+In Codex shells that expose them, `CODEX_THREAD_ID` identifies the current thread and `CODEX_SESSION_ID` identifies the shared root session. Manual Work writes do not capture these variables. To reopen a saved interactive thread yourself, use `codex resume THREAD_ID` in the original workspace with access to its Codex session store.
+
 Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless manager on the server host. Install `pmc` beside `pmc-server`, add it to the server’s PATH, or set `PMC_CLI_BIN` to its executable path. The launcher gives the agent that absolute path. Confirm the agent shell can reach `PMC_SERVER`. Override binary paths with `PMC_HC_BIN`, `PMC_CODEX_BIN` or `PMC_DSH_BIN`. Run `pmc runtime status` to inspect profiles and concurrency. Use `PMC_RUNTIME_DISABLED=1` to operate in manual mode.
 
 For optional inbound chat messages and replies in the original conversation, see the [Feishu Manager setup](docs/feishu-manager.md).
 
 Open **Manager Chat** from the floating button on any workspace page, including inside a Work or artifact detail. The floating and full-page views show the same saved conversation. You can minimize the chat or switch pages and come back to your draft in the same tab.
+
+The overview surfaces up to three open responsibilities under **今天从哪里接着做**, with their saved handoffs and links to available evidence. The Manager Chat launcher marks completed results and questions that need your attention. Opening the marked conversation takes you to the associated turn. Read state is saved in the workspace.
 
 Manager Chat uses your explicit model choice or a compatible role preset. With no selection, it uses DSH Headless if installed and Codex otherwise. To select a runtime yourself, open **执行选项**. The Manager can respond, clarify an ambiguous request, or accept an assignment. Open a CR detail and ask `这个 CR 怎么样？`, then follow up with `刚才那个 CR 呢？` after switching pages. The conversation keeps the chosen artifact. It reads the latest cached facts in PMC with their observation times. For a fresh provider check, refresh the artifact and wait for the result before asking again.
 

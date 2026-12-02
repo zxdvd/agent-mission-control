@@ -15,6 +15,8 @@ function decision(input) {
     case '请发起移动端抽屉验收工作。':
       return { kind: 'create_work', title: '移动端抽屉验收工作', outcome: '确认移动端工作抽屉可查看执行',
         instruction: '检查移动端工作抽屉中的执行详情入口', reply: '已登记移动端验收工作。' }
+    case '请安排工作并关注是否需要我决定。':
+      return { kind: 'create_work', title: '等待用户决定的发布工作', outcome: '核对发布路线', instruction: '准备候选发布路线', reply: '已安排发布准备工作。' }
     case '更正浏览器会话夹具 CR 42，请在原工作里继续。':
       if (!input.current_work_id || !input.facts?.work?.some(work => work.id === input.current_work_id)) {
         throw new Error('Missing linked Work in the correction context')

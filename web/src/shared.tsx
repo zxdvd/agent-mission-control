@@ -101,6 +101,10 @@ export function api<T = Row>(path: string, init: RequestInit = {}): Promise<T> {
   return request<T>(path, init, sessionToken, true)
 }
 
+export function readQuietly<T>(path: string, signal: AbortSignal): Promise<T> {
+  return request<T>(path, { signal }, sessionToken, false)
+}
+
 export function write<T = Row>(method: string, path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method }
   if (body !== undefined) {

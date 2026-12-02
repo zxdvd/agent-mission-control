@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { api, Icon, useApp, useData } from './shared'
 import type { Row } from './shared'
 import { BatchDecisions } from './overview-forms'
-import { artifactRef, coverageFor, DeliveryLabel } from './delivery-ui'
+import { artifactRef, coverageFor, DeliveryLabel, reviewOptions } from './delivery-ui'
 import { useDiscoveryStatus } from './delivery-sources'
 import type { Artifact, Coverage, DeliveryScope } from './delivery-ui'
 import './overview.css'
@@ -23,6 +23,17 @@ type WorkRow = {
   next_due_at: string
   run_error?: string
 }
+type ResumeWork = Pick<WorkRow, 'id' | 'title' | 'continuation' | 'reason'> & {
+  evidence?: {
+    kind: 'update' | 'verification' | 'artifact'
+    id: string
+    summary: string
+    fact: string
+    value?: string
+    recorded_at?: string
+    changed_while_waiting?: boolean
+  }
+}
 type Focus = {
   id: string
   plan_id: string
@@ -34,6 +45,7 @@ type Focus = {
 }
 type Desk = {
   items: WorkRow[]
+  resume: ResumeWork[]
   counts: Record<WorkState, number>
   focus: Focus[]
   focus_count: number
@@ -65,6 +77,18 @@ const workLabels: Record<string, [string, string, string]> = {
   attention: ['待你决定', 'amber', 'chat'],
   external: ['等待外部事件', '', 'clock'],
   unarranged: ['待安排', '', 'circle'],
+}
+const resumeFactLabels: Record<string, string> = {
+  update: '进展记录', deployment: '部署记录', linked_change: '关联 CR / MR',
+  'artifact.revision': '代码版本变化', 'artifact.base_revision': '目标分支基线变化',
+  'artifact.review': '评审状态变化', 'artifact.feedback': '评审意见变化',
+  'artifact.merge': '合并状态变化', 'artifact.ci': 'CI 状态变化',
+}
+const resumeChangeLabels: Record<string, Record<string, string>> = {
+  'artifact.merge': { open: '变更已打开', merged: '已合并', closed: '变更已关闭', abandoned: '变更已放弃' },
+  'artifact.review': Object.fromEntries(reviewOptions),
+  'artifact.feedback': { new: '收到评审意见', updated: '评审意见已更新' },
+  'artifact.ci': { passed: 'CI 已通过', failed: 'CI 失败', pending: 'CI 等待执行', running: 'CI 执行中', skipped: 'CI 已跳过', cancelled: 'CI 已取消' },
 }
 function params(input: Record<string, string>) {
   return new URLSearchParams(input)
@@ -247,6 +271,34 @@ function WorkFact({ item }: { item: WorkRow }) {
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
     <span className="home-work-next" title={item.run_error || next[item.reason]}>{next[item.reason]}</span>
   </>
+}
+
+function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
+  const { open } = useApp()
+  if (!rows?.length) return null
+  return <HomeSection title="今天从哪里接着做" className="home-resume">
+    <ul className="home-resume-list" role="list">
+      {rows.map(({ id, title, continuation, reason, evidence }) => <li key={id} className="home-resume-row">
+        <button type="button" className="home-resume-work" onClick={() => open('work', id)}>
+          <span className="grow"><span className="home-primary truncate" title={title}>{title}</span>
+            <span className="home-sub" title={continuation || undefined}>{continuation || workLabels[reason]?.[0]}</span>
+          </span>
+          <Icon name="chevron" size="sm" />
+        </button>
+        {evidence && <button type="button" className="home-resume-evidence" onClick={() => open(evidence.kind, evidence.id)}>
+          <Icon name={evidence.kind === 'artifact' ? 'git' : evidence.kind === 'verification' ? 'shield' : 'file'} size="sm" />
+          <span className="grow"><span className="home-primary truncate" title={evidence.summary}>{evidence.summary}</span>
+            <span className="home-sub">{[
+              evidence.changed_while_waiting && '等待期间观察到',
+              resumeChangeLabels[evidence.fact]?.[evidence.value ?? ''] ?? resumeFactLabels[evidence.fact] ?? '验证记录',
+              timeText(evidence.recorded_at),
+            ].filter(Boolean).join(' · ')}</span>
+          </span>
+          <Icon name="chevron" size="sm" />
+        </button>}
+      </li>)}
+    </ul>
+  </HomeSection>
 }
 
 function WorkDesk({ result, counts, current, filter, expanded, expand, collapse }: {
@@ -434,6 +486,7 @@ export function Overview() {
     <AttentionSection count={desk.error ? undefined : desk.data?.attention_count}>
       <HumanDelivery summary={summary} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
     </AttentionSection>
+    <ResumeSection rows={desk.data?.resume} />
     <div className="home-desk-layout">
       <section className="home-section home-desk" aria-label="首页工作视图">
         <div className="home-desk-head">
