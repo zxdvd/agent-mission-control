@@ -1,12 +1,21 @@
 package cli
 
-var missionFields = []option{
-	field("title", "Mission title"), field("kind", "goal, project or service"),
+import (
+	"context"
+	"encoding/json"
+)
+
+var projectFields = []option{
+	field("title", "Mission title"),
 	keyedField("parent", "parent_id", "Parent mission ID"), field("objective", "Mission objective"),
 	field("success-criteria", "What successful completion means"), field("context-md", "Mission context"),
 	field("status", "open, active, paused, done or cancelled"), number("priority", "Priority"),
 	field("target-date", "Target date"), field("health", "Health assessment"), field("value", "Expected value"),
+	field("default-cwd", "Absolute default working directory for a project on the runtime host"),
 }
+
+var missionFields = append(append([]option{}, projectFields...), field("kind", "goal, project or service"))
+var clearDefaultDirectory = clearField("clear-default-cwd", "default_cwd", "Remove the saved default working directory")
 
 var planFields = []option{
 	field("title", "Plan title"), field("scope", "Scope of this plan"),
@@ -37,21 +46,34 @@ var attentionFields = []option{
 }
 
 var missionCommands = []command{
+	{name: "project create", description: "Record a project and its default working directory.", method: "POST", path: "/missions", project: true,
+		input: true, options: projectFields, example: "pmc project create --title 'Mobile build' --default-cwd /Users/me/mobile"},
+	{name: "project list", description: "List project records and their default working directories.", method: "GET", path: "/missions", project: true,
+		options: page("after", filter("q", "Search title and text"), filter("status", "Project status"), keyedFilter("parent", "parent_id", "Parent mission ID"),
+			toggleFilter("include-work-counts", "Include linked work counts"))},
+	{name: "project get", description: "Read a project and its saved working directory.", method: "GET", path: "/missions/{id}", args: "id", project: true},
+	{name: "project update", description: "Update a project, including setting or clearing its default working directory.",
+		method: "PATCH", path: "/missions/{id}", args: "id", input: true, project: true,
+		options: append(append([]option{}, projectFields...), clearDefaultDirectory, number("expected-revision", "Only edit this revision")),
+		example: "pmc project update PROJECT_ID --clear-default-cwd"},
 	{name: "mission list", description: "List missions by status or kind.", method: "GET", path: "/missions",
-		options: page("after", filter("q", "Search title and text"), filter("status", "Mission status"), filter("kind", "Mission kind"))},
+		options: page("after", filter("q", "Search title and text"), filter("status", "Mission status"), filter("kind", "Mission kind"),
+			keyedFilter("parent", "parent_id", "Parent mission ID"), toggleFilter("include-work-counts", "Include linked work counts"))},
 	{name: "mission get", description: "Read a mission's objective and context.", method: "GET", path: "/missions/{id}", args: "id"},
 	{name: "mission add", description: "Record a goal, project or service.", method: "POST", path: "/missions", input: true, options: missionFields,
 		example: "pmc mission add --title 'Improve delivery' --kind project"},
 	{name: "mission update", description: "Patch an existing mission.", method: "PATCH", path: "/missions/{id}", args: "id", input: true,
-		options: append(append([]option{}, missionFields...), number("expected-revision", "Only edit this revision"))},
+		options: append(append([]option{}, missionFields...), clearDefaultDirectory, number("expected-revision", "Only edit this revision"))},
 	{name: "plan list", description: "List plans.", method: "GET", path: "/plans",
-		options: page("after", filter("q", "Search title and summary"), filter("status", "Plan status"), filter("scope", "Plan scope"), toggleFilter("current", "Show current plans"))},
-	{name: "plan get", description: "Read a plan and its entries.", method: "GET", path: "/plans/{id}", args: "id"},
+		options: page("after", filter("q", "Search title and summary"), filter("status", "Plan status"), filter("scope", "Plan scope"),
+			filter("window", "week, month or half"), toggleFilter("current", "Show current plans"))},
+	{name: "plan get", description: "Read a plan and its entries.", method: "GET", path: "/plans/{id}", args: "id",
+		options: []option{toggleFilter("include-related-missions", "Include related missions")}},
 	{name: "plan add", description: "Record a rolling plan.", method: "POST", path: "/plans", input: true, options: planFields,
 		example: "pmc plan add --title 'This week' --period-start 2026-12-01 --period-end 2026-12-07"},
 	{name: "plan update", description: "Patch an existing plan.", method: "PATCH", path: "/plans/{id}", args: "id", input: true,
 		options: append(append([]option{}, planFields...), number("expected-revision", "Only edit this revision"))},
-	{name: "plan entry list", description: "Read all entries for a plan.", method: "GET", path: "/plans/{plan}/entries", args: "plan"},
+	{name: "plan entry list", description: "List entries for a plan.", method: "GET", path: "/plans/{plan}/entries", args: "plan", options: page("cursor")},
 	{name: "plan entry add", description: "Add a target or decision to a plan.", method: "POST", path: "/plans/{plan}/entries", args: "plan", input: true,
 		options: planEntryFields, example: "pmc plan entry add P-123 --target-type mission --target-id M-321 --title 'Improve delivery'"},
 	{name: "plan entry update", description: "Patch a plan entry.", method: "PATCH", path: "/plans/{plan}/entries/{entry}", args: "plan entry", input: true,
@@ -80,4 +102,49 @@ var missionCommands = []command{
 		options: page("after", append(append([]option{}, attentionTargetFilters...), filter("q", "Search summary"))...)},
 	{name: "update highlights", description: "Read highlights and important results.", method: "GET", path: "/highlights",
 		options: page("after", append(append([]option{}, attentionTargetFilters...), filter("q", "Search summary"))...)},
+}
+
+func projectRevision(data []byte) (int, *failure) {
+	var item struct {
+		Kind     string `json:"kind"`
+		Revision int    `json:"revision"`
+	}
+	if json.Unmarshal(data, &item) != nil || item.Kind == "" {
+		return 0, failed("invalid_response", "the server did not return a project record")
+	}
+	if item.Kind != "project" {
+		return 0, failed("not_a_project", "the selected mission is not a project")
+	}
+	return item.Revision, nil
+}
+
+func checkProjectUpdate(ctx context.Context, connection client, req *request) *failure {
+	current, err := connection.request(ctx, "GET", req.path, nil, nil)
+	if err != nil {
+		return err
+	}
+	revision, err := projectRevision(current)
+	if err != nil {
+		return err
+	}
+	var payload map[string]json.RawMessage
+	if decodeErr := json.Unmarshal(req.body, &payload); decodeErr != nil {
+		return invalid("invalid_input", decodeErr.Error())
+	}
+	if revision < 1 {
+		return failed("invalid_response", "the server did not return the project's revision")
+	}
+	if raw, provided := payload["expected_revision"]; provided {
+		var expected int
+		if json.Unmarshal(raw, &expected) != nil || expected < 1 {
+			return invalid("invalid_arguments", "expected_revision must be a positive integer")
+		}
+		if revision != expected {
+			return failed("revision_conflict", "The project changed. Run pmc project get and review the current revision.")
+		}
+		return nil
+	}
+	payload["expected_revision"], _ = json.Marshal(revision)
+	req.body, _ = json.Marshal(payload)
+	return nil
 }

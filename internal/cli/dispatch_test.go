@@ -51,3 +51,34 @@ func TestManagerDispatchSendsIndependentOnlyWhenRequested(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerDispatchSendsProjectAndDirectoryOverride(t *testing.T) {
+	t.Setenv("PMC_SERVER", "")
+	t.Setenv("PMC_API_TOKEN", "")
+	t.Setenv("PMC_EXECUTION_CONTEXT", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/runs" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		var payload struct {
+			ProjectID  string `json:"project_id"`
+			CWD        string `json:"cwd"`
+			Target     string `json:"target"`
+			TargetKind string `json:"target_kind"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		if payload.ProjectID != "M_mobile" || payload.CWD != "/Users/test/other checkout" || payload.TargetKind != "manager" || payload.Target != "default" {
+			t.Errorf("wrong project Manager dispatch: %+v", payload)
+		}
+		w.WriteHeader(http.StatusAccepted)
+		io.WriteString(w, `{"id":"R_mobile","project_id":"M_mobile"}`)
+	}))
+	defer server.Close()
+	code, stdout, stderr := invoke(t, "", "--server", server.URL, "run", "dispatch", "--manager", "default", "--project", "M_mobile",
+		"--cwd", "/Users/test/other checkout", "--prompt", "Review build steps", "--json")
+	if code != 0 || stdout != "{\"id\":\"R_mobile\",\"project_id\":\"M_mobile\"}\n" || stderr != "" {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}

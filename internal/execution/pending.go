@@ -35,7 +35,7 @@ func insertEvent(ctx context.Context, tx *sql.Tx, key, kind, artifact, payload s
 
 func enqueue(ctx context.Context, tx *sql.Tx, d Dispatch, scope, event, schedule string, revision int, preferredRun, now string) (string, error) {
 	id := platform.ID("P")
-	_, err := tx.ExecContext(ctx, `INSERT INTO pending_events(id,event_id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,schedule_id,schedule_revision,preferred_run,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, event, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, schedule, revision, preferredRun, now, now)
+	_, err := tx.ExecContext(ctx, `INSERT INTO pending_events(id,event_id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,schedule_id,schedule_revision,preferred_run,created_at,updated_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, event, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, schedule, revision, preferredRun, now, now, d.ProjectID)
 	return id, err
 }
 
@@ -115,6 +115,9 @@ func appendFact(ctx context.Context, tx *sql.Tx, sourceKey, eventKind, artifactI
 	if d.Target == "" {
 		return nil
 	}
+	if err := resolveDispatchCWD(ctx, tx, &d); err != nil {
+		return err
+	}
 	if artifactID != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO execution_bindings(artifact_id,target_kind,target,runtime_binding) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, artifactID, d.TargetKind, d.Target, d.Profile); err != nil {
 			return err
@@ -173,6 +176,11 @@ func Rebind(ctx context.Context, tx *sql.Tx, artifactID string) error {
 		AND NOT `+scmArtifactFilter("e.artifact_id", scmObservationWithoutRecentActivitySQL())+` ORDER BY e.observed_at,e.id`, scanString, artifactID, cutoff, cutoff)
 	if err != nil {
 		return err
+	}
+	if len(ids) != 0 {
+		if err := resolveDispatchCWD(ctx, tx, &d); err != nil {
+			return err
+		}
 	}
 	for _, id := range ids {
 		if _, err := enqueue(ctx, tx, d, scopeFor(d.TargetKind, d.Target), id, "", 0, "", now); err != nil {
@@ -258,6 +266,12 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 		if err := normalizeDispatch(ctx, tx, &d, false); err != nil {
 			return Run{}, err
 		}
+		if err := validateSelectedProject(ctx, tx, d.ProjectID); err != nil {
+			return Run{}, err
+		}
+		if err := resolveDispatchCWD(ctx, tx, &d); err != nil {
+			return Run{}, err
+		}
 		if strings.TrimSpace(d.Prompt) == "" {
 			return Run{}, invalid("prompt is required")
 		}
@@ -294,8 +308,8 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 		duplicate := `SELECT COUNT(*) FROM pending_events p JOIN events e ON e.id=p.event_id
             WHERE p.scope=? AND e.kind='manual' AND p.prompt=? AND p.state IN ('queued','claimed') AND p.role=?
               AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
-              AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=?`
-		duplicateArgs := []any{scope, d.Prompt, d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID}
+              AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=? AND p.project_id=?`
+		duplicateArgs := []any{scope, d.Prompt, d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.ProjectID}
 		if d.TargetKind == "manager" {
 			duplicate += ` AND (p.preferred_run=? OR (p.preferred_run='' AND p.state='queued')
                 OR EXISTS (SELECT 1 FROM run_inputs i WHERE i.run_id=? AND i.pending_id=p.id))`
@@ -327,7 +341,7 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 }
 
 func createRun(ctx context.Context, tx *sql.Tx, d Dispatch, id, scope, now string) (Run, error) {
-	_, err := tx.ExecContext(ctx, `INSERT INTO runs(id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?)`, id, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, now, now)
+	_, err := tx.ExecContext(ctx, `INSERT INTO runs(id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,created_at,updated_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`, id, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, now, now, d.ProjectID)
 	if err != nil {
 		return Run{}, err
 	}

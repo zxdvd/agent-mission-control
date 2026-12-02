@@ -22,6 +22,7 @@ var (
 type Dispatch struct {
 	TargetKind  string `json:"target_kind,omitempty"`
 	Target      string `json:"target,omitempty"`
+	ProjectID   string `json:"project_id,omitempty"`
 	Role        string `json:"role,omitempty"`
 	Profile     string `json:"profile,omitempty"`
 	SessionID   string `json:"session_id,omitempty"`
@@ -113,12 +114,12 @@ func nowStamp() string         { return stamp(time.Now()) }
 
 type scanner interface{ Scan(...any) error }
 
-const runColumns = `id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,error,execution_ref,execution_host,attempt,context_hash,checkpoint,handoff_schedule,handoff_pending,slot,needs_review,manual_hold,requested_at,submitted_at,started_at,ended_at,created_at,updated_at`
+const runColumns = `id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,error,execution_ref,execution_host,attempt,context_hash,checkpoint,handoff_schedule,handoff_pending,slot,needs_review,manual_hold,requested_at,submitted_at,started_at,ended_at,created_at,updated_at,project_id`
 
 func scanRun(s scanner) (Run, error) {
 	var r Run
 	var cp string
-	err := s.Scan(&r.ID, &r.TargetKind, &r.Target, &r.scope, &r.Role, &r.Profile, &r.SessionID, &r.Prompt, &r.CWD, &r.Urgent, &r.Status, &r.Error, &r.ExecutionRef, &r.ExecutionHost, &r.Attempt, &r.contextHash, &cp, &r.HandoffSchedule, &r.HandoffPending, &r.slot, &r.NeedsReview, &r.ManualHold, &r.RequestedAt, &r.SubmittedAt, &r.StartedAt, &r.EndedAt, &r.CreatedAt, &r.UpdatedAt)
+	err := s.Scan(&r.ID, &r.TargetKind, &r.Target, &r.scope, &r.Role, &r.Profile, &r.SessionID, &r.Prompt, &r.CWD, &r.Urgent, &r.Status, &r.Error, &r.ExecutionRef, &r.ExecutionHost, &r.Attempt, &r.contextHash, &cp, &r.HandoffSchedule, &r.HandoffPending, &r.slot, &r.NeedsReview, &r.ManualHold, &r.RequestedAt, &r.SubmittedAt, &r.StartedAt, &r.EndedAt, &r.CreatedAt, &r.UpdatedAt, &r.ProjectID)
 	r.Checkpoint = json.RawMessage(cp)
 	r.Independent = isIndependentManagerScope(r.scope)
 	r.Attach = attach(r)
@@ -268,6 +269,10 @@ func normalizeDispatch(ctx context.Context, tx *sql.Tx, d *Dispatch, allowInacti
 	default:
 		return invalid("target_kind must be work, artifact, mission or manager")
 	}
+	d.ProjectID = strings.TrimSpace(d.ProjectID)
+	if d.ProjectID != "" && d.TargetKind != "manager" {
+		return invalid("project_id is only valid for Manager dispatches")
+	}
 	if d.SessionID != "" {
 		s, err := getSession(ctx, tx, d.SessionID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -284,6 +289,9 @@ func normalizeDispatch(ctx context.Context, tx *sql.Tx, d *Dispatch, allowInacti
 		}
 		if d.CWD != s.CWD || d.Profile != s.Profile {
 			return conflict("session profile and working directory must match")
+		}
+		if err := validateSessionProject(ctx, tx, *d); err != nil {
+			return err
 		}
 	}
 	if strings.ContainsAny(d.CWD, "\r\n\x00") {
@@ -364,13 +372,13 @@ func errorInfo(err error) (int, string, string) {
 
 // Queue compatibility uses the concrete defaults of a request. An explicit
 // session must match; a request without a session can reuse compatible history.
-const runBindingSQL = `role=?
+const runBindingSQL = `role=? AND project_id=?
     AND COALESCE(NULLIF(profile,''),CASE WHEN role='manager' THEN 'dsh' ELSE 'codex' END)=?
     AND COALESCE(NULLIF(cwd,''),?)=?
     AND (?='' OR session_id=?)`
 
 func bindingArgs(d Dispatch, defaultCWD string) []any {
-	return []any{d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.SessionID}
+	return []any{d.Role, d.ProjectID, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.SessionID}
 }
 
 func effectiveCWD(value, fallback string) string {

@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { Icon, useApp, write } from './shared'
+import { Icon, State, useApp, write } from './shared'
 import type { Row } from './shared'
-import { ErrorNote, requestID, textError } from './operations-ui'
+import { ErrorNote, ProjectSelect, requestID, textError, useExecutionProjects } from './operations-ui'
 
 const timingOptions = [
   ['after', '相对延时'],
@@ -29,6 +29,9 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
   const preset = ['work', 'artifact', 'mission'].find(kind => query.has(`${kind}_id`)) || ''
   const [kind, setKind] = useState(record?.target_kind ?? query.get('target_kind') ?? preset)
   const [target, setTarget] = useState(record?.target ?? query.get('target') ?? query.get(`${preset}_id`) ?? '')
+  const managerTarget = kind === 'manager'
+  const [projectID, setProjectID] = useState(record?.project_id ?? '')
+  const projects = useExecutionProjects(managerTarget)
   const [role, setRole] = useState(record?.role || query.get('role') || 'worker')
   const [timingKind, setTimingKind] = useState(record?.timing_kind || 'after')
   const [initialTimingKind] = useState(timingKind)
@@ -54,9 +57,10 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
     }
     const body: Row = {
       target_kind: kind, target: kind ? target.trim() : '',
-      role: kind === 'manager' ? 'manager' : role,
+      role: managerTarget ? 'manager' : role,
       profile: get('profile'), session_id: get('session_id'), cwd: get('cwd'), prompt,
     }
+    if (projectID || record?.project_id) body.project_id = managerTarget ? projectID : ''
     if (schedule) {
       const zone = get('timezone')
       const value = get('timing')
@@ -92,7 +96,12 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
     {schedule && <Field title="Skill"><input name="skill" aria-label="Skill" placeholder="可选，例如 manager-check" defaultValue={record?.skill || ''} /></Field>}
     <div className="operations-fields">
       <Field title="关联责任">
-        <select aria-label="关联责任" value={kind} onChange={event => { setKind(event.target.value); setTarget('') }}>
+        <select aria-label="关联责任" value={kind} onChange={event => {
+          const nextKind = event.target.value
+          setKind(nextKind)
+          setTarget('')
+          if (nextKind !== 'manager') setProjectID('')
+        }}>
           <option value="">独立执行</option><option value="work">工作事项</option><option value="artifact">产物</option>
           <option value="mission">目标 / 项目</option><option value="manager">Manager</option>
         </select>
@@ -101,6 +110,10 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
         <input aria-label={kind === 'manager' ? 'Manager 标识' : '关联对象 ID'} autoComplete="off" value={target} onChange={event => setTarget(event.target.value)}
           placeholder={kind === 'manager' ? '留空使用默认 Manager' : '从对象详情复制 ID'} required={requiredTarget} />
       </Field>}
+      {managerTarget && <div className="operations-field-wide">
+        <Field title="关联项目"><ProjectSelect value={projectID} onChange={setProjectID} projects={projects.data} disabled={saving} /></Field>
+        <State error={projects.error} retry={projects.reload} />
+      </div>}
     </div>
     {schedule && <div className="operations-fields">
       <Field title="定时方式"><select aria-label="定时方式" value={timingKind} onChange={event => setTimingKind(event.target.value)}>
@@ -119,7 +132,7 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
           <option value="">沿用责任或服务器默认配置</option><option value="codex">Codex · Herdr Core</option><option value="dsh">DSH Headless · Herdr Core</option>
         </select></Field>
         <Field title="Session ID"><input name="session_id" aria-label="Session ID" placeholder="可选，使用 PMC Session ID" defaultValue={record?.session_id || ''} /></Field>
-        <Field title="运行主机目录"><input name="cwd" aria-label="运行主机目录" placeholder="可选，留空使用服务器设置" defaultValue={record?.cwd || ''} /></Field>
+        <Field title="运行主机目录"><input name="cwd" aria-label="运行主机目录" placeholder="可留空，使用默认目录" defaultValue={record?.cwd || ''} /></Field>
       </div>
       {!schedule && kind !== 'manager' && role !== 'manager' && <label className="operations-check"><input className="check" name="urgent" type="checkbox" /> 加急执行</label>}
     </details>

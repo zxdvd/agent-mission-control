@@ -41,9 +41,9 @@ From the checkout, run `make build` with Go 1.26 or later. The trial uses macOS 
   set -eu
   pmc_repo=$(pwd -P)
   pmc_trial=$(mktemp -d "${TMPDIR:-/tmp}/pmc-trial.XXXXXX")
-  mkdir -m 700 "$pmc_trial/home" "$pmc_trial/project"
+  mkdir -m 700 "$pmc_trial/home"
   env -i HOME="$pmc_trial/home" PATH=/usr/bin:/bin \
-    PMC_RUNTIME_DISABLED=1 PMC_AGENT_CWD="$pmc_trial/project" \
+    PMC_RUNTIME_DISABLED=1 \
     "$pmc_repo/bin/pmc-server" --listen 127.0.0.1:0 --db "$pmc_trial/pmc.db" \
     >"$pmc_trial/server.log" 2>&1 &
   pmc_pid=$!
@@ -129,6 +129,8 @@ In **设置**, configure a GitLab instance using the local `glab` login, or a Ge
 
 A saved SCM configuration covers both providers, the recent activity window and the three polling intervals. A blank interval inherits the environment value or the built-in default. A saved Feishu configuration applies separately. Each section falls back to the service environment when it has no saved configuration. Restoring the environment settings also takes effect after a restart. Executable paths and advanced deployment options continue to come from the service environment.
 
+The CLI and Manager can use `pmc settings scm` and `pmc settings feishu` with `get`, `test`, `set` and `clear`. Pass a settings object to `set --input FILE` or pipe it to `set --input -`. A successful connection test leaves the saved configuration unchanged. Use `pmc runtime concurrency get` to read the slot limits and revision, then `pmc runtime concurrency update --work 4 --urgent 1 --revision REV` to apply new limits.
+
 Set `PMC_GITLAB_URL` or `PMC_GERRIT_URL` to the instance URL before starting the server. Automatic observation defaults to the last **60 days of provider activity**. Set the window in Settings or use `PMC_SCM_HISTORY` with a duration such as `1440h`. GitLab and Gerrit filter discovery by the last update on the source. Older items stay in local history and can be refreshed individually. Provide `PMC_GITLAB_USER` or `PMC_GERRIT_USER` to enable discovery for the configured account. Limit discovery with the corresponding comma-separated `PMC_GITLAB_PROJECTS` or `PMC_GERRIT_PROJECTS`.
 
 Use a read-only account credential in `PMC_GITLAB_TOKEN` or `PMC_GERRIT_TOKEN` where required. For Gerrit, supply the account name with its HTTP credential. Some public GitLab instances allow anonymous MR reads while restricting discussions. Inspect the returned snapshot's coverage and last successful observation time.
@@ -159,13 +161,26 @@ To check a backup, start the server with `--db` pointing at a copy of the backup
 
 ## Automatic execution
 
-Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless manager on the server host. Install `pmc` beside `pmc-server`, add it to the server’s PATH, or set `PMC_CLI_BIN` to its executable path. The launcher gives the agent that absolute path. Confirm the agent shell can reach `PMC_SERVER`. Set `PMC_AGENT_CWD` to the working directory for new sessions. Override binary paths with `PMC_HC_BIN`, `PMC_CODEX_BIN` or `PMC_DSH_BIN`. Run `pmc runtime status` to inspect profiles and concurrency. Use `PMC_RUNTIME_DISABLED=1` to operate in manual mode.
+Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless manager on the server host. Install `pmc` beside `pmc-server`, add it to the server’s PATH, or set `PMC_CLI_BIN` to its executable path. The launcher gives the agent that absolute path. Confirm the agent shell can reach `PMC_SERVER`. Override binary paths with `PMC_HC_BIN`, `PMC_CODEX_BIN` or `PMC_DSH_BIN`. Run `pmc runtime status` to inspect profiles and concurrency. Use `PMC_RUNTIME_DISABLED=1` to operate in manual mode.
 
 For optional inbound chat messages and replies in the original conversation, see the [Feishu Manager setup](docs/feishu-manager.md).
 
 Open **Manager Chat** from the floating button on any workspace page, including when a work or artifact detail is open. You can minimize the chat or switch pages and come back to your draft in the same tab.
 
-Manager Chat defaults to DSH Headless. On a Codex-only host, select **Codex · Herdr Core** in the delegation composer. The selected runtime uses the Manager execution slot. You can enter an absolute project directory on the server host or leave it blank to use `PMC_AGENT_CWD`.
+Manager Chat defaults to DSH Headless. On a Codex-only host, select **Codex · Herdr Core** in the delegation composer. The selected runtime uses the Manager execution slot.
+
+Create a project in **目标与项目** or use the CLI. You can set its default working directory to an absolute path on the execution host. Goals and services can still be created under the same menu. A Manager can use the same CLI commands as the person operating the workspace.
+
+```sh
+project=$(pmc project create --title 'Mission Control' --default-cwd "$PWD" --json | jq -er .id)
+pmc project get "$project"
+pmc run dispatch --manager default --project "$project" --prompt 'Review the open work'
+pmc project update "$project" --clear-default-cwd
+```
+
+For a new execution, an explicit `--cwd` overrides the project's directory. A resumed session keeps its original directory. A work item can inherit the directory from its project. In Manager Chat, select the project under **执行选项** to use its directory. With no directory selected or inherited, PMC uses the directory from which the server was started. An existing `PMC_AGENT_CWD` setting still overrides that last fallback.
+
+Changing the project directory affects new dispatches and future schedule occurrences. A manual request or schedule occurrence that has already queued with a project directory keeps that directory.
 
 Manager delegations continue the existing Manager scope by default. To start a separate delegation, select **新建独立委托** or run `pmc run dispatch --manager default --independent --prompt 'Describe the new task'`. It starts with separate inputs and session history, and leaves any earlier missing checkpoint for reconciliation.
 

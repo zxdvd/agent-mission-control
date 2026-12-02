@@ -32,6 +32,7 @@ type Schedule struct {
 type scheduleChange struct {
 	TargetKind *string `json:"target_kind"`
 	Target     *string `json:"target"`
+	ProjectID  *string `json:"project_id,omitempty"`
 	Role       *string `json:"role"`
 	Profile    *string `json:"profile"`
 	SessionID  *string `json:"session_id"`
@@ -48,11 +49,11 @@ type scheduleChange struct {
 	RequestID  string  `json:"request_id"`
 }
 
-const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at`
+const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id`
 
 func scanSchedule(s scanner) (Schedule, error) {
 	var x Schedule
-	err := s.Scan(&x.ID, &x.TargetKind, &x.Target, &x.Role, &x.Profile, &x.SessionID, &x.Prompt, &x.Skill, &x.CWD, &x.TimingKind, &x.TimingSpec, &x.Timezone, &x.NextDueAt, &x.LastDispatchAt, &x.State, &x.Revision, &x.CreatedAt, &x.UpdatedAt)
+	err := s.Scan(&x.ID, &x.TargetKind, &x.Target, &x.Role, &x.Profile, &x.SessionID, &x.Prompt, &x.Skill, &x.CWD, &x.TimingKind, &x.TimingSpec, &x.Timezone, &x.NextDueAt, &x.LastDispatchAt, &x.State, &x.Revision, &x.CreatedAt, &x.UpdatedAt, &x.ProjectID)
 	return x, err
 }
 func getSchedule(ctx context.Context, q queryer, id string) (Schedule, error) {
@@ -116,7 +117,7 @@ func applyScheduleChange(s *Schedule, c scheduleChange, now time.Time) (bool, er
 		dst *string
 		src *string
 	}{
-		{&s.TargetKind, c.TargetKind}, {&s.Target, c.Target}, {&s.Role, c.Role}, {&s.Profile, c.Profile}, {&s.SessionID, c.SessionID}, {&s.Prompt, c.Prompt}, {&s.Skill, c.Skill}, {&s.CWD, c.CWD}, {&s.Timezone, c.Timezone},
+		{&s.TargetKind, c.TargetKind}, {&s.Target, c.Target}, {&s.ProjectID, c.ProjectID}, {&s.Role, c.Role}, {&s.Profile, c.Profile}, {&s.SessionID, c.SessionID}, {&s.Prompt, c.Prompt}, {&s.Skill, c.Skill}, {&s.CWD, c.CWD}, {&s.Timezone, c.Timezone},
 	}
 	changed := false
 	for _, f := range fields {
@@ -200,6 +201,9 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 		if err := normalizeDispatch(ctx, tx, &s.Dispatch, false); err != nil {
 			return s, err
 		}
+		if err := validateSelectedProject(ctx, tx, s.ProjectID); err != nil {
+			return s, err
+		}
 	}
 	if strings.TrimSpace(s.Prompt) == "" && strings.TrimSpace(s.Skill) == "" {
 		return s, invalid("prompt or skill is required")
@@ -209,10 +213,10 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 	}
 	s.UpdatedAt = at
 	if created {
-		_, err = tx.ExecContext(ctx, `INSERT INTO schedules(id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, s.ID, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.LastDispatchAt, s.State, s.Revision, s.CreatedAt, s.UpdatedAt)
+		_, err = tx.ExecContext(ctx, `INSERT INTO schedules(id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, s.ID, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.LastDispatchAt, s.State, s.Revision, s.CreatedAt, s.UpdatedAt, s.ProjectID)
 	} else {
 		s.Revision++
-		_, err = tx.ExecContext(ctx, `UPDATE schedules SET target_kind=?,target=?,role=?,profile=?,session_id=?,prompt=?,skill=?,cwd=?,timing_kind=?,timing_spec=?,timezone=?,next_due_at=?,state=?,revision=?,updated_at=? WHERE id=?`, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.State, s.Revision, s.UpdatedAt, s.ID)
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET target_kind=?,target=?,role=?,profile=?,session_id=?,prompt=?,skill=?,cwd=?,timing_kind=?,timing_spec=?,timezone=?,next_due_at=?,state=?,revision=?,updated_at=?,project_id=? WHERE id=?`, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.State, s.Revision, s.UpdatedAt, s.ProjectID, s.ID)
 		if err == nil {
 			_, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE schedule_id=? AND state IN ('queued','claimed')`, at, s.ID)
 		}
@@ -234,6 +238,7 @@ func tickSchedules(ctx context.Context, db *sql.DB, now time.Time) error {
 		due, err := scanList(ctx, tx, "SELECT "+scheduleColumns+
 			` FROM schedules s WHERE s.state='active' AND s.next_due_at<>'' AND s.next_due_at<=?
 			AND NOT (s.target_kind='artifact' AND `+blockedSCMArtifactSQL("s.target")+`)
+			AND (s.project_id='' OR EXISTS (SELECT 1 FROM missions m WHERE m.id=s.project_id AND m.kind='project'))
 			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.handoff_schedule=s.id AND (r.status IN ('starting','running','unknown') OR r.needs_review))
 			ORDER BY s.next_due_at LIMIT 50`, scanSchedule, stamp(now), platform.SCMActivityCutoff(now))
 		if err != nil {
@@ -288,6 +293,9 @@ func dispatchSchedule(ctx context.Context, tx *sql.Tx, s Schedule, now time.Time
 	}
 	if created && queued == 0 {
 		d := s.Dispatch
+		if err := resolveDispatchCWD(ctx, tx, &d); err != nil {
+			return err
+		}
 		if s.Skill != "" {
 			d.Prompt = strings.TrimSpace(d.Prompt + "\nUse the " + s.Skill + " skill.")
 		}

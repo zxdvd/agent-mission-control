@@ -3,9 +3,9 @@ import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import { api, Icon, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
 import {
-  ErrorNote, Facts, Pagination, RunTag, ScheduleTag, Section, Tag, TargetLink, firstLine,
+  ErrorNote, Facts, Pagination, ProjectSelect, RunTag, ScheduleTag, Section, Tag, TargetLink, firstLine,
   profileOf, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
-  textError, timing, useList, whenDue, withQuery,
+  textError, timing, useExecutionProjects, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
 import { FeishuPairing } from './Feishu'
@@ -50,6 +50,7 @@ const blockedTargetStates: Record<string, string> = {
   paused: '目标已暂停', done: '目标已完成', cancelled: '目标已取消',
   outside_activity_window: '超出 SCM 活动范围',
   activity_unconfirmed: '尚未确认 SCM 活动',
+  project_unavailable: '关联项目已不可用',
 }
 
 function scheduleDispatchStatus(schedule: Row, blocked?: string) {
@@ -676,10 +677,12 @@ function useManagerSession(enabled: boolean, visible: boolean) {
   const { notify, refresh } = useApp()
   const list = useList('/runs?target_kind=manager&limit=10', enabled)
   const runtime = useData<Row>('/runtime', (signal) => api('/runtime', { signal }), enabled)
+  const projects = useExecutionProjects(enabled)
   const rows = list.data?.items || []
   const [draft, setDraft] = useState('')
   const [profile, setProfile] = useState<'dsh' | 'codex'>('dsh')
   const [cwd, setCwd] = useState('')
+  const [projectID, setProjectID] = useState('')
   const [independent, setIndependent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -703,11 +706,12 @@ function useManagerSession(enabled: boolean, visible: boolean) {
     if (!prompt || busy) return
     const directory = cwd.trim()
     if (directory && !directory.startsWith('/')) {
-      setError('请填写运行主机上的绝对目录，或留空使用服务器设置。')
+      setError('请填写运行主机上的绝对目录，或留空使用默认目录。')
       return
     }
     const body = {
       target_kind: 'manager', target: 'default', role: 'manager', prompt, profile, cwd: directory,
+      ...(projectID ? { project_id: projectID } : {}),
       ...(independent ? { independent: true } : {}),
     }
     const payload = JSON.stringify(body)
@@ -731,7 +735,7 @@ function useManagerSession(enabled: boolean, visible: boolean) {
     }
   }
 
-  return { list, runtime, rows, draft, setDraft, profile, setProfile, cwd, setCwd, independent, setIndependent,
+  return { list, runtime, projects, projectID, setProjectID, rows, draft, setDraft, profile, setProfile, cwd, setCwd, independent, setIndependent,
     busy, error, optionsOpen, setOptionsOpen, runtimeHint, capability, submit, submissionRevision }
 }
 
@@ -750,8 +754,9 @@ export function Manager({ floating = false, onOpenRun, onMinimize }: {
   const { navigate } = useApp()
   const session = useContext(ManagerContext)
   if (!session) throw new Error('Manager session is missing')
-  const { list, runtime, rows, draft, setDraft, profile, setProfile, cwd, setCwd, independent, setIndependent,
+  const { list, runtime, projects, projectID, setProjectID, rows, draft, setDraft, profile, setProfile, cwd, setCwd, independent, setIndependent,
     busy, error, optionsOpen, setOptionsOpen, runtimeHint, capability, submit, submissionRevision } = session
+  const project = projects.data?.find(item => item.id === projectID)
 
   const historyPanel = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
@@ -786,9 +791,16 @@ export function Manager({ floating = false, onOpenRun, onMinimize }: {
           <option value="codex">Codex · Herdr Core</option>
         </select>
       </label>
-      <label className="form-row"><span>运行主机目录</span>
+      <label className="form-row"><span>关联项目</span>
+        <ProjectSelect value={projectID} onChange={setProjectID} projects={projects.data} disabled={busy} />
+      </label>
+      {projects.error && <div className="operations-field-wide"><State error={projects.error} retry={projects.reload} /></div>}
+      <label className="form-row operations-field-wide"><span>运行主机目录</span>
         <input aria-label="运行主机目录" value={cwd} onChange={event => setCwd(event.target.value)} disabled={busy} autoComplete="off"
-          placeholder="可选，留空使用服务器设置" />
+          aria-describedby="manager-directory-help" placeholder="可留空，使用默认目录" />
+        <span className="source-note" id="manager-directory-help">留空时使用{project?.default_cwd
+          ? <>项目默认目录 <code>{project.default_cwd}</code></>
+          : projectID && !project ? '项目默认目录或执行主机的默认目录' : '执行主机的默认目录'}。</span>
       </label>
     </div>
     <div className="operations-manager-mode">
@@ -804,7 +816,7 @@ export function Manager({ floating = false, onOpenRun, onMinimize }: {
       value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required />
     {floating ? <details className="manager-float-options" open={optionsOpen}
       onToggle={event => setOptionsOpen(event.currentTarget.open)}>
-      <summary>执行选项{(profile === 'codex' || independent || cwd.trim()) && <span className="muted"> · {profileOf({ profile })}{cwd.trim() ? ' · 自定义目录' : ''}{independent ? ' · 独立委托' : ''}</span>}</summary>
+      <summary>执行选项{(profile === 'codex' || independent || projectID || cwd.trim()) && <span className="muted"> · {profileOf({ profile })}{projectID ? ` · ${project?.title ?? projectID}` : ''}{cwd.trim() ? ' · 自定义目录' : ''}{independent ? ' · 独立委托' : ''}</span>}</summary>
       <div className="manager-float-options-fields">{options}</div>
     </details> : options}
     {error && <ErrorNote>{error}</ErrorNote>}

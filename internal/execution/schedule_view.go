@@ -16,6 +16,27 @@ type scheduleRun struct {
 }
 
 func annotateScheduleTargets(ctx context.Context, db *sql.DB, schedules []Schedule) error {
+	var projects []string
+	for _, schedule := range schedules {
+		if schedule.ProjectID != "" {
+			projects = append(projects, schedule.ProjectID)
+		}
+	}
+	if len(projects) != 0 {
+		known, err := scanList(ctx, db, `SELECT id FROM missions WHERE kind='project' AND id IN (SELECT value FROM json_each(?))`, scanString, marshal(projects))
+		if err != nil {
+			return err
+		}
+		available := make(map[string]bool, len(known))
+		for _, id := range known {
+			available[id] = true
+		}
+		for i := range schedules {
+			if id := schedules[i].ProjectID; id != "" && !available[id] {
+				schedules[i].TargetStatus = "project_unavailable"
+			}
+		}
+	}
 	var works, artifacts []string
 	for _, schedule := range schedules {
 		switch schedule.TargetKind {

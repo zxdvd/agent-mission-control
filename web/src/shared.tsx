@@ -114,6 +114,21 @@ export function checkSessionToken(token: string, signal: AbortSignal) {
   return request('/doctor', { signal }, token, false)
 }
 
+export async function listAll<T = Row>(path: string, signal: AbortSignal): Promise<T[]> {
+  const [base, search] = path.split('?')
+  const params = new URLSearchParams(search)
+  params.set('limit', '100')
+  const rows: T[] = []
+  const seen = new Set<string>()
+  for (;;) {
+    const page = await api<{ items: T[]; next_cursor?: string }>(`${base}?${params}`, { signal })
+    rows.push(...page.items)
+    if (!page.next_cursor || seen.has(page.next_cursor)) return rows
+    seen.add(page.next_cursor)
+    params.set('cursor', page.next_cursor)
+  }
+}
+
 type AppContextValue = {
   navigate(page: string, query?: URLSearchParams): void
   open(kind: string, id: string): void

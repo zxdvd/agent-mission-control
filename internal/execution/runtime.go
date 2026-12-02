@@ -213,18 +213,26 @@ func attemptPath(c runtimeConfig, r Run) string {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
-func agentInstructions(cli, task string, reminder bool) string {
+func agentInstructions(cli string, run Run) string {
 	command := shellQuote(cli)
 	contextCommand := "    " + command + " context"
 	checkpointCommand := "    " + command + " checkpoint --summary 'actual result'"
-	if reminder {
+	if run.Attempt > 1 {
 		return "Only record the outcome of the original PMC execution task. Do not perform it again. Read the current context:\n\n" +
 			contextCommand + "\n\nVerify known results, then record what actually happened or identify unprocessed work:\n\n" + checkpointCommand
 	}
+	managerHelp := ""
+	if run.Role == "manager" {
+		managerHelp = "\n\nUse command help to find available workspace operations. To identify a project's working directory, list projects and read the matching project. Dispatch help explains project selection and directory overrides.\n\n" +
+			"    " + command + " --help\n" +
+			"    " + command + " project list\n" +
+			"    " + command + " project get PROJECT_ID\n" +
+			"    " + command + " run dispatch --help"
+	}
 	return "Use the PMC CLI for this execution. Use the executable path below for each PMC command. " +
-		"Read the assigned responsibility, fixed inputs and latest external facts:\n\n" + contextCommand +
+		"Read the assigned responsibility, fixed inputs and latest external facts:\n\n" + contextCommand + managerHelp +
 		"\n\nBefore finishing, record the actual result and include any real follow-up or unprocessed inputs:\n\n" +
-		checkpointCommand + "\n\nOnly the primary agent writes the checkpoint.\n\n" + task
+		checkpointCommand + "\n\nOnly the primary agent writes the checkpoint.\n\n" + run.Prompt
 }
 
 func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
@@ -240,7 +248,7 @@ func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, "launch.sh")
-	prompt := agentInstructions(programs.cli, r.Prompt, r.Attempt > 1)
+	prompt := agentInstructions(programs.cli, r)
 	if strings.HasPrefix(r.scope, managerChannelScope) {
 		prompt += "\n\nThe checkpoint summary is sent to the paired Feishu test chat. Report only the requested result and omit private or unrelated workspace information."
 	}

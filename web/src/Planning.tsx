@@ -1,6 +1,6 @@
 import { Fragment, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { api, APIError, Icon, PageHeader, State, useApp, useData, write } from './shared'
+import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
 import { DeliveryLabel, Freshness } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
@@ -72,20 +72,6 @@ function relative(value?: string) {
   return displayDate(value)
 }
 function list(path: string, signal: AbortSignal) { return api<Page>(path, { signal }) }
-async function fullList(path: string, signal: AbortSignal) {
-  const [base, search] = path.split('?')
-  const params = new URLSearchParams(search)
-  params.set('limit', '100')
-  const rows: Row[] = []
-  const seen = new Set<string>()
-  for (;;) {
-    const page = await list(`${base}?${params}`, signal)
-    rows.push(...page.items)
-    if (!page.next_cursor || seen.has(page.next_cursor)) return rows
-    seen.add(page.next_cursor)
-    params.set('cursor', page.next_cursor)
-  }
-}
 function StateTag({ value, options }: { value: string; options: Choices }) {
   const item = options[value] ?? { title: value || '未知' }
   return <span className={`tag ${item.color ?? ''}`}>{item.title}</span>
@@ -148,7 +134,7 @@ export function Work() {
   const mission = query.get('mission_id') ?? ''
   const path = endpoint('/work', { status: operation ? 'open' : status, operational: operation, q: search, mission_id: mission, cursor, limit: '40' })
   const loadingWork = useData(path, signal => list(path, signal))
-  const missions = useData('work-mission-labels', signal => fullList('/missions?view=summary', signal))
+  const missions = useData('work-mission-labels', signal => listAll('/missions?view=summary', signal))
   const missionTitles = new Map(missions.data?.map(item => [item.id, item.title]))
   const items = loadingWork.data?.items ?? []
   const selected = operation ? `op:${operation}` : status || 'all'
@@ -163,8 +149,8 @@ export function Work() {
     <TabBar label="工作状态" selected={selected} tabs={workTabs} choose={chooseTab} />
     <div className="toolbar planning-toolbar">
       <Search label="搜索工作事项" value={search} submit={value => choose({ q: value })} />
-      <select className="details-field planning-filter" aria-label="筛选关联目标" value={mission} onChange={event => choose({ mission_id: event.target.value })}>
-        <option value="">全部目标</option>
+      <select className="details-field planning-filter" aria-label="筛选所属项目、目标或服务" value={mission} onChange={event => choose({ mission_id: event.target.value })}>
+        <option value="">全部项目、目标与服务</option>
         {mission && !missionTitles.has(mission) && <option value={mission}>{mission}</option>}
         {missions.data?.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
       </select>
@@ -206,7 +192,7 @@ export function Missions() {
   const path = endpoint('/missions', { q: search, kind, status: query.get('status') ?? '', cursor, include_work_counts: 'true' })
   const missions = useData(path, signal => list(path, signal))
   return <>
-    <PageHeader title="目标与项目" subtitle="长期目标、项目和持续服务。"><CreateButton kind="mission">新建目标</CreateButton></PageHeader>
+    <PageHeader title="目标与项目" subtitle="项目、长期目标和持续服务。"><CreateButton kind="mission">新建项目</CreateButton></PageHeader>
     <div className="toolbar planning-toolbar">
       <Search label="搜索目标与项目" value={search} submit={value => choose({ q: value })} />
       <select className="details-field planning-filter" aria-label="筛选目标类型" value={kind} onChange={event => choose({ kind: event.target.value })}>
@@ -429,15 +415,18 @@ function RecordForm({ path, original, label, cancel, saved, children, reload }: 
     </div>
   </form>
 }
-function MissionChooser({ value, exclude, label = '关联目标', name = 'mission_id' }: { value?: string; exclude?: string; label?: string; name?: string }) {
-  const data = useData('editable-missions', signal => fullList('/missions?view=summary', signal))
+const workMissionLabel = '所属项目、目标或服务'
+
+function MissionChooser({ value, exclude, label = workMissionLabel, name = 'mission_id' }: { value?: string; exclude?: string; label?: string; name?: string }) {
+  const data = useData('editable-missions', signal => listAll('/missions?view=summary', signal))
   const items = data.data?.filter(item => item.id !== exclude) ?? []
+  const [selection, setSelection] = useState(value ?? '')
   return <>
-    <Select label={label} name={name} value={value}>
+    <Field label={label}><select name={name} value={selection} onChange={event => setSelection(event.target.value)}>
       <option value="">未关联</option>
-      {value && !items.some(item => item.id === value) && <option value={value}>{value}</option>}
+      {selection && !items.some(item => item.id === selection) && <option value={selection}>{selection}</option>}
       {items.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
-    </Select>
+    </select></Field>
     {data.error && <State error={data.error} retry={data.reload} />}
   </>
 }
@@ -464,13 +453,23 @@ function WorkFields({ work, mission }: { work?: Row; mission?: string }) {
   </>
 }
 function MissionFields({ mission }: { mission?: Row }) {
+  const [kind, setKind] = useState(mission?.kind ?? 'project')
+  const [directory, setDirectory] = useState(mission?.default_cwd ?? '')
   return <>
-    <Input label="目标名称" name="title" value={mission?.title} required />
-    <Select label="类型" name="kind" value={mission?.kind ?? 'goal'}><Options values={missionKinds} /></Select>
+    <Input label="名称" name="title" value={mission?.title} required />
+    <Field label="类型"><select name="kind" value={kind} onChange={event => setKind(event.target.value)}><Options values={missionKinds} /></select></Field>
+    {kind === 'project' ? <>
+      <Field label="项目默认目录"><input name="default_cwd" value={directory} onChange={event => setDirectory(event.target.value)}
+        placeholder="/path/to/project" autoComplete="off" aria-describedby="project-default-directory-help" /></Field>
+      <p className="source-note" id="project-default-directory-help">可留空。填写时使用执行主机上的绝对路径。</p>
+    </> : mission?.default_cwd && <>
+      <input type="hidden" name="default_cwd" value="" />
+      <p className="source-note">切换类型后将清除项目默认目录。</p>
+    </>}
     <TextArea label="目标" name="objective" value={mission?.objective} />
     <TextArea label="成功标准" name="success_criteria" value={mission?.success_criteria} />
     <TextArea label="背景" name="context_md" value={mission?.context_md} />
-    <MissionChooser label="上级目标" name="parent_id" value={mission?.parent_id} exclude={mission?.id} />
+    <MissionChooser label="上级项目、目标或服务" name="parent_id" value={mission?.parent_id} exclude={mission?.id} />
     <div className="planning-fields-inline">
       <Select label="状态" name="status" value={mission?.status ?? 'open'}><Options values={missionStates} /></Select>
       <Input label="优先级" name="priority_int" value={mission?.priority} type="number" />
@@ -523,7 +522,7 @@ export function WorkCreate() {
   return <RecordForm path="/work" label="新建工作" {...useCreate('work')}><WorkFields mission={query.get('mission_id') ?? undefined} /></RecordForm>
 }
 export function MissionCreate() {
-  return <RecordForm path="/missions" label="新建目标" {...useCreate('mission')}><MissionFields /></RecordForm>
+  return <RecordForm path="/missions" label="创建" {...useCreate('mission')}><MissionFields /></RecordForm>
 }
 export function PlanCreate() {
   const { query } = useApp()
@@ -774,7 +773,7 @@ export function WorkDetail({ id }: DetailProps) {
           const status = event.target.value
           void mutation.mutate(() => write('PATCH', path, { status, expected_revision: work.revision }), '已更新工作状态')
         }}><Options values={workStates} /></select>],
-        ['关联目标', missionID ? <TargetLink kind="mission" id={missionID}>{mission.data?.title}</TargetLink> : '未归属'],
+        [workMissionLabel, missionID ? <TargetLink kind="mission" id={missionID}>{mission.data?.title}</TargetLink> : '未归属'],
         ...(work.parent_id ? [['上级工作', <TargetLink kind="work" id={work.parent_id} />] as [string, ReactNode]] : []),
         ['最近更新', displayDate(work.updated_at, true)],
         ['代码交付', work.delivery?.total > 0 ? `${work.delivery.merged}/${work.delivery.total} 已合并 · ${work.delivery.deployed}/${work.delivery.total} 确认部署` : '暂无代码产物'],
@@ -816,23 +815,26 @@ export function MissionDetail({ id }: DetailProps) {
   const related = useData(`child-missions:${id}`, signal => list(endpoint('/missions', { parent_id: id }), signal))
   const mission = data.data
   if (!mission) return <State loading={data.loading} error={data.error} retry={data.reload} />
+  const isProject = mission.kind === 'project'
+  const kindLabel = isProject ? '项目' : mission.kind === 'service' ? '服务' : '目标'
   return <div className="planning-detail">
     <State error={data.error} retry={data.reload} />
     <div className="eyebrow">{missionKinds[mission.kind]?.title ?? mission.kind}</div>
     <h1>{mission.title}</h1>
     <StateTag value={mission.status} options={missionStates} />
     {mission.objective && <div className="desc"><RichText value={mission.objective} /></div>}
-    {edit ? <Section title="编辑目标"><RecordForm path={path} original={mission} label="保存修改" cancel={() => setEdit(false)} saved={() => setEdit(false)}
+    {edit ? <Section title={`编辑${kindLabel}`}><RecordForm path={path} original={mission} label="保存修改" cancel={() => setEdit(false)} saved={() => setEdit(false)}
       reload={() => { setEdit(false); data.reload() }}><MissionFields mission={mission} /></RecordForm></Section> : <>
       <Facts values={[
         ['目标时间', mission.target_date && displayDate(mission.target_date)],
-        ['上级目标', mission.parent_id && <TargetLink kind="mission" id={mission.parent_id} />],
+        ['上级项目、目标或服务', mission.parent_id && <TargetLink kind="mission" id={mission.parent_id} />],
+        ...(isProject ? [['项目默认目录', mission.default_cwd ? <code>{mission.default_cwd}</code> : '未设置'] as [string, ReactNode]] : []),
         ...(mission.priority ? [['优先级', mission.priority] as [string, ReactNode]] : []),
         ...(mission.value ? [['价值', mission.value] as [string, ReactNode]] : []),
         ...(mission.health ? [['健康判断', mission.health] as [string, ReactNode]] : []),
       ]} />
       <div className="planning-detail-actions">
-        <DrawerButton title="编辑目标" onClick={() => setEdit(true)} />
+        <DrawerButton title={`编辑${kindLabel}`} onClick={() => setEdit(true)} />
         <DrawerButton title="查看规划" icon="calendar" onClick={() => navigate('plans')} />
       </div>
       {mission.success_criteria && <Section title="成功标准"><RichText value={mission.success_criteria} /></Section>}
@@ -842,7 +844,7 @@ export function MissionDetail({ id }: DetailProps) {
         {work.data?.items.map(item => <WorkItemLink item={item} key={item.id} />)}
         <Pages cursor={cursor} next={work.data?.next_cursor} choose={setCursor} />
       </div>
-        <div className="planning-detail-actions"><button type="button" className="link" onClick={() => navigate('work', new URLSearchParams({ mission_id: id }))}>筛选此目标的工作</button></div>
+        <div className="planning-detail-actions"><button type="button" className="link" onClick={() => navigate('work', new URLSearchParams({ mission_id: id }))}>筛选此{kindLabel}的工作</button></div>
       </Section>
       {related.data && related.data.items.length > 0 && <Section title="下级目标"><div className="panel">
         {related.data.items.map(row => <div className="panel-row row" key={row.id}><Icon name="target" /><TargetLink kind="mission" id={row.id}>{row.title}</TargetLink></div>)}

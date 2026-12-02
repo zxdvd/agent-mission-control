@@ -22,7 +22,7 @@ export const details = {
   artifact: { title: '产物详情', label: '产物', icon: 'git', page: 'delivery' },
   verification: { title: '验证详情', label: '验证', icon: 'shield', page: 'delivery' },
   work: { title: '工作详情', label: '工作', icon: 'list', page: 'work' },
-  mission: { title: '目标详情', label: '目标', icon: 'target', page: 'missions' },
+  mission: { title: '目标与项目详情', label: '项目或目标', icon: 'target', page: 'missions' },
   plan: { title: '规划详情', label: '规划', icon: 'calendar', page: 'plans' },
   attention: { title: '关注事项详情', label: '待处理决定', icon: 'alert', page: 'overview' },
   update: { title: '进展详情', label: '进展', icon: 'file', page: 'overview' },
@@ -33,7 +33,7 @@ export const details = {
 export const createTitles = {
   artifact: '登记产物',
   work: '新建工作',
-  mission: '新建目标',
+  mission: '新建项目',
   plan: '新建规划',
   attention: '新建关注事项',
   update: '补充进展',

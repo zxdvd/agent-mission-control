@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ type missionEdit struct {
 	Priority         *int64  `json:"priority"`
 	TargetDate       *string `json:"target_date"`
 	Health           *string `json:"health"`
+	DefaultCWD       *string `json:"default_cwd"`
 	ExpectedRevision int64   `json:"expected_revision"`
 }
 
@@ -76,6 +78,7 @@ func (e missionEdit) fields(current record) record {
 	fields := stringsChanged(current, map[string]*string{
 		"kind": e.Kind, "title": e.Title, "objective": e.Objective, "success_criteria": e.SuccessCriteria,
 		"context_md": e.ContextMD, "status": e.Status, "value": e.Value, "target_date": e.TargetDate, "health": e.Health,
+		"default_cwd": e.DefaultCWD,
 	})
 	clearableReference(fields, current, "parent_id", e.ParentID)
 	if e.Priority != nil {
@@ -88,8 +91,17 @@ func validateMission(ctx context.Context, tx *sql.Tx, item record) error {
 	if strings.TrimSpace(item["title"].(string)) == "" {
 		return bad("title is required")
 	}
-	if !oneOf(item["kind"].(string), "goal", "project", "service") {
+	kind := item["kind"].(string)
+	if !oneOf(kind, "goal", "project", "service") {
 		return bad("kind must be goal, project, or service")
+	}
+	if cwd := stringValue(item, "default_cwd"); cwd != "" {
+		if kind != "project" {
+			return bad("default_cwd is allowed only for project missions")
+		}
+		if !filepath.IsAbs(cwd) || strings.ContainsAny(cwd, "\r\n\x00") {
+			return bad("default_cwd must be an absolute execution-host directory path")
+		}
 	}
 	if !oneOf(item["status"].(string), "open", "active", "paused", "done", "cancelled") {
 		return bad("status must be open, active, paused, done, or cancelled")

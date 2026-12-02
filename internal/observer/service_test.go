@@ -24,7 +24,7 @@ import (
 
 func testObserverService(t *testing.T) (http.Handler, *sql.DB, func()) {
 	t.Helper()
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), ledger.Migration, mission.Migration, execution.Migration, Migration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), ledger.Migration, mission.Migration, execution.Migration, Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

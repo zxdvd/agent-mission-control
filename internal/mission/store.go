@@ -409,7 +409,7 @@ func (s store) list(w http.ResponseWriter, r *http.Request, table string, filter
 	columns := "*"
 	if table == "missions" {
 		if q.Get("view") == "summary" {
-			columns = "id,title,kind"
+			columns = "id,title,kind,default_cwd"
 		}
 		if q.Get("include_work_counts") == "true" {
 			columns += `, (SELECT COUNT(*) FROM work_items w WHERE w.mission_id=missions.id AND w.status='open') AS open_work_count,

@@ -100,7 +100,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		return err
 	}
 	defer release()
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, feishu.Migration)
+	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, feishu.Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration)
 	if err != nil {
 		return err
 	}

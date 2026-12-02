@@ -1,6 +1,7 @@
 package mission_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,11 +17,15 @@ type record map[string]any
 
 func client(t *testing.T) func(method, path, body string, status int) record {
 	t.Helper()
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), mission.Migration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), mission.Migration, mission.ProjectDefaultCWDMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	return missionClient(t, db)
+}
+
+func missionClient(t *testing.T, db *sql.DB) func(method, path, body string, status int) record {
 	router := chi.NewRouter()
 	mission.Register(router, db)
 	return func(method, path, body string, status int) record {

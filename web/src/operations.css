@@ -18,6 +18,8 @@ button.operations-title:hover { color: var(--accent); }
 .operations-check { display: flex !important; align-items: center; gap: 6px; margin-top: 9px; font-size: 12px; }
 .operations-check input.check { display: inline-block; flex: 0 0 14px; width: 14px; height: 14px; padding: 0; }
 .operations-manager-options .form-row, .operations-edit .form-row { display: block; margin-bottom: 13px; }
+.operations-field-wide { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.operations-manager-options .form-row .source-note { margin: 5px 0 0; font-weight: 400; }
 .operations-manager-options .form-row span, .operations-edit .form-row span, .modal .form-row > span { display: block; color: var(--muted); font-size: 12px; font-weight: 550; margin-bottom: 5px; }
 .operations-manager-options .form-row input, .operations-manager-options .form-row select,
 .operations-edit .form-row input, .operations-edit .form-row textarea, .operations-edit .form-row select {
@@ -111,7 +113,7 @@ button.operations-title:hover { color: var(--accent); }
 }
 .manager-float .chat-composer textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .manager-float-options { margin: 7px 0; }
-.manager-float-options summary { width: fit-content; cursor: pointer; font-size: 12px; }
+.manager-float-options summary { width: fit-content; cursor: pointer; font-size: 12px; overflow-wrap: anywhere; }
 .manager-float-options-fields { max-height: min(195px, 27dvh); overflow: auto; margin-top: 7px; }
 .manager-float-options-fields .operations-manager-mode { margin-bottom: 4px; }
 .manager-float .inline-alert { margin: 6px 0; }

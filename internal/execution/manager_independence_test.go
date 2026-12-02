@@ -16,7 +16,7 @@ import (
 
 func managerRouter(t *testing.T, path string) (*sql.DB, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(path, workFixtureMigration, execution.Migration, execution.ConcurrencyMigration)
+	db, err := platform.Open(path, workFixtureMigration, execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

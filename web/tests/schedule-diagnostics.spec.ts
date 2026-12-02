@@ -11,6 +11,67 @@ async function connect(page: Page, route: string) {
   await expect(dialog).toBeHidden()
 }
 
+test('a Manager schedule can set, replace and remove a project in the execution form', async ({ page, request }) => {
+  async function project(title: string) {
+    const response = await request.post('/api/v1/missions', { headers, data: { kind: 'project', title } })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return await response.json()
+  }
+  const previous = await project('即将停用的安排项目')
+  const next = await project('替换后的安排项目')
+  const work = await request.post('/api/v1/work', { headers, data: { title: '接收改派的工作' } })
+  expect(work.ok(), await work.text()).toBeTruthy()
+  const workID = (await work.json()).id
+  await connect(page, 'schedules')
+  await page.locator('.page').getByRole('button', { name: '新建安排' }).click()
+  const form = page.getByRole('dialog', { name: '新建定时安排' })
+  await form.getByRole('textbox', { name: '执行指令' }).fill('两小时后核对项目安排')
+  await form.getByRole('combobox', { name: '关联责任' }).selectOption('manager')
+  await form.getByRole('textbox', { name: '时间表达式' }).fill('2h')
+  await expect(form.getByRole('combobox', { name: '关联项目' })).toBeVisible()
+  await form.getByRole('combobox', { name: '关联项目' }).selectOption(previous.id)
+  await form.getByRole('button', { name: '创建安排' }).click()
+
+  const detail = page.getByRole('dialog', { name: '定时安排详情' })
+  const edit = detail.getByRole('button', { name: '编辑安排' })
+  await expect(edit).toBeVisible()
+  const id = page.url().match(/\/schedule\/([^?]+)/)?.[1]
+  expect(id).toBeTruthy()
+  const saved = () => request.get(`/api/v1/schedules/${id}`, { headers }).then(response => response.json())
+  expect(await saved()).toMatchObject({ target_kind: 'manager', project_id: previous.id })
+  const reclassified = await request.patch(`/api/v1/missions/${previous.id}`, {
+    headers, data: { kind: 'goal', expected_revision: previous.revision },
+  })
+  expect(reclassified.ok(), await reclassified.text()).toBeTruthy()
+  await page.reload()
+  await expect(detail.getByText('关联项目已不可用，暂不派发')).toBeVisible()
+
+  const picker = detail.getByRole('combobox', { name: '关联项目' })
+  const save = detail.getByRole('button', { name: '保存安排' })
+  async function updateProject(current: string, value: string) {
+    await edit.click()
+    await expect(picker).toHaveValue(current)
+    await picker.selectOption(value)
+    await save.click()
+    await expect(edit).toBeVisible()
+  }
+  await updateProject(previous.id, next.id)
+  expect(await saved()).toMatchObject({ target_kind: 'manager', project_id: next.id })
+  await updateProject(next.id, '')
+  expect((await saved()).project_id || '').toBe('')
+  await updateProject('', next.id)
+  await edit.click()
+  await expect(picker).toHaveValue(next.id)
+  await detail.getByRole('combobox', { name: '关联责任' }).selectOption('work')
+  await detail.getByRole('textbox', { name: '关联对象 ID' }).fill(workID)
+  await expect(picker).toHaveCount(0)
+  await save.click()
+  await expect(edit).toBeVisible()
+  const unlinked = await saved()
+  expect(unlinked).toMatchObject({ target_kind: 'work', target: workID })
+  expect(unlinked.project_id || '').toBe('')
+})
+
 test('shows paused Work as the dispatch blocker in Schedules and the drawer', async ({ page, request }) => {
   const work = await request.post('/api/v1/work', { headers, data: { title: '等待恢复的检查责任' } })
   expect(work.ok()).toBeTruthy()

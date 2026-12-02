@@ -101,6 +101,12 @@ CREATE TABLE decision_receipts (
 );
 `
 
+// ProjectDefaultCWDMigration adds an optional execution-host directory to projects.
+const ProjectDefaultCWDMigration = `-- +goose Up
+ALTER TABLE missions ADD COLUMN default_cwd TEXT NOT NULL DEFAULT ''
+  CHECK (kind = 'project' OR default_cwd = '');
+`
+
 // Register mounts the shared CLI and Web HTTP endpoints on r.
 func Register(r chi.Router, db *sql.DB) {
 	s := store{db: db}

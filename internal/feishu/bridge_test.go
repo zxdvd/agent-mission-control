@@ -60,7 +60,7 @@ func (s *transportFixture) recorded(original string) []replyCall {
 
 func openBridge(t *testing.T, path string, transport feishu.Transport) (*sql.DB, *feishu.Bridge, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(path, execution.Migration, execution.ConcurrencyMigration, feishu.Migration)
+	db, err := platform.Open(path, execution.Migration, execution.ConcurrencyMigration, feishu.Migration, execution.ProjectDispatchMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

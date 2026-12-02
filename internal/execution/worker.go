@@ -22,7 +22,7 @@ type queuedInput struct {
 	Dispatch
 }
 
-const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload),e.kind`
+const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload),e.kind,p.project_id`
 
 // A direct Artifact run may have started under the former placement of an
 // Artifact. Its process still owns that input until it settles or is reviewed.
@@ -39,7 +39,7 @@ const activeArtifactRun = `(
 
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput
-	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind)
+	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind, &p.ProjectID)
 	return p, err
 }
 
@@ -111,13 +111,13 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	if err != nil {
 		return err
 	}
-	type queueKey struct{ scope, role, profile, cwd, session, preferredRun string }
+	type queueKey struct{ scope, role, profile, cwd, session, project, preferredRun string }
 	attempted := map[queueKey]bool{}
 	for _, p := range candidates {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		key := queueKey{p.scope, p.Role, roleProfile(p.Dispatch), effectiveCWD(p.CWD, cfg.cwd), p.SessionID, p.preferredRun}
+		key := queueKey{p.scope, p.Role, roleProfile(p.Dispatch), effectiveCWD(p.CWD, cfg.cwd), p.SessionID, p.ProjectID, p.preferredRun}
 		if attempted[key] {
 			continue
 		}
@@ -277,9 +277,9 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			}
 		} else {
 			sessionID, err := scanString(tx.QueryRowContext(ctx, `SELECT s.id FROM sessions s JOIN runs r ON r.session_id=s.id
-                 WHERE r.scope=? AND r.status='finished' AND r.profile=? AND s.host=? AND s.cwd=? AND s.store_ref=? AND s.native_id<>'' AND s.paused=0
+                 WHERE r.scope=? AND r.project_id=? AND r.status='finished' AND r.profile=? AND s.host=? AND s.cwd=? AND s.store_ref=? AND s.native_id<>'' AND s.paused=0
                    AND NOT EXISTS (SELECT 1 FROM runs bad WHERE bad.session_id=s.id AND (bad.needs_review OR bad.status IN ('failed','unknown')))
-                 ORDER BY r.ended_at DESC LIMIT 1`, live.scope, d.Profile, cfg.host, d.CWD, cfg.store(d.Profile)))
+                 ORDER BY r.ended_at DESC LIMIT 1`, live.scope, d.ProjectID, d.Profile, cfg.host, d.CWD, cfg.store(d.Profile)))
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return empty, err
 			}
@@ -312,14 +312,14 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		}
 
 		inputs, err := scanList(ctx, tx, "SELECT "+queueColumns+pendingJoin+`
-          WHERE p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND (p.session_id='' OR p.session_id=?)
+          WHERE p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND p.project_id=? AND (p.session_id='' OR p.session_id=?)
             AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
             AND COALESCE(NULLIF(p.cwd,''),?)=?
             AND (p.preferred_run='' OR p.preferred_run=? OR p.id=?)
             AND (p.id=? OR (e.kind<>? AND ?<>?))
             AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.SessionID, d.Profile, cfg.cwd, d.CWD, r.ID, live.id, live.id, channelInput, live.kind, channelInput)
+          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, r.ID, live.id, live.id, channelInput, live.kind, channelInput)
 		if err != nil {
 			return empty, err
 		}

@@ -78,7 +78,7 @@ export function FeishuPairing({ profile, cwd }: { profile: Profile; cwd: string 
     const directory = cwd.trim()
     if (!available || !bindingPage || !name || pending) return
     if (directory && !directory.startsWith('/')) {
-      setError('请填写运行主机上的绝对目录，或留空使用服务器设置。')
+      setError('请填写运行主机上的绝对目录，或留空使用默认目录。')
       return
     }
     setPending(true)
@@ -137,7 +137,7 @@ export function FeishuPairing({ profile, cwd }: { profile: Profile; cwd: string 
         </label>
         <button type="submit" className="btn primary" disabled={!available || !bindingPage || !label.trim() || pending}>生成配对命令</button>
       </form>
-      <p className="source-note operations-preserve">默认 Manager · {profileName(profile)} · {cwd.trim() || '服务器工作目录'}。可在网页委托表单中调整运行设置。</p>
+      <p className="source-note operations-preserve">默认 Manager · {profileName(profile)} · {cwd.trim() || '执行主机默认目录'}。配对使用网页委托表单中的 Runtime 和显式填写的目录。</p>
       {status.data?.connected === false && <p className="source-note">长连接就绪后，PMC 才能收到配对命令。</p>}
       {pairing && available && <div className="operations-feishu-code">
         <p className="source-note">在专用飞书测试对话中发送一次此命令。有效期至 {stamp(pairing.expires_at)}。</p>

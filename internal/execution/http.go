@@ -370,7 +370,8 @@ func readScopedContext(ctx context.Context, db *sql.DB, token, kind, id string, 
 	if !activeContext(run, hash) {
 		return nil, ErrStaleExecutionContext
 	}
-	if id != "" && scopeFor(kind, id) != run.scope && (kind != run.TargetKind || id != run.Target) {
+	selectedProject := kind == "mission" && id != "" && id == run.ProjectID
+	if id != "" && !selectedProject && scopeFor(kind, id) != run.scope && (kind != run.TargetKind || id != run.Target) {
 		return nil, invalid("the selected object is outside this execution context")
 	}
 	target := run.Target
@@ -383,9 +384,18 @@ func readScopedContext(ctx context.Context, db *sql.DB, token, kind, id string, 
 			return nil, err
 		}
 	}
-	result, err := scopedContext(ctx, tx, run.TargetKind, target, run.scope, page.limit)
+	contextKind, contextTarget := run.TargetKind, target
+	if run.ProjectID != "" {
+		contextKind, contextTarget = "mission", run.ProjectID
+	}
+	result, err := scopedContext(ctx, tx, contextKind, contextTarget, continuationScope(run), page.limit)
 	if err != nil {
 		return nil, err
+	}
+	if run.ProjectID != "" {
+		result["project"] = result["mission"]
+		delete(result, "mission")
+		result["target_kind"], result["target"] = run.TargetKind, target
 	}
 
 	// Every captured input is returned because checkpoint settlement can process that set.
@@ -396,14 +406,14 @@ func readScopedContext(ctx context.Context, db *sql.DB, token, kind, id string, 
 	}
 
 	// Later input belongs to future runs. It can be paged independently of this run's input set.
-	const laterWhere = " WHERE p.scope=? AND p.state='queued' AND NOT EXISTS (SELECT 1 FROM run_inputs i WHERE i.pending_id=p.id AND i.run_id=?)"
-	later, err := selectListPage(ctx, tx, "SELECT "+pendingColumns+pendingJoin+laterWhere, []any{run.scope, run.ID},
+	const laterWhere = " WHERE p.scope=? AND p.project_id=? AND p.state='queued' AND NOT EXISTS (SELECT 1 FROM run_inputs i WHERE i.pending_id=p.id AND i.run_id=?)"
+	later, err := selectListPage(ctx, tx, "SELECT "+pendingColumns+pendingJoin+laterWhere, []any{run.scope, run.ProjectID, run.ID},
 		pendingOrder, page, scanPending, pendingKey)
 	if err != nil {
 		return nil, err
 	}
 	var laterCount int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM pending_events p"+laterWhere, run.scope, run.ID).Scan(&laterCount); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM pending_events p"+laterWhere, run.scope, run.ProjectID, run.ID).Scan(&laterCount); err != nil {
 		return nil, err
 	}
 	result["run"] = run

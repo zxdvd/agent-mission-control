@@ -1,9 +1,24 @@
 import { Fragment, useState } from 'react'
 import type { ReactNode } from 'react'
-import { api, Icon, useApp, useData } from './shared'
+import { api, Icon, listAll, useApp, useData } from './shared'
 import type { Row } from './shared'
 
 export type ListPage = { items: Row[]; next_cursor?: string }
+type ExecutionProject = { id: string; title: string; default_cwd?: string }
+
+export function useExecutionProjects(enabled: boolean) {
+  return useData('execution-projects', signal => listAll<ExecutionProject>('/missions?kind=project&view=summary', signal), enabled)
+}
+
+export function ProjectSelect({ value, onChange, projects, disabled }: {
+  value: string; onChange(value: string): void; projects?: ExecutionProject[]; disabled: boolean
+}) {
+  return <select aria-label="关联项目" value={value} onChange={event => onChange(event.target.value)} disabled={disabled}>
+    <option value="">不关联项目</option>
+    {value && !projects?.some(item => item.id === value) && <option value={value}>{value}</option>}
+    {projects?.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+  </select>
+}
 
 export function withQuery(path: string, values: Record<string, string | undefined>) {
   const query = new URLSearchParams()

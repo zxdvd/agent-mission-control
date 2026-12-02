@@ -101,7 +101,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		}
 		if cp.After != "" {
 			role, kind, target, session, profile, cwd := r.Role, r.TargetKind, r.Target, r.SessionID, r.Profile, r.CWD
-			schedule, err := upsertSchedule(ctx, tx, "", scheduleChange{TargetKind: &kind, Target: &target, Role: &role, Profile: &profile, SessionID: &session, CWD: &cwd, Prompt: &cp.Next, After: &cp.After}, now)
+			schedule, err := upsertSchedule(ctx, tx, "", scheduleChange{TargetKind: &kind, Target: &target, ProjectID: &r.ProjectID, Role: &role, Profile: &profile, SessionID: &session, CWD: &cwd, Prompt: &cp.Next, After: &cp.After}, now)
 			if err != nil {
 				return Run{}, err
 			}
@@ -122,7 +122,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		if cp.Next != "" {
 			followup = cp.Next
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO continuations(scope,text,run_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET text=excluded.text,run_id=excluded.run_id,updated_at=excluded.updated_at`, r.scope, followup, r.ID, nowText); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO continuations(scope,text,run_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET text=excluded.text,run_id=excluded.run_id,updated_at=excluded.updated_at`, continuationScope(r), followup, r.ID, nowText); err != nil {
 			return Run{}, err
 		}
 		if strings.HasPrefix(r.scope, "work:") {

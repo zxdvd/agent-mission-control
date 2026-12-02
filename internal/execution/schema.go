@@ -132,3 +132,10 @@ CREATE TABLE continuations (
     updated_at TEXT NOT NULL
 );
 `
+
+// ProjectDispatchMigration persists the project explicitly selected for a Manager dispatch.
+const ProjectDispatchMigration = `-- +goose Up
+ALTER TABLE runs ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE pending_events ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE schedules ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
+`

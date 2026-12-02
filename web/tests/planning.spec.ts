@@ -16,6 +16,79 @@ async function connect(page: Page, route: string) {
   await login.getByRole('button', { name: /连接|保存|登录/ }).click()
 }
 
+test('new project is the default and the existing create link can still create a service', async ({ page, request }) => {
+  await connect(page, '#/missions')
+  await page.locator('.page').getByRole('button', { name: '新建项目', exact: true }).click()
+  const form = page.getByRole('dialog', { name: '新建项目' })
+  const kind = form.getByRole('combobox', { name: '类型', exact: true })
+  await expect(kind).toHaveValue('project')
+  await expect(kind.getByRole('option', { name: '长期目标' })).toHaveCount(1)
+  await form.getByLabel('名称', { exact: true }).fill('演练项目入口')
+  await form.getByRole('button', { name: '创建', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '演练项目入口', exact: true })).toBeVisible()
+  const projectID = page.url().match(/\/mission\/([^?]+)/)?.[1]
+  expect(projectID).toBeTruthy()
+  const project = await request.get(`/api/v1/missions/${projectID}`, { headers })
+  expect(await project.json()).toMatchObject({ kind: 'project' })
+
+  await page.goto('/#/missions/create/mission')
+  await kind.selectOption('service')
+  await form.getByLabel('名称', { exact: true }).fill('旧链接创建持续服务')
+  await form.getByRole('button', { name: '创建', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '旧链接创建持续服务', exact: true })).toBeVisible()
+  const serviceID = page.url().match(/\/mission\/([^?]+)/)?.[1]
+  expect(serviceID).toBeTruthy()
+  const service = await request.get(`/api/v1/missions/${serviceID}`, { headers })
+  expect(await service.json()).toMatchObject({ kind: 'service' })
+})
+
+test('a project directory can be set, changed, read after reload, and cleared', async ({ page, request }) => {
+  await connect(page, '#/missions/create/mission')
+  const form = page.getByRole('dialog', { name: '新建项目' })
+  await form.getByLabel('名称', { exact: true }).fill('按项目配置工作目录')
+  const directory = '项目默认目录'
+  const initial = '/workspace/browser-fixtures/project'
+  await expect(form.getByRole('textbox', { name: directory })).toBeVisible()
+  await form.getByRole('textbox', { name: directory }).fill(initial)
+  await form.getByRole('button', { name: '创建', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '目标与项目详情' })
+  await expect(drawer.getByText(initial, { exact: true })).toBeVisible()
+  const projectID = page.url().match(/\/mission\/([^?]+)/)?.[1]
+  expect(projectID).toBeTruthy()
+  const path = `/api/v1/missions/${projectID}`
+
+  await drawer.getByRole('button', { name: '编辑项目' }).click()
+  const editor = drawer.getByRole('textbox', { name: directory })
+  await expect(editor).toHaveValue(initial)
+  const updated = '/workspace/browser-fixtures/project-v2'
+  await editor.fill(updated)
+  await drawer.getByRole('button', { name: '保存修改' }).click()
+  await expect(drawer.getByText(updated, { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(drawer.getByText(updated, { exact: true })).toBeVisible()
+
+  await drawer.getByRole('button', { name: '筛选此项目的工作' }).click()
+  const main = page.getByRole('main')
+  await expect(main.getByRole('combobox', { name: '筛选所属项目、目标或服务' })).toHaveValue(projectID!)
+  await main.locator('.page').getByRole('button', { name: '新建工作', exact: true }).click()
+  const newWork = page.getByRole('dialog', { name: '新建工作' })
+  const ownership = newWork.getByRole('combobox', { name: '所属项目、目标或服务' })
+  await expect(ownership.getByRole('option', { name: '按项目配置工作目录' })).toHaveCount(1)
+  await expect(ownership).toHaveValue(projectID!)
+  await newWork.getByRole('textbox', { name: '工作标题' }).fill('使用项目设置的执行目录')
+  await newWork.getByRole('button', { name: '新建工作', exact: true }).click()
+  const work = page.getByRole('dialog', { name: '工作详情' })
+  await expect(work.getByRole('heading', { name: '使用项目设置的执行目录' })).toBeVisible()
+  await expect(work.getByRole('button', { name: '按项目配置工作目录' })).toBeVisible()
+
+  await page.goto(`/#/missions/mission/${projectID}`)
+  await drawer.getByRole('button', { name: '编辑项目' }).click()
+  await editor.clear()
+  await drawer.getByRole('button', { name: '保存修改' }).click()
+  await expect(drawer.getByText('未设置', { exact: true })).toBeVisible()
+  expect(await (await request.get(path, { headers })).json()).toMatchObject({ kind: 'project', default_cwd: '' })
+})
+
 test('a rolling plan carries forward an entry with its related mission and outcome', async ({ page, request }) => {
   const mission = await create(request, '/missions', { title: '减少交付接续遗漏', kind: 'goal' })
   const oldPlan = await create(request, '/plans', { title: '上一周期', period_start: '2024-02-05', period_end: '2024-02-11', status: 'closed' })

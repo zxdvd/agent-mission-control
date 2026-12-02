@@ -15,7 +15,7 @@ import (
 
 func TestRunReconciliationFilterPrecedesPagination(t *testing.T) {
 	t.Setenv("PMC_RUNTIME_DISABLED", "1")
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestQueueStatusDistinguishesRuntimeCapacityAndReconciliation(t *testing.T) 
 	t.Setenv("PMC_RUNTIME_DISABLED", "0")
 	t.Setenv("PMC_MANAGER_SLOTS", "1")
 	t.Setenv("PMC_HC_BIN", filepath.Join(t.TempDir(), "unavailable"))
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

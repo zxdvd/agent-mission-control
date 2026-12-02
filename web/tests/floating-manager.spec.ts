@@ -14,6 +14,59 @@ async function connect(page: Page, route = '/#/overview') {
   await expect(login).toBeHidden()
 }
 
+test('Manager uses an explicitly selected project across both chat surfaces and accepts a cwd override', async ({ page, request }) => {
+  async function mission(kind: string, title: string, default_cwd?: string) {
+    const response = await request.post('/api/v1/missions', { headers, data: { kind, title, default_cwd } })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return await response.json()
+  }
+  const current = await mission('project', '正在浏览的项目')
+  const directory = '/workspace/browser-fixtures/manager-project'
+  const selected = await mission('project', '显式选择的项目', directory)
+  const goal = await mission('goal', '不可作为执行目录的长期目标')
+  await connect(page, `/#/missions/mission/${current.id}`)
+  await page.getByRole('button', { name: launcherName, exact: true }).click()
+  const chat = page.getByRole('dialog', { name: panelName, exact: true })
+  await chat.locator('summary').getByText('执行选项').click()
+  const picker = chat.getByRole('combobox', { name: '关联项目' })
+  await expect(picker).toHaveValue('')
+  await expect(picker.getByRole('option', { name: current.title })).toHaveCount(1)
+  await expect(picker.getByRole('option', { name: goal.title })).toHaveCount(0)
+  await picker.selectOption(selected.id)
+  const draft = '沿用显式项目的默认目录'
+  await chat.getByRole('textbox', { name: 'Manager 委托' }).fill(draft)
+  await chat.getByRole('button', { name: minimizeName, exact: true }).click()
+  await page.getByRole('button', { name: '关闭详情' }).click()
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Manager', exact: true }).click()
+
+  const manager = page.getByRole('main')
+  const composer = manager.getByRole('textbox', { name: 'Manager 委托' })
+  const cwd = manager.getByRole('textbox', { name: '运行主机目录' })
+  await expect(manager.getByRole('combobox', { name: '关联项目' })).toHaveValue(selected.id)
+  await expect(composer).toHaveValue(draft)
+  await expect(cwd).toHaveValue('')
+  await expect(cwd).toHaveAccessibleDescription(new RegExp(directory))
+
+  async function submit(prompt: string, override = '') {
+    await composer.fill(prompt)
+    await cwd.fill(override)
+    await manager.getByRole('checkbox', { name: '新建独立委托' }).check()
+    const accepted = page.waitForResponse(response => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST')
+    await manager.getByRole('button', { name: '提交委托', exact: true }).click()
+    const response = await accepted
+    expect(response.status(), await response.text()).toBe(202)
+    expect(response.request().postDataJSON()).toMatchObject({ target_kind: 'manager', target: 'default', project_id: selected.id, cwd: override })
+    const run = await response.json()
+    const saved = await request.get(`/api/v1/runs/${run.id}`, { headers })
+    expect(saved.ok(), await saved.text()).toBeTruthy()
+    expect(await saved.json()).toMatchObject({ cwd: override || directory, project_id: selected.id })
+    await expect(composer).toHaveValue('')
+  }
+
+  await submit(draft)
+  await submit('本次委托覆盖项目默认目录', '/workspace/browser-fixtures/override')
+})
+
 test('keyboard opens and minimizes Manager Chat and its draft survives workspace navigation', async ({ page }) => {
   await connect(page)
   const launcher = page.getByRole('button', { name: launcherName, exact: true })

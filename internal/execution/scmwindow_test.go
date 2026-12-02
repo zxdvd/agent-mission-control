@@ -13,12 +13,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 func scmWindowRouter(t *testing.T) (*sql.DB, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(filepath.Join(t.TempDir(), "app.db"), ledger.Migration, execution.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "app.db"), ledger.Migration, mission.Migration, execution.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,6 +42,12 @@ func DispatchManagerMessage(ctx context.Context, tx *sql.Tx, binding string, req
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Run{}, "", err
 	}
+	if err := validateSelectedProject(ctx, tx, request.ProjectID); err != nil {
+		return Run{}, "", err
+	}
+	if err := resolveDispatchCWD(ctx, tx, &request); err != nil {
+		return Run{}, "", err
+	}
 	now := nowStamp()
 	run, err := createRun(ctx, tx, request, platform.ID("R"), scope, now)
 	if err != nil {

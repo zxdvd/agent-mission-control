@@ -8,12 +8,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 func TestDueArtifactScheduleKeepsItsRequestWhenPrimaryWorkChanges(t *testing.T) {
 	t.Setenv("PMC_RUNTIME_DISABLED", "1")
-	db, err := platform.Open(t.TempDir()+"/pmc.db", ledger.Migration, execution.Migration, execution.ScheduleReceiptsMigration)
+	db, err := platform.Open(t.TempDir()+"/pmc.db", ledger.Migration, mission.Migration, execution.Migration, execution.ScheduleReceiptsMigration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

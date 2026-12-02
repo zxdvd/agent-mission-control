@@ -19,16 +19,18 @@ type option struct {
 }
 
 type command struct {
-	name        string
-	description string
-	method      string
-	path        string
-	args        string
-	options     []option
-	input       bool
-	bulk        string
-	wrapArray   string
-	example     string
+	name          string
+	description   string
+	method        string
+	path          string
+	args          string
+	options       []option
+	input         bool
+	inputRequired bool
+	bulk          string
+	wrapArray     string
+	example       string
+	project       bool
 }
 
 func field(name, description string) option {
@@ -53,6 +55,14 @@ func toggle(name, description string) option {
 	value := field(name, description)
 	value.kind = "boolean"
 	return value
+}
+
+func clearField(name, key, description string) option {
+	return option{name: name, key: key, description: description, kind: "clear"}
+}
+
+func (o option) booleanOption() bool {
+	return o.kind == "boolean" || o.kind == "clear"
 }
 
 func repeated(name, key, description string) option {
@@ -107,7 +117,7 @@ type arguments struct {
 }
 
 func (c command) acceptsInput() bool {
-	return c.input || c.bulk != "" || c.wrapArray != ""
+	return c.input || c.inputRequired || c.bulk != "" || c.wrapArray != ""
 }
 
 func (c command) parse(tokens []string) (arguments, *failure) {
@@ -145,7 +155,7 @@ func (c command) parse(tokens []string) (arguments, *failure) {
 		if !found {
 			return arguments{}, invalid("invalid_arguments", "unknown option --"+name+" for pmc "+c.name)
 		}
-		if opt.kind == "boolean" && !assigned {
+		if opt.booleanOption() && !assigned {
 			value = "true"
 		} else {
 			selected, consumed, err := flagValue(name, value, assigned, tokens[index+1:])
@@ -159,6 +169,9 @@ func (c command) parse(tokens []string) (arguments, *failure) {
 			return arguments{}, invalid("invalid_arguments", "--"+name+" can only be set once")
 		}
 		parsed.options[name] = append(parsed.options[name], value)
+	}
+	if c.inputRequired && parsed.input == "" {
+		return arguments{}, invalid("invalid_arguments", "--input is required for pmc "+c.name)
 	}
 	return parsed, nil
 }
@@ -260,6 +273,20 @@ func (c command) prepare(parsed arguments, stdin io.Reader) (request, *failure) 
 			return request{}, err
 		}
 	}
+	if c.project {
+		if raw, present := payload["kind"]; present {
+			var kind string
+			if json.Unmarshal(raw, &kind) != nil || kind != "project" {
+				return request{}, invalid("invalid_arguments", "project input must have kind project")
+			}
+		}
+		if c.method == "POST" {
+			payload["kind"] = json.RawMessage(`"project"`)
+		}
+		if c.method == "GET" && c.args == "" {
+			result.query.Set("kind", "project")
+		}
+	}
 
 	if c.acceptsInput() {
 		raw, err := json.Marshal(payload)
@@ -303,12 +330,18 @@ func (o option) addTo(payload map[string]json.RawMessage, values []string) *fail
 			return invalid("invalid_arguments", "--"+o.name+" must be an integer")
 		}
 		value = integer
-	case "boolean":
+	case "boolean", "clear":
 		enabled, err := strconv.ParseBool(values[0])
 		if err != nil {
 			return invalid("invalid_arguments", "--"+o.name+" must be true or false")
 		}
 		value = enabled
+		if o.kind == "clear" {
+			if !enabled {
+				return nil
+			}
+			value = ""
+		}
 	case "list":
 		value = values
 	}
