@@ -11,6 +11,7 @@ var projectFields = []option{
 	field("success-criteria", "What successful completion means"), field("context-md", "Mission context"),
 	field("status", "open, active, paused, done or cancelled"), number("priority", "Priority"),
 	field("target-date", "Target date"), field("health", "Health assessment"), field("value", "Expected value"),
+	field("followup-mode", "Project background drafting with the configured Manager model: off or draft"),
 	field("default-cwd", "Absolute default working directory for a project on the runtime host"),
 }
 

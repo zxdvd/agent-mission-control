@@ -245,3 +245,27 @@ test('one retry recovers both sections that use the current plan detail', async 
   await recovered
   await expect(error).toBeHidden()
 })
+
+test('an existing project prepares a draft while the workspace is closed', async ({ page, request }) => {
+  const project = await create(request, '/missions', { kind: 'project', title: '值班交接试点' })
+  const work = await create(request, '/work', { mission_id: project.id, title: '起草换班表', context_md: '试点只有一位值班员，换班需要纸面交接。' })
+  const path = '/api/v1/missions/' + project.id
+  await connect(page, '#/missions/mission/' + project.id)
+  const drawer = page.getByRole('dialog', { name: '目标与项目详情' })
+  await drawer.getByRole('button', { name: '编辑项目' }).click()
+  const mode = drawer.getByRole('combobox', { name: '主动跟进', exact: true })
+  await expect(mode).toHaveValue('off')
+  await mode.selectOption('draft')
+  await drawer.getByRole('button', { name: '保存修改' }).click()
+  await expect(drawer.getByText('自动准备工作草稿', { exact: true })).toBeVisible()
+  await page.goto('about:blank')
+  await expect.poll(async () => (await (await request.get(path, { headers })).json()).followup_last_work, { timeout: 18000 }).toBe(work.id)
+  await page.goto('/#/overview')
+  await page.getByRole('button', { name: /阅读 Manager 草稿/ }).click()
+  await expect(page.getByRole('dialog').getByText(/记录当班未结事项、下一班负责人和接手时间/).first()).toBeVisible()
+  await page.goto('/#/missions/mission/' + project.id)
+  await drawer.getByRole('button', { name: '起草换班表', exact: true }).first().click()
+  await expect(page.getByRole('dialog', { name: '工作详情' }).getByText('用一次真实换班核对这三个字段。')).toBeVisible()
+  const saved = await (await request.get('/api/v1/work/' + work.id, { headers })).json()
+  expect(saved).toMatchObject({ status: 'open', continuation_md: '用一次真实换班核对这三个字段。' })
+})

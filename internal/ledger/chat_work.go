@@ -64,3 +64,9 @@ func ReviseChatWork(ctx context.Context, tx *sql.Tx, id, instructions string, pa
 	in.Status = &status
 	return saveWorkInTx(ctx, tx, item.ID, in)
 }
+
+// SaveWorkContinuation records a versioned handoff using the ordinary Work ledger.
+func SaveWorkContinuation(ctx context.Context, tx *sql.Tx, id, next string, revision int) error {
+	_, err := saveWorkInTx(ctx, tx, id, workInput{Continuation: &next, ExpectedRevision: &revision})
+	return err
+}

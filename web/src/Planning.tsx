@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
@@ -466,6 +466,8 @@ function MissionFields({ mission }: { mission?: Row }) {
     <Input label="名称" name="title" value={mission?.title} required />
     <Field label="类型"><select name="kind" value={kind} onChange={event => setKind(event.target.value)}><Options values={missionKinds} /></select></Field>
     {kind === 'project' ? <>
+      <Select label="主动跟进" name="followup_mode" value={mission?.followup_mode ?? 'off'}><option value="off">关闭</option><option value="draft">自动准备工作草稿</option></Select>
+      <p className="source-note">服务会把本项目尚无安排的工作材料交给已配置的 Manager 模型，生成草稿和下一步，存回原工作。项目暂停或服务处于手动模式时暂停跟进。</p>
       <Field label="项目默认目录"><input name="default_cwd" value={directory} onChange={event => setDirectory(event.target.value)}
         placeholder="/path/to/project" autoComplete="off" aria-describedby="project-default-directory-help" /></Field>
       <p className="source-note" id="project-default-directory-help">可留空。填写时使用执行主机上的绝对路径。</p>
@@ -473,6 +475,7 @@ function MissionFields({ mission }: { mission?: Row }) {
       <input type="hidden" name="default_cwd" value="" />
       <p className="source-note">切换类型后将清除项目默认目录。</p>
     </>}
+    {kind !== 'project' && mission?.followup_mode === 'draft' && <input type="hidden" name="followup_mode" value="off" />}
     <TextArea label="目标" name="objective" value={mission?.objective} />
     <TextArea label="成功标准" name="success_criteria" value={mission?.success_criteria} />
     <TextArea label="背景" name="context_md" value={mission?.context_md} />
@@ -817,7 +820,7 @@ export function WorkDetail({ id }: DetailProps) {
 }
 
 export function MissionDetail({ id }: DetailProps) {
-  const { navigate } = useApp()
+  const { navigate, open } = useApp()
   const path = `/missions/${segment(id)}`
   const data = useData(path, signal => api(path, { signal }))
   const [edit, setEdit] = useState(false)
@@ -826,6 +829,12 @@ export function MissionDetail({ id }: DetailProps) {
   const work = useData(workPath, signal => list(workPath, signal))
   const related = useData(`child-missions:${id}`, signal => list(endpoint('/missions', { parent_id: id }), signal))
   const mission = data.data
+  const drafting = mission?.followup_mode === 'draft' && !mission.followup_runtime_paused && ['open', 'active'].includes(mission.status)
+  useEffect(() => {
+    if (!drafting || edit) return
+    const timer = window.setInterval(() => { if (!document.hidden) data.reload() }, 10000)
+    return () => window.clearInterval(timer)
+  }, [drafting, edit, data.reload])
   if (!mission) return <State loading={data.loading} error={data.error} retry={data.reload} />
   const isProject = mission.kind === 'project'
   const kindLabel = isProject ? '项目' : mission.kind === 'service' ? '服务' : '目标'
@@ -838,6 +847,9 @@ export function MissionDetail({ id }: DetailProps) {
     {edit ? <Section title={`编辑${kindLabel}`}><RecordForm path={path} original={mission} label="保存修改" cancel={() => setEdit(false)} saved={() => setEdit(false)}
       reload={() => { setEdit(false); data.reload() }}><MissionFields mission={mission} /></RecordForm></Section> : <>
       <Facts values={[
+        ['主动跟进', isProject && (mission.followup_mode === 'draft' ? '自动准备工作草稿' : '关闭')],
+        ['跟进状态', mission.followup_mode === 'draft' && (mission.followup_runtime_paused ? '服务处于手动模式，自动跟进已暂停' : drafting ? mission.followup_error : '已随项目暂停')],
+        ['最近准备的工作', isProject && mission.followup_last_work && <button type="button" className="link planning-target" onClick={() => open('work', mission.followup_last_work, 'history')}>{mission.followup_last_work_title || mission.followup_last_work}</button>],
         ['目标时间', mission.target_date && displayDate(mission.target_date)],
         ['上级项目、目标或服务', mission.parent_id && <TargetLink kind="mission" id={mission.parent_id} />],
         ...(isProject ? [['项目默认目录', mission.default_cwd ? <code>{mission.default_cwd}</code> : '未设置'] as [string, ReactNode]] : []),

@@ -11,6 +11,9 @@ function domainAction(name, args) {
 
 function decision(input) {
   switch (input.message.text) {
+    case 'Prepare the internal work draft and its next step.':
+      if (input.facts?.context !== '试点只有一位值班员，换班需要纸面交接。' || input.history?.length) throw new Error('Unexpected project draft material')
+      return { kind: 'reply', reply: '交接草稿：记录当班未结事项、下一班负责人和接手时间。', instruction: '用一次真实换班核对这三个字段。' }
     case '你好，持久会话验收。':
       return { kind: 'reply', reply: '你好，可以继续说明你想处理什么。' }
     case '请帮我创建一个叫 LiCode 的项目。':

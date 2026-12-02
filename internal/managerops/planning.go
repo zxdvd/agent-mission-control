@@ -26,7 +26,8 @@ func planningOperations() []Operation {
 	missionEdit := merge(nil, "objective success_criteria context_md value target_date health", map[string]Field{
 		"parent_id": reference("mission"), "kind": option("goal", "project", "service"), "title": stringField,
 		"status": option("open", "active", "paused", "done", "cancelled"), "priority": intField,
-		"default_cwd": described(stringField, "Absolute runtime-host directory for a project; empty clears it"),
+		"followup_mode": described(option("off", "draft"), "Project-only automatic drafting using the configured Manager model. Enable only at the operator’s request."),
+		"default_cwd":   described(stringField, "Absolute runtime-host directory for a project; empty clears it"),
 	})
 	planEdit := merge(nil, "title scope period_start period_end summary_md expected_outcomes reason", map[string]Field{
 		"status": option("draft", "active", "closed", "archived"),

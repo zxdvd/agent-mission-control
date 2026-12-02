@@ -112,7 +112,7 @@ func Register(r chi.Router, db *sql.DB) {
 	s := store{db: db}
 	r.Get("/missions", s.listMissions)
 	r.Post("/missions", s.createMission)
-	r.Get("/missions/{id}", s.get("missions"))
+	r.Get("/missions/{id}", s.getMission)
 	r.Patch("/missions/{id}", s.patchMission)
 	r.Get("/plans", s.listPlans)
 	r.Post("/plans", s.createPlan)

@@ -5,7 +5,7 @@ description: Execute a scoped PMC responsibility, record artifacts and exact-ver
 
 # Execute a responsibility
 
-For proactive assignments and resumed work, apply the [PMC project follow-up limits](../pmc/SKILL.md#proactive-project-follow-up) to production access, indirect effects and outgoing messages. For example, if production errors rise after a release, compare the metric and relevant logs, record the finding, and prepare a rollback recommendation for the operator.
+For proactive assignments and resumed work, check the [project delegation](../pmc/SKILL.md#proactive-project-follow-up) before acting. Use the sources and destinations it covers. If the next step would affect another system or audience outside that scope, record what you have prepared and the decision needed to proceed.
 
 Use the `pmc` skill for command conventions. Read `pmc context --json` at the start, then open the assigned WorkItem or Artifact, its continuation, and the current external facts. Use the most recent evidence and specific pending input to decide what remains. If the context has `next_step`, compare its dated linked change evidence with the saved handoff. Check the user's scope before making an irreversible external change. The user normally merges. Merge only within an explicitly permitted scope.
 

@@ -64,7 +64,9 @@ if (PMC_API_TOKEN=wrong pmc doctor) >"$scratch/denied.json"; then
 fi
 jq -e '.error.code == "unauthorized"' "$scratch/denied.json" >/dev/null
 
-work=$(pmc work add --title 'Publish the smoke-check report' --status open | jq -er .id)
+project=$(pmc project create --title 'Smoke-check drafts' | jq -er 'select(.followup_mode == "off") | .id')
+pmc project update "$project" --followup-mode draft | jq -e '.followup_mode == "draft"' >/dev/null
+work=$(pmc work add --mission "$project" --title 'Publish the smoke-check report' --status open | jq -er .id)
 uri=https://example.invalid/reports/smoke-check
 artifact=$(pmc artifact add "$uri" --work "$work" | jq -er .id)
 duplicate=$(pmc artifact add "$uri" --work "$work" | jq -er .id)
@@ -87,12 +89,14 @@ pmc activity --object-id "$work" | jq -e '.items | length > 0' >/dev/null
 stop
 
 bin/pmc-server backup --db "$primary" --output "$restored"
-server --db "$restored"
+PMC_RUNTIME_DISABLED=0 server --db "$restored"
+pmc project get "$project" | jq -e '.followup_mode == "draft" and .followup_runtime_paused and .followup_after == ""' >/dev/null
 pmc doctor | jq -e '.restore_pending == true' >/dev/null
 pmc artifact get "$artifact" | jq -e --arg uri "$uri" '.uri == $uri' >/dev/null
 stop
 
 server --db "$restored" --resume-runtime
+pmc project update "$project" --followup-mode off | jq -e '.followup_mode == "off"' >/dev/null
 pmc doctor | jq -e '.restore_pending == false' >/dev/null
 stop
 web="$scratch/web"

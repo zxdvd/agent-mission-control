@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -26,12 +27,35 @@ type missionEdit struct {
 	Priority         *int64  `json:"priority"`
 	TargetDate       *string `json:"target_date"`
 	Health           *string `json:"health"`
+	FollowupMode     *string `json:"followup_mode"`
 	DefaultCWD       *string `json:"default_cwd"`
 	ExpectedRevision int64   `json:"expected_revision"`
 }
 
 func (s store) listMissions(w http.ResponseWriter, r *http.Request) {
 	s.list(w, r, "missions", []string{"status", "kind", "parent_id"}, []string{"title", "objective", "success_criteria"}, "")
+}
+
+func (s store) getMission(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	item, err := get(ctx, s.db, "missions", chi.URLParam(r, "id"))
+	if err == nil && item["kind"] == "project" {
+		item["followup_runtime_paused"] = os.Getenv("PMC_RUNTIME_DISABLED") == "1"
+		if id := stringValue(item, "followup_last_work"); id != "" {
+			var title string
+			err = s.db.QueryRowContext(ctx, "SELECT title FROM work_items WHERE id=? AND mission_id=?", id, item["id"]).Scan(&title)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+				item["followup_last_work"] = ""
+			}
+			item["followup_last_work_title"] = title
+		}
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	platform.JSON(w, http.StatusOK, item)
 }
 
 func (s store) createMission(w http.ResponseWriter, r *http.Request) {
@@ -144,8 +168,11 @@ func (e missionEdit) fields(current record) record {
 	fields := stringsChanged(current, map[string]*string{
 		"kind": e.Kind, "title": e.Title, "objective": e.Objective, "success_criteria": e.SuccessCriteria,
 		"context_md": e.ContextMD, "status": e.Status, "value": e.Value, "target_date": e.TargetDate, "health": e.Health,
-		"default_cwd": e.DefaultCWD,
+		"default_cwd": e.DefaultCWD, "followup_mode": e.FollowupMode,
 	})
+	if _, changed := fields["followup_mode"]; changed {
+		fields["followup_after"], fields["followup_error"] = "", ""
+	}
 	clearableReference(fields, current, "parent_id", e.ParentID)
 	if e.Priority != nil {
 		change(fields, current, "priority", *e.Priority)
@@ -160,6 +187,9 @@ func validateMission(ctx context.Context, tx *sql.Tx, item record) error {
 	kind := item["kind"].(string)
 	if !oneOf(kind, "goal", "project", "service") {
 		return bad("kind must be goal, project, or service")
+	}
+	if mode, exists := item["followup_mode"]; exists && (mode != "off" && mode != "draft" || mode == "draft" && kind != "project") {
+		return bad("followup_mode must be off, or draft for a project")
 	}
 	if cwd := stringValue(item, "default_cwd"); cwd != "" {
 		if kind != "project" {

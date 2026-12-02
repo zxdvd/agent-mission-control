@@ -50,7 +50,7 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 			JOIN verification_targets t ON t.target_kind='artifact' AND t.target_id=l.artifact_id
 			JOIN recent_verifications v ON v.id=t.verification_id
 		), evidence(work_id, kind, id, summary, fact, value, recorded_at) AS (
-			SELECT w.id, 'update', u.id, u.summary, 'update', '', u.created_at
+			SELECT w.id, 'update', u.id, u.summary, CASE WHEN u.actor='manager-followup' AND u.kind='finding' THEN 'manager_draft' ELSE 'update' END, '', u.created_at
 			FROM resumable w JOIN updates u ON u.target_type='work' AND u.target_id=w.id
 			WHERE (u.kind<>'progress' OR json_array_length(u.evidence_refs)>0)
 				AND julianday(u.created_at)>=julianday('now','-7 days')

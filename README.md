@@ -165,6 +165,14 @@ Web integration settings are stored next to the database in `<database>.integrat
 
 To check a backup, start the server with `--db` pointing at a copy of the backup. The restored database carries a marker that holds automatic runtime dispatch. Read `pmc doctor`, inspect pending inputs and runs, and reconcile external work. Restart with `--resume-runtime` after reconciliation.
 
+## Project follow-up drafts
+
+Open a project, choose **编辑项目 → 主动跟进 → 自动准备工作草稿**, and save. Or run `pmc project update PROJECT_ID --followup-mode draft`. Existing projects start with follow-up off. Enabling it covers existing and newly imported open Work in that project. The running server checks without an open browser. It submits at most one Work per project per minute to the configured Manager model, using the project goal and context, the Work text and its latest saved updates. Model usage follows the configured provider.
+
+Look under **今天从哪里接着做** on the overview or open the project's **最近准备的工作**. The Work has a labelled Manager draft and a concrete next step. When the material is sparse, the model is asked to identify the specific missing input. Work that already has a next step, is blocked or has an execution or waiting arrangement is skipped. Each Work receives at most one automatic first draft. Model failure is visible on the project and delays its next attempt by ten minutes.
+
+Use `pmc project update PROJECT_ID --followup-mode off` to stop. Pausing the project, manual mode (`PMC_RUNTIME_DISABLED=1`) and backup reconciliation also suspend drafting. An in-flight response is discarded if its source changes or the project is paused or switched off. The drafting path can only save text in PMC. External observation, execution and delivery require their own authorization and configuration. [Project follow-up decision](docs/adr/0006-project-drafts.md)
+
 ## Automatic execution
 
 A Codex conversation you started yourself can keep a handoff on an existing Work. Save the next step with `pmc work update WORK_ID --continuation-md '…' --expected-revision REV` and link the actual change or evidence. The next conversation can retrieve it with `pmc context --work WORK_ID --json`. These ledger writes create no Run or Session. Native thread IDs shown by `pmc session get` come from PMC-managed executions.
