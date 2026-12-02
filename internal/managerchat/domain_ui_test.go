@@ -93,3 +93,20 @@ func TestBrowserNavigationSelectsOverviewAndExecutionViews(t *testing.T) {
 		})
 	}
 }
+
+func TestBrowserNavigationResolvesPlanForScopedMissionList(t *testing.T) {
+	config := managerchat.Config{Reasoner: reasonerFunc(func(_ context.Context, _ managerchat.ReasoningInput) (managerchat.Decision, error) {
+		return managerchat.Decision{Kind: managerchat.DomainDecision, Operation: &managerops.Input{
+			Name: "ui.navigate", Path: map[string]string{"page": "missions"}, Query: map[string]string{"plan_id": "Browser plan scope"},
+		}}, nil
+	})}
+	_, service, router := openChat(t, filepath.Join(t.TempDir(), "browser-plan.db"), config)
+	var plan struct{ ID string }
+	chatRequest(t, router, "POST", "/plans", `{"title":"Browser plan scope","period_start":"2026-12-01","period_end":"2026-12-07"}`, 201, &plan)
+	runningChat(t, service)
+	requested := sendTurn(t, router, "show-linked-missions", "Open the goals related to Browser plan scope")
+	result := waitTurn(t, router, requested.ID, "answered")
+	if result.Action == nil || result.Action.UI == nil || result.Action.UI.Page != "missions" || result.Action.UI.Query["plan_id"] != plan.ID {
+		t.Fatalf("saved browser receipt omitted the plan scope: %+v", result.Action)
+	}
+}

@@ -32,8 +32,19 @@ type missionEdit struct {
 	ExpectedRevision int64   `json:"expected_revision"`
 }
 
+// A plan can name a mission directly or name a work item that belongs to one.
+const planMissionIDsSQL = `SELECT CASE WHEN e.target_type='mission' THEN e.target_id ELSE w.mission_id END
+	FROM plan_entries e LEFT JOIN work_items w ON e.target_type='work' AND w.id=e.target_id
+	WHERE e.plan_id=?`
+
 func (s store) listMissions(w http.ResponseWriter, r *http.Request) {
-	s.list(w, r, "missions", []string{"status", "kind", "parent_id"}, []string{"title", "objective", "success_criteria"}, "")
+	filters := []string{"status", "kind", "parent_id"}
+	search := []string{"title", "objective", "success_criteria"}
+	if plan := r.URL.Query().Get("plan_id"); plan != "" {
+		s.list(w, r, "missions", filters, search, `missions.id IN (`+planMissionIDsSQL+`)`, plan)
+		return
+	}
+	s.list(w, r, "missions", filters, search, "")
 }
 
 func (s store) getMission(w http.ResponseWriter, r *http.Request) {
@@ -242,13 +253,17 @@ func (s store) listPlans(w http.ResponseWriter, r *http.Request) {
 	filters := []string{"status", "scope", "period_start", "period_end"}
 	search := []string{"title", "summary_md", "expected_outcomes"}
 	query := r.URL.Query()
+	const current = `status='active' AND date('now') BETWEEN period_start AND period_end`
 	if window := query.Get("window"); oneOf(window, "week", "month", "half") {
-		const upcoming = `status<>'archived' AND period_end>=date('now') AND (` + platform.PlanWindowSQL + `)=?`
-		s.list(w, r, "plans", filters, search, upcoming, window)
+		fixed := `status<>'archived' AND period_end>=date('now')`
+		if query.Get("current") == "true" {
+			fixed = current
+		}
+		s.list(w, r, "plans", filters, search, fixed+` AND (`+platform.PlanWindowSQL+`)=?`, window)
 		return
 	}
 	if query.Get("current") == "true" {
-		s.list(w, r, "plans", filters, search, "status='active' AND date('now') BETWEEN period_start AND period_end")
+		s.list(w, r, "plans", filters, search, current)
 		return
 	}
 	s.list(w, r, "plans", filters, search, "")
@@ -272,14 +287,16 @@ func (s store) getPlan(w http.ResponseWriter, r *http.Request) {
 		item["entries_next_cursor"] = cursor
 	}
 	if r.URL.Query().Get("include_related_missions") == "true" {
-		const query = `SELECT DISTINCT m.id,m.title,m.kind FROM plan_entries e
-			LEFT JOIN work_items w ON e.target_type='work' AND w.id=e.target_id
-			JOIN missions m ON m.id=CASE WHEN e.target_type='mission' THEN e.target_id ELSE w.mission_id END
-			WHERE e.plan_id=? ORDER BY m.title,m.id LIMIT 30`
-		missions, err := readRecords(ctx, s.db, query, id)
+		const previewSize = 30
+		const query = `SELECT id,title,kind FROM missions WHERE id IN (` + planMissionIDsSQL + `) ORDER BY title,id LIMIT ?`
+		missions, err := readRecords(ctx, s.db, query, id, previewSize+1)
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		if len(missions) > previewSize {
+			missions = missions[:previewSize]
+			item["related_missions_has_more"] = true
 		}
 		item["related_missions"] = missions
 	}

@@ -50,6 +50,7 @@ func planningOperations() []Operation {
 	return []Operation{
 		{Name: "list_missions", Description: "Find projects, goals and services", Method: get, Route: "/missions", Query: merge(planned, "", map[string]Field{
 			"view": option("summary"), "include_work_counts": boolField, "status": missionEdit["status"], "kind": missionEdit["kind"], "parent_id": missionEdit["parent_id"],
+			"plan_id": described(reference("plan"), "Limit to missions related directly or through work in this plan"),
 		})},
 		{Name: "get_mission", Description: "Read a project, goal or service", Method: get, Route: "/missions/{id}", Path: recordPath("mission")},
 		{Name: "create_mission", Description: "Create a project, goal or service. Use kind project for a project.", Method: post, Route: "/missions",
@@ -59,7 +60,7 @@ func planningOperations() []Operation {
 		{Name: "list_plans", Description: "List plans by period, window or current status", Method: get, Route: "/plans", Query: merge(planned, "status scope period_start period_end", map[string]Field{
 			"window": option("week", "month", "half"), "current": boolField,
 		})},
-		{Name: "get_plan", Description: "Read a plan and its first page of entries", Method: get, Route: "/plans/{id}", Path: recordPath("plan"),
+		{Name: "get_plan", Description: "Read a plan and its first page of entries. Use list_missions with plan_id for all related missions.", Method: get, Route: "/plans/{id}", Path: recordPath("plan"),
 			Query: map[string]Field{"include_related_missions": boolField}},
 		{Name: "create_plan", Description: "Create a plan for a date range", Method: post, Route: "/plans", Body: payload(merge(planEdit, "", map[string]Field{
 			"period_start": required(stringField), "period_end": required(stringField),

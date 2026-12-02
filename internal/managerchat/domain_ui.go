@@ -53,7 +53,7 @@ var browserPageFilters = map[string]map[string][]string{
 		"status": {"open", "done", "paused", "backlog", "cancelled"}, "operational": {"reconcile", "queued", "running", "waiting", "other"},
 		"q": nil, "mission_id": nil, "cursor": nil,
 	},
-	"missions": {"kind": {"goal", "project", "service"}, "status": {"open", "active", "paused", "done", "cancelled"}, "q": nil, "cursor": nil},
+	"missions": {"kind": {"goal", "project", "service"}, "status": {"open", "active", "paused", "done", "cancelled"}, "q": nil, "cursor": nil, "plan_id": nil},
 	"plans":    {"period": {"week", "month", "half", "history"}, "cursor": nil},
 	"activity": {
 		"tab":  {"all", "results", "external", "operations", "runs", "pending", "diagnostics"},
@@ -167,6 +167,14 @@ func prepareBrowserAction(ctx context.Context, q factQueries, call managerops.In
 					return BrowserAction{}, err
 				}
 				query["mission_id"] = mission.ID
+			}
+		case "missions":
+			if query["plan_id"] != "" {
+				plan, err := resolveDomainReference(ctx, q, "plan", query["plan_id"])
+				if err != nil {
+					return BrowserAction{}, err
+				}
+				query["plan_id"] = plan.ID
 			}
 		case "activity":
 			if query["tab"] == "" {

@@ -196,17 +196,20 @@ export function Missions() {
   const { query, open } = useApp()
   const choose = useFilters('missions')
   const cursor = query.get('cursor') ?? '', kind = query.get('kind') ?? '', search = query.get('q') ?? ''
-  const path = endpoint('/missions', { q: search, kind, status: query.get('status') ?? '', cursor, include_work_counts: 'true' })
+  const planID = query.get('plan_id') ?? ''
+  const path = endpoint('/missions', { q: search, kind, status: query.get('status') ?? '', plan_id: planID, cursor, include_work_counts: 'true' })
   const missions = useData(path, signal => list(path, signal))
   return <>
-    <PageHeader title="目标与项目" subtitle="项目、长期目标和持续服务。" />
+    <PageHeader title="目标与项目" subtitle={planID ? '该计划关联的项目、目标和持续服务。' : '项目、长期目标和持续服务。'} />
     <div className="toolbar planning-toolbar">
       <Search label="搜索目标与项目" value={search} submit={value => choose({ q: value })} />
       <select className="details-field planning-filter" aria-label="筛选目标类型" value={kind} onChange={event => choose({ kind: event.target.value })}>
         <option value="">全部类型</option><Options values={missionKinds} />
       </select>
+      {planID && <button className="link" type="button" onClick={() => choose({ plan_id: '' })}>清除关联计划筛选</button>}
     </div>
-    <State loading={missions.loading && !missions.data} error={missions.error} empty={missions.data?.items.length === 0 && '暂无目标或项目'} retry={missions.reload} />
+    <State loading={missions.loading && !missions.data} error={missions.error}
+      empty={missions.data?.items.length === 0 && (planID ? '暂无符合条件的关联目标' : '暂无目标或项目')} retry={missions.reload} />
     <div className="mission-list">{missions.data?.items.map(mission => {
       const category = missionKinds[mission.kind]
       return <button key={mission.id} type="button" className="panel mission-row planning-button-row" onClick={() => open('mission', mission.id)}>
@@ -260,9 +263,15 @@ export function Plans() {
   const cursor = query.get('cursor') ?? ''
   const path = endpoint('/plans', { window: selected, cursor, limit: '15' })
   const all = useData(path, signal => list(path, signal))
+  const windowed = selected === 'week' || selected === 'month' || selected === 'half'
+  const currentPath = endpoint('/plans', { window: selected, current: 'true', limit: '1' })
+  const current = useData(currentPath, signal => list(currentPath, signal), windowed)
+  const currentPlan = windowed ? current.data?.items[0] : undefined
+  const loadingCurrent = windowed && current.loading && !current.data
   const today = new Date().toISOString().slice(0, 10)
   const filtered = all.data?.items ?? []
-  const active = filtered.find(plan => plan.status === 'active' && plan.period_start <= today && plan.period_end >= today) ?? filtered[0]
+  const pageCurrent = windowed ? undefined : filtered.find(plan => plan.status === 'active' && plan.period_start <= today && plan.period_end >= today)
+  const active = loadingCurrent ? undefined : currentPlan ?? pageCurrent ?? filtered[0]
   const rest = filtered.filter(plan => plan.id !== active?.id)
   const plan = useData(`rolling-detail:${active?.id ?? ''}`, async signal => active ? api(`/plans/${segment(active.id)}?include_related_missions=true`, { signal }) : undefined)
   const activity = useData('plan-activity', signal => list('/activity?category=planning&order=desc&limit=5', signal))
@@ -277,9 +286,12 @@ export function Plans() {
     <div className="plans-layout">
       <div className="stack planning-plan-stack">
         <div className="panel">
-          <State loading={all.loading && !active} error={all.error} empty={!active && '这个时间范围暂无计划'} retry={all.reload} />
+          {windowed && current.error && <State error={current.error} retry={current.reload} />}
+          <State loading={loadingCurrent || (all.loading && !active)} error={all.error}
+            empty={!active && !(windowed && current.error) && '这个时间范围暂无计划'} retry={all.reload} />
           {active && <>
             <div className="plan-title">
+              {currentPlan && <div className="eyebrow">当前计划</div>}
               <PlanWindowTag plan={active} />
               <div className="row space planning-wrap"><h2>{active.title || '计划'}</h2><button type="button" className="link" onClick={() => open('plan', active.id)}>查看计划 <Icon name="chevron" size="sm" /></button></div>
               {active.summary_md && <RichText value={active.summary_md} />}
@@ -307,11 +319,12 @@ export function Plans() {
           </button>)}
         </div>
         <div className="panel">
-          <div className="panel-head"><h3>关联目标</h3><button type="button" className="link" onClick={() => navigate('missions')}>全部</button></div>
+          <div className="panel-head"><h3>关联目标</h3>{active && <button type="button" className="link" onClick={() => navigate('missions', new URLSearchParams({ plan_id: active.id }))}>全部</button>}</div>
           <State loading={Boolean(active) && plan.loading && !plan.data} empty={!plan.error && !missions.length && '暂无关联目标'} />
           {missions.map(item => <button type="button" key={item.id} className="panel-row row planning-button-row" onClick={() => open('mission', item.id)}>
             <Icon name={missionKinds[item.kind]?.icon ?? 'target'} size="sm" /><span className="grow">{item.title}</span><Icon name="chevron" size="sm" />
           </button>)}
+          {plan.data?.related_missions_has_more && <div className="tablefoot"><span>显示前 {missions.length} 项</span></div>}
         </div>
       </div>
     </div>
@@ -847,9 +860,11 @@ export function MissionDetail({ id }: DetailProps) {
   const data = useData(path, signal => api(path, { signal }))
   const [edit, setEdit] = useState(false)
   const [cursor, setCursor] = useState('')
+  const [childCursor, setChildCursor] = useState('')
   const workPath = endpoint('/work', { mission_id: id, cursor })
   const work = useData(workPath, signal => list(workPath, signal))
-  const related = useData(`child-missions:${id}`, signal => list(endpoint('/missions', { parent_id: id }), signal))
+  const childPath = endpoint('/missions', { parent_id: id, cursor: childCursor })
+  const children = useData(childPath, signal => list(childPath, signal))
   const mission = data.data
   const drafting = mission?.followup_mode === 'draft' && !mission.followup_runtime_paused && ['open', 'active'].includes(mission.status)
   useEffect(() => {
@@ -892,8 +907,10 @@ export function MissionDetail({ id }: DetailProps) {
       </div>
         <div className="planning-detail-actions"><button type="button" className="link" onClick={() => navigate('work', new URLSearchParams({ mission_id: id }))}>筛选此{kindLabel}的工作</button></div>
       </Section>
-      {related.data && related.data.items.length > 0 && <Section title="下级目标"><div className="panel">
-        {related.data.items.map(row => <div className="panel-row row" key={row.id}><Icon name="target" /><TargetLink kind="mission" id={row.id}>{row.title}</TargetLink></div>)}
+      {(children.error || childCursor || Boolean(children.data?.items.length)) && <Section title="下级目标"><div className="panel">
+        <State loading={children.loading && !children.data} error={children.error} empty={children.data?.items.length === 0 && '本页暂无下级目标'} retry={children.reload} />
+        {children.data?.items.map(row => <div className="panel-row row" key={row.id}><Icon name="target" /><TargetLink kind="mission" id={row.id}>{row.title}</TargetLink></div>)}
+        <Pages cursor={childCursor} next={children.data?.next_cursor} choose={setChildCursor} />
       </div></Section>}
     </>}
   </div>
