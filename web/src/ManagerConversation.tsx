@@ -9,6 +9,7 @@ import type { DetailKind } from './navigation'
 const conversationPath = '/manager/chat?limit=30'
 export const managerMessagesPath = '/manager/chat/messages'
 const unreadPath = '/manager/chat/unread'
+const olderReadBatchSize = 8
 
 export type ManagerTurn = {
   id: string
@@ -37,6 +38,7 @@ export type ManagerTurn = {
 }
 
 type ManagerPage = { items: ManagerTurn[]; next_cursor?: string; current_work_id?: string; current_run_id?: string }
+type HistoryGap = { id: string; cursor: string; lastKnownTurn: ManagerTurn }
 export type ManagerFocus = { kind: DetailKind | 'project'; id: string }
 export type ManagerDetailKind = DetailKind
 export const managerFocusLabel = { ...Object.fromEntries(Object.entries(details).map(([kind, { label }]) => [kind, label])), project: '项目' } as Record<ManagerFocus['kind'], string>
@@ -125,6 +127,10 @@ function runInProgress(status: string | undefined) {
   return status === 'queued' || status === 'starting' || status === 'running'
 }
 
+function turnNeedsReply(turn: ManagerTurn) {
+  return turn.state === 'queued' || turn.state === 'thinking'
+}
+
 function sortableTime(value: string) {
   return value.replace(/(?:\.(\d+))?Z$/, (_, fraction = '') => `.${fraction.padEnd(9, '0')}Z`)
 }
@@ -159,25 +165,46 @@ export function useManagerConversation(enabled: boolean, visible: boolean, watch
   }, enabled)
   const [records, setRecords] = useState(new Map<string, ManagerTurn>())
   const [olderCursor, setOlderCursor] = useState<string | null>()
+  const [historyGaps, setHistoryGaps] = useState<HistoryGap[]>([])
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [olderError, setOlderError] = useState('')
   const [retrying, setRetrying] = useState<{ id: string; error?: string }>()
   const olderRequest = useRef<AbortController | null>(null)
+  const latestHeadTurn = useRef<ManagerTurn | undefined>(undefined)
+  const nextOlderRead = useRef(0)
   const activeAuth = useRef(authRevision)
   activeAuth.current = authRevision
-  const cursor = olderCursor === undefined ? head.data?.next_cursor : olderCursor
+  const gap = historyGaps.at(-1)
+  const cursor = gap?.cursor ?? (olderCursor === undefined ? head.data?.next_cursor : olderCursor)
 
   useEffect(() => {
-    const items = head.data?.items
-    if (items) setRecords(previous => mergeTurns(previous, items))
+    const page = head.data
+    if (!page) return
+    const newest = page.items.at(-1)
+    const oldest = page.items[0]
+    const prior = latestHeadTurn.current
+    // Keep the original tail cursor when a head refresh skips past a whole page.
+    if (oldest && prior && page.next_cursor && compareTurns(prior, oldest) < 0 &&
+        (oldest.sequence === undefined || prior.sequence === undefined || oldest.sequence > prior.sequence + 1)) {
+      const newGap = { id: oldest.id, cursor: page.next_cursor, lastKnownTurn: prior }
+      setHistoryGaps(previous => [...previous, newGap])
+    }
+    if (newest) {
+      if (!prior || compareTurns(prior, newest) < 0) latestHeadTurn.current = newest
+      setOlderCursor(previous => previous === undefined ? page.next_cursor ?? null : previous)
+    }
+    setRecords(previous => mergeTurns(previous, page.items))
   }, [head.data])
 
   useLayoutEffect(() => {
     setRecords(new Map())
     setOlderCursor(undefined)
+    setHistoryGaps([])
     setOlderError('')
     setLoadingOlder(false)
     setRetrying(undefined)
+    latestHeadTurn.current = undefined
+    nextOlderRead.current = 0
     return () => {
       olderRequest.current?.abort()
       olderRequest.current = null
@@ -186,25 +213,46 @@ export function useManagerConversation(enabled: boolean, visible: boolean, watch
 
   const turns = useMemo(() => [...records.values()].sort(compareTurns), [records])
   const oldestOnHead = head.data?.items?.[0]
-  const awaitingReply = turns.some(turn => (turn.state === 'queued' || turn.state === 'thinking') &&
-    (!oldestOnHead || compareTurns(turn, oldestOnHead) >= 0))
+  const awaitingReply = turns.some(turn => turnNeedsReply(turn) && (!oldestOnHead || compareTurns(turn, oldestOnHead) >= 0))
   const active = awaitingReply || turns.some(turn => runInProgress(turn.run_status))
+  const olderTurns = oldestOnHead ? turns.filter(turn => turnNeedsReply(turn) && compareTurns(turn, oldestOnHead) < 0).map(turn => turn.id) : []
   const liveHead = new Set(head.data?.items?.map(turn => turn.run_id))
   const olderRuns = [...new Set(turns.flatMap(turn => {
     return turn.run_id && !liveHead.has(turn.run_id) && runInProgress(turn.run_status) ? [turn.run_id] : []
   }))].sort()
-  const hasOlderRuns = olderRuns.length > 0
-  const liveOlder = useData(`manager-older-runs:${olderRuns.join(',')}`, async signal => {
-    const results = await Promise.allSettled(olderRuns.map(id => api<LiveRun>(`/runs/${encodeURIComponent(id)}`, { signal })))
-    return results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
-  }, enabled && hasOlderRuns)
+  const hasOlderPending = olderTurns.length > 0 || olderRuns.length > 0
+  const olderPollRequest = useRef<AbortSignal | null>(null)
+  const liveOlder = useData(`manager-older:${olderTurns.join(',')}|${olderRuns.join(',')}`, async signal => {
+    olderPollRequest.current = signal
+    try {
+      const targets = [
+        ...olderTurns.map(id => ({ id, kind: 'turn' })),
+        ...olderRuns.map(id => ({ id, kind: 'run' })),
+      ]
+      const size = Math.min(olderReadBatchSize, targets.length)
+      const start = targets.length > size ? nextOlderRead.current % targets.length : 0
+      const batch = Array.from({ length: size }, (_, offset) => targets[(start + offset) % targets.length])
+      nextOlderRead.current = start + size
+      const [turns, runs] = await Promise.all([
+        Promise.allSettled(batch.filter(target => target.kind === 'turn').map(({ id }) => api<ManagerTurn>(`${managerMessagesPath}/${encodeURIComponent(id)}`, { signal }))),
+        Promise.allSettled(batch.filter(target => target.kind === 'run').map(({ id }) => api<LiveRun>(`/runs/${encodeURIComponent(id)}`, { signal }))),
+      ])
+      return {
+        turns: turns.flatMap(result => result.status === 'fulfilled' ? [result.value] : []),
+        runs: runs.flatMap(result => result.status === 'fulfilled' ? [result.value] : []),
+      }
+    } finally {
+      if (olderPollRequest.current === signal) olderPollRequest.current = null
+    }
+  }, enabled && hasOlderPending)
 
   useEffect(() => {
-    if (!liveOlder.data?.length) return
-    const byID = new Map(liveOlder.data.map(run => [run.id, run]))
+    const data = liveOlder.data
+    if (!data || (!data.turns.length && !data.runs.length)) return
+    const byID = new Map(data.runs.map(run => [run.id, run]))
     setRecords(previous => {
-      const updated = new Map(previous)
-      for (const turn of previous.values()) {
+      const updated = mergeTurns(previous, data.turns)
+      for (const turn of updated.values()) {
         const run = turn.run_id && byID.get(turn.run_id)
         if (run) updated.set(turn.id, { ...turn, run_status: run.status, run_needs_review: Boolean(run.needs_review),
           run_error: run.error ?? '', run_summary: run.checkpoint?.summary ?? '' })
@@ -222,10 +270,12 @@ export function useManagerConversation(enabled: boolean, visible: boolean, watch
   }, [enabled, visible, active, awaitingReply, head.reload])
 
   useEffect(() => {
-    if (!enabled || !hasOlderRuns) return
-    const timer = window.setInterval(liveOlder.reload, 5000)
+    if (!enabled || !hasOlderPending) return
+    const timer = window.setInterval(() => {
+      if (!olderPollRequest.current) liveOlder.reload()
+    }, 5000)
     return () => window.clearInterval(timer)
-  }, [enabled, hasOlderRuns, liveOlder.reload])
+  }, [enabled, hasOlderPending, liveOlder.reload])
 
   function record(turn: ManagerTurn) {
     if (authRevision !== activeAuth.current) return
@@ -243,7 +293,14 @@ export function useManagerConversation(enabled: boolean, visible: boolean, watch
       const page = await api<ManagerPage>(`${conversationPath}&cursor=${encodeURIComponent(cursor)}`, { signal: controller.signal })
       if (controller.signal.aborted) return
       setRecords(previous => mergeTurns(previous, page.items, true))
-      setOlderCursor(page.next_cursor && page.next_cursor !== cursor ? page.next_cursor : null)
+      const nextCursor = page.next_cursor && page.next_cursor !== cursor ? page.next_cursor : null
+      if (gap) {
+        const reachedKnownHistory = page.items.some(turn => compareTurns(turn, gap.lastKnownTurn) <= 0)
+        setHistoryGaps(previous => previous.flatMap(item => item.id !== gap.id ? [item]
+          : nextCursor && !reachedKnownHistory ? [{ ...item, cursor: nextCursor }] : []))
+      } else {
+        setOlderCursor(nextCursor)
+      }
     } catch (cause) {
       if (!controller.signal.aborted) setOlderError(textError(cause))
     } finally {
@@ -410,7 +467,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
             <span className="manager-speaker">{turn.work_id || projectID || turn.action ? 'Manager · 提交回执' : 'Manager'}</span><div>{turn.reply}</div>
           </div>
         </div>}
-        {(turn.state === 'queued' || turn.state === 'thinking') && <p className="source-note" role="status">
+        {turnNeedsReply(turn) && <p className="source-note" role="status">
           {turn.state === 'queued' ? '等待 Manager 处理' : 'Manager 正在处理'}
         </p>}
         {turn.state === 'failed' && <div className="manager-conversation-error"
@@ -437,7 +494,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
           tabIndex={focus?.object_id && focus.object_id === card.run_id ? -1 : undefined}
           data-manager-readable-notice={Boolean(readable?.object_id && readable.object_id === card.run_id) || undefined}>
           <div className="row operations-targets"><strong>{card.work_title || '关联工作'}</strong>
-            {card.work_id && head.data?.current_work_id === card.work_id && <Tag>当前工作</Tag>}
+            {card.work_id && head.data?.current_work_id === card.work_id && <Tag>最近关联</Tag>}
           </div>
           <div className="row operations-targets">
             {card.work_id && <div className="row tiny muted" role="group" aria-label="工作状态">

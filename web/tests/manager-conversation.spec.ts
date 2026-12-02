@@ -274,6 +274,19 @@ test('follow-ups and corrections keep one Work card and permit sends while its R
   await expect(page.getByRole('dialog', { name: '执行详情' })).toBeVisible()
 })
 
+test('the latest linked Work retains its conversation reference after cancellation', async ({ page }) => {
+  const turn = { id: 'MC_cancelled_reference', sequence: 1, request_id: 'cancelled-reference',
+    text: '继续核对发布工作', state: 'answered', work_id: 'W_cancelled_reference', work_title: '已关闭的发布工作', work_status: 'cancelled',
+    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [turn], current_work_id: turn.work_id } }))
+  await connect(page)
+  const card = page.getByRole('region', { name: turn.work_title })
+  await expect(card.getByRole('group', { name: '工作状态' }).getByText('已取消', { exact: true })).toBeVisible()
+  await expect(card.getByText('最近关联', { exact: true })).toBeVisible()
+  await expect(card.getByText('当前工作', { exact: true })).toHaveCount(0)
+  await expect(card.getByRole('button', { name: '查看工作' })).toBeVisible()
+})
+
 test('the linked Run shows its current stage and reports a Worker PMC failure in chat and Run detail', async ({ page }) => {
   const failure = "Codex sandbox blocked pmc context from reaching the PMC server at 127.0.0.1:18135 (socket: operation not permitted). Check the Worker's sandbox access to the configured PMC endpoint, then reconcile the Run."
   const work = { id: 'W_pmc_channel', title: '核对 Worker 接入 PMC', status: 'open' }
@@ -402,6 +415,89 @@ test('earlier pages prepend once and their live Work card updates without resend
   const after = queries
   await page.clock.fastForward(16000)
   expect(queries).toBe(after)
+})
+
+test('a loaded message that leaves the newest page still receives its saved reply and work receipt', async ({ page }) => {
+  const initial = { id: 'MC_paged_thinking', sequence: 1, request_id: 'paged-thinking', text: '跨标签继续原来的工作', state: 'thinking',
+    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
+  const newer = Array.from({ length: 30 }, (_, index) => ({ id: `MC_newer_${index}`, sequence: index + 2,
+    request_id: `newer-${index}`, text: `另一标签发送的消息 ${index + 1}`, state: 'answered',
+    created_at: '2026-01-01T00:00:01Z', updated_at: '2026-01-01T00:00:01Z' }))
+  const saved = { ...initial, state: 'dispatched', updated_at: '2026-01-01T00:00:02Z', reply: '已在原工作下保存执行回执。',
+    work_id: 'W_paged_thinking', work_title: '后台接续工作', run_id: 'R_paged_thinking', run_status: 'finished',
+    run_summary: '后台执行已核对并记录结果。' }
+  let newestPageMoved = false
+  let ready = false
+  let newSends = 0
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: newestPageMoved
+    ? { items: newer, next_cursor: '2' } : { items: [initial] } }))
+  await page.route(`**/api/v1/manager/chat/messages/${initial.id}`, route => ready
+    ? route.fulfill({ json: saved }) : route.fulfill({ status: 503, json: { error: { message: '暂时无法读取' } } }))
+  page.on('request', outgoing => {
+    if (outgoing.url().endsWith('/manager/chat/messages') && outgoing.method() === 'POST') newSends++
+  })
+  await page.clock.install()
+  await connect(page)
+  const turn = page.getByRole('article', { name: initial.text })
+  await expect(turn.getByText('Manager 正在处理')).toBeVisible()
+  newestPageMoved = true
+  await page.clock.fastForward(750)
+  await expect(page.getByRole('article', { name: '另一标签发送的消息 30' })).toBeVisible()
+  await expect(turn.getByText('Manager 正在处理')).toBeVisible()
+
+  ready = true
+  await page.clock.fastForward(5200)
+  await expect(turn.getByText(saved.reply)).toBeVisible()
+  await expect(turn.getByText(saved.run_summary)).toBeVisible()
+  await expect(turn.getByRole('button', { name: '查看工作' })).toBeVisible()
+  await expect(turn.getByText('Manager 正在处理')).toHaveCount(0)
+  expect(newSends).toBe(0)
+})
+
+test('new activity beyond one page allows the missing history to be loaded without rereading the old tail', async ({ page }) => {
+  const turns = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, index) => {
+    const sequence = first + index
+    return { id: `MC_gap_${sequence}`, sequence, request_id: `gap-${sequence}`, text: `连续消息 ${sequence}`, state: 'answered',
+      created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
+  })
+  let phase: 'empty' | 'first' | 'advanced' = 'empty'
+  const olderCursors: string[] = []
+  await page.route('**/api/v1/manager/chat?*', route => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    if (cursor) olderCursors.push(cursor)
+    switch (cursor) {
+      case '20': return route.fulfill({ json: { items: turns(1, 19) } })
+      case '85': return route.fulfill({ json: { items: turns(55, 84), next_cursor: '55' } })
+      case '55': return route.fulfill({ json: { items: turns(25, 54), next_cursor: '25' } })
+      default: return route.fulfill({ json: phase === 'empty' ? { items: [] } : phase === 'advanced'
+        ? { items: turns(85, 114), next_cursor: '85' } : { items: turns(20, 49), next_cursor: '20' } })
+    }
+  })
+  await page.clock.install()
+  await connect(page)
+  await expect(page.getByText('暂无对话消息', { exact: true })).toBeVisible()
+  phase = 'first'
+  await page.clock.fastForward(5100)
+  await expect(page.getByRole('article', { name: '连续消息 49', exact: true })).toBeVisible()
+  const earlier = page.getByRole('button', { name: '加载更早消息' })
+  await expect(earlier).toBeVisible()
+  await earlier.click()
+  await expect(page.getByRole('article', { name: '连续消息 1', exact: true })).toBeVisible()
+  await expect(earlier).toHaveCount(0)
+
+  phase = 'advanced'
+  await page.clock.fastForward(5100)
+  await expect(page.getByRole('article', { name: '连续消息 114', exact: true })).toBeVisible()
+  await expect(page.getByRole('article', { name: '连续消息 54', exact: true })).toHaveCount(0)
+  expect(olderCursors).toEqual(['20'])
+  await expect(earlier).toBeVisible()
+  await earlier.click()
+  await expect(page.getByRole('article', { name: '连续消息 55', exact: true })).toBeVisible()
+  await earlier.click()
+  await expect(page.getByRole('article', { name: '连续消息 54', exact: true })).toBeVisible()
+  await expect(page.getByRole('article', { name: '连续消息 49', exact: true })).toHaveCount(1)
+  await expect(earlier).toHaveCount(0)
+  expect(olderCursors).toEqual(['20', '85', '55'])
 })
 
 test('opening a conversation with a failed turn does not send again, and explicit retry updates the same turn', async ({ page }) => {
