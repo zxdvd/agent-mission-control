@@ -11,14 +11,14 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-var pendingColumns = `p.id,e.id,e.kind,e.source_key,e.artifact_id,e.payload,p.target_kind,p.target,p.schedule_id,p.state,e.observed_at,p.created_at,p.scope,p.role,p.profile,p.urgent,p.session_id,p.model_selection, NOT ` + platform.LocalPendingSQL
+var pendingColumns = `p.id,e.id,e.kind,e.source_key,e.artifact_id,e.payload,p.target_kind,p.target,p.schedule_id,p.state,e.observed_at,p.created_at,p.scope,p.role,p.profile,p.urgent,p.session_id,p.model_selection,e.retired, NOT ` + platform.LocalPendingSQL
 
 const pendingJoin = ` FROM pending_events p JOIN events e ON e.id=p.event_id `
 
 func scanPending(s scanner) (Pending, error) {
 	var p Pending
 	var payload, model string
-	err := s.Scan(&p.ID, &p.EventID, &p.Kind, &p.SourceKey, &p.ArtifactID, &payload, &p.TargetKind, &p.Target, &p.ScheduleID, &p.State, &p.ObservedAt, &p.CreatedAt, &p.scope, &p.dispatch.Role, &p.dispatch.Profile, &p.dispatch.Urgent, &p.dispatch.SessionID, &model, &p.Historical)
+	err := s.Scan(&p.ID, &p.EventID, &p.Kind, &p.SourceKey, &p.ArtifactID, &payload, &p.TargetKind, &p.Target, &p.ScheduleID, &p.State, &p.ObservedAt, &p.CreatedAt, &p.scope, &p.dispatch.Role, &p.dispatch.Profile, &p.dispatch.Urgent, &p.dispatch.SessionID, &model, &p.retired, &p.Historical)
 	if err != nil {
 		return p, err
 	}
@@ -170,7 +170,7 @@ func Rebind(ctx context.Context, tx *sql.Tx, artifactID string) error {
 	if _, err = tx.ExecContext(ctx, `INSERT INTO execution_bindings(artifact_id,target_kind,target,runtime_binding) VALUES(?,?,?,?) ON CONFLICT(artifact_id) DO UPDATE SET target_kind=excluded.target_kind,target=excluded.target,runtime_binding=excluded.runtime_binding`, artifactID, d.TargetKind, d.Target, d.Profile); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END,updated_at=? WHERE state IN ('queued','claimed') AND event_id IN (SELECT id FROM events WHERE artifact_id=?)`, now, artifactID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END,updated_at=? WHERE state IN ('queued','claimed','parked') AND event_id IN (SELECT id FROM events WHERE artifact_id=?)`, now, artifactID); err != nil {
 		return err
 	}
 	if d.Target == "" {
@@ -227,10 +227,10 @@ func Repoint(ctx context.Context, tx *sql.Tx, from, to string) error {
 	if _, err = tx.ExecContext(ctx, "UPDATE runs SET target=?,scope=?,updated_at=? WHERE target_kind='artifact' AND target=? AND status='queued'", to, after, now, from); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET target=?,scope=?,updated_at=? WHERE target_kind='artifact' AND target=? AND state='queued' AND event_id IN (SELECT id FROM events WHERE artifact_id='')`, to, after, now, from); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET target=?,scope=?,updated_at=? WHERE target_kind='artifact' AND target=? AND state IN ('queued','parked') AND event_id IN (SELECT id FROM events WHERE artifact_id='')`, to, after, now, from); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END,updated_at=? WHERE state IN ('queued','claimed') AND event_id IN (SELECT id FROM events WHERE artifact_id IN (?,?))`, now, from, to); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END,updated_at=? WHERE state IN ('queued','claimed','parked') AND event_id IN (SELECT id FROM events WHERE artifact_id IN (?,?))`, now, from, to); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE events SET artifact_id=? WHERE artifact_id=?", to, from); err != nil {
@@ -242,13 +242,21 @@ func Repoint(ctx context.Context, tx *sql.Tx, from, to string) error {
 	return Rebind(ctx, tx, to)
 }
 
-// RetireObservations removes superseded facts from future consideration while
-// retaining the historical Event and any already-captured run input.
+// RetireObservations removes withdrawn facts from future consideration. A
+// claimed input remains in its fixed batch until the attempt settles it.
 func RetireObservations(ctx context.Context, tx *sql.Tx, artifact, kind, key string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE events SET retired=1 WHERE artifact_id=? AND kind=? AND actionable AND json_extract(payload,'$.key')=?`, artifact, kind, key); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE state IN ('queued','parked') AND event_id IN (SELECT id FROM events WHERE artifact_id=? AND kind=? AND retired)`, nowStamp(), artifact, kind)
+	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END,updated_at=?
+		WHERE state IN ('queued','parked','claimed') AND event_id IN (SELECT id FROM events WHERE artifact_id=? AND kind=? AND retired)`, nowStamp(), artifact, kind)
+	return err
+}
+
+func cancelRetiredRunInputs(ctx context.Context, tx *sql.Tx, runID, now string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
+		WHERE state IN ('claimed','revoked') AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)
+		AND event_id IN (SELECT id FROM events WHERE retired)`, now, runID)
 	return err
 }
 

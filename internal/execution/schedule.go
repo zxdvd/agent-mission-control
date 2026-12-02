@@ -247,7 +247,7 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 		s.Revision++
 		_, err = tx.ExecContext(ctx, `UPDATE schedules SET target_kind=?,target=?,role=?,profile=?,session_id=?,prompt=?,skill=?,cwd=?,timing_kind=?,timing_spec=?,timezone=?,next_due_at=?,state=?,revision=?,updated_at=?,project_id=?,model_request=?,model_selection=? WHERE id=?`, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.State, s.Revision, s.UpdatedAt, s.ProjectID, marshal(s.modelRequest), modelSelectionJSON(s.model), s.ID)
 		if err == nil {
-			_, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE schedule_id=? AND state IN ('queued','claimed')`, at, s.ID)
+			_, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE schedule_id=? AND state IN ('queued','claimed','parked')`, at, s.ID)
 		}
 	}
 	if err != nil {

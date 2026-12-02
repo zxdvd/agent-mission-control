@@ -54,6 +54,8 @@ type Run struct {
 	HandoffSchedule          string          `json:"handoff_schedule_id,omitempty"`
 	HandoffPending           string          `json:"handoff_pending_id,omitempty"`
 	NeedsReview              bool            `json:"needs_review"`
+	RetryableParkedInputs    int             `json:"retryable_parked_inputs,omitempty"`
+	RequeuedInputs           *int            `json:"requeued_inputs,omitempty"`
 	ManualHold               bool            `json:"manual_hold"`
 	RequestedAt              string          `json:"requested_at,omitempty"`
 	SubmittedAt              string          `json:"submitted_at,omitempty"`
@@ -69,6 +71,7 @@ type Pending struct {
 	Waiting        *QueueStatus `json:"waiting,omitempty"`
 	dispatch       Dispatch
 	scope          string
+	retired        bool
 	ID             string          `json:"id"`
 	EventID        string          `json:"event_id"`
 	Kind           string          `json:"kind"`

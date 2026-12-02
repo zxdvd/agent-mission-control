@@ -37,13 +37,13 @@ function useOperationAction(reload: () => void) {
   const { notify, refresh } = useApp()
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
-  async function act(path: string, message: string, body?: Row) {
+  async function act(path: string, message: string | ((result: Row) => string), body?: Row) {
     if (busy) return false
     setBusy(path)
     setError('')
     try {
-      await write('POST', path, body)
-      notify(message)
+      const result = await write<Row>('POST', path, body)
+      notify(typeof message === 'function' ? message(result) : message)
       refresh()
       return true
     } catch (cause) {
@@ -573,7 +573,7 @@ export function RunDetail({ id }: { id: string }) {
   const sessionRecord = useData<Row | undefined>(`run-session:${sessionID}`, () =>
     sessionID ? api<Row>(`/sessions/${encodeURIComponent(sessionID)}`) : Promise.resolve(undefined))
   const { act, busy, error } = useOperationAction(runRecord.reload)
-  const [control, setControl] = useState<'cancel' | 'reconcile' | ''>('')
+  const [control, setControl] = useState<'cancel' | 'reconcile' | 'retry' | ''>('')
   const [inactive, setInactive] = useState(false)
   const [retry, setRetry] = useState(false)
   useRunRefresh(Boolean(run && !run.location_reason && ['queued', 'starting', 'running'].includes(run.status)), runRecord.reload)
@@ -582,6 +582,9 @@ export function RunDetail({ id }: { id: string }) {
   const ended = Boolean(run.ended_at)
   const canCancel = run.status === 'queued' || runtimeActive(run)
   const canReconcile = Boolean(run.needs_review || run.status === 'unknown' || (run.waiting?.code === 'reconcile' && run.waiting.run_id === run.id))
+  const retryableInputs = run.retryable_parked_inputs ?? 0
+  const canRetry = !canReconcile && retryableInputs > 0
+  const retryingInputs = control === 'retry'
   const canTakeOver = !run.manual_hold && ['queued', 'starting', 'running'].includes(run.status)
   const canResume = run.manual_hold && !run.needs_review && run.status !== 'unknown' && !run.error?.startsWith('cancellation requested')
   const instruction = run.checkpoint
@@ -648,19 +651,26 @@ export function RunDetail({ id }: { id: string }) {
         </>}
       </div>
     </Section>
-    {control === 'reconcile' && <Section title="核对执行">
+    {(control === 'reconcile' || retryingInputs) && <Section title={retryingInputs ? '重新入队保留输入' : '核对执行'}>
       <div className="note"><p>确认进程实际已结束，并对照外部结果检查未处理的输入。</p>
+        {retryingInputs && <p className="source-note">当前有 {retryableInputs} 项保留输入可重新入队。</p>}
         <label className="operations-check"><input className="check" type="checkbox" checked={inactive} onChange={event => setInactive(event.target.checked)} /> 我已确认原执行不再运行</label>
-        <label className="operations-check"><input className="check" type="checkbox" checked={retry} onChange={event => setRetry(event.target.checked)} /> 将未处理的输入重新入队</label>
-        {historical && <p className="source-note">默认保留输入供查阅。仅在确认仍需执行时勾选重新入队。</p>}
+        {!retryingInputs && <>
+          <label className="operations-check"><input className="check" type="checkbox" checked={retry} onChange={event => setRetry(event.target.checked)} /> 将未处理的输入重新入队</label>
+          {historical && <p className="source-note">默认保留输入供查阅。仅在确认仍需执行时勾选重新入队。</p>}
+        </>}
       </div>
       <div className="modal-actions">
         <button className="btn" type="button" onClick={() => { setControl(''); setInactive(false); setRetry(false) }}>取消</button>
         <button className="btn primary" type="button" disabled={!inactive || Boolean(busy)} onClick={async () => {
-          if (await act(`${path}/reconcile`, '已登记核对结果', { confirmed_inactive: inactive, retry })) {
+          const requeue = retry || retryingInputs
+          if (await act(`${path}/reconcile`, result => {
+            if (!requeue || result.requeued_inputs === undefined) return '已登记核对结果'
+            return result.requeued_inputs > 0 ? `已重新入队 ${result.requeued_inputs} 项输入` : '没有仍可重新入队的输入'
+          }, { confirmed_inactive: inactive, retry: requeue })) {
             setControl(''); setInactive(false); setRetry(false)
           }
-        }}>登记核对</button>
+        }}>{retryingInputs ? '确认重新入队' : '登记核对'}</button>
       </div>
     </Section>}
     {control === 'cancel' && <Section title={run.status === 'queued' ? '取消排队' : '停止执行'}>
@@ -678,6 +688,7 @@ export function RunDetail({ id }: { id: string }) {
       {canTakeOver && <button className="btn" type="button" disabled={Boolean(busy)} onClick={() => void act(`${path}/takeover`, '已暂停自动处理')}>手动接管</button>}
       {canResume && <button className="btn" type="button" disabled={Boolean(busy)} onClick={() => void act(`${path}/resume`, '已恢复自动处理')}>恢复自动处理</button>}
       {canReconcile && <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={() => setControl('reconcile')}><Icon name="checkcircle" size={14} /> 核对执行</button>}
+      {canRetry && <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={() => setControl('retry')}>重新入队保留输入</button>}
     </div>}
   </>
 }

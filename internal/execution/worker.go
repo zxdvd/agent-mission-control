@@ -108,7 +108,7 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	}
 	cutoff := platform.SCMActivityCutoff(time.Now())
 	candidates, err := scanList(ctx, db, "SELECT "+queueColumns+pendingJoin+`
-        WHERE `+platform.LocalPendingSQL+` AND p.state='queued' AND p.updated_at<=?
+        WHERE `+platform.LocalPendingSQL+` AND p.state='queued' AND NOT e.retired AND p.updated_at<=?
         AND NOT (p.schedule_id<>'' AND p.target_kind='artifact' AND `+blockedSCMArtifactSQL("p.target")+`)
         AND NOT `+blockedSCMObservationSQL()+`
         AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
@@ -149,7 +149,7 @@ func retireInactiveWorkSchedules(ctx context.Context, db *sql.DB) error {
 		now := nowStamp()
 		_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE schedule_id IN (
           SELECT s.id FROM schedules s JOIN work_items w ON w.id=s.target WHERE s.target_kind='work' AND w.status IN ('paused','done','cancelled')
-        ) AND state IN ('queued','claimed')`, now)
+        ) AND state IN ('queued','claimed','parked')`, now)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -219,7 +219,7 @@ func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
 func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedInput) (launchPlan, error) {
 	return record(ctx, db, func(tx *sql.Tx) (launchPlan, error) {
 		var empty launchPlan
-		live, err := scanQueued(tx.QueryRowContext(ctx, "SELECT "+queueColumns+pendingJoin+" WHERE "+platform.LocalPendingSQL+" AND p.id=? AND p.state='queued'", candidate.id))
+		live, err := scanQueued(tx.QueryRowContext(ctx, "SELECT "+queueColumns+pendingJoin+" WHERE "+platform.LocalPendingSQL+" AND p.id=? AND p.state='queued' AND NOT e.retired", candidate.id))
 		if errors.Is(err, sql.ErrNoRows) {
 			return empty, nil
 		}
@@ -326,7 +326,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		}
 
 		inputs, err := scanList(ctx, tx, "SELECT "+queueColumns+pendingJoin+`
-          WHERE `+platform.LocalPendingSQL+` AND p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND p.project_id=? AND (p.session_id='' OR p.session_id=?)
+          WHERE `+platform.LocalPendingSQL+` AND p.scope=? AND p.state='queued' AND NOT e.retired AND p.updated_at<=? AND p.role=? AND p.project_id=? AND (p.session_id='' OR p.session_id=?)
             AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
             AND COALESCE(NULLIF(p.cwd,''),?)=?
             AND p.model_selection=?
@@ -444,7 +444,8 @@ func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launc
 		return failRun(ctx, db, r, "failed", "Runtime preparation failed: "+preparationErr.Error(), true)
 	}
 	var currentInputs int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM run_inputs i JOIN pending_events p ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed'`, r.ID).Scan(&currentInputs); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT count(*)"+pendingJoin+`
+		JOIN run_inputs i ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed' AND NOT e.retired`, r.ID).Scan(&currentInputs); err != nil {
 		return err
 	}
 	if currentInputs == 0 {
@@ -468,6 +469,9 @@ func cancelBeforeLaunch(ctx context.Context, db *sql.DB, r Run) error {
 		}
 		affected, err := result.RowsAffected()
 		if err != nil || affected == 0 {
+			return struct{}{}, err
+		}
+		if err := cancelRetiredRunInputs(ctx, tx, r.ID, now); err != nil {
 			return struct{}{}, err
 		}
 		if r.Attempt > 1 {
@@ -673,7 +677,7 @@ func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, start
 		state := "handled"
 		if unprocessed[p.ID] {
 			state = "queued"
-			if p.State == "revoked" {
+			if p.State == "revoked" || p.retired {
 				state = "cancelled"
 			}
 		}

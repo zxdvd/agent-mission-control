@@ -139,3 +139,10 @@ ALTER TABLE runs ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE pending_events ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE schedules ADD COLUMN project_id TEXT NOT NULL DEFAULT '';
 `
+
+// RetiredObservationMigration repairs unprocessed observations already withdrawn by an older server.
+const RetiredObservationMigration = `-- +goose Up
+UPDATE pending_events
+SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END
+WHERE state IN ('claimed','queued','parked') AND event_id IN (SELECT id FROM events WHERE retired);
+`

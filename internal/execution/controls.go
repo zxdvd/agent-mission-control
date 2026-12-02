@@ -222,6 +222,9 @@ func closeCancelledAttempt(ctx context.Context, tx *sql.Tx, run Run) (Run, error
 	if err := cancelPreferredInputs(ctx, tx, run.ID, now); err != nil {
 		return Run{}, err
 	}
+	if err := cancelRetiredRunInputs(ctx, tx, run.ID, now); err != nil {
+		return Run{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='parked',preferred_run=?,updated_at=? WHERE state='claimed'
 		AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, run.ID, now, run.ID); err != nil {
 		return Run{}, err
@@ -269,10 +272,11 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 
 		now := nowStamp()
 		unsettled := active || run.NeedsReview
-		// Preserve the fixed input membership. Revoked inputs already have a replacement binding.
+		// Revoked observations and retired legacy receipts stay in the fixed batch.
 		if unsettled {
 			if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
-				WHERE state='revoked' AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, now, id); err != nil {
+				WHERE (state='revoked' OR (state='claimed' AND event_id IN (SELECT id FROM events WHERE retired)))
+				AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, now, id); err != nil {
 				return Run{}, err
 			}
 		}
@@ -284,6 +288,9 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 
 		pendingState, preferred := "parked", id
 		if body.Retry {
+			if err := cancelSupersededParkedInputs(ctx, tx, id, now); err != nil {
+				return Run{}, err
+			}
 			pendingState, preferred = "queued", ""
 		}
 		// An archived run can requeue its own parked inputs. Later executions may
@@ -298,6 +305,10 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 		changed, err := result.RowsAffected()
 		if err != nil {
 			return Run{}, err
+		}
+		if body.Retry {
+			requeued := int(changed)
+			run.RequeuedInputs = &requeued
 		}
 		if !active && !run.NeedsReview && changed == 0 {
 			return run, nil
@@ -317,13 +328,40 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 			ended_at=CASE WHEN ended_at='' THEN ? ELSE ended_at END,updated_at=? WHERE id=?`, status, note, now, now, id); err != nil {
 			return Run{}, err
 		}
-		message := "Confirmed the inactive execution and retained unhandled input"
-		if body.Retry {
-			message = "Confirmed the inactive execution and requeued its unhandled input"
+		message := "Confirmed the inactive execution"
+		if changed > 0 {
+			message += " and retained unhandled input"
+			if body.Retry {
+				message = "Confirmed the inactive execution and requeued its unhandled input"
+			}
 		}
 		if err := platform.Activity(ctx, tx, "run.reconciled", id, message); err != nil {
 			return Run{}, err
 		}
-		return getRun(ctx, tx, id)
+		settled, err := getRun(ctx, tx, id)
+		settled.RequeuedInputs = run.RequeuedInputs
+		return settled, err
 	})
+}
+
+const supersededParkedInputSQL = `(
+	(p.schedule_id<>'' AND NOT EXISTS (SELECT 1 FROM schedules s WHERE s.id=p.schedule_id
+		AND s.revision=p.schedule_revision AND s.state IN ('active','completed')))
+	OR EXISTS (SELECT 1 FROM events e WHERE e.id=p.event_id AND e.artifact_id<>'' AND (
+		e.retired
+		OR EXISTS(SELECT 1 FROM execution_bindings b WHERE b.artifact_id=e.artifact_id
+			AND (b.target_kind<>p.target_kind OR b.target<>p.target))
+		OR EXISTS(SELECT 1 FROM pending_events newer WHERE newer.event_id=p.event_id AND newer.created_at>p.created_at)
+	))
+)`
+
+func cancelSupersededParkedInputs(ctx context.Context, tx *sql.Tx, runID, now string) error {
+	// Older versions could leave a parked receipt behind when its schedule
+	// changed or an observation moved. Keep the receipt in the fixed batch
+	// while honoring the current schedule revision and observation ownership.
+	_, err := tx.ExecContext(ctx, `UPDATE pending_events AS p SET state='cancelled',updated_at=?
+		WHERE p.state='parked' AND p.preferred_run=?
+		AND p.id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)
+		AND `+supersededParkedInputSQL, now, runID, runID)
+	return err
 }

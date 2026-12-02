@@ -79,7 +79,8 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 				}
 			}
 			var eligible int
-			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM run_inputs i JOIN pending_events p ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed'`, r.ID).Scan(&eligible); err != nil {
+			if err := tx.QueryRowContext(ctx, "SELECT count(*)"+pendingJoin+`
+				JOIN run_inputs i ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed' AND NOT e.retired`, r.ID).Scan(&eligible); err != nil {
 				return Run{}, err
 			}
 			if eligible == 0 {
@@ -87,7 +88,8 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 			}
 			if cp.Immediate {
 				var newInputs int
-				err := tx.QueryRowContext(ctx, `SELECT count(*) FROM run_inputs i JOIN pending_events p ON p.id=i.pending_id JOIN events e ON e.id=p.event_id WHERE i.run_id=? AND p.state='claimed' AND e.kind<>'run.continuation'`, r.ID).Scan(&newInputs)
+				err := tx.QueryRowContext(ctx, "SELECT count(*)"+pendingJoin+`
+					JOIN run_inputs i ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed' AND NOT e.retired AND e.kind<>'run.continuation'`, r.ID).Scan(&newInputs)
 				if err != nil {
 					return Run{}, err
 				}

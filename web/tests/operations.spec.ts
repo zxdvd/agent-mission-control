@@ -150,6 +150,50 @@ test('checks an existing project separately and cancels mistakenly delegated Wor
   expect((await desk.json()).items.some((item: { id: string }) => item.id === work.id)).toBeFalsy()
 })
 
+for (const requeued of [1, 0]) {
+  test(`retries retained execution inputs explicitly and reports ${requeued} requeued`, async ({ page }) => {
+    const id = 'R_retained_inputs'
+    const path = `**/api/v1/runs/${id}`
+    const submitted: { confirmed_inactive: boolean; retry: boolean }[] = []
+    const record = {
+      id, target_kind: 'manager', target: 'default', role: 'manager', profile: 'dsh',
+      prompt: '核对尚未结算的输入', status: 'failed', needs_review: true,
+      ended_at: '2026-12-01T09:01:00Z', created_at: '2026-12-01T09:00:00Z',
+    }
+    await page.route(path, route => route.fulfill({ json: {
+      ...record, needs_review: submitted.length === 0,
+      retryable_parked_inputs: submitted.length === 1 ? 1 : undefined,
+    } }))
+    await page.route(`${path}/reconcile`, route => {
+      const body = route.request().postDataJSON()
+      submitted.push(body)
+      return route.fulfill({ json: { ...record, needs_review: false, requeued_inputs: body.retry ? requeued : undefined } })
+    })
+
+    await connect(page, `activity/run/${id}`)
+    const drawer = page.getByRole('dialog', { name: '执行详情' })
+    const startRetry = drawer.getByRole('button', { name: '重新入队保留输入', exact: true })
+    await drawer.getByRole('button', { name: '核对执行', exact: true }).click()
+    await expect(drawer.getByLabel('将未处理的输入重新入队')).not.toBeChecked()
+    await expect(startRetry).toBeHidden()
+    await drawer.getByLabel('我已确认原执行不再运行').check()
+    await drawer.getByRole('button', { name: '登记核对' }).click()
+
+    await startRetry.click()
+    await expect(drawer.getByText('当前有 1 项保留输入可重新入队。')).toBeVisible()
+    const confirm = drawer.getByRole('button', { name: '确认重新入队' })
+    await expect(confirm).toBeDisabled()
+    await drawer.getByLabel('我已确认原执行不再运行').check()
+    await confirm.click()
+    await expect(page.getByText(requeued ? '已重新入队 1 项输入' : '没有仍可重新入队的输入', { exact: true })).toBeVisible()
+    await expect(startRetry).toBeHidden()
+    expect(submitted).toEqual([
+      { confirmed_inactive: true, retry: false },
+      { confirmed_inactive: true, retry: true },
+    ])
+  })
+}
+
 test('persists concurrency settings and rejects a stale editor', async ({ page, context, request }) => {
   await connect(page, 'settings')
   const stale = await context.newPage()

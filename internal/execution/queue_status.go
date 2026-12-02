@@ -111,7 +111,14 @@ func readRunStatus(ctx context.Context, db *sql.DB, id string) (Run, error) {
 	if err != nil {
 		return r, err
 	}
-	err = annotateRunStatus(ctx, db, readQueueSnapshot(ctx, db), &r)
+	if err := annotateRunStatus(ctx, db, readQueueSnapshot(ctx, db), &r); err != nil {
+		return r, err
+	}
+	if r.LocationReason == "" && r.Waiting == nil && !attemptMayBeActive(r) && r.Status != "queued" {
+		err = db.QueryRowContext(ctx, `SELECT count(*) FROM run_inputs i JOIN pending_events p ON p.id=i.pending_id
+			WHERE i.run_id=? AND p.state='parked' AND p.preferred_run=i.run_id AND `+platform.LocalPendingSQL+`
+			AND NOT (`+supersededParkedInputSQL+`)`, r.ID).Scan(&r.RetryableParkedInputs)
+	}
 	return r, err
 }
 
