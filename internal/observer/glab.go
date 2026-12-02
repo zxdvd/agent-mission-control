@@ -22,12 +22,19 @@ const (
 	glabOutputLimit     = sourceResponseLimit + 64*1024
 )
 
-func (a *adapter) initGlab() error {
-	if a.base.Path != "" {
+func validateGlabInstance(base *url.URL) error {
+	if base.Path != "" {
 		return errors.New("glab requires a GitLab instance URL without a base path")
 	}
-	if strings.Contains(a.base.Hostname(), ":") {
+	if strings.Contains(base.Hostname(), ":") {
 		return errors.New("glab transport requires a hostname or IPv4 address")
+	}
+	return nil
+}
+
+func (a *adapter) initGlab() error {
+	if err := validateGlabInstance(a.base); err != nil {
+		return err
 	}
 	executable := a.executable
 	if executable == "" {
@@ -50,8 +57,9 @@ func (a *adapter) getGlab(ctx context.Context, endpoint string, q url.Values, ou
 		return nil, errors.New("invalid GitLab CLI API request")
 	}
 	// glab selects credentials by bare hostname. An absolute endpoint keeps the
-	// configured HTTP scheme and port when either differs from the default.
-	if a.base.Scheme != "https" || a.base.Port() != "" {
+	// configured HTTP scheme and port when either differs from the default, or
+	// when a browser-managed source must be bound to its exact configured URL.
+	if a.glabExplicitEndpoint || a.base.Scheme != "https" || a.base.Port() != "" {
 		path = a.node(endpoint)
 	}
 	if len(q) > 0 {

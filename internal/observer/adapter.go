@@ -19,15 +19,16 @@ const (
 )
 
 type sourceConfig struct {
-	provider   string
-	transport  string
-	executable string
-	sshAlias   string
-	rawURL     string
-	user       string
-	token      string
-	projects   []string
-	botUsers   []string
+	provider             string
+	transport            string
+	executable           string
+	sshAlias             string
+	rawURL               string
+	user                 string
+	token                string
+	projects             []string
+	botUsers             []string
+	glabExplicitEndpoint bool
 }
 
 type reviewRef struct {
@@ -54,14 +55,11 @@ type adapter struct {
 	glabExecutable string
 }
 
-func newAdapter(cfg sourceConfig) (*adapter, error) {
-	base, err := url.Parse(cfg.rawURL)
+func parseInstanceURL(raw string) (*url.URL, error) {
+	base, err := url.Parse(raw)
 	if err != nil || base == nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
 		base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.ForceQuery {
 		return nil, errors.New("source URL must be an HTTP(S) instance URL without credentials, query or fragment")
-	}
-	if cfg.provider == "gerrit" && cfg.token != "" && cfg.user == "" {
-		return nil, errors.New("Gerrit HTTP credentials require an account")
 	}
 	base.Host = strings.ToLower(base.Host)
 	if base.Scheme == "https" && base.Port() == "443" || base.Scheme == "http" && base.Port() == "80" {
@@ -69,6 +67,17 @@ func newAdapter(cfg sourceConfig) (*adapter, error) {
 	}
 	base.Path = strings.TrimRight(base.Path, "/")
 	base.RawPath = strings.TrimRight(base.RawPath, "/")
+	return base, nil
+}
+
+func newAdapter(cfg sourceConfig) (*adapter, error) {
+	base, err := parseInstanceURL(cfg.rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.provider == "gerrit" && cfg.token != "" && cfg.user == "" {
+		return nil, errors.New("Gerrit HTTP credentials require an account")
+	}
 	if cfg.transport == "" {
 		cfg.transport = "http"
 	}

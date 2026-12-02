@@ -94,8 +94,12 @@ func envDuration(name string, fallback time.Duration) time.Duration {
 }
 
 func envList(name string) []string {
+	return splitList(os.Getenv(name))
+}
+
+func splitList(value string) []string {
 	var result []string
-	for _, entry := range strings.Split(os.Getenv(name), ",") {
+	for _, entry := range strings.Split(value, ",") {
 		if entry = strings.TrimSpace(entry); entry != "" {
 			result = append(result, entry)
 		}
@@ -126,6 +130,7 @@ func loadSource(provider string) source {
 		cfg.token = os.Getenv(prefix + "TOKEN")
 	case "glab":
 		cfg.executable = strings.TrimSpace(os.Getenv("PMC_GLAB_BIN"))
+		cfg.glabExplicitEndpoint = os.Getenv("PMC_GITLAB_EXPLICIT_ENDPOINT") == "true"
 	case "ssh":
 		cfg.executable = strings.TrimSpace(os.Getenv("PMC_SSH_BIN"))
 		cfg.sshAlias = strings.TrimSpace(os.Getenv(prefix + "SSH_ALIAS"))

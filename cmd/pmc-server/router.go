@@ -11,12 +11,32 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/feishu"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/localconfig"
 	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/observer"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge) http.Handler {
+type integrationPreferences struct {
+	scm    *observer.Preferences
+	feishu *feishu.Preferences
+}
+
+func loadIntegrationPreferences(databasePath string) (integrationPreferences, error) {
+	var p integrationPreferences
+	store, err := localconfig.Open(databasePath)
+	if err != nil {
+		return p, err
+	}
+	p.scm, err = observer.NewPreferences(store)
+	if err != nil {
+		return p, err
+	}
+	p.feishu, err = feishu.NewPreferences(store)
+	return p, err
+}
+
+func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge, preferences integrationPreferences) http.Handler {
 	r := chi.NewRouter()
 	r.Use(recoverRequest)
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -50,6 +70,8 @@ func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge) http.Handler
 		execution.Register(api, db)
 		observer.Register(api, db)
 		bridge.Register(api)
+		preferences.scm.Register(api)
+		preferences.feishu.Register(api)
 	})
 	return r
 }

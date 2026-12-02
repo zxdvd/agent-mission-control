@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
 import { Tag, stamp, textError } from './operations-ui'
 
-type Status = { configured: boolean; enabled: boolean; connected?: boolean; error?: string }
+type Status = { configured: boolean; enabled: boolean; connected?: boolean; error?: string; app_id?: string; last_message_at?: string }
 type Profile = 'codex' | 'dsh'
 type Binding = {
   id: string

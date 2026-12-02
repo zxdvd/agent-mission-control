@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -28,12 +29,13 @@ type Transport interface {
 // Bridge accepts events from the configured Feishu app only. The admin API
 // is mounted within the application's protected local API.
 type Bridge struct {
-	db        *sql.DB
-	transport Transport
-	appID     string
-	configErr string
-	reaction  string
-	delivery  sync.Mutex
+	db          *sql.DB
+	transport   Transport
+	appID       string
+	configErr   string
+	reaction    string
+	delivery    sync.Mutex
+	lastMessage atomic.Int64
 }
 
 func New(db *sql.DB, transport Transport) *Bridge {
@@ -127,7 +129,7 @@ const maxInput = 64 << 10
 // Receive acknowledges transport delivery only after binding or accepting the
 // business input durably. Unbound chats and duplicate deliveries are no-ops.
 func (b *Bridge) Receive(ctx context.Context, msg IncomingMessage) error {
-	if !b.enabled() || msg.SenderType != "user" || msg.SenderID == "" ||
+	if !b.enabled() || (msg.AppID != "" && msg.AppID != b.appID) || msg.SenderType != "user" || msg.SenderID == "" ||
 		msg.ID == "" || msg.ChatID == "" || (msg.ChatType != "group" && msg.ChatType != "p2p") ||
 		msg.MessageType != "text" || len(msg.Text) > maxInput || !utf8.ValidString(msg.Text) {
 		return nil
@@ -135,6 +137,13 @@ func (b *Bridge) Receive(ctx context.Context, msg IncomingMessage) error {
 	text := strings.TrimSpace(msg.Text)
 	if text == "" {
 		return nil
+	}
+	// Show only the fact of receipt, even when the chat is not paired.
+	nowReceived := time.Now().UnixNano()
+	for previous := b.lastMessage.Load(); previous < nowReceived; previous = b.lastMessage.Load() {
+		if b.lastMessage.CompareAndSwap(previous, nowReceived) {
+			break
+		}
 	}
 	v, err := inTx(ctx, b.db, func(tx *sql.Tx) (string, error) {
 		var existing int

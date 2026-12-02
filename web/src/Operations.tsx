@@ -8,7 +8,8 @@ import {
   textError, timing, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
-import { FeishuPairing, FeishuStatusTag, useFeishuStatus } from './Feishu'
+import { FeishuPairing } from './Feishu'
+import { FeishuSettings, SCMSettings } from './IntegrationSettings'
 import { artifactRef, Freshness } from './delivery-ui'
 import type { Artifact, Coverage } from './delivery-ui'
 import './operations.css'
@@ -578,11 +579,10 @@ function ConcurrencyForm({ current, changed, reload }: { current: Concurrency; c
 }
 
 export function Settings() {
-  const { navigate, theme, toggleTheme, authorize, signOut, authenticated, refresh } = useApp()
+  const { theme, toggleTheme, authorize, signOut, authenticated, refresh, authRevision } = useApp()
   const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
   const concurrency = useData<Concurrency>('/runtime/concurrency', () => api<Concurrency>('/runtime/concurrency'))
-  const feishu = useFeishuStatus()
-  function reload() { system.reload(); concurrency.reload(); feishu.reload() }
+  const reload = refresh
   const doctor = system.data
   return <>
     <PageHeader title="设置" subtitle="独立控制面与可选执行能力。">
@@ -611,18 +611,12 @@ export function Settings() {
         <div className="panel-head"><h3>调度与并发</h3><Icon name="clock" /></div>
         <State loading={concurrency.loading && !concurrency.data} error={concurrency.error} retry={concurrency.reload} />
         {concurrency.data && <ConcurrencyForm current={concurrency.data} key={concurrency.data.revision}
-          changed={() => { reload(); refresh() }} reload={concurrency.reload} />}
+          changed={refresh} reload={concurrency.reload} />}
       </section>
       <section className="panel">
         <div className="panel-head"><h3>Runtime</h3><Icon name="terminal" /></div>
         <SettingsRow label="Herdr Core · Codex" desc={doctor?.runtime?.worker?.reason || 'Work Agent · 本机可选执行程序'}><RuntimeTag runtime={doctor?.runtime?.worker} /></SettingsRow>
         <SettingsRow label="DSH Headless" desc={doctor?.runtime?.manager?.reason || '自动 Manager · 单次执行'}><RuntimeTag runtime={doctor?.runtime?.manager} /></SettingsRow>
-        <SettingsRow label="飞书测试对话" desc={feishu.data?.error || '与默认 Manager 配对'}>
-          <div className="row operations-targets">
-            <FeishuStatusTag status={feishu.error ? undefined : feishu.data} />
-            <button className="link" type="button" onClick={() => navigate('manager', new URLSearchParams({ panel: 'feishu' }))}>管理测试对话 <Icon name="chevron" size={13} /></button>
-          </div>
-        </SettingsRow>
       </section>
       <section className="panel">
         <div className="panel-head"><h3>界面</h3><Icon name="sun" /></div>
@@ -634,6 +628,8 @@ export function Settings() {
             {authenticated && <button className="link" type="button" onClick={signOut}>移除</button>}</div>
         </SettingsRow>
       </section>
+      <SCMSettings key={`scm:${authRevision}`} />
+      <FeishuSettings key={`feishu:${authRevision}`} />
     </div>
   </>
 }

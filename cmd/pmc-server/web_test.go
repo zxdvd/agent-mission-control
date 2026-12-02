@@ -18,7 +18,8 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 	dir := t.TempDir()
 	writeWebFile(t, dir, "index.html", "<!doctype html><title>PMC Web</title>")
 	writeWebFile(t, dir, "assets/app-1234abcD.js", "export {}")
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"))
+	databasePath := filepath.Join(t.TempDir(), "pmc.db")
+	db, err := platform.Open(databasePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +28,11 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := serverHandler(router(db, false, feishu.New(db, nil)), site, "test-token")
+	preferences, err := loadIntegrationPreferences(databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := serverHandler(router(db, false, feishu.New(db, nil), preferences), site, "test-token")
 
 	for _, tc := range []struct {
 		name, method, route, token string
@@ -38,6 +43,9 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 		{"deep link", "GET", "/work/work_12", "", 200, "PMC Web", "no-cache"},
 		{"hashed asset", "GET", "/assets/app-1234abcD.js", "", 200, "export {}", "immutable"},
 		{"asset head", "HEAD", "/assets/app-1234abcD.js", "", 200, "", "immutable"},
+		{"SCM settings test auth", "POST", "/api/v1/settings/scm/test", "", 401, "unauthorized", "no-store"},
+		{"Feishu settings write auth", "PUT", "/api/v1/settings/feishu", "", 401, "unauthorized", "no-store"},
+		{"Feishu settings", "GET", "/api/v1/settings/feishu", "test-token", 200, `"restart_required":false`, "no-store"},
 		{"Feishu pairing auth", "POST", "/api/v1/feishu/pairing", "", 401, "unauthorized", "no-store"},
 		{"api auth", "GET", "/api/v1/healthz", "", 401, "unauthorized", "no-store"},
 		{"health auth", "GET", "/healthz", "", 401, "unauthorized", "no-store"},
@@ -59,6 +67,14 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 				t.Fatalf("HEAD returned a body: %s", res.Body)
 			}
 		})
+	}
+	req := httptest.NewRequest("PUT", "http://127.0.0.1/api/v1/settings/feishu", strings.NewReader(`{"enabled":false}`))
+	req.Header.Set("Origin", "https://other.example.invalid")
+	req.Header.Set("Authorization", "Bearer test-token")
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "cross_origin") {
+		t.Fatalf("cross-origin settings change: status %d", res.Code)
 	}
 }
 

@@ -3,6 +3,8 @@
 *.db
 *.db-shm
 *.db-wal
+*.integrations.json
+.pmc-integrations-*
 .env
 /web/dist/
 /web/node_modules/

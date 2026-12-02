@@ -34,6 +34,12 @@ func (b *Bridge) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := map[string]any{"configured": b.enabled(), "enabled": b.enabled(), "bindings": count, "pending_replies": outbox, "abandoned_replies": abandoned}
+	if b.enabled() {
+		status["app_id"] = b.appID
+		if observed := b.lastMessage.Load(); observed != 0 {
+			status["last_message_at"] = stamp(time.Unix(0, observed))
+		}
+	}
 	if connection, ok := b.transport.(interface{ Ready() bool }); ok {
 		status["connected"] = connection.Ready()
 	}

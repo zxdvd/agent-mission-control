@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,7 +28,7 @@ type IncomingMessage struct {
 	ID, ChatID, ChatType              string
 	SenderID, SenderType, MessageType string
 	Text, ParentID, RootID, ThreadID  string
-	EventID                           string
+	EventID, AppID                    string
 	CreatedAt                         time.Time
 	Mentions                          []Mention
 }
@@ -51,29 +50,22 @@ type WireTransport struct {
 // NewTransportFromEnv returns nil when Feishu has not been enabled. It copies
 // the application credentials once and never reads them from the environment again.
 func NewTransportFromEnv() (*WireTransport, error) {
-	value := strings.TrimSpace(os.Getenv("PMC_FEISHU_ENABLED"))
-	if value == "" {
-		return nil, nil
-	}
-	enabled, err := strconv.ParseBool(value)
+	cfg, _, err := envPreferences()
 	if err != nil {
-		return nil, errors.New("PMC_FEISHU_ENABLED must be 1 or 0")
+		return nil, err
 	}
-	if !enabled {
-		return nil, nil
-	}
-	appID := strings.TrimSpace(os.Getenv("PMC_FEISHU_APP_ID"))
-	appSecret := strings.TrimSpace(os.Getenv("PMC_FEISHU_APP_SECRET"))
-	if appID == "" || appSecret == "" {
-		return nil, errors.New("Feishu requires PMC_FEISHU_APP_ID and PMC_FEISHU_APP_SECRET")
-	}
-	client := &http.Client{
+	return configuredWire(cfg)
+}
+
+const feishuAPIOrigin = "https://open.feishu.cn"
+
+func feishuHTTPClient() *http.Client {
+	return &http.Client{
 		Timeout: 15 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	return newWireTransport(appID, appSecret, lark.FeishuBaseUrl, client), nil
 }
 
 func newWireTransport(appID, appSecret, origin string, client *http.Client) *WireTransport {
@@ -140,7 +132,7 @@ func incomingMessage(appID string, event *larkim.P2MessageReceiveV1) (IncomingMe
 		return result, false
 	}
 	result = IncomingMessage{
-		EventID: event.EventV2Base.Header.EventID, ID: deref(message.MessageId),
+		EventID: event.EventV2Base.Header.EventID, AppID: appID, ID: deref(message.MessageId),
 		ChatID: deref(message.ChatId), ChatType: deref(message.ChatType),
 		SenderID: deref(sender.SenderId.OpenId), SenderType: "user",
 		MessageType: deref(message.MessageType), ParentID: deref(message.ParentId),

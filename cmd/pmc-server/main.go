@@ -126,11 +126,19 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		return err
 	}
 
-	// Capture the dedicated bot credentials before starting any subprocesses.
+	preferences, err := loadIntegrationPreferences(path)
+	if err != nil {
+		return err
+	}
+	if err := preferences.scm.Apply(ctx, db); err != nil {
+		return err
+	}
+	// Clear the inherited secret after capturing the startup configuration and
+	// before any observer or agent subprocess starts.
 	var transport feishu.Transport
 	var feishuConfigErr error
 	if !restorePending {
-		wire, err := feishu.NewTransportFromEnv()
+		wire, err := preferences.feishu.Transport()
 		if err != nil {
 			feishuConfigErr = err
 			slog.Warn("Feishu integration unavailable", "error", err)
@@ -150,7 +158,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 	defer stopWorkers()
 	workers := []<-chan struct{}{execution.Start(workerCtx, db), observer.Start(workerCtx, db), bridge.Start(workerCtx)}
 	server := &http.Server{
-		Handler:           serverHandler(router(db, restorePending, bridge), site, token),
+		Handler:           serverHandler(router(db, restorePending, bridge, preferences), site, token),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute,

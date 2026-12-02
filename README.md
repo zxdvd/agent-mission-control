@@ -125,7 +125,9 @@ After Chromium is installed, `make check-web` rebuilds both parts and runs the b
 
 ## Observe a source-control instance
 
-To use an existing local GitLab CLI login or Gerrit SSH configuration, see the [personal MR and CR setup](docs/local-scm.md).
+In **设置**, configure a GitLab instance using the local `glab` login, or a Gerrit instance using an existing SSH alias. Test the connection, save, then restart `pmc-server` with the same database. The source status reflects the running service. See the [personal MR and CR setup](docs/local-scm.md).
+
+A saved SCM configuration covers both providers and the three polling intervals. A blank interval inherits the environment value or the built-in default. A saved Feishu configuration applies separately. Each section falls back to the service environment when it has no saved configuration. Restoring the environment settings also takes effect after a restart. Executable paths and advanced deployment options continue to come from the service environment.
 
 Set `PMC_GITLAB_URL` or `PMC_GERRIT_URL` to the instance URL before starting the server. An instance URL enables watching registered review links on that host. Provide `PMC_GITLAB_USER` or `PMC_GERRIT_USER` to enable discovery for the configured account. Limit discovery with the corresponding comma-separated `PMC_GITLAB_PROJECTS` or `PMC_GERRIT_PROJECTS`.
 
@@ -147,6 +149,8 @@ Stop the server, then run the following command with a new destination path.
 ```sh
 ./bin/pmc-server backup --db ./data/pmc.db --output ./pmc-backup.db
 ```
+
+Web integration settings are stored next to the database in `<database>.integrations.json`. This owner-only file can contain the saved Feishu app secret. The SQLite backup excludes it. Supply the environment settings or reconfigure the integrations when moving to a fresh installation.
 
 To check a backup, start the server with `--db` pointing at a copy of the backup. The restored database carries a marker that holds automatic runtime dispatch. Read `pmc doctor`, inspect pending inputs and runs, and reconcile external work. Restart with `--resume-runtime` after reconciliation.
 

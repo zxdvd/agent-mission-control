@@ -352,3 +352,45 @@ func TestPrivateChatAcceptsOrdinaryTextAfterPairing(t *testing.T) {
 		t.Fatalf("private chat message was not added to Manager: %v", got)
 	}
 }
+
+func TestReceiptStatusShowsOnlyGenuineUserTextAndResetsOnRestart(t *testing.T) {
+	t.Setenv("PMC_RUNTIME_DISABLED", "1")
+	path := filepath.Join(t.TempDir(), "test.db")
+	wire := &transportFixture{appID: "cli_fixture"}
+	db, bridge, api := openBridge(t, path, wire)
+	status := func(r http.Handler) map[string]any {
+		return call(t, r, "GET", "/feishu/status", nil, 200)
+	}
+	if got := status(api); got["app_id"] != wire.AppID() || got["last_message_at"] != nil {
+		t.Fatalf("startup invented a receipt: %v", got)
+	}
+	wrongApp := event("other-app", "unbound-chat", "message from a different app")
+	wrongApp.AppID = "cli_other"
+	receive(t, bridge, wrongApp)
+	bot := event("auto", "unbound-chat", "reply from bot")
+	bot.AppID, bot.SenderType = wire.AppID(), "app"
+	receive(t, bridge, bot)
+	if got := status(api); got["last_message_at"] != nil {
+		t.Fatalf("bot or unrelated app activity affected receipt status: %v", got)
+	}
+	valid := event("mine", "unbound-chat", "ordinary inbound text before pairing")
+	valid.AppID = wire.AppID()
+	receive(t, bridge, valid)
+	got := status(api)
+	if stamp, ok := got["last_message_at"].(string); !ok {
+		t.Fatalf("received user message could not be verified: %v", got)
+	} else if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if len(items(t, api, "/runs?target_kind=manager")) != 0 || len(items(t, api, "/feishu/bindings")) != 0 {
+		t.Fatal("receipt verification accepted work from an unbound chat")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, _, api = openBridge(t, path, wire)
+	defer db.Close()
+	if got := status(api); got["last_message_at"] != nil {
+		t.Fatalf("startup reported a prior process's receipt: %v", got)
+	}
+}
