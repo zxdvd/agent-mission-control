@@ -60,6 +60,8 @@ var executionCommands = []command{
 	{name: "feishu pair", description: "Generate a one-time command for a dedicated Feishu test chat.", method: "POST", path: "/feishu/pairing", input: true,
 		options: []option{field("label", "Name for the test chat"), field("profile", "codex or dsh"), field("cwd", "Absolute working directory on the runtime host")},
 		example: "pmc feishu pair --label 'Local test chat' --profile codex --cwd /path/to/project --json"},
+	{name: "feishu digest", description: "Select or disable the single group for workspace reminders.", method: "PUT", path: "/feishu/bindings/{id}/digest", args: "id", input: true,
+		options: []option{toggle("enabled", "Send workspace digests to this group"), number("revision", "Edit only this binding revision")}},
 	{name: "feishu update", description: "Enable or pause an existing test-chat binding.", method: "PATCH", path: "/feishu/bindings/{id}", args: "id", input: true,
 		options: []option{toggle("enabled", "Allow the paired chat to send Manager requests"), number("revision", "Edit only this binding revision")},
 		example: "pmc feishu update BINDING_ID --enabled=false --revision REVISION"},

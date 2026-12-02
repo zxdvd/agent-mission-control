@@ -110,12 +110,18 @@ func (s *Service) claim(ctx context.Context) (job, error) {
 func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInput, error) {
 	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request}
 	input, err := transaction(ctx, s.db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (ReasoningInput, error) {
-		focus, err := activeFocus(ctx, tx, current.Sequence)
+		before := current.Sequence
+		if current.Request.ReplyToTurn != "" {
+			if err := tx.QueryRowContext(ctx, "SELECT sequence+1 FROM manager_chat_turns WHERE id=? AND sequence<?", current.Request.ReplyToTurn, current.Sequence).Scan(&before); err != nil {
+				return input, err
+			}
+		}
+		focus, err := activeFocus(ctx, tx, before)
 		if err != nil {
 			return input, err
 		}
 		input.CurrentFocus, input.CurrentWorkID, input.CurrentRunID = focus.CurrentFocus, focus.CurrentWorkID, focus.CurrentRunID
-		input.History, err = loadReasoningHistory(ctx, tx, current.Sequence, current.Request.Text)
+		input.History, err = loadReasoningHistory(ctx, tx, before, current.Request.Text)
 		return input, err
 	})
 	if err != nil {

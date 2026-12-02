@@ -16,6 +16,7 @@ type Reference struct {
 }
 
 type Request struct {
+	ReplyToTurn   string     `json:"reply_to_turn,omitempty"`
 	RequestID     string     `json:"request_id"`
 	Text          string     `json:"text"`
 	Focus         *Reference `json:"focus,omitempty"`

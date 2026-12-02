@@ -86,10 +86,7 @@ func (s *Service) message(w http.ResponseWriter, r *http.Request) {
 		platform.Error(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if form := requestSecureForm(request); form != "" {
-		safe := localizedDomain(job{Request: request}, "Credential entry moved to its secure Web form.", "凭据已转由网页专用表单处理。")
-		request = Request{RequestID: request.RequestID, Text: safe, secureForm: form}
-	}
+
 	result, err := receive(r.Context(), s.db, request)
 	if err != nil {
 		chatError(w, err)
@@ -120,6 +117,9 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 func validateRequest(request Request) error {
 	if !requestIDPattern.MatchString(request.RequestID) || containsPrivateValue(request.RequestID) {
 		return errors.New("A stable request_id of at most 128 characters is required.")
+	}
+	if request.ReplyToTurn != "" && (!requestIDPattern.MatchString(request.ReplyToTurn) || containsPrivateValue(request.ReplyToTurn)) {
+		return errors.New("Reply requires a saved conversation turn ID.")
 	}
 	if request.ConfirmTurnID != "" && (!requestIDPattern.MatchString(request.ConfirmTurnID) || containsPrivateValue(request.ConfirmTurnID)) {
 		return errors.New("Confirmation requires a saved conversation turn ID.")

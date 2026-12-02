@@ -46,6 +46,8 @@ func integrationOperations() []Operation {
 		{Name: "list_feishu_bindings", Description: "List Feishu conversation bindings and their enabled state", Method: get, Route: "/feishu/bindings"},
 		{Name: "update_feishu_binding", Description: "Pause or restore a Feishu conversation binding", Method: patch, Route: "/feishu/bindings/{id}", Path: recordPath("binding"),
 			Body: payload(map[string]Field{"enabled": required(boolField), "revision": required(revision)})},
+		{Name: "set_feishu_digest", Description: "Choose or disable the single Feishu group that receives workspace and Manager Chat digests", Method: put, Route: "/feishu/bindings/{id}/digest", Path: recordPath("binding"),
+			Body: payload(map[string]Field{"enabled": required(boolField), "revision": required(revision)}), Confirm: true},
 		{Name: "remove_feishu_binding", Description: "Permanently unlink a Feishu conversation binding", Method: del, Route: "/feishu/bindings/{id}", Path: recordPath("binding"),
 			Query: map[string]Field{"revision": required(revision)}, Confirm: true},
 	}

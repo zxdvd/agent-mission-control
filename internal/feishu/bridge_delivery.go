@@ -31,6 +31,9 @@ func (b *Bridge) Start(ctx context.Context) <-chan struct{} {
 			if err := b.deliver(child); err != nil && child.Err() == nil {
 				slog.Warn("Feishu reply queue unavailable")
 			}
+			if err := b.deliverDigest(child, time.Now()); err != nil && child.Err() == nil {
+				slog.Warn("Feishu digest queue unavailable")
+			}
 			select {
 			case <-child.Done():
 				if wireDone != nil {
@@ -238,13 +241,9 @@ func (b *Bridge) deliverNext(ctx context.Context) (bool, error) {
 	defer cancel()
 	id, err := b.transport.Reply(call, r.messageID, r.text, r.uuid)
 	if err != nil || id == "" {
-		var rejected *FeishuAPIError
-		if errors.As(err, &rejected) {
-			switch rejected.HTTPStatus {
-			case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-				_, err := b.db.ExecContext(ctx, "UPDATE feishu_outbox SET abandoned_at=? WHERE app_id=? AND message_id=? AND kind=?", stamp(now), b.appID, r.messageID, r.kind)
-				return true, err
-			}
+		if permanentDeliveryError(err) {
+			_, err := b.db.ExecContext(ctx, "UPDATE feishu_outbox SET abandoned_at=? WHERE app_id=? AND message_id=? AND kind=?", stamp(now), b.appID, r.messageID, r.kind)
+			return true, err
 		}
 		return true, nil
 	}
@@ -254,4 +253,16 @@ func (b *Bridge) deliverNext(ctx context.Context) (bool, error) {
 	defer finish()
 	_, err = b.db.ExecContext(commit, "UPDATE feishu_outbox SET sent_at=?,reply_id=? WHERE app_id=? AND message_id=? AND kind=?", stamp(time.Now()), id, b.appID, r.messageID, r.kind)
 	return true, err
+}
+
+func permanentDeliveryError(err error) bool {
+	var rejected *FeishuAPIError
+	if !errors.As(err, &rejected) {
+		return false
+	}
+	switch rejected.HTTPStatus {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return true
+	}
+	return false
 }

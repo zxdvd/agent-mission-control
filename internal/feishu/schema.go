@@ -1,5 +1,10 @@
 package feishu
 
+import _ "embed"
+
+//go:embed digest.sql
+var DigestMigration string
+
 // Migration stores explicitly bound chat channels and durable message delivery.
 const Migration = `-- +goose Up
 CREATE TABLE feishu_pairings (

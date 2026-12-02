@@ -8,6 +8,7 @@ type Profile = 'codex' | 'dsh'
 type Binding = {
   id: string
   label: string
+  digest?: boolean
   chat_type: string
   enabled: boolean
   profile: Profile
@@ -114,6 +115,23 @@ export function FeishuPairing({ profile, cwd }: { profile: Profile; cwd: string 
     }
   }
 
+  async function changeDigest(binding: Binding) {
+    if (pending) return
+    setPending(true)
+    setError('')
+    try {
+      await write('PUT', '/feishu/bindings/' + encodeURIComponent(binding.id) + '/digest', {
+        enabled: !binding.digest, revision: binding.revision,
+      })
+      notify(binding.digest ? '已关闭工作台提醒' : '工作台提醒将发到此群')
+    } catch (cause) {
+      setError(textError(cause))
+    } finally {
+      setPending(false)
+      reload()
+    }
+  }
+
   async function copyCommand(command: string) {
     try {
       await navigator.clipboard.writeText(command)
@@ -153,6 +171,10 @@ export function FeishuPairing({ profile, cwd }: { profile: Profile; cwd: string 
         <strong>{binding.label}</strong>
         <p className="source-note operations-preserve">{binding.chat_type === 'group' ? '测试群' : binding.chat_type === 'p2p' ? '测试私聊' : '测试对话'} · {profileName(binding.profile)} · {binding.cwd || '服务器工作目录'}</p>
       </div>
+      {binding.chat_type === 'group' && binding.enabled && <button type="button" className="btn" disabled={!available || pending}
+        aria-pressed={Boolean(binding.digest)} onClick={() => void changeDigest(binding)}>
+        {binding.digest ? '关闭本群工作台提醒' : '将本群设为工作台提醒群'}
+      </button>}
       <Tag tone={binding.enabled ? 'green' : ''}>{binding.enabled ? '已绑定' : '绑定已停用'}</Tag>
       {confirm === binding.id ? <>
         <button type="button" className="btn" disabled={pending} onClick={() => setConfirm('')}>取消</button>

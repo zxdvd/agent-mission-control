@@ -8,7 +8,7 @@ test('pairs a dedicated test chat to the chosen Manager runtime and can pause an
   const command = '/pmc pair synthetic-fixture-code'
   const startupError = '模拟配置提示：需要提供专用应用凭证'
   let status: { configured: boolean; enabled: boolean; connected?: boolean; error?: string } = { configured: false, enabled: false, error: startupError }
-  let binding: { id: string; label: string; chat_type: string; enabled: boolean; profile: string; cwd: string; revision: number } | undefined
+  let binding: { id: string; label: string; chat_type: string; digest?: boolean; enabled: boolean; profile: string; cwd: string; revision: number } | undefined
   const writes: unknown[] = []
   await page.route('**/api/v1/feishu/**', async route => {
     const { pathname, searchParams } = new URL(route.request().url())
@@ -20,6 +20,12 @@ test('pairs a dedicated test chat to the chosen Manager runtime and can pause an
       return route.fulfill({
         status: 201, json: { code: 'synthetic-fixture-code', command, expires_at: new Date(Date.now() + 60_000).toISOString() },
       })
+    }
+    if (pathname === '/api/v1/feishu/bindings/F_fixture/digest' && method === 'PUT' && binding) {
+      const patch = route.request().postDataJSON()
+      writes.push(patch)
+      binding = { ...binding, digest: patch.enabled, revision: binding.revision + 1 }
+      return route.fulfill({ json: binding })
     }
     if (pathname === '/api/v1/feishu/bindings/F_fixture' && method === 'PATCH' && binding) {
       const patch = route.request().postDataJSON()
@@ -66,9 +72,12 @@ test('pairs a dedicated test chat to the chosen Manager runtime and can pause an
   status = { configured: true, enabled: true, connected: true }
   await pairing.getByRole('button', { name: '刷新绑定状态', exact: true }).click()
   await expect(pairing.getByText('长连接已就绪', { exact: true })).toBeVisible()
+  await pairing.getByRole('button', { name: '将本群设为工作台提醒群' }).click()
+  await expect(pairing.getByRole('button', { name: '关闭本群工作台提醒' })).toHaveAttribute('aria-pressed', 'true')
+  expect(writes[1]).toEqual({ enabled: true, revision: 5 })
   await pairing.getByRole('button', { name: '暂停绑定', exact: true }).click()
   await expect(pairing.getByText('绑定已停用', { exact: true })).toBeVisible()
-  expect(writes[1]).toEqual({ enabled: false, revision: 5 })
+  expect(writes[2]).toEqual({ enabled: false, revision: 6 })
 
   status = { configured: true, enabled: false }
   await pairing.getByRole('button', { name: '刷新绑定状态', exact: true }).click()
@@ -78,5 +87,5 @@ test('pairs a dedicated test chat to the chosen Manager runtime and can pause an
   await pairing.getByRole('button', { name: '解除绑定', exact: true }).click()
   await pairing.getByRole('button', { name: '确认解除绑定', exact: true }).click()
   await expect(pairing.getByText('暂无绑定的测试对话', { exact: true })).toBeVisible()
-  expect(writes[2]).toBe('6')
+  expect(writes[3]).toBe('7')
 })

@@ -3,6 +3,7 @@ package managerchat_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -224,5 +225,34 @@ func TestDomainReadPreservesContinuationFiltersAndCursor(t *testing.T) {
 	next := waitTurn(t, router, second.ID, "answered")
 	if next.Action == nil || next.Action.Continuation != nil || len(page.Action.Refs) != 1 || len(next.Action.Refs) != 1 || next.Action.Refs[0].ID == page.Action.Refs[0].ID {
 		t.Fatalf("continuation returned the same row or an invalid cursor: %+v then %+v", page.Action, next.Action)
+	}
+}
+
+func TestQuotedConfirmationSelectsItsOwnPreview(t *testing.T) {
+	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "quoted-confirm.db"), managerchat.Config{
+		Reasoner: reasonerFunc(func(_ context.Context, in managerchat.ReasoningInput) (managerchat.Decision, error) {
+			return domainDecision("cancel_schedule", map[string]string{"id": in.Message.Text}, nil, ""), nil
+		}),
+	})
+	chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
+	runningChat(t, chat)
+	var previews []managerchat.Turn
+	for _, name := range []string{"First schedule", "Second schedule"} {
+		var schedule struct{ ID string }
+		chatRequest(t, router, "POST", "/schedules", fmt.Sprintf(`{"after":"1h","prompt":%q}`, name), 201, &schedule)
+		turn := sendTurn(t, router, schedule.ID, name)
+		previews = append(previews, waitTurn(t, router, turn.ID, "answered"))
+	}
+	var result managerchat.Turn
+	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"quoted-confirm","reply_to_turn":%q,"text":"确认"}`, previews[0].ID), 202, &result)
+	result = waitTurn(t, router, result.ID, "answered")
+	if result.Action == nil || result.Action.Status != "completed" {
+		t.Fatalf("quoted operation failed: %+v", result)
+	}
+	for n, preview := range previews {
+		var consumed bool
+		if err := db.QueryRow("SELECT consumed_by IS NOT NULL FROM manager_chat_domain_receipts WHERE turn_id=?", preview.ID).Scan(&consumed); err != nil || consumed != (n == 0) {
+			t.Fatalf("preview %d consumed=%v err=%v", n, consumed, err)
+		}
 	}
 }

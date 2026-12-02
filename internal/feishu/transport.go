@@ -251,3 +251,20 @@ func (silentSDKLogger) Debug(context.Context, ...any) {}
 func (silentSDKLogger) Info(context.Context, ...any)  {}
 func (silentSDKLogger) Warn(context.Context, ...any)  {}
 func (silentSDKLogger) Error(context.Context, ...any) {}
+
+// SendCard posts one interactive digest to the selected group.
+func (t *WireTransport) SendCard(ctx context.Context, chatID, content, uuid string) (string, error) {
+	request := larkim.NewCreateMessageReqBuilder().ReceiveIdType("chat_id").
+		Body(larkim.NewCreateMessageReqBodyBuilder().ReceiveId(chatID).MsgType("interactive").Content(content).Uuid(uuid).Build()).Build()
+	response, err := t.im.Message.Create(ctx, request)
+	if err != nil {
+		return "", safeRequestError(ctx, "send card", err)
+	}
+	if status := response.StatusCode; status < 200 || status >= 300 || !response.Success() {
+		return "", &FeishuAPIError{Code: response.Code, HTTPStatus: status, operation: "send card"}
+	}
+	if response.Data == nil || deref(response.Data.MessageId) == "" {
+		return "", errors.New("Feishu card returned no message receipt")
+	}
+	return deref(response.Data.MessageId), nil
+}

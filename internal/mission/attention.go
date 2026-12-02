@@ -318,3 +318,20 @@ func applyDecision(ctx context.Context, tx *sql.Tx, input decisionInput, identit
 	}
 	return result, nil
 }
+
+// AnswerOpenQuestion records a quoted answer only while the displayed revision is current.
+func AnswerOpenQuestion(ctx context.Context, tx *sql.Tx, id string, revision int64, answer string) (bool, error) {
+	current, err := get(ctx, tx, "attentions", id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if current["state"] != "open" || current["revision"] != revision {
+		return false, nil
+	}
+	resolved := "resolved"
+	_, _, err = saveAttention(ctx, tx, current, attentionEdit{State: &resolved, Answer: &answer, ExpectedRevision: revision}, identity{actor: "feishu"})
+	return err == nil, err
+}

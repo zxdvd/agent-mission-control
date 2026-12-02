@@ -17,6 +17,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/feishu"
+	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -60,7 +63,7 @@ func (s *transportFixture) recorded(original string) []replyCall {
 
 func openBridge(t *testing.T, path string, transport feishu.Transport) (*sql.DB, *feishu.Bridge, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(path, execution.Migration, execution.ConcurrencyMigration, feishu.Migration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
+	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, execution.ConcurrencyMigration, feishu.Migration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, feishu.DigestMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,4 +396,12 @@ func TestReceiptStatusShowsOnlyGenuineUserTextAndResetsOnRestart(t *testing.T) {
 	if got := status(api); got["last_message_at"] != nil {
 		t.Fatalf("startup reported a prior process's receipt: %v", got)
 	}
+}
+
+func (s *transportFixture) SendCard(ctx context.Context, chatID, content, uuid string) (string, error) {
+	_, err := s.Reply(ctx, chatID, content, uuid)
+	if err != nil {
+		return "", err
+	}
+	return "om_card_" + uuid, nil
 }

@@ -40,14 +40,27 @@ func (s *Service) preflightDomain(ctx context.Context, current job) (bool, error
 		if !isAnswer {
 			return false, nil
 		}
-		err := s.db.QueryRowContext(ctx, `SELECT t.id FROM manager_chat_turns t
+		if current.Request.ReplyToTurn != "" {
+			// Ordinary clarifications can also be answered with "yes". They must
+			// never consume a pending operation from a newer conversation turn.
+			var hasOperation bool
+			if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM manager_chat_domain_receipts WHERE turn_id=? AND state='pending')", current.Request.ReplyToTurn).Scan(&hasOperation); err != nil {
+				return true, err
+			}
+			if !hasOperation {
+				return false, nil
+			}
+			confirmation = current.Request.ReplyToTurn
+		} else {
+			err := s.db.QueryRowContext(ctx, `SELECT t.id FROM manager_chat_turns t
 			JOIN manager_chat_domain_receipts d ON d.turn_id=t.id AND d.state='pending' AND d.consumed_by IS NULL
 			WHERE t.sequence=(SELECT MAX(sequence) FROM manager_chat_turns WHERE sequence<?)`, current.Sequence).Scan(&confirmation)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return true, err
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			if err != nil {
+				return true, err
+			}
 		}
 	}
 	pending, err := readPendingDomain(ctx, s.db, current, confirmation)

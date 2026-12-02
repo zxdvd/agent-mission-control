@@ -199,32 +199,49 @@ var errRequestConflict = errors.New("request ID was already used for a different
 var errCannotRetry = errors.New("only the most recent failed message can be retried")
 
 func receive(ctx context.Context, db *sql.DB, request Request) (Turn, error) {
+	return transaction(ctx, db, nil, func(tx *sql.Tx) (Turn, error) { return Enqueue(ctx, tx, request) })
+}
+
+// Enqueue stores a Web or Feishu turn atomically with the caller's input receipt.
+func Enqueue(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
+	if err := validateRequest(request); err != nil {
+		return Turn{}, err
+	}
+	if form := requestSecureForm(request); form != "" {
+		safe := localizedDomain(job{Request: request}, "Credential entry moved to its secure Web form.", "凭据已转由网页专用表单处理。")
+		request = Request{RequestID: request.RequestID, Text: safe, secureForm: form}
+	}
+	if request.ReplyToTurn != "" {
+		var id string
+		if err := tx.QueryRowContext(ctx, "SELECT id FROM manager_chat_turns WHERE id=?", request.ReplyToTurn).Scan(&id); err != nil {
+			return Turn{}, err
+		}
+	}
 	payload, err := json.Marshal(storedRequest{Request: request, SecureForm: request.secureForm})
 	if err != nil {
 		return Turn{}, err
 	}
-	return transaction(ctx, db, nil, func(tx *sql.Tx) (Turn, error) {
-		var id, previous string
-		err := tx.QueryRowContext(ctx, `SELECT id,request_json FROM manager_chat_turns WHERE request_id=?`,
-			request.RequestID).Scan(&id, &previous)
-		if err == nil {
-			if previous != string(payload) {
-				return Turn{}, errRequestConflict
-			}
-			return turnByID(ctx, tx, id)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return Turn{}, err
-		}
-		id = platform.ID("MC")
-		at := now()
-		_, err = tx.ExecContext(ctx, `INSERT INTO manager_chat_turns(id,request_id,request_json,text,state,created_at,updated_at)
-			VALUES(?,?,?,?,'queued',?,?)`, id, request.RequestID, string(payload), request.Text, at, at)
-		if err != nil {
-			return Turn{}, err
+
+	var id, previous string
+	err = tx.QueryRowContext(ctx, `SELECT id,request_json FROM manager_chat_turns WHERE request_id=?`,
+		request.RequestID).Scan(&id, &previous)
+	if err == nil {
+		if previous != string(payload) {
+			return Turn{}, errRequestConflict
 		}
 		return turnByID(ctx, tx, id)
-	})
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Turn{}, err
+	}
+	id = platform.ID("MC")
+	at := now()
+	_, err = tx.ExecContext(ctx, `INSERT INTO manager_chat_turns(id,request_id,request_json,text,state,created_at,updated_at)
+			VALUES(?,?,?,?,'queued',?,?)`, id, request.RequestID, string(payload), request.Text, at, at)
+	if err != nil {
+		return Turn{}, err
+	}
+	return turnByID(ctx, tx, id)
 }
 
 func retry(ctx context.Context, db *sql.DB, id string) (Turn, error) {

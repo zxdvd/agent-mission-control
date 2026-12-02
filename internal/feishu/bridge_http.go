@@ -20,6 +20,7 @@ func (b *Bridge) Register(r chi.Router) {
 	r.Post("/feishu/pairing", b.pair)
 	r.Get("/feishu/bindings", b.bindings)
 	r.Patch("/feishu/bindings/{id}", b.update)
+	r.Put("/feishu/bindings/{id}/digest", b.setDigest)
 	r.Delete("/feishu/bindings/{id}", b.unbind)
 }
 
@@ -33,7 +34,15 @@ func (b *Bridge) status(w http.ResponseWriter, r *http.Request) {
 		internalError(w)
 		return
 	}
-	status := map[string]any{"configured": b.enabled(), "enabled": b.enabled(), "bindings": count, "pending_replies": outbox, "abandoned_replies": abandoned}
+	var pendingCards, abandonedCards int
+	err := b.db.QueryRowContext(r.Context(), `SELECT count(*) FILTER (WHERE NOT d.abandoned),count(*) FILTER (WHERE d.abandoned)
+        FROM feishu_digests d JOIN feishu_bindings b ON b.id=d.binding_id AND b.digest_since=d.generation
+        WHERE (?='' OR b.app_id=?) AND d.message_id=''`, b.appID, b.appID).Scan(&pendingCards, &abandonedCards)
+	if err != nil {
+		internalError(w)
+		return
+	}
+	status := map[string]any{"configured": b.enabled(), "enabled": b.enabled(), "bindings": count, "pending_digests": pendingCards, "abandoned_digests": abandonedCards, "pending_replies": outbox, "abandoned_replies": abandoned}
 	if b.enabled() {
 		status["app_id"] = b.appID
 		if observed := b.lastMessage.Load(); observed != 0 {
@@ -156,6 +165,10 @@ func (b *Bridge) change(ctx context.Context, id string, revision int, enable, re
 			return binding{}, err
 		}
 		if !enable {
+			if err := clearDigest(ctx, tx, id); err != nil {
+				return binding{}, err
+			}
+			current.Digest = false
 			if _, err := tx.ExecContext(ctx, "UPDATE feishu_inbox SET delivery_revoked_at=? WHERE binding_id=? AND delivery_revoked_at=''", now, id); err != nil {
 				return binding{}, err
 			}
@@ -216,3 +229,85 @@ func (b *Bridge) unbind(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+func clearDigest(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM feishu_digest_pending WHERE binding_id=?", id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE feishu_digests SET abandoned=1 WHERE binding_id=? AND message_id=''", id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE feishu_bindings SET digest_since='',digest_due='' WHERE id=?", id)
+	return err
+}
+
+func (b *Bridge) setDigest(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Enabled  *bool `json:"enabled"`
+		Revision int   `json:"revision"`
+	}
+	if !platform.Decode(w, r, &in) {
+		return
+	}
+	if in.Enabled == nil || in.Revision < 1 {
+		platform.Error(w, 400, "invalid_binding_change", "enabled and revision are required")
+		return
+	}
+	if !b.enabled() {
+		unavailable(w)
+		return
+	}
+	b.delivery.Lock()
+	defer b.delivery.Unlock()
+	ctx := r.Context()
+	current, err := inTx(ctx, b.db, func(tx *sql.Tx) (binding, error) {
+		v, err := scanBinding(tx.QueryRowContext(ctx, "SELECT "+bindingColumns+" FROM feishu_bindings WHERE app_id=? AND id=? AND unbound_at=''", b.appID, chi.URLParam(r, "id")))
+		if err != nil {
+			return v, err
+		}
+		if v.Revision != in.Revision {
+			return v, errRevision
+		}
+		if v.Digest == *in.Enabled {
+			return v, nil
+		}
+		if !v.Enabled || v.ChatType != "group" {
+			return v, errDigestGroup
+		}
+		var old string
+		err = tx.QueryRowContext(ctx, "SELECT id FROM feishu_digest_group").Scan(&old)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return v, err
+		}
+		if old != "" {
+			if err := clearDigest(ctx, tx, old); err != nil {
+				return v, err
+			}
+			if old != v.ID {
+				if _, err := tx.ExecContext(ctx, "UPDATE feishu_bindings SET revision=revision+1 WHERE id=?", old); err != nil {
+					return v, err
+				}
+			}
+		}
+		since, due := "", ""
+		if *in.Enabled {
+			at := time.Now()
+			since, due = stamp(at), stamp(at.Add(digestInterval))
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE feishu_bindings SET digest_since=?,digest_due=?,revision=revision+1 WHERE id=?", since, due, v.ID)
+		v.Revision++
+		v.Digest = *in.Enabled
+		return v, err
+	})
+	if errors.Is(err, errDigestGroup) {
+		platform.Error(w, 409, "digest_group_required", err.Error())
+		return
+	}
+	if err != nil {
+		writeChangeError(w, err)
+		return
+	}
+	platform.JSON(w, 200, current)
+}
+
+var errDigestGroup = errors.New("choose an active group binding for workspace reminders")

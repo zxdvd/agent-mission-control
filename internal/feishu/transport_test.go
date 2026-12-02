@@ -153,7 +153,7 @@ func TestFeishuReplyAndReactionUseOriginalMessage(t *testing.T) {
 	const appSecret = "rest-fixture-secret"
 	const accessToken = "rest-fixture-token"
 	const replyUUID = "a915d6993591d7f7f8f6d9b2ed11ad34"
-	calls := make(chan string, 3)
+	calls := make(chan string, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodPost {
@@ -177,6 +177,19 @@ func TestFeishuReplyAndReactionUseOriginalMessage(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
+		case "/open-apis/im/v1/messages":
+			var request struct {
+				ReceiveID string `json:"receive_id"`
+				MsgType   string `json:"msg_type"`
+				UUID      string `json:"uuid"`
+				Content   string `json:"content"`
+			}
+			if json.NewDecoder(r.Body).Decode(&request) != nil || r.URL.Query().Get("receive_id_type") != "chat_id" || request.ReceiveID != "oc_personal" || request.MsgType != "interactive" || request.UUID != replyUUID || !json.Valid([]byte(request.Content)) {
+				http.Error(w, "unexpected digest request", http.StatusBadRequest)
+				return
+			}
+			calls <- "card"
+			fmt.Fprint(w, `{"code":0,"data":{"message_id":"om_digest"}}`)
 		case "/open-apis/im/v1/messages/om_original/reply":
 			var request struct {
 				MsgType string `json:"msg_type"`
@@ -226,10 +239,17 @@ func TestFeishuReplyAndReactionUseOriginalMessage(t *testing.T) {
 	if err := transport.React(ctx, "om_original", "THUMBSUP"); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 3 || <-calls != "reply" || <-calls != "reply" || <-calls != "reaction" {
+	card, err := digestCard([]digestItem{{Label: "Manager 回复", Detail: "一条答复", Priority: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := transport.SendCard(ctx, "oc_personal", card, replyUUID); err != nil || id != "om_digest" {
+		t.Fatalf("digest returned %s, %v", id, err)
+	}
+	if len(calls) != 4 || <-calls != "reply" || <-calls != "reply" || <-calls != "reaction" || <-calls != "card" {
 		t.Fatal("Feishu did not receive two requests with the stable UUID and one optional reaction")
 	}
-	_, err := transport.Reply(ctx, "om_forbidden", "test", replyUUID)
+	_, err = transport.Reply(ctx, "om_forbidden", "test", replyUUID)
 	var rejected *FeishuAPIError
 	if !errors.As(err, &rejected) || rejected.HTTPStatus != http.StatusForbidden || rejected.Code != 230002 || strings.Contains(err.Error(), appSecret) {
 		t.Fatalf("Feishu rejection did not preserve safe error codes: %v", err)

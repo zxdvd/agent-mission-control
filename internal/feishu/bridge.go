@@ -24,6 +24,7 @@ type Transport interface {
 	Start(context.Context, func(context.Context, IncomingMessage) error) <-chan struct{}
 	Reply(ctx context.Context, originalMessageID, text, uuid string) (string, error)
 	React(ctx context.Context, originalMessageID, emoji string) error
+	SendCard(ctx context.Context, chatID, content, uuid string) (string, error)
 }
 
 // Bridge accepts events from the configured Feishu app only. The admin API
@@ -83,19 +84,20 @@ type binding struct {
 	Label     string `json:"label"`
 	Profile   string `json:"profile"`
 	CWD       string `json:"cwd,omitempty"`
+	Digest    bool   `json:"digest"`
 	Enabled   bool   `json:"enabled"`
 	Revision  int    `json:"revision"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
 }
 
-const bindingColumns = "id,chat_type,label,profile,cwd,enabled,revision,created_at,updated_at"
+const bindingColumns = "id,chat_type,label,profile,cwd,enabled,revision,created_at,updated_at,(digest_since<>'')"
 
 type scanner interface{ Scan(...any) error }
 
 func scanBinding(s scanner) (binding, error) {
 	var v binding
-	err := s.Scan(&v.ID, &v.ChatType, &v.Label, &v.Profile, &v.CWD, &v.Enabled, &v.Revision, &v.CreatedAt, &v.UpdatedAt)
+	err := s.Scan(&v.ID, &v.ChatType, &v.Label, &v.Profile, &v.CWD, &v.Enabled, &v.Revision, &v.CreatedAt, &v.UpdatedAt, &v.Digest)
 	return v, err
 }
 
@@ -178,6 +180,12 @@ func (b *Bridge) Receive(ctx context.Context, msg IncomingMessage) error {
 			}
 			if msg.CreatedAt.Truncate(time.Millisecond).Before(enabledAt.Truncate(time.Millisecond)) {
 				return "", nil
+			}
+		}
+		if msg.ParentID != "" || msg.RootID != "" {
+			handled, err := b.receiveDigestReply(ctx, tx, current, msg, now)
+			if handled || err != nil {
+				return "", err
 			}
 		}
 		id := "feishu:" + keyDigest(b.appID+"\x00"+msg.ID)
