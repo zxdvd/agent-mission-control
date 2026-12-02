@@ -67,6 +67,9 @@ func createChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 	if title == "" || instruction == "" {
 		return Links{}, &Failure{Code: "task_details_required", Message: "需要明确的工作标题与执行要求。"}
 	}
+	if clarify, err := selectWorkDirectory(ctx, tx, &input.Message, ""); err != nil || clarify != "" {
+		return Links{Clarify: true, Message: clarify}, err
+	}
 	work, err := ledger.CreateChatWork(ctx, tx, title, strings.TrimSpace(decision.Outcome), input.Message.ProjectID, instruction)
 	if err != nil {
 		return Links{}, err
@@ -84,7 +87,7 @@ func createChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 	if err != nil {
 		return Links{}, err
 	}
-	return Links{WorkID: work.ID, RunID: run.ID, Disposition: "queued", Message: "已创建工作「" + work.Title + "」，并排队执行。"}, nil
+	return Links{WorkID: work.ID, RunID: run.ID, Disposition: "queued", Message: "已创建工作「" + work.Title + "」，并排队执行。" + directoryReceipt(run.CWD)}, nil
 }
 
 func chatActionWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, requested string) (ledger.Work, error) {
@@ -182,6 +185,11 @@ func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 	links := Links{WorkID: work.ID}
 	instruction := strings.TrimSpace(decision.Instruction)
 	pause := decision.Kind == HoldDecision
+	if !pause {
+		if clarify, err := selectWorkDirectory(ctx, tx, &input.Message, work.ID); err != nil || clarify != "" {
+			return Links{Clarify: true, Message: clarify}, err
+		}
+	}
 	replace := decision.Kind == UpdateWorkDecision || decision.ChangeModel
 	if decision.Kind == UpdateWorkDecision && instruction == "" {
 		return Links{}, &Failure{Code: "task_details_required", Message: "请说明新的执行范围。"}
@@ -237,6 +245,7 @@ func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 		if links.BlockingRunID != "" {
 			links.Disposition, links.Message = "waiting_previous_attempt", "已保存新的执行范围并排队。先前执行尚未确认停止，新执行会等待。"
 		}
+		links.Message += directoryReceipt(run.CWD)
 	}
 	return links, nil
 }

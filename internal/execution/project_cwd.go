@@ -157,3 +157,29 @@ func continuationScope(run Run) string {
 	}
 	return "manager-project-continuation:" + run.ProjectID + ":" + run.scope
 }
+
+// RecordedChatDirectory checks an exact operator-named checkout. A directory
+// selection does not select a project or grant access to another project's Work.
+func RecordedChatDirectory(ctx context.Context, tx *sql.Tx, cwd, project, work string) (bool, error) {
+	if work != "" {
+		owner, _, err := workProject(ctx, tx, work)
+		if err != nil {
+			return false, err
+		}
+		if owner != "" {
+			if project != "" && project != owner {
+				return false, nil
+			}
+			project = owner
+		}
+	}
+	host := loadRuntime().host
+	var found bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM missions WHERE kind='project' AND default_cwd IN (?1,?1||'/') AND (?2='' OR id=?2)
+		UNION ALL SELECT 1 FROM sessions WHERE ?2='' AND ?3<>'' AND host=?3 AND cwd IN (?1,?1||'/')
+		UNION ALL SELECT 1 FROM runs r WHERE ?3<>'' AND execution_host=?3 AND r.cwd IN (?1,?1||'/')
+			AND (?2='' OR r.project_id=?2 OR (r.target_kind='work' AND r.target=?4))
+	)`, cwd, project, host, work).Scan(&found)
+	return found, err
+}

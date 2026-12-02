@@ -186,6 +186,7 @@ esac
 last=''
 for last do :; done
 printf '%s' "$last" > "$CHAT_FIXTURE_DIR/prompt-$CHAT_FIXTURE_RUN"
+pwd -P > "$CHAT_FIXTURE_DIR/cwd-$CHAT_FIXTURE_RUN"
 printf '%s' "$PMC_EXECUTION_CONTEXT" > "$CHAT_FIXTURE_DIR/token-$CHAT_FIXTURE_RUN"
 printf '{"type":"thread.started","thread_id":"native-%s"}\n' "$CHAT_FIXTURE_RUN"
 printf '%s\n' '{"type":"turn.completed"}'
@@ -453,5 +454,92 @@ func TestImplicitChatWorkerUsesDSHOnDSHOnlyHost(t *testing.T) {
 	}
 	if got := actionJSON(t, router, "GET", "/runs/"+explicit.RunID, "", "", 200)["profile"]; got != "codex" {
 		t.Fatalf("adapter fallback overrode an explicit runtime: %v", got)
+	}
+}
+
+func TestWorkerStartsInOperatorDeclaredDirectory(t *testing.T) {
+	db, router := actionFixture(t)
+	root, start := chatWorkerFixture(t, db)
+	repo := filepath.Join(root, "ep-services")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(map[string]string{"kind": "project", "title": "EPT", "default_cwd": repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actionJSON(t, router, "POST", "/missions", string(encoded), "", 201)
+	input := managerchat.ReasoningInput{TurnID: "declared-checkout", Message: managerchat.Request{
+		Text: "新建工作并派一个 Codex Worker。绝对工作目录 " + repo + "。只读核对。", WorkerProfile: "codex",
+	}}
+	links, err := actionCommit(t, db, input, managerchat.Decision{Kind: managerchat.CreateWorkDecision, Title: "EPT 三平台差异", Instruction: "只读核对。"})
+	if err != nil || links.RunID == "" {
+		t.Fatal(links, err)
+	}
+	stop := start()
+	defer stop()
+	waitChatToken(t, root, router, links.RunID)
+	actual, err := os.ReadFile(filepath.Join(root, "cwd-"+strings.ToLower(links.RunID)))
+	want, resolveErr := filepath.EvalSymlinks(repo)
+	if err != nil || resolveErr != nil || strings.TrimSpace(string(actual)) != want {
+		t.Fatalf("process cwd = %q, want %q (%v, %v)", strings.TrimSpace(string(actual)), want, err, resolveErr)
+	}
+	if !strings.Contains(links.Message, repo) {
+		t.Fatal("receipt omitted the selected checkout", links.Message)
+	}
+}
+
+func TestWorkerDirectoryClarifiesBeforeChangingWork(t *testing.T) {
+	db, router := actionFixture(t)
+	dir, unrecorded := t.TempDir(), t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	project := func(title, cwd string) string {
+		data, err := json.Marshal(map[string]string{"kind": "project", "title": title, "default_cwd": cwd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return actionJSON(t, router, "POST", "/missions", string(data), "", 201)["id"].(string)
+	}
+	project("Recorded", dir)
+	other := project("Selected", missing)
+	foreign := t.TempDir()
+	if _, err := db.Exec(`INSERT INTO sessions(id,harness,host,cwd,profile,created_at,updated_at)
+		VALUES('S_imported','codex','foreign-test-host',?,'codex','','')`, foreign); err != nil {
+		t.Fatal(err)
+	}
+	decision := managerchat.Decision{Kind: managerchat.CreateWorkDecision, Title: "只读核对", Instruction: "只读核对。工作目录 " + dir}
+	for _, tc := range []struct{ name, clause, cwd, project string }{
+		{"unregistered", "工作目录：" + unrecorded, "", ""},
+		{"unavailable", "工作目录：" + missing, "", ""},
+		{"other-host", "工作目录：" + foreign, "", ""},
+		{"outside-binding", "工作目录：" + dir, unrecorded, ""},
+		{"outside-project", "工作目录：" + dir, "", other},
+		{"ambiguous", "工作目录：" + dir + "。工作目录：" + unrecorded, "", ""},
+		{"relative", "工作目录：../ep-services", "", ""},
+		{"list", "工作目录：" + dir + ", /also-mentioned", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := managerchat.ReasoningInput{TurnID: tc.name, Message: managerchat.Request{Text: "派 Worker。" + tc.clause, CWD: tc.cwd, ProjectID: tc.project}}
+			links, err := actionCommit(t, db, input, decision)
+			if err != nil || !links.Clarify || links.Message == "" {
+				t.Fatal(links, err)
+			}
+		})
+	}
+	var works, runs, pending int
+	if err := db.QueryRow("SELECT (SELECT count(*) FROM work_items),(SELECT count(*) FROM runs),(SELECT count(*) FROM pending_events)").Scan(&works, &runs, &pending); err != nil || works+runs+pending != 0 {
+		t.Fatal(works, runs, pending, err)
+	}
+	input := managerchat.ReasoningInput{TurnID: "reference-only", Message: managerchat.Request{
+		Text: "请核对 " + dir + "/README。摘录如下：\n> 工作目录：" + dir + "\n```text\n工作目录：" + dir + "\n```", ProjectID: other,
+	}}
+	links, err := actionCommit(t, db, input, decision)
+	if err != nil || links.RunID == "" || actionJSON(t, router, "GET", "/runs/"+links.RunID, "", "", 200)["cwd"] != missing {
+		t.Fatal("material references changed the project directory", links, err)
+	}
+	input = managerchat.ReasoningInput{TurnID: "invalid-revision", Message: managerchat.Request{Text: "调整指令。工作目录：" + dir}, CurrentWorkID: links.WorkID}
+	revised, err := actionCommit(t, db, input, managerchat.Decision{Kind: managerchat.UpdateWorkDecision, Instruction: "新的要求"})
+	if err != nil || !revised.Clarify || actionJSON(t, router, "GET", "/runs/"+links.RunID, "", "", 200)["status"] != "queued" {
+		t.Fatal("unsupported directory affected an existing Run", revised, err)
 	}
 }

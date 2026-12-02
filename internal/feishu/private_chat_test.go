@@ -19,6 +19,15 @@ import (
 func TestExistingCodexPrivateBindingUsesWebManagerDefault(t *testing.T) {
 	t.Setenv("PMC_RUNTIME_DISABLED", "1")
 	dir := t.TempDir()
+	t.Setenv("PMC_AGENT_CWD", dir)
+	repo := filepath.Join(dir, "team-workspace", "repos", "ep-services")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
 	fixtures := filepath.Join("..", "managerchat", "testdata")
 	t.Setenv("PMC_DSH_BIN", filepath.Join(fixtures, "dsh-conversation.sh"))
 	t.Setenv("FIXTURE_MANAGER_INPUT", filepath.Join(dir, "manager-input"))
@@ -33,6 +42,10 @@ func TestExistingCodexPrivateBindingUsesWebManagerDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer old.Close()
+	if _, err := old.Exec(`INSERT INTO sessions(id,harness,host,cwd,native_id,profile,created_at,updated_at)
+		VALUES('S_prior','codex',?,?,'prior','codex','','')`, host, repo); err != nil {
+		t.Fatal(err)
+	}
 	legacyBridge := feishu.New(old, wire)
 	admin := chi.NewRouter()
 	legacyBridge.Register(admin)
@@ -46,7 +59,7 @@ func TestExistingCodexPrivateBindingUsesWebManagerDefault(t *testing.T) {
 		msg.ChatType = "p2p"
 		return msg
 	}
-	code := call(t, admin, "POST", "/feishu/pairing", map[string]string{"label": "旧私聊", "profile": "codex", "cwd": dir}, 201)
+	code := call(t, admin, "POST", "/feishu/pairing", map[string]string{"label": "旧私聊", "profile": "codex"}, 201)
 	receive(t, legacyBridge, private("bind", code["command"].(string)))
 
 	startChat := func(db *sql.DB, api chi.Router) func() {
@@ -63,7 +76,7 @@ func TestExistingCodexPrivateBindingUsesWebManagerDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	previous, err := managerchat.Enqueue(t.Context(), tx, managerchat.Request{RequestID: "feishu:old", Text: question, Profile: "codex", CWD: dir})
+	previous, err := managerchat.Enqueue(t.Context(), tx, managerchat.Request{RequestID: "feishu:old", Text: question, Profile: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,15 +139,25 @@ func TestExistingCodexPrivateBindingUsesWebManagerDefault(t *testing.T) {
 	if runs := items(t, api, "/runs"); len(runs) != 0 {
 		t.Fatal("simple conversation created runs", runs)
 	}
-	t.Setenv("PMC_TEST_MANAGER_DECISION", `"{\"kind\":\"create_work\",\"reply\":\"收到\",\"title\":\"核对发布\",\"instruction\":\"核对发布记录\"}"`)
-	receive(t, bridge, private("delegate", "请派 Worker 核对发布记录"))
+	t.Setenv("PMC_TEST_MANAGER_DECISION", `"{\"kind\":\"create_work\",\"reply\":\"收到\",\"title\":\"EPT 三平台差异只读核对（飞书试用）\",\"instruction\":\"只读核对，勿修改。\"}"`)
+	msg := private("delegate", "请新建一件工作『EPT 三平台差异只读核对（飞书试用）』，并明确派一个 Codex Worker。绝对工作目录 "+repo+"。只读核对，勿修改。")
+	receive(t, bridge, msg)
+	receive(t, bridge, msg)
 	wait(t, func() bool { return len(wire.recorded("delegate")) == 1 })
 	runs := items(t, api, "/runs")
 	if len(runs) != 1 {
 		t.Fatal("delegation did not create exactly one Run", runs, wire.recorded("delegate"))
 	}
 	run := runs[0].(map[string]any)
-	if run["role"] != "worker" || run["profile"] != "codex" || run["cwd"] != dir || !strings.Contains(wire.recorded("delegate")[0].text, run["id"].(string)) {
+	if run["role"] != "worker" || run["profile"] != "codex" || run["cwd"] != repo || !strings.Contains(wire.recorded("delegate")[0].text, repo) || !strings.Contains(wire.recorded("delegate")[0].text, run["id"].(string)) {
 		t.Fatal("delegation lost the paired executor or receipt", run, wire.recorded("delegate"))
+	}
+	receive(t, bridge, private("unregistered", "请新建工作，派一个 Codex Worker，工作目录："+t.TempDir()+"。只读核对。"))
+	wait(t, func() bool { return len(wire.recorded("unregistered")) == 1 })
+	notice := wire.recorded("unregistered")[0].text
+	var works, attempts int
+	if err := db.QueryRow("SELECT (SELECT count(*) FROM work_items),(SELECT count(*) FROM runs)").Scan(&works, &attempts); err != nil ||
+		works != 1 || attempts != 1 || !strings.Contains(notice, "没有派工") {
+		t.Fatal("rejected directory dispatched or lost its private reply", err, works, attempts, notice)
 	}
 }
