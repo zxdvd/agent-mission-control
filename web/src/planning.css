@@ -7,7 +7,7 @@
 .planning-heading { font-weight: 650; font-size: 15px; }
 .planning-wrap { flex-wrap: wrap; }
 .planning-toolbar .planning-search { flex: 0 1 330px; }
-.planning-filter { width: auto; max-width: 100%; }
+.planning-toolbar .planning-filter { width: auto; max-width: 100%; }
 .planning-plan-stack { gap: 15px; }
 .planning-plan-row { cursor: default; }
 .planning-entry-title { font-size: 14px; font-weight: 650; text-align: left; overflow-wrap: anywhere; }

@@ -507,7 +507,7 @@ function Sidebar({ page, navigate, onSearch, theme, toggleTheme }: {
     </button>
     <nav aria-label="主导航" className="primary-nav">
       <div className="nav-group"><div className="nav-heading">工作空间</div>{workspaceNav.map(button)}</div>
-      <div className="nav-group"><div className="nav-heading">自动化</div>{automaticNav.map(button)}{button(otherNav[1])}</div>
+      <div className="nav-group"><div className="nav-heading">自动化</div>{automaticNav.map(button)}</div>
       <div className="side-bottom">{button(otherNav[0])}
         <div className="side-foot row">
           <div className="avatar" aria-hidden="true">P</div>
@@ -543,7 +543,7 @@ function Topbar({ page, onMenu, onSearch, onCreate }: {
     <div className="top-actions">
       <span className="sync">{status}</span>
       <button className="iconbtn" type="button" aria-label="打开全局搜索" title="搜索（⌘/Ctrl + K）" onClick={onSearch}><Icon name="search" /></button>
-      <button className="btn primary" type="button" aria-label={createTitles[defaultCreate[page]]} onClick={onCreate}><Icon name="plus" size="sm" /><span className="new-label">{action}</span></button>
+      {page !== 'missions' && <button className="btn primary" type="button" aria-label={createTitles[defaultCreate[page]]} onClick={onCreate}><Icon name="plus" size="sm" /><span className="new-label">{action}</span></button>}
     </div>
   </header>
 }

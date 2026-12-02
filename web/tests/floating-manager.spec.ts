@@ -37,7 +37,8 @@ test('Manager uses an explicitly selected project across both chat surfaces and 
   await chat.getByRole('textbox', { name: 'Manager 消息' }).fill(draft)
   await chat.getByRole('button', { name: minimizeName, exact: true }).click()
   await page.getByRole('button', { name: '关闭详情' }).click()
-  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Manager', exact: true }).click()
+  await page.getByRole('button', { name: launcherName, exact: true }).click()
+  await chat.getByRole('button', { name: '完整页面', exact: true }).click()
 
   const manager = page.getByRole('main')
   const composer = manager.getByRole('textbox', { name: 'Manager 消息' })
@@ -225,7 +226,7 @@ test('the mobile chat launcher works over a deep-linked Work drawer and restores
   await expect(composer).toHaveValue('在手机上与详情并存的草稿')
 })
 
-test('existing Manager Run deep links and the original sidebar entry are preserved', async ({ page, request }) => {
+test('Manager opens from the floating chat and existing Run deep links', async ({ page, request }) => {
   const prompt = '旧 Manager 链接打开的本地 Run'
   const created = await request.post('/api/v1/runs', { headers, data: { target_kind: 'manager', prompt, independent: true } })
   expect(created.ok(), await created.text()).toBeTruthy()
@@ -242,12 +243,15 @@ test('existing Manager Run deep links and the original sidebar entry are preserv
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByText('总览', { exact: true }).click()
-  await nav.getByText('Manager', { exact: true }).click()
+  await expect(nav.getByRole('button', { name: 'Manager', exact: true })).toHaveCount(0)
+  const launcher = page.getByRole('button', { name: launcherName, exact: true })
+  await launcher.click()
+  await page.getByRole('dialog', { name: panelName, exact: true }).getByRole('button', { name: '完整页面', exact: true }).click()
   await expect(page).toHaveURL(/#\/manager$/)
   await expect(page.getByRole('textbox', { name: 'Manager 消息' })).toHaveCount(1)
   await expect(page.getByRole('article', { name: prompt, exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: minimizeName, exact: true }).click()
   await expect(page).toHaveURL(/#\/overview$/)
   await expect(page.getByRole('dialog', { name: panelName, exact: true })).toBeHidden()
-  await expect(page.getByRole('button', { name: launcherName, exact: true })).toBeFocused()
+  await expect(launcher).toBeFocused()
 })

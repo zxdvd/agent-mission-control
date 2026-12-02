@@ -16,9 +16,16 @@ async function connect(page: Page, route: string) {
   await login.getByRole('button', { name: /连接|保存|登录/ }).click()
 }
 
-test('new project is the default and the existing create link can still create a service', async ({ page, request }) => {
+test('Goals and Projects has one labeled create action, and the existing create link still works', async ({ page, request }) => {
   await connect(page, '#/missions')
-  await page.locator('.page').getByRole('button', { name: '新建项目', exact: true }).click()
+  const createProject = page.getByRole('button', { name: '新建项目', exact: true })
+  await expect(createProject).toHaveCount(1)
+  await expect(createProject).toHaveText('新建项目', { useInnerText: true })
+  await page.setViewportSize({ width: 390, height: 740 })
+  await expect(createProject).toHaveCount(1)
+  await expect(createProject).toHaveText('新建项目', { useInnerText: true })
+  await expect(createProject).toBeInViewport()
+  await createProject.click()
   const form = page.getByRole('dialog', { name: '新建项目' })
   const kind = form.getByRole('combobox', { name: '类型', exact: true })
   await expect(kind).toHaveValue('project')
