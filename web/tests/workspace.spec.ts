@@ -51,7 +51,7 @@ test('a work detail link opens the persisted record on mobile and returns to the
   await expect(page).toHaveURL(/#\/work\?status=open$/)
   await expect(page.getByRole('main')).toContainText(work.title)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
-  await expect(page.locator('#topbar').getByRole('button', { name: '新建工作' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '新建工作', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '打开导航' }).click()
   const menu = page.getByRole('dialog', { name: '主导航菜单' })
   await menu.getByRole('button', { name: '切换主题' }).click()
@@ -106,7 +106,7 @@ test('the overview saves separate answers and withdrawal reasons in one batch', 
 
 test('creating a responsibility in the browser makes its outcome available in the CLI', async ({ page, baseURL }) => {
   await connect(page, '#/work')
-  await page.locator('#topbar').getByRole('button', { name: '新建工作' }).click()
+  await page.getByRole('button', { name: '新建工作', exact: true }).click()
   const form = page.getByRole('dialog').filter({ has: page.getByLabel('工作标题') })
   const title = '浏览器提交的发布跟进'
   await form.getByLabel('工作标题').fill(title)

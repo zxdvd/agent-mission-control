@@ -6,10 +6,10 @@ import { Delivery, ArtifactDetail, ArtifactCreate, VerificationDetail } from './
 import { Work, Missions, Plans, WorkDetail, MissionDetail, PlanDetail, WorkCreate, MissionCreate, PlanCreate } from './Planning'
 import { Schedules, Activity, Settings, Manager, ManagerLauncher, ManagerSession, RunDetail, ScheduleDetail, ScheduleCreate, RunCreate } from './Operations'
 import type { ManagerDetailKind } from './ManagerConversation'
-import { automaticNav, createTitles, details, isCreateKind, isDetailKind, isPage, navItems, otherNav, readRoute, routeHash, workspaceNav } from './navigation'
-import type { CreateKind, DetailKind, DetailTab, Page, Route } from './navigation'
+import { automaticNav, createTitles, details, getPageCreateAction, isCreateKind, isDetailKind, isPage, navItems, otherNav, readRoute, routeHash, workspaceNav } from './navigation'
+import type { CreateAction, CreateKind, DetailKind, DetailTab, Page, Route } from './navigation'
 import { authRequiredEvent, connectWebSession, disconnectWebSession, getWebSession, subscribeWebSession } from './api'
-import { AppContext, api, Icon, useData } from './shared'
+import { AppContext, api, CreateActionButton, Icon, useData } from './shared'
 import type { Theme } from './shared'
 import { AuthPrompt, Modal, Search } from './overlays'
 import './styles.css'
@@ -46,11 +46,6 @@ const createComponents: Record<CreateKind, ComponentType> = {
   update: UpdateCreate,
   schedule: ScheduleCreate,
   run: RunCreate,
-}
-
-const defaultCreate: Record<Page, CreateKind> = {
-  overview: 'work', delivery: 'artifact', work: 'work', missions: 'mission', plans: 'plan',
-  schedules: 'schedule', activity: 'run', settings: 'work', manager: 'work',
 }
 
 type OpenModal = { kind: 'search'; text: string } | { kind: 'create'; entity: CreateKind }
@@ -404,9 +399,11 @@ function App() {
   }, [])
 
   const detailTab: DetailTab = route.detail?.tab ?? 'overview'
+  const createAction = getPageCreateAction(route)
   const context = {
     navigate, open, close, notify, refresh, query: route.query, replaceQuery, theme, setTheme, toggleTheme, search, detailTab, setDetailTab,
     authorize, signOut, signingOut, authenticated, revision, authRevision,
+    pageCreate: createAction.placement === 'pageHeader' ? createAction : undefined,
   }
 
   const View = route.page === 'manager' ? null : pages[route.page]
@@ -434,7 +431,7 @@ function App() {
       </aside>
       <main className="main" inert={menuOpen}>
         <Topbar page={route.page} onMenu={() => { rememberFocus(); setMenuOpen(true) }}
-          onSearch={showSearch} onCreate={() => open('create', defaultCreate[route.page])} />
+          onSearch={showSearch} createAction={createAction.placement === 'topbar' ? createAction : undefined} />
         <div id="content" className="content" tabIndex={-1} ref={contentRef}>
           <div className={route.page === 'overview' ? 'page overview-page' : 'page'}>
             {View ? <View /> : <Manager onOpenDetail={open} onMinimize={minimizeChat} />}
@@ -542,18 +539,16 @@ function Sidebar({ page, navigate, onSearch, theme, toggleTheme }: {
   </>
 }
 
-function Topbar({ page, onMenu, onSearch, onCreate }: {
+function Topbar({ page, onMenu, onSearch, createAction }: {
   page: Page
   onMenu(): void
   onSearch(): void
-  onCreate(): void
+  createAction?: CreateAction
 }) {
   const { data, loading } = useData('shell-doctor', (signal) => api('/doctor', { signal }))
   const title = page === 'overview' ? '工作总览' : navItems.find((item) => item.page === page)?.title
   const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date())
   const status = data?.status === 'ok' ? 'PMC 服务已连接' : loading ? '正在连接 PMC' : 'PMC 服务待连接'
-  const action = page === 'overview' || page === 'settings' || page === 'manager' ? '新建' : createTitles[defaultCreate[page]]
-
   return <header id="topbar" className="topbar">
     <div className="crumb">
       <button className="iconbtn mobile-menu" type="button" aria-label="打开导航" onClick={onMenu}><Icon name="menu" /></button>
@@ -563,8 +558,8 @@ function Topbar({ page, onMenu, onSearch, onCreate }: {
     </div>
     <div className="top-actions">
       <span className="sync">{status}</span>
-      <button className="iconbtn" type="button" aria-label="打开全局搜索" title="搜索（⌘/Ctrl + K）" onClick={onSearch}><Icon name="search" /></button>
-      {page !== 'missions' && <button className="btn primary" type="button" aria-label={createTitles[defaultCreate[page]]} onClick={onCreate}><Icon name="plus" size="sm" /><span className="new-label">{action}</span></button>}
+      <button className="iconbtn topbar-search" type="button" aria-label="打开全局搜索" title="搜索（⌘/Ctrl + K）" onClick={onSearch}><Icon name="search" /></button>
+      {createAction && <CreateActionButton action={createAction} />}
     </div>
   </header>
 }

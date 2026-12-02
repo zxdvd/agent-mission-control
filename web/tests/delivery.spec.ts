@@ -56,6 +56,42 @@ test('switching Delivery scope clears previous filters and selection while prese
   await expect(page).toHaveURL(/#\/delivery\?audience=review&sort=observed&compact=1$/)
 })
 
+test('offers one way to clear all filters when Delivery has no matches', async ({ page }) => {
+  const artifact = {
+    id: 'A_clear-filters', title: '清除筛选后可见的产物', uri: 'https://fixture.invalid/team/repo/-/merge_requests/6',
+    project: 'team/repo', kind: 'gitlab_mr', management_mode: 'tracked',
+    delivery: { freshness: 'fresh', merge: 'open', review: 'approved', verification: 'unknown', deployment: 'unconfirmed' },
+  }
+  await page.route(/\/api\/v1\/delivery\?/, route => {
+    const params = new URL(route.request().url()).searchParams
+    const filtered = ['q', 'platform', 'management_mode'].some(key => params.has(key))
+    return route.fulfill({ json: { items: filtered ? [] : [artifact], next_cursor: '', coverage: { state: 'confirmed' } } })
+  })
+  await connect(page)
+  await page.goto('/#/delivery?platform=gitlab&management_mode=managed&q=missing&sort=observed&compact=1')
+
+  const main = page.getByRole('main')
+  const clear = main.getByRole('button', { name: /^清除(筛选|条件)$/ })
+  await expect(main.getByText('未找到匹配产物', { exact: true })).toBeVisible()
+  await expect(clear).toHaveCount(1)
+  await expect(clear).toHaveText('清除筛选')
+  await expect(clear).toBeEnabled()
+
+  await main.getByRole('button', { name: '来源：GitLab' }).click()
+  await expect(main.getByRole('button', { name: '纳管：持续跟进' })).toBeVisible()
+  await main.getByRole('button', { name: /^筛选/ }).click()
+  await expect(main.getByLabel('纳管筛选')).toHaveValue('managed')
+  await expect(main.getByLabel('来源筛选')).toHaveValue('')
+  await expect(clear).toHaveCount(1)
+  await expect(clear).toHaveText('清除条件')
+  await clear.click()
+
+  await expect(page).toHaveURL(/#\/delivery\?sort=observed&compact=1$/)
+  await expect(main.getByLabel('搜索产物')).toHaveValue('')
+  await expect(main.getByLabel('纳管筛选')).toHaveValue('')
+  await expect(main.getByText(artifact.title, { exact: true })).toBeVisible()
+})
+
 test.describe('current Delivery and creation time', () => {
   test.use({ timezoneId: 'Asia/Shanghai' })
 
@@ -213,6 +249,7 @@ test('open Delivery observes source sync, a failed refresh and recovery without 
     project: 'team/repo', kind: 'gitlab_mr', management_mode: 'tracked', discovery_reasons: ['owned'], observation_supported: true,
     delivery: { freshness: 'fresh', merge: 'open', review: 'approved', verification: 'unknown', deployment: 'unconfirmed' },
   }
+  await page.clock.install()
   await page.route('**/api/v1/discovery/refresh', async route => {
     queued = true
     acceptedAt = new Date().toISOString()
@@ -230,6 +267,7 @@ test('open Delivery observes source sync, a failed refresh and recovery without 
   await connect(page)
   const main = page.getByRole('main')
   const ready = main.getByRole('button', { name: /^待合并/ })
+  const refresh = main.getByRole('button', { name: /^(刷新缓存|重试同步)$/ })
   await ready.click()
   await expect(main.getByText('正在首次同步，数量尚未确认')).toBeVisible()
   await expect(ready).not.toContainText('0')
@@ -237,19 +275,34 @@ test('open Delivery observes source sync, a failed refresh and recovery without 
   transition('confirmed')
   await expect(ready).toContainText('0', { timeout: 8000 })
   await expect(main.getByText('0 个产物')).toBeVisible()
-  await main.getByRole('button', { name: '刷新缓存', exact: true }).click()
+  await expect(refresh).toHaveText('刷新缓存')
+  await refresh.click()
   await expect(main.getByText('正在刷新 SCM 缓存，数量待核对')).toBeVisible()
+  await expect(refresh).toBeDisabled()
   await expect(ready).not.toContainText('0')
 
   transition('error')
   await expect(main.getByText('SCM 同步失败，保留缓存产物')).toBeVisible({ timeout: 8000 })
   await expect(ready).not.toContainText('0')
   await expect(main.getByText('当前数量未知')).toBeVisible()
+  await expect(refresh).toHaveCount(1)
+  await expect(refresh).toHaveText('重试同步')
+  await refresh.click()
+  await expect(main.getByText('正在刷新 SCM 缓存，数量待核对')).toBeVisible()
+
+  await page.clock.fastForward(15_000)
+  await expect(main.getByText('SCM 同步尚未完成，数量待核对')).toBeVisible()
+  await expect(refresh).toHaveCount(1)
+  await expect(refresh).toHaveText('重试同步')
+  await refresh.click()
+  await expect(main.getByText('正在刷新 SCM 缓存，数量待核对')).toBeVisible()
 
   transition('confirmed')
   await expect(ready).toContainText('0', { timeout: 8000 })
   await expect(main.getByText('0 个产物')).toBeVisible()
   await expect(main.getByText('SCM 同步失败，保留缓存产物')).toBeHidden()
+  await expect(refresh).toHaveText('刷新缓存')
+  await expect(refresh).toBeEnabled()
 
   // A Watch completion changes readiness without another Discovery status transition.
   watchConfirmed = true

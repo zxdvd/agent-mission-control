@@ -48,7 +48,7 @@ test('open tabs follow login and logout without losing an unfinished work form',
   await connect(page)
   await expect(prompt(workTab)).toBeHidden()
 
-  await workTab.locator('#topbar').getByRole('button', { name: '新建工作' }).click()
+  await workTab.getByRole('button', { name: '新建工作', exact: true }).click()
   const draft = workTab.getByLabel('工作标题')
   await draft.fill('跨标签重新登录后应保留的草稿')
   const createLink = workTab.url()

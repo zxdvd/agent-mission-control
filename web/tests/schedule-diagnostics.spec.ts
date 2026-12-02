@@ -105,3 +105,36 @@ test('lists out-of-sync artifacts in Activity Diagnostics with real detail links
   const detail = page.getByRole('dialog', { name: '产物详情' })
   await expect(detail.getByRole('heading', { name: title })).toBeVisible()
 })
+
+test('Activity Diagnostics offers one settings action on desktop and mobile', async ({ page }) => {
+  await connect(page, 'activity?tab=diagnostics')
+  const main = page.getByRole('main')
+  await expect(main.getByRole('heading', { name: '运行环境' })).toBeVisible()
+  const settings = main.getByRole('button', { name: '系统设置', exact: true })
+  await expect(settings).toHaveCount(1)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(settings).toHaveCount(1)
+  await settings.click()
+  await expect(main.getByRole('heading', { name: '设置', exact: true })).toBeVisible()
+})
+
+test('Activity Diagnostics offers one action to retry loading runs to reconcile', async ({ page }) => {
+  await connect(page, 'activity?tab=diagnostics')
+  const main = page.getByRole('main')
+  const refresh = main.getByRole('button', { name: '刷新', exact: true })
+
+  const path = (url: URL) => url.pathname === '/api/v1/runs' && url.searchParams.get('reconcile') === 'true'
+  const failure = '暂时无法读取待核对的执行'
+  await page.route(path, route => route.fulfill({ status: 503, json: { error: { message: failure } } }))
+  await refresh.click()
+  const alert = main.getByRole('alert').filter({ hasText: failure })
+  await expect(alert).toBeVisible()
+  await expect(refresh.or(alert.getByRole('button', { name: '重试', exact: true }))).toHaveCount(1)
+
+  await page.unroute(path)
+  const recovered = page.waitForResponse(response => path(new URL(response.url())) && response.ok())
+  await refresh.click()
+  await recovered
+  await expect(alert).toBeHidden()
+})

@@ -13,6 +13,7 @@ import { FeishuSettings, SCMSettings } from './IntegrationSettings'
 import { ModelSettings } from './ModelSettings'
 import { ManagerHistory, managerFocusLabel, managerMessagesPath, useManagerConversation } from './ManagerConversation'
 import type { ManagerDetailKind, ManagerFocus, ManagerTurn } from './ManagerConversation'
+import { activityTabs, readActivityView } from './navigation'
 import type { DetailTab } from './navigation'
 import { useBrowserAction } from './ManagerActions'
 import type { BrowserAction } from './ManagerActions'
@@ -75,9 +76,7 @@ export function Schedules() {
   const { act, busy, error } = useOperationAction(list.reload)
   const schedules = list.data?.items || []
   return <>
-    <PageHeader title="定时接续" subtitle="等待时不占执行资源。安排未来检查、周期巡检与局部责任接续。">
-      <button className="btn primary" type="button" onClick={() => open('create', 'schedule')}><Icon name="plus" size={15} /> 新建安排</button>
-    </PageHeader>
+    <PageHeader title="定时接续" subtitle="等待时不占执行资源。安排未来检查、周期巡检与局部责任接续。" />
     {error && <ErrorNote>{error}</ErrorNote>}
     <div className="panel">
       <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !schedules.length ? '暂无定时安排' : undefined} retry={list.reload} />
@@ -162,11 +161,6 @@ export function ScheduleDetail({ id }: { id: string }) {
     </>}
   </>
 }
-
-const activityTabs = [
-  ['all', '全部动态'], ['results', '重要成果'], ['external', '外部事实'], ['operations', 'Manager 经营'],
-  ['runs', '执行记录'], ['pending', '待执行'], ['diagnostics', '诊断'],
-]
 
 function activityKind(entry: Row) {
   const kind = String(entry.kind || '')
@@ -361,7 +355,7 @@ function Diagnostics({ target, targetKind }: { target: string; targetKind: strin
       <div className="panel-head"><h3>待核对的执行</h3>
         <button className="link" type="button" onClick={runs.reload}><Icon name="refresh" size={13} /> 刷新</button>
       </div>
-      <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.loading && !runs.data?.items.length ? '暂无已知的待核对执行' : undefined} retry={runs.reload} />
+      <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.loading && !runs.data?.items.length ? '暂无已知的待核对执行' : undefined} />
       <RunRows runs={runs.data?.items || []} />
       <Pagination previous={runs.previous} next={runs.next} />
     </div>
@@ -392,7 +386,7 @@ function Diagnostics({ target, targetKind }: { target: string; targetKind: strin
       <Pagination previous={artifacts.previous} next={artifacts.next} />
     </div>
     {system.data?.runtime && <div className="panel">
-      <div className="panel-head"><h3>运行环境</h3><button className="link" type="button" onClick={() => navigate('settings')}>系统设置 <Icon name="chevron" size={13} /></button></div>
+      <div className="panel-head"><h3>运行环境</h3></div>
       <SettingsRow label="Work Agent · Codex" desc={system.data.runtime.worker?.reason}><RuntimeTag runtime={system.data.runtime.worker} /></SettingsRow>
       <SettingsRow label="自动 Manager · DSH" desc={system.data.runtime.manager?.reason}><RuntimeTag runtime={system.data.runtime.manager} /></SettingsRow>
     </div>}
@@ -400,16 +394,13 @@ function Diagnostics({ target, targetKind }: { target: string; targetKind: strin
 }
 
 export function Activity() {
-  const { navigate, open, query } = useApp()
-  const requestTab = query.get('tab') || query.get('view') || 'all'
-  const alias: Record<string, string> = { '成果': 'results', '外部事实': 'external', '经营': 'operations', updates: 'operations' }
-  const chosen = alias[requestTab] || requestTab
-  const tab = activityTabs.some(([value]) => value === chosen) ? chosen : 'all'
+  const { navigate, query } = useApp()
+  const { tab, requested } = readActivityView(query)
   const target = query.get('target') || query.get('object_id') || ''
   const executionTabs = ['runs', 'pending', 'diagnostics']
   const targetKind = executionTabs.includes(tab) ? query.get('target_kind') || '' : ''
   const requestedKind = query.get('kind') || ''
-  const kind = requestedKind && !requestedKind.includes('.') && requestTab === 'updates' ? `update.${requestedKind}` : requestedKind
+  const kind = requestedKind && !requestedKind.includes('.') && requested === 'updates' ? `update.${requestedKind}` : requestedKind
   const category = query.get('category') === 'planning' && tab === 'operations' ? 'planning' : tab
   const executionFilterKey = JSON.stringify([target, targetKind])
   function selectTab(value: string) {
@@ -420,8 +411,7 @@ export function Activity() {
   }
   return <>
     <PageHeader title="动态与执行" subtitle="重要业务变化和共享事实；运行记录按需查看，不占据日常注意力。">
-      <button className="btn optional" type="button" onClick={() => navigate('settings')}><Icon name="settings" size={15} /> 系统设置</button>
-      {tab === 'runs' && <button className="btn primary" type="button" onClick={() => open('create', 'run')}><Icon name="plus" size={15} /> 新建执行</button>}
+      <button className="btn" type="button" onClick={() => navigate('settings')}><Icon name="settings" size={15} /> 系统设置</button>
     </PageHeader>
     <nav className="tabs" aria-label="动态与执行分类">
       {activityTabs.map(([value, label]) => <button className={`tab ${value === tab ? 'active' : ''}`} type="button" key={value}
@@ -617,7 +607,6 @@ export function Settings() {
   const { theme, toggleTheme, authorize, signOut, signingOut, authenticated, refresh, authRevision, query } = useApp()
   const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
   const concurrency = useData<Concurrency>('/runtime/concurrency', () => api<Concurrency>('/runtime/concurrency'))
-  const reload = refresh
   const doctor = system.data
   const panel = query.get('panel')
   useEffect(() => {
@@ -625,9 +614,9 @@ export function Settings() {
   }, [panel])
   return <>
     <PageHeader title="设置" subtitle="独立控制面与可选执行能力。">
-      <button className="btn" type="button" onClick={reload}><Icon name="refresh" size={14} /> 刷新状态</button>
+      <button className="btn" type="button" onClick={refresh}><Icon name="refresh" size={14} /> 刷新状态</button>
     </PageHeader>
-    <State loading={system.loading && !doctor} error={system.error} retry={reload} />
+    <State loading={system.loading && !doctor} error={system.error} />
     {doctor?.restore_pending && <ErrorNote>备份恢复完成后，自动运行处于暂停状态，等待服务器管理员完成核对。</ErrorNote>}
     <div className="settings-grid">
       <section className="panel" id="settings-panel-environment">

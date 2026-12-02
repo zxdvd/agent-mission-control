@@ -149,6 +149,7 @@ export function Delivery() {
   const noCount = Boolean(list.error) || !list.data || (!records.length && (readyUnknown || countUnconfirmed))
   const cachedCount = `${records.length} 项缓存产物 · 总数待核对`
   const refreshLocked = saving || Boolean(pendingDiscovery && !pendingDiscovery.timedOut)
+  const retryDiscovery = availability === 'error' || availability === 'timeout'
 
   function visibleCount(rollup: DeliveryScope | undefined, key: string, local = false) {
     if (availability && !local && rollup?.counts[key] === 0) return '—'
@@ -252,7 +253,7 @@ export function Delivery() {
       <span className="grow" />
       <span className="tiny muted result-count" role="status">{noCount ? '数量未确认' : countUnconfirmed ? cachedCount : `${records.length}${list.data?.next_cursor ? '+' : ''} 个产物`}</span>
       <button className="btn density-btn" onClick={toggleDensity}><Icon name="list" size="sm" />{compact ? '舒适' : '紧凑'}</button>
-      <button className="btn small" onClick={refreshCache} disabled={refreshLocked}><Icon name="refresh" size="sm" />刷新缓存</button>
+      {!retryDiscovery && <button className="btn small" onClick={refreshCache} disabled={refreshLocked}><Icon name="refresh" size="sm" />刷新缓存</button>}
     </div>
     {advanced ? <div className="advanced-filters">
       {fields.map(([key, label, options]) => <label key={key}><span>{label}</span><select className="details-field" aria-label={`${label}筛选`} value={query.get(key) || ''}
@@ -276,7 +277,7 @@ export function Delivery() {
         {availability === 'unconfigured' && <div className="tiny muted">可手工登记产物，或运行 <code>{'pmc artifact add <URL>'}</code></div>}
       </div>
       {availability === 'unconfigured' && <button className="btn small" onClick={() => navigate('settings')}>前往设置</button>}
-      {['error', 'timeout'].includes(availability) && <button className="btn small" disabled={refreshLocked} onClick={refreshCache}>重试同步</button>}
+      {retryDiscovery && <button className="btn small" disabled={refreshLocked} onClick={refreshCache}>重试同步</button>}
     </div>}
     {view === 'sync' && <div className="inline-alert"><Icon name="alert" size="sm" /><span>保留上次成功快照。未知和陈旧状态不计入已确认的可操作数量。</span></div>}
     {flashedErrors.length > 0 && <State error={flashedErrors.join('；')} />}
@@ -301,7 +302,7 @@ export function Delivery() {
           <th className="title-col">产物</th><th scope="col">创建时间</th><th>外部 Review</th><th>独立审查</th><th>合并</th><th>生产部署</th><th>纳管</th><th>最近确认 / 同步</th></tr></thead>
         <tbody>{records.map(a => <ArtifactRow key={a.id} artifact={a} selected={selected.has(a.id)} onSelect={() => toggle(a.id)} onOpen={() => open('artifact', a.id)} />)}</tbody>
       </table></div>}
-      {list.data && !records.length && filtered && <div className="row delivery-empty-action"><button className="btn small" onClick={clearFilters}>清除筛选</button></div>}
+      {list.data && !records.length && filtered && !advanced && <div className="row delivery-empty-action"><button className="btn small" onClick={clearFilters}>清除筛选</button></div>}
       <div className="tablefoot"><span>{noCount ? '当前数量未知' : countUnconfirmed ? `显示 ${cachedCount}` : `显示 ${records.length} 项${scopeSummary?.counts.all !== undefined ? ` / ${scopeSummary.counts.all} 项缓存产物` : ''}`}</span>
         <div className="row">
           {query.has('cursor') && <button className="link" onClick={() => change({ cursor: '' }, true)}>回到首页</button>}

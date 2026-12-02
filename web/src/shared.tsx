@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { icons } from './icon-names'
-import type { DetailTab } from './navigation'
+import { createTitles } from './navigation'
+import type { CreateAction, DetailTab } from './navigation'
 
 export type Row = Record<string, any>
 export type Theme = 'light' | 'dark'
@@ -16,6 +17,7 @@ type AppContextValue = {
   refresh(): void
   query: URLSearchParams
   replaceQuery(query: URLSearchParams): void
+  pageCreate: CreateAction | undefined
   detailTab: DetailTab
   setDetailTab(tab: DetailTab): void
   theme: Theme
@@ -118,10 +120,24 @@ export function Icon({ name, size }: { name: string; size?: number | string }) {
   </span>
 }
 
+export function CreateActionButton({ action }: { action: CreateAction }) {
+  const { open } = useApp()
+  const title = createTitles[action.kind]
+  const inTopbar = action.placement === 'topbar'
+  return <button className="btn primary" type="button" aria-label={inTopbar ? title : undefined}
+    onClick={() => open('create', action.kind)}>
+    <Icon name="plus" size={inTopbar ? 'sm' : undefined} />
+    <span className={inTopbar ? 'new-label' : undefined}>{action.label ?? title}</span>
+  </button>
+}
+
 export function PageHeader({ title, subtitle, children }: { title: ReactNode; subtitle?: ReactNode; children?: ReactNode }) {
+  const { pageCreate } = useApp()
   return <header className="pagehead">
     <div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>
-    {children && <div className="row">{children}</div>}
+    {(children || pageCreate) && <div className="row">
+      {children}{pageCreate && <CreateActionButton action={pageCreate} />}
+    </div>}
   </header>
 }
 

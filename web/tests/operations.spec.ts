@@ -134,3 +134,24 @@ test('persists concurrency settings and rejects a stale editor', async ({ page, 
   await expect(work).toHaveValue('11')
   await expect(urgent).toHaveValue('2')
 })
+
+test('Settings offers one action to recover from a failed status request', async ({ page }) => {
+  await connect(page, 'settings')
+  const main = page.getByRole('main')
+  const refresh = main.getByRole('button', { name: '刷新状态', exact: true })
+  const healthy = main.getByText('健康', { exact: true })
+  await expect(healthy).toBeVisible()
+
+  const path = '**/api/v1/doctor'
+  const failure = '暂时无法读取 PMC 状态'
+  await page.route(path, route => route.fulfill({ status: 503, json: { error: { message: failure } } }))
+  await refresh.click()
+  const alert = main.getByRole('alert').filter({ hasText: failure })
+  await expect(alert).toBeVisible()
+  await expect(refresh.or(alert.getByRole('button', { name: '重试', exact: true }))).toHaveCount(1)
+
+  await page.unroute(path)
+  await refresh.click()
+  await expect(alert).toBeHidden()
+  await expect(healthy).toBeVisible()
+})

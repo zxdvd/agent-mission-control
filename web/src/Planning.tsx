@@ -76,10 +76,6 @@ function StateTag({ value, options }: { value: string; options: Choices }) {
   const item = options[value] ?? { title: value || '未知' }
   return <span className={`tag ${item.color ?? ''}`}>{item.title}</span>
 }
-function CreateButton({ kind, children }: { kind: string; children: ReactNode }) {
-  const app = useApp()
-  return <button className="btn primary" type="button" onClick={() => app.open('create', kind)}><Icon name="plus" />{children}</button>
-}
 function TargetLink({ kind, id, children }: { kind: string; id: string; children?: ReactNode }) {
   const app = useApp()
   if (!id) return <>—</>
@@ -145,7 +141,7 @@ export function Work() {
   const error = loadingWork.error
   const loading = loadingWork.loading
   return <>
-    <PageHeader title="工作事项" subtitle="跟进责任、执行状态与实际交付。"><CreateButton kind="work">新建工作</CreateButton></PageHeader>
+    <PageHeader title="工作事项" subtitle="跟进责任、执行状态与实际交付。" />
     <TabBar label="工作状态" selected={selected} tabs={workTabs} choose={chooseTab} />
     <div className="toolbar planning-toolbar">
       <Search label="搜索工作事项" value={search} submit={value => choose({ q: value })} />
@@ -192,7 +188,7 @@ export function Missions() {
   const path = endpoint('/missions', { q: search, kind, status: query.get('status') ?? '', cursor, include_work_counts: 'true' })
   const missions = useData(path, signal => list(path, signal))
   return <>
-    <PageHeader title="目标与项目" subtitle="项目、长期目标和持续服务。"><CreateButton kind="mission">新建项目</CreateButton></PageHeader>
+    <PageHeader title="目标与项目" subtitle="项目、长期目标和持续服务。" />
     <div className="toolbar planning-toolbar">
       <Search label="搜索目标与项目" value={search} submit={value => choose({ q: value })} />
       <select className="details-field planning-filter" aria-label="筛选目标类型" value={kind} onChange={event => choose({ kind: event.target.value })}>
@@ -264,9 +260,9 @@ export function Plans() {
   return <>
     <PageHeader title="滚动规划" subtitle="按实际结果安排近期重点、阶段成果和长期方向。">
       <button type="button" className="btn optional" onClick={() => navigate('activity', new URLSearchParams({ tab: 'operations', category: 'planning' }))}><Icon name="activity" />查看动态</button>
-      <CreateButton kind="plan">新建计划</CreateButton>
     </PageHeader>
     <TabBar label="计划时间范围" selected={selected} tabs={windows} choose={period => choose({ period })} />
+    <State error={plan.error} retry={plan.reload} />
     <div className="plans-layout">
       <div className="stack planning-plan-stack">
         <div className="panel">
@@ -278,7 +274,7 @@ export function Plans() {
               {active.summary_md && <RichText value={active.summary_md} />}
               {active.expected_outcomes && <div className="source-note">{active.expected_outcomes}</div>}
             </div>
-            <State loading={plan.loading && !plan.data} error={plan.error} empty={plan.data && !entries.length && '暂无计划条目'} retry={plan.reload} />
+            <State loading={plan.loading && !plan.data} empty={!plan.error && plan.data && !entries.length && '暂无计划条目'} />
             {entries.map((entry, index) => <PlanEntryRow key={entry.id} entry={entry} index={index} planID={active.id} />)}
             {plan.data?.entries_next_cursor && <div className="tablefoot"><button type="button" className="link" onClick={() => open('plan', active.id)}>查看全部条目</button></div>}
           </>}
@@ -301,7 +297,7 @@ export function Plans() {
         </div>
         <div className="panel">
           <div className="panel-head"><h3>关联目标</h3><button type="button" className="link" onClick={() => navigate('missions')}>全部</button></div>
-          <State loading={Boolean(active) && plan.loading && !plan.data} error={plan.error} empty={!missions.length && '暂无关联目标'} retry={plan.reload} />
+          <State loading={Boolean(active) && plan.loading && !plan.data} empty={!plan.error && !missions.length && '暂无关联目标'} />
           {missions.map(item => <button type="button" key={item.id} className="panel-row row planning-button-row" onClick={() => open('mission', item.id)}>
             <Icon name={missionKinds[item.kind]?.icon ?? 'target'} size="sm" /><span className="grow">{item.title}</span><Icon name="chevron" size="sm" />
           </button>)}

@@ -227,3 +227,21 @@ test('a persisted entry adjustment appears in both Planning and Activity and ope
   await expect(page).toHaveURL(new RegExp(`/plan/${plan.id}\\?`))
   await expect(detail).toContainText(reason)
 })
+
+test('one retry recovers both sections that use the current plan detail', async ({ page, request }) => {
+  const today = new Date().toISOString().slice(0, 10)
+  await create(request, '/plans', { title: '计划详情恢复', scope: 'week', status: 'active', period_start: today, period_end: today })
+  const detail = /\/api\/v1\/plans\/[^/?]+\?include_related_missions=true$/
+  await page.route(detail, route => route.fulfill({
+    status: 503, json: { error: { code: 'unavailable', message: '暂时无法读取本期计划' } },
+  }))
+  await connect(page, '#/plans')
+  const error = page.getByRole('alert').filter({ hasText: '暂时无法读取本期计划' })
+  await expect(error).toHaveCount(1)
+  await expect(page.getByText('暂无关联目标', { exact: true })).toBeHidden()
+  await page.unroute(detail)
+  const recovered = page.waitForResponse(response => detail.test(response.url()) && response.ok())
+  await error.getByRole('button', { name: '重试' }).click()
+  await recovered
+  await expect(error).toBeHidden()
+})

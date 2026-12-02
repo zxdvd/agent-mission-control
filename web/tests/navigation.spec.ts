@@ -63,6 +63,26 @@ test('a preview merged-review link adds a historical merge filter unless one was
   expect(Object.fromEntries(params)).toMatchObject({ merge: 'open', review: 'unknown' })
 })
 
+test('one global search launcher is available in each navigation layout', async ({ page }) => {
+  await page.goto('/#/work')
+  await connect(page)
+  const search = page.getByRole('button', { name: /^(打开)?全局搜索$/ })
+  const dialog = page.getByRole('dialog', { name: '全局搜索' })
+  for (const width of [1280, 800, 390]) {
+    await page.setViewportSize({ width, height: 840 })
+    await expect(search).toHaveCount(1)
+    await search.click()
+    await expect(dialog.getByRole('combobox')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+  }
+  await page.getByRole('button', { name: '打开导航' }).click()
+  const menu = page.getByRole('dialog', { name: '主导航菜单' })
+  await expect(page.locator('main')).toHaveAttribute('inert', '')
+  await menu.getByRole('button', { name: '全局搜索', exact: true }).click()
+  await expect(dialog.getByRole('combobox')).toBeFocused()
+})
+
 test('Escape restores focus through a search overlay and a directly linked drawer', async ({ page, request }) => {
   const work = await record(request, 'work', { title: '详情覆盖层的键盘焦点' })
   await page.goto(`/#/work/work/${work.id}`)

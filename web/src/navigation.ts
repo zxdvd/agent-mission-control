@@ -48,6 +48,41 @@ export type DetailTab = 'overview' | 'verification' | 'history'
 export type Detail = { kind: DetailKind; id: string; tab?: DetailTab }
 export type Route = { page: Page; query: URLSearchParams; detail?: Detail; create?: CreateKind }
 
+export const activityTabs = [
+  ['all', '全部动态'], ['results', '重要成果'], ['external', '外部事实'], ['operations', 'Manager 经营'],
+  ['runs', '执行记录'], ['pending', '待执行'], ['diagnostics', '诊断'],
+] as const
+
+const activityTabAliases: Record<string, string> = { '成果': 'results', '外部事实': 'external', '经营': 'operations', updates: 'operations' }
+
+export function readActivityView(query: URLSearchParams) {
+  const requested = query.get('tab') || query.get('view') || 'all'
+  const chosen = activityTabAliases[requested] ?? requested
+  const tab = activityTabs.find(([value]) => value === chosen)?.[0] ?? 'all'
+  return { tab, requested }
+}
+
+export type CreateAction = { kind: CreateKind; placement: 'topbar' | 'pageHeader'; label?: string }
+
+const pageCreateActions: Record<Page, CreateAction | ((query: URLSearchParams) => CreateAction)> = {
+  overview: { kind: 'work', placement: 'topbar', label: '新建' },
+  delivery: { kind: 'artifact', placement: 'topbar' },
+  work: { kind: 'work', placement: 'pageHeader' },
+  missions: { kind: 'mission', placement: 'pageHeader' },
+  plans: { kind: 'plan', placement: 'pageHeader', label: '新建计划' },
+  schedules: { kind: 'schedule', placement: 'pageHeader', label: '新建安排' },
+  activity: query => readActivityView(query).tab === 'runs'
+    ? { kind: 'run', placement: 'pageHeader', label: '新建执行' }
+    : { kind: 'run', placement: 'topbar' },
+  settings: { kind: 'work', placement: 'topbar', label: '新建' },
+  manager: { kind: 'work', placement: 'topbar', label: '新建' },
+}
+
+export function getPageCreateAction({ page, query }: Route): CreateAction {
+  const action = pageCreateActions[page]
+  return typeof action === 'function' ? action(query) : action
+}
+
 export function isPage(value: string): value is Page {
   return navItems.some(({ page }) => value === page)
 }
