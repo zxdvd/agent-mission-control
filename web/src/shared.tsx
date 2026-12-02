@@ -6,132 +6,7 @@ import type { DetailTab } from './navigation'
 export type Row = Record<string, any>
 export type Theme = 'light' | 'dark'
 
-const tokenKey = 'pmc.apiToken'
-let sessionToken = ''
-try {
-  sessionToken = window.sessionStorage.getItem(tokenKey) ?? ''
-} catch {
-  // Private browsing may disable storage. This tab can still hold its token in memory.
-}
-
-export function setSessionToken(token: string) {
-  sessionToken = token
-  try {
-    if (token) window.sessionStorage.setItem(tokenKey, token)
-    else window.sessionStorage.removeItem(tokenKey)
-  } catch {
-    // The in-memory credential remains available for this page.
-  }
-}
-
-export function hasSessionToken() {
-  return sessionToken !== ''
-}
-
-export class APIError extends Error {
-  readonly status: number
-  readonly code: string
-  readonly payload: unknown
-
-  constructor(status: number, code: string, message: string, payload?: unknown) {
-    super(message)
-    this.name = 'APIError'
-    this.status = status
-    this.code = code
-    this.payload = payload
-  }
-}
-
-export const authRequiredEvent = 'pmc-auth-required'
-
-async function request<T>(path: string, init: RequestInit, token: string, promptForToken: boolean): Promise<T> {
-  if (!path.startsWith('/') || path.startsWith('//')) {
-    throw new Error('API 路径必须以 / 开头')
-  }
-  const endpoint = new URL('/api/v1' + path, window.location.origin)
-  if (!endpoint.pathname.startsWith('/api/v1/') || endpoint.origin !== window.location.origin) {
-    throw new Error('无效的 PMC API 路径')
-  }
-  const headers = new Headers(init.headers)
-  headers.set('Accept', 'application/json')
-  if (token) headers.set('Authorization', 'Bearer ' + token)
-  else headers.delete('Authorization')
-
-  const timeout = AbortSignal.timeout(20_000)
-  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
-  let response: Response
-  try {
-    response = await fetch(endpoint, {
-      ...init,
-      headers,
-      signal,
-      credentials: 'same-origin',
-      redirect: 'error',
-      cache: 'no-store',
-    })
-  } catch (error) {
-    if (init.signal?.aborted) throw error
-    if (timeout.aborted) throw new APIError(0, 'timeout', '等待 PMC 响应超时，请重试')
-    throw new APIError(0, 'network_error', '无法连接 PMC 服务，请检查连接后重试')
-  }
-
-  if (response.status === 204) return undefined as T
-  let payload: Row | undefined
-  try {
-    payload = await response.json()
-  } catch (error) {
-    if (init.signal?.aborted) throw error
-    if (timeout.aborted) throw new APIError(0, 'timeout', '等待 PMC 响应超时，请重试')
-    if (response.ok) throw new APIError(response.status, 'invalid_response', 'PMC 服务返回了无效响应')
-  }
-
-  if (!response.ok) {
-    const code = String(payload?.error?.code ?? 'http_error')
-    const message = String(payload?.error?.message ?? `PMC 请求失败（HTTP ${response.status}）`)
-    if (response.status === 401 && promptForToken && token === sessionToken &&
-        (code === 'unauthorized' || code === 'http_error')) {
-      window.dispatchEvent(new Event(authRequiredEvent))
-    }
-    throw new APIError(response.status, code, message, payload)
-  }
-  return payload as T
-}
-
-export function api<T = Row>(path: string, init: RequestInit = {}): Promise<T> {
-  return request<T>(path, init, sessionToken, true)
-}
-
-export function readQuietly<T>(path: string, signal: AbortSignal): Promise<T> {
-  return request<T>(path, { signal }, sessionToken, false)
-}
-
-export function write<T = Row>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method }
-  if (body !== undefined) {
-    init.headers = { 'Content-Type': 'application/json' }
-    init.body = JSON.stringify(body)
-  }
-  return api<T>(path, init)
-}
-
-export function checkSessionToken(token: string, signal: AbortSignal) {
-  return request('/doctor', { signal }, token, false)
-}
-
-export async function listAll<T = Row>(path: string, signal: AbortSignal): Promise<T[]> {
-  const [base, search] = path.split('?')
-  const params = new URLSearchParams(search)
-  params.set('limit', '100')
-  const rows: T[] = []
-  const seen = new Set<string>()
-  for (;;) {
-    const page = await api<{ items: T[]; next_cursor?: string }>(`${base}?${params}`, { signal })
-    rows.push(...page.items)
-    if (!page.next_cursor || seen.has(page.next_cursor)) return rows
-    seen.add(page.next_cursor)
-    params.set('cursor', page.next_cursor)
-  }
-}
+export { api, APIError, listAll, readQuietly, write } from './api'
 
 type AppContextValue = {
   navigate(page: string, query?: URLSearchParams): void
@@ -147,9 +22,9 @@ type AppContextValue = {
   setTheme(theme: Theme): void
   toggleTheme(): void
   search(text: string): void
-  authenticate(): void
   authorize(): void
-  signOut(): void
+  signOut(): Promise<void>
+  signingOut: boolean
   authenticated: boolean
   revision: number
   authRevision: number

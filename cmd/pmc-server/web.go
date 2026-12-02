@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -58,8 +59,9 @@ func checkWebIndex(directory string) error {
 	return nil
 }
 
-func serverHandler(backend http.Handler, site *webUI, token string) http.Handler {
+func serverHandler(backend http.Handler, site *webUI, token string, db *sql.DB) http.Handler {
 	api := platform.Protect(backend, token)
+	sessions := webSessions{db: db, token: token}
 	var web http.Handler = site
 	if token == "" {
 		web = platform.Protect(web, "")
@@ -69,6 +71,11 @@ func serverHandler(backend http.Handler, site *webUI, token string) http.Handler
 		read := r.Method == http.MethodGet || r.Method == http.MethodHead
 		if site != nil && read && !backendRoute(r.URL.Path) {
 			web.ServeHTTP(w, r)
+			return
+		}
+		if token != "" && (r.URL.Path == webSessionPath ||
+			(strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get(webProofHeader) != "")) {
+			sessions.serveHTTP(w, r, api, backend)
 			return
 		}
 		api.ServeHTTP(w, r)

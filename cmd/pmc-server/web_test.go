@@ -63,7 +63,7 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 	writeWebFile(t, dir, "assets/app-1234abcD.js", "export {}")
 	databasePath := filepath.Join(t.TempDir(), "pmc.db")
 	db, err := platform.Open(databasePath, ledger.Migration, mission.Migration, execution.Migration,
-		managerchat.Migration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration)
+		managerchat.Migration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, webSessionMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := serverHandler(router(db, false, feishu.New(db, nil), preferences, managerchat.New(db, managerchat.Config{})), site, "test-token")
+	handler := serverHandler(router(db, false, feishu.New(db, nil), preferences, managerchat.New(db, managerchat.Config{})), site, "test-token", db)
 
 	for _, tc := range []struct {
 		name, method, route, token string

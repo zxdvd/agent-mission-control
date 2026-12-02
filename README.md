@@ -82,6 +82,8 @@ From the checkout, run `make build` with Go 1.26 or later. The trial uses macOS 
 
 The default address is `http://127.0.0.1:8080`. Use `pmc config set server URL` for a persistent address or `pmc --server URL …` for one invocation. `PMC_SERVER` overrides local configuration. A non-loopback listener requires `PMC_API_TOKEN`. Use that token in the browser’s connection setup and as the CLI’s `PMC_API_TOKEN`. When crossing a network, use an SSH tunnel or an HTTPS reverse proxy that preserves the requested Host.
 
+After you connect in the browser, new tabs in the same browser profile share the login for that PMC origin (scheme, host and port). To upgrade an existing tab-based login, refresh the signed-in tab once. Choose **设置 → 浏览器登录 → 退出登录** to sign out all tabs for that origin in the current profile. PMC exchanges the API token for a browser session and removes the old per-tab token. The session survives PMC server restarts, expires after 30 days at the latest, and requires a new login after the service token changes.
+
 The HTTP API lives under `/api/v1`. For example, `GET /api/v1/overview` provides a bounded summary and `GET /api/v1/work/{id}` returns a work item with its related artifacts. Poll `GET /api/v1/activity` for changes.
 
 ## Develop the web workspace

@@ -614,7 +614,7 @@ function ConcurrencyForm({ current, changed, reload }: { current: Concurrency; c
 }
 
 export function Settings() {
-  const { theme, toggleTheme, authorize, signOut, authenticated, refresh, authRevision, query } = useApp()
+  const { theme, toggleTheme, authorize, signOut, signingOut, authenticated, refresh, authRevision, query } = useApp()
   const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
   const concurrency = useData<Concurrency>('/runtime/concurrency', () => api<Concurrency>('/runtime/concurrency'))
   const reload = refresh
@@ -663,9 +663,9 @@ export function Settings() {
         <SettingsRow label="外观" desc="适合长期使用的明暗主题">
           <button className="btn" type="button" onClick={toggleTheme}><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} /> {theme === 'dark' ? '切换浅色' : '切换深色'}</button>
         </SettingsRow>
-        <SettingsRow label="API 访问令牌" desc={authenticated ? '已在此浏览器会话设置' : '需要时可为此浏览器会话设置'}>
-          <div className="row"><button className="btn small" type="button" onClick={authorize}>{authenticated ? '更换令牌' : '设置令牌'}</button>
-            {authenticated && <button className="link" type="button" onClick={signOut}>移除</button>}</div>
+        <SettingsRow label="浏览器登录" desc={authenticated ? '此站点的标签页共享登录状态' : '需要时使用 API 令牌连接'}>
+          <div className="row"><button className="btn small" type="button" disabled={signingOut} onClick={authorize}>{authenticated ? '更换令牌' : '设置令牌'}</button>
+            {authenticated && <button className="link" type="button" disabled={signingOut} onClick={signOut}>{signingOut ? '正在退出…' : '退出登录'}</button>}</div>
         </SettingsRow>
       </section>
       <SCMSettings key={`scm:${authRevision}`} />

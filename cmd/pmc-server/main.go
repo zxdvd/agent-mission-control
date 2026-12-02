@@ -104,7 +104,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration,
 		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, feishu.Migration, mission.ProjectDefaultCWDMigration,
 		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration,
-		managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration)
+		managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, webSessionMigration)
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 	backend := router(db, restorePending, bridge, preferences, chat)
 	workers := []<-chan struct{}{execution.Start(workerCtx, db), observer.Start(workerCtx, db), bridge.Start(workerCtx), chat.Start(workerCtx)}
 	server := &http.Server{
-		Handler:           serverHandler(backend, site, token),
+		Handler:           serverHandler(backend, site, token, db),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute,

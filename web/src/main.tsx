@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComponentType, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Overview, AttentionDetail, UpdateDetail, AttentionCreate, UpdateCreate } from './Overview'
@@ -8,7 +8,8 @@ import { Schedules, Activity, Settings, Manager, ManagerLauncher, ManagerSession
 import type { ManagerDetailKind } from './ManagerConversation'
 import { automaticNav, createTitles, details, isCreateKind, isDetailKind, isPage, navItems, otherNav, readRoute, routeHash, workspaceNav } from './navigation'
 import type { CreateKind, DetailKind, DetailTab, Page, Route } from './navigation'
-import { AppContext, api, authRequiredEvent, hasSessionToken, Icon, setSessionToken, useData } from './shared'
+import { authRequiredEvent, connectWebSession, disconnectWebSession, getWebSession, subscribeWebSession } from './api'
+import { AppContext, api, Icon, useData } from './shared'
 import type { Theme } from './shared'
 import { AuthPrompt, Modal, Search } from './overlays'
 import './styles.css'
@@ -133,6 +134,9 @@ function App() {
   const [ephemeralModal, setModal] = useState<OpenModal>()
   const modal = ephemeralModal ?? (route.create ? { kind: 'create' as const, entity: route.create } : undefined)
   const [authOpen, setAuthOpen] = useState(false)
+  const [connecting, setConnecting] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
+  const { authenticated, revision: authRevision } = useSyncExternalStore(subscribeWebSession, getWebSession)
   const [menuOpen, setMenuOpen] = useState(false)
   const [drawerPanel, setDrawerPanel] = useState<HTMLElement | null>(null)
   const [modalPanel, setModalPanel] = useState<HTMLDivElement | null>(null)
@@ -145,7 +149,6 @@ function App() {
   const [chatFocusDismissed, setChatFocusDismissed] = useState(false)
   const [toast, setToast] = useState<{ text: string; sequence: number }>()
   const [revision, setRevision] = useState(0)
-  const [authRevision, setAuthRevision] = useState(0)
   const contentRef = useRef<HTMLDivElement>(null)
   const returnFocus = useRef<HTMLElement>(null)
   const floatingLauncher = useRef<HTMLButtonElement>(null)
@@ -297,7 +300,9 @@ function App() {
   }, [detailKey, open, route.detail, route.page, setDetailTab])
 
   const close = useCallback(() => {
-    if (authOpen) setAuthOpen(false)
+    if (authOpen) {
+      if (!connecting) setAuthOpen(false)
+    }
     else if (ephemeralModal) setModal(undefined)
     else if (chatVisible) minimizeChat()
     else if (route.create || route.detail) {
@@ -308,7 +313,7 @@ function App() {
       navigateTo({ page: route.page, query: route.query, detail }, true)
     }
     else setMenuOpen(false)
-  }, [authOpen, chatVisible, detailKey, ephemeralModal, minimizeChat, navigateTo, route])
+  }, [authOpen, chatVisible, connecting, detailKey, ephemeralModal, minimizeChat, navigateTo, route])
 
   const notify = useCallback((text: string) => {
     setToast((previous) => ({ text, sequence: (previous?.sequence ?? 0) + 1 }))
@@ -338,21 +343,36 @@ function App() {
     setAuthOpen(true)
     setMenuOpen(false)
   }, [rememberFocus])
-  const applyToken = useCallback((value: string) => {
-    setSessionToken(value)
-    setAuthRevision((previous) => previous + 1)
-    setAuthOpen(false)
-    if (value) notify('已连接 PMC 服务')
+  const connect = useCallback(async (token: string) => {
+    setConnecting(true)
+    try {
+      await connectWebSession(token)
+      notify('已连接 PMC 服务')
+    } finally {
+      setConnecting(false)
+    }
   }, [notify])
-  const signOut = useCallback(() => {
-    applyToken('')
-    notify('已清除本标签页的 API 令牌')
-  }, [applyToken, notify])
+  const signOut = useCallback(async () => {
+    if (signingOut) return
+    setSigningOut(true)
+    try {
+      await disconnectWebSession()
+      notify('已退出此站点的浏览器会话')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '退出登录失败')
+    } finally {
+      setSigningOut(false)
+    }
+  }, [notify, signingOut])
 
   useEffect(() => {
     window.addEventListener(authRequiredEvent, authorize)
     return () => window.removeEventListener(authRequiredEvent, authorize)
   }, [authorize])
+
+  useEffect(() => {
+    if (authenticated) setAuthOpen(false)
+  }, [authenticated, authRevision])
 
   const search = useCallback((text: string) => {
     rememberFocus()
@@ -386,7 +406,7 @@ function App() {
   const detailTab: DetailTab = route.detail?.tab ?? 'overview'
   const context = {
     navigate, open, close, notify, refresh, query: route.query, replaceQuery, theme, setTheme, toggleTheme, search, detailTab, setDetailTab,
-    authenticate: authorize, authorize, signOut, authenticated: hasSessionToken(), revision, authRevision,
+    authorize, signOut, signingOut, authenticated, revision, authRevision,
   }
 
   const View = route.page === 'manager' ? null : pages[route.page]
@@ -458,7 +478,7 @@ function App() {
       }} />}
     {modal?.kind === 'create' && Create && <Modal key={modal.entity} title={createTitles[modal.entity]} panelRef={setModalPanel}
       hidden={authOpen} onClose={close}><Create /></Modal>}
-    {authOpen && <AuthPrompt panelRef={setAuthPanel} onClose={close} onAuthenticated={applyToken} />}
+    {authOpen && <AuthPrompt panelRef={setAuthPanel} busy={connecting} onClose={close} onConnect={connect} />}
     <div className={`toast ${toast ? 'open' : ''}`} role="status" aria-atomic="true">{toast?.text}</div>
     </ManagerSession>
   </AppContext.Provider>

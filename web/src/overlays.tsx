@@ -1,14 +1,15 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode, Ref } from 'react'
 import { details, isDetailKind, navItems } from './navigation'
 import type { DetailKind, Page } from './navigation'
-import { api, APIError, checkSessionToken, Icon, State, useData } from './shared'
+import { api, APIError, Icon, State, useData } from './shared'
 import type { Row } from './shared'
 
-export function Modal({ title, panelRef, hidden, onClose, children }: {
+export function Modal({ title, panelRef, hidden, closeDisabled, onClose, children }: {
   title: string
   panelRef: Ref<HTMLDivElement>
   hidden: boolean
+  closeDisabled?: boolean
   onClose(): void
   children: ReactNode
 }) {
@@ -16,7 +17,7 @@ export function Modal({ title, panelRef, hidden, onClose, children }: {
   return <div className="modal open" ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={headingID} inert={hidden} aria-hidden={hidden} tabIndex={-1}>
     <div className="modal-head">
       <h2 id={headingID}>{title}</h2>
-      <button type="button" className="iconbtn" onClick={onClose} aria-label="关闭窗口"><Icon name="x" /></button>
+      <button type="button" className="iconbtn" onClick={onClose} disabled={closeDisabled} aria-label="关闭窗口"><Icon name="x" /></button>
     </div>
     <div className="modal-body">{children}</div>
   </div>
@@ -130,50 +131,44 @@ export function Search({ panelRef, hidden, initialText, onClose, onSelect }: {
   </div>
 }
 
-export function AuthPrompt({ panelRef, onClose, onAuthenticated }: {
+export function AuthPrompt({ panelRef, busy, onClose, onConnect }: {
   panelRef: Ref<HTMLDivElement>
+  busy: boolean
   onClose(): void
-  onAuthenticated(token: string): void
+  onConnect(token: string): Promise<void>
 }) {
   const [token, setToken] = useState('')
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const controller = useRef<AbortController>(null)
-
-  useEffect(() => () => controller.current?.abort(), [])
 
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const value = token.trim()
     if (!value || busy) return
-    setBusy(true)
     setError('')
-    const connection = new AbortController()
-    controller.current = connection
     try {
-      await checkSessionToken(value, connection.signal)
-      if (!connection.signal.aborted) onAuthenticated(value)
+      await onConnect(value)
     } catch (problem) {
-      if (connection.signal.aborted) return
-      setError(problem instanceof APIError && problem.status === 401
-        ? '令牌无效。请检查服务配置中的 PMC_API_TOKEN。'
-        : problem instanceof Error ? problem.message : '连接失败')
-    } finally {
-      if (!connection.signal.aborted) setBusy(false)
+      if (problem instanceof APIError && problem.status === 401) {
+        setError('令牌无效。请检查服务配置中的 PMC_API_TOKEN。')
+      } else if (problem instanceof APIError && problem.status === 404) {
+        setError('此 PMC 实例未启用浏览器登录。')
+      } else {
+        setError(problem instanceof Error ? problem.message : '连接失败')
+      }
     }
   }
 
-  return <Modal title="连接 PMC 服务" panelRef={panelRef} hidden={false} onClose={onClose}>
+  return <Modal title="连接 PMC 服务" panelRef={panelRef} hidden={false} closeDisabled={busy} onClose={onClose}>
     <form onSubmit={connect}>
-      <p className="muted auth-copy">使用服务配置中的 API 令牌连接。令牌保留在当前浏览器标签页的会话内。</p>
+      <p className="muted auth-copy">使用服务配置中的 API 令牌连接。同一浏览器中打开此站点的标签页共享登录状态。</p>
       <label className="form-row">
         <span>API 令牌</span>
-        <input value={token} onChange={(event) => setToken(event.target.value)} data-autofocus
+        <input value={token} onChange={(event) => setToken(event.target.value)} data-autofocus disabled={busy}
           type="password" autoComplete="off" required placeholder="PMC_API_TOKEN" />
       </label>
       <State error={error} />
       <div className="modal-actions">
-        <button className="btn" type="button" onClick={onClose}>取消</button>
+        <button className="btn" type="button" onClick={onClose} disabled={busy}>取消</button>
         <button className="btn primary" disabled={busy} type="submit">{busy ? '正在验证…' : '连接'}</button>
       </div>
     </form>
