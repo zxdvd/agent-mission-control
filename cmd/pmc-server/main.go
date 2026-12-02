@@ -158,7 +158,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 	bridge := feishu.New(db, transport)
 	chat := managerchat.New(db, managerchat.Config{
 		Reasoner: managerchat.NewNativeReasoner(db), ResolveFocus: managerchat.ResolveFocus,
-		LoadFacts: managerchat.LoadFacts, ApplyAction: managerchat.ApplyAction, Hold: restorePending,
+		LoadFacts: managerchat.WithRunReplyFacts(feishu.OriginalRunReplies), ApplyAction: managerchat.ApplyAction, Hold: restorePending,
 	})
 	bridge.SetAcknowledgment(os.Getenv("PMC_FEISHU_ACK_EMOJI"))
 	if feishuConfigErr != nil {

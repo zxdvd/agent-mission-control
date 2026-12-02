@@ -339,6 +339,22 @@ func TestConfirmedFailureNoticeDoesNotReplaceResultAfterExplicitRetry(t *testing
 	if cancelled := wire.recorded("cancelled")[0]; cancelled.text != "执行已取消。 Run "+cancelID {
 		t.Fatalf("unexpected cancellation notice: %q", cancelled.text)
 	}
+
+	// The original group dispatch still identifies its message after reconciliation
+	// moves the input to another attempt. Its failure notice and result are distinct.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	viewer, err := managerchat.Enqueue(t.Context(), tx, managerchat.Request{RequestID: "read-group-receipt", Text: "Check the original message"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts, err := feishu.OriginalRunReplies(t.Context(), tx, viewer.ID, first)
+	if err != nil || len(receipts) != 2 || receipts[0].Kind != "result" || receipts[1].Kind != "terminal" || !receipts[0].HasReplyID || !receipts[1].HasReplyID {
+		t.Fatalf("original group message receipts after retry: %+v, %v", receipts, err)
+	}
 }
 
 func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {

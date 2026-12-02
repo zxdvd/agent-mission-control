@@ -251,18 +251,30 @@ type updateFact struct {
 	CreatedAt string `json:"created_at"`
 }
 
+// RunReplyReceipt is delivery metadata for the original message of a dispatch.
+// Provider message IDs, recipients and message bodies stay with the transport.
+type RunReplyReceipt struct {
+	Kind       string `json:"kind"`
+	SentAt     string `json:"sent_at,omitempty"`
+	HasReplyID bool   `json:"has_reply_id"`
+}
+
 type runFact struct {
-	ID                string `json:"id"`
-	TargetKind        string `json:"target_kind"`
-	Target            string `json:"target"`
-	Status            string `json:"status"`
-	NeedsReview       bool   `json:"needs_review"`
-	ManualHold        bool   `json:"manual_hold"`
-	CheckpointSummary string `json:"checkpoint_summary,omitempty"`
-	CheckpointNext    string `json:"checkpoint_next,omitempty"`
-	StartedAt         string `json:"started_at,omitempty"`
-	EndedAt           string `json:"ended_at,omitempty"`
-	UpdatedAt         string `json:"updated_at"`
+	ID                string            `json:"id"`
+	TargetKind        string            `json:"target_kind"`
+	Target            string            `json:"target"`
+	Role              string            `json:"role"`
+	Profile           string            `json:"profile"`
+	CWD               string            `json:"cwd"`
+	OriginalReplies   []RunReplyReceipt `json:"feishu_original_replies,omitempty"`
+	Status            string            `json:"status"`
+	NeedsReview       bool              `json:"needs_review"`
+	ManualHold        bool              `json:"manual_hold"`
+	CheckpointSummary string            `json:"checkpoint_summary,omitempty"`
+	CheckpointNext    string            `json:"checkpoint_next,omitempty"`
+	StartedAt         string            `json:"started_at,omitempty"`
+	EndedAt           string            `json:"ended_at,omitempty"`
+	UpdatedAt         string            `json:"updated_at"`
 }
 
 type verificationFact struct {
@@ -279,9 +291,23 @@ type verificationFact struct {
 	ObservedAt   string `json:"observed_at"`
 }
 
+type RunReplyReader func(ctx context.Context, tx *sql.Tx, requestingTurn, runID string) ([]RunReplyReceipt, error)
+
+// WithRunReplyFacts lets the channel resolve same-message receipts under the
+// requesting turn's binding in the same read transaction as the Run.
+func WithRunReplyFacts(read RunReplyReader) func(context.Context, *sql.DB, ReasoningInput) (json.RawMessage, error) {
+	return func(ctx context.Context, db *sql.DB, input ReasoningInput) (json.RawMessage, error) {
+		return loadFacts(ctx, db, input, read)
+	}
+}
+
 // LoadFacts reads a bounded projection of the explicitly mentioned and associated
 // workspace records from a single current database snapshot. It never refreshes an SCM provider.
 func LoadFacts(ctx context.Context, db *sql.DB, input ReasoningInput) (json.RawMessage, error) {
+	return loadFacts(ctx, db, input, nil)
+}
+
+func loadFacts(ctx context.Context, db *sql.DB, input ReasoningInput, read RunReplyReader) (json.RawMessage, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -327,6 +353,19 @@ func LoadFacts(ctx context.Context, db *sql.DB, input ReasoningInput) (json.RawM
 	}
 	if err := facts.populate(ctx, tx, refs); err != nil {
 		return nil, err
+	}
+	if read != nil && input.TurnID != "" {
+		for i := range facts.Runs {
+			run := &facts.Runs[i]
+			ref := Reference{Kind: "run", ID: run.ID}
+			if !slices.Contains(facts.References.Found, ref) && (facts.Focus == nil || *facts.Focus != ref) {
+				continue
+			}
+			run.OriginalReplies, err = read(ctx, tx, input.TurnID, run.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	return json.Marshal(facts)
 }
@@ -541,10 +580,10 @@ func readWorkFact(ctx context.Context, q factQueries, id string) (workFact, erro
 
 func readRunFact(ctx context.Context, q factQueries, id string) (runFact, error) {
 	var f runFact
-	err := q.QueryRowContext(ctx, `SELECT id,target_kind,target,status,needs_review,manual_hold,started_at,ended_at,updated_at,
+	err := q.QueryRowContext(ctx, `SELECT id,target_kind,target,role,profile,cwd,status,needs_review,manual_hold,started_at,ended_at,updated_at,
 		CASE WHEN json_valid(checkpoint) THEN coalesce(substr(json_extract(checkpoint,'$.summary'),1,1200),'') ELSE '' END,
 		CASE WHEN json_valid(checkpoint) THEN coalesce(substr(json_extract(checkpoint,'$.next'),1,500),'') ELSE '' END
-		FROM runs WHERE id=?`, id).Scan(&f.ID, &f.TargetKind, &f.Target, &f.Status, &f.NeedsReview, &f.ManualHold, &f.StartedAt, &f.EndedAt,
+		FROM runs WHERE id=?`, id).Scan(&f.ID, &f.TargetKind, &f.Target, &f.Role, &f.Profile, &f.CWD, &f.Status, &f.NeedsReview, &f.ManualHold, &f.StartedAt, &f.EndedAt,
 		&f.UpdatedAt, &f.CheckpointSummary, &f.CheckpointNext)
 	return f, err
 }
