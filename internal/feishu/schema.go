@@ -64,3 +64,15 @@ CREATE INDEX feishu_outbox_due ON feishu_outbox(app_id,next_attempt_at) WHERE se
 
 //go:embed private_chat.sql
 var PrivateChatMigration string
+
+// PrivateWorkerProfileMigration repairs retryable private turns saved before
+// the binding's executor was recorded independently of the chat profile.
+const PrivateWorkerProfileMigration = `-- +goose Up
+UPDATE manager_chat_turns
+SET request_json=json_remove(json_set(request_json,'$.worker_profile',json_extract(request_json,'$.profile')),'$.profile')
+WHERE id IN (SELECT i.turn_id FROM feishu_inbox i JOIN feishu_bindings b ON b.id=i.binding_id
+             WHERE b.chat_type='p2p' AND i.turn_id IS NOT NULL)
+  AND state IN ('queued','thinking','failed')
+  AND json_extract(request_json,'$.profile') IN ('codex','dsh')
+  AND json_type(request_json,'$.worker_profile') IS NULL;
+`

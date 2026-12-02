@@ -20,7 +20,7 @@ func (b *Bridge) receivePrivate(ctx context.Context, tx *sql.Tx, binding binding
 	if utf8.RuneCountInString(text) > 8000 || strings.ContainsRune(text, 0) {
 		return b.addReply(ctx, tx, msg.ID, "chat_error", "请将消息缩短至 8000 字以内，并移除空字符。", now)
 	}
-	request := managerchat.Request{RequestID: "feishu:" + keyDigest(b.appID+"\x00"+msg.ID), Text: text, Profile: binding.Profile, CWD: binding.CWD}
+	request := managerchat.Request{RequestID: "feishu:" + keyDigest(b.appID+"\x00"+msg.ID), Text: text, WorkerProfile: binding.Profile, CWD: binding.CWD}
 	if msg.ParentID != "" || msg.RootID != "" {
 		// A quoted private reply retains its turn even after intervening web messages.
 		err := tx.QueryRowContext(ctx, `SELECT i.turn_id FROM feishu_inbox i

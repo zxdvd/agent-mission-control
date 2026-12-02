@@ -21,6 +21,7 @@ type Request struct {
 	Text          string     `json:"text"`
 	Focus         *Reference `json:"focus,omitempty"`
 	Profile       string     `json:"profile,omitempty"`
+	WorkerProfile string     `json:"worker_profile,omitempty"`
 	ProjectID     string     `json:"project_id,omitempty"`
 	CWD           string     `json:"cwd,omitempty"`
 	ModelPreset   string     `json:"model_preset,omitempty"`
@@ -33,6 +34,15 @@ type Request struct {
 	ConfirmTurnID string     `json:"confirm_turn_id,omitempty"`
 
 	secureForm string
+}
+
+// A private channel can bind its Worker independently of the Manager model.
+// Web requests with one explicit profile retain it for both roles.
+func (r Request) executionProfile() string {
+	if r.WorkerProfile != "" {
+		return r.WorkerProfile
+	}
+	return r.Profile
 }
 
 type storedRequest struct {

@@ -130,6 +130,9 @@ func validateRequest(request Request) error {
 	if request.Profile != "" && request.Profile != "codex" && request.Profile != "dsh" {
 		return errors.New("Manager profile must be codex or dsh.")
 	}
+	if request.WorkerProfile != "" && request.WorkerProfile != "codex" && request.WorkerProfile != "dsh" {
+		return errors.New("Worker profile must be codex or dsh.")
+	}
 	for _, option := range []string{request.ProjectID, request.CWD, request.ModelPreset, request.Model, request.ModelEffort, request.ModelReason, request.ModelRole} {
 		if len(option) > 4096 || strings.ContainsAny(option, "\r\n\x00") {
 			return errors.New("Invalid execution option.")

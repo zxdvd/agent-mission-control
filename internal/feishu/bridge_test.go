@@ -66,7 +66,7 @@ var bridgeBaseMigrations = []string{ledger.Migration, mission.Migration, executi
 
 func openBridge(t *testing.T, path string, transport feishu.Transport) (*sql.DB, *feishu.Bridge, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(path, append(bridgeBaseMigrations, feishu.PrivateChatMigration)...)
+	db, err := platform.Open(path, append(bridgeBaseMigrations, feishu.PrivateChatMigration, feishu.PrivateWorkerProfileMigration)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {
 			var facts struct {
 				Dir string `json:"verified_working_directory_name"`
 			}
-			if err := json.Unmarshal(in.Facts, &facts); err != nil || facts.Dir != filepath.Base(cwd) || in.Message.Profile != "codex" {
+			if err := json.Unmarshal(in.Facts, &facts); err != nil || facts.Dir != filepath.Base(cwd) {
 				return managerchat.Decision{Kind: managerchat.ClarifyDecision, Reply: "missing directory evidence"}
 			}
 			return managerchat.Decision{Kind: managerchat.ReplyDecision, Reply: facts.Dir}

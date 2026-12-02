@@ -246,7 +246,8 @@ func changesWorkExecution(request Request, run execution.Run) bool {
 	if profile == "" {
 		profile = "codex"
 	}
-	if request.Profile != "" && request.Profile != profile || request.CWD != "" && request.CWD != run.CWD {
+	worker := request.executionProfile()
+	if worker != "" && worker != profile || request.CWD != "" && request.CWD != run.CWD {
 		return true
 	}
 	selected := run.ModelSelection
@@ -270,7 +271,7 @@ func firstInstruction(options ...string) string {
 
 func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision, workID, instruction string, revised bool) (execution.Run, error) {
 	message := input.Message
-	d := execution.Dispatch{Target: workID, Profile: message.Profile, CWD: message.CWD, Prompt: instruction}
+	d := execution.Dispatch{Target: workID, Profile: message.executionProfile(), CWD: message.CWD, Prompt: instruction}
 	d.ModelPreset, d.Model, d.ModelEffort = message.ModelPreset, message.Model, message.ModelEffort
 	d.ModelRole, d.ModelReason, d.ModelLocked = message.ModelRole, message.ModelReason, message.ModelLocked
 	explicitModel := message.ModelPreset != "" || message.Model != ""

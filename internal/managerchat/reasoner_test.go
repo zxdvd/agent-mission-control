@@ -109,36 +109,10 @@ func TestNativeConversationAppliesExecutionModelCatalogBeforeInference(t *testin
 func installDSHConversationFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "dsh")
+	binary := filepath.Join("testdata", "dsh-conversation.sh")
 	inputFile := filepath.Join(dir, "input")
 	t.Setenv("PMC_DSH_BIN", binary)
 	t.Setenv("FIXTURE_MANAGER_INPUT", inputFile)
-	const fixture = `#!/bin/sh
-case "$*" in
-  *--dump-config*)
-    for value in "$@"; do
-      if [ "$previous" = '--patch' ]; then
-        case "$value" in */conversation.json) plugin="$(dirname "$value")/pmc-conversation.mjs" ;; esac
-      fi
-      previous="$value"
-    done
-    printf '%s\n' '- id: other-native-plugin' '  disabled: !!js process.platform === "win32"' '- id: headless-runner' "  name: '@deepseek-ai/dsh-headless'" '  disabled: true' '- id: pmc-conversation' "  name: file://$plugin"
-    ;;
-  *)
-    cat > "$FIXTURE_MANAGER_INPUT"
-    if [ -n "$PMC_TEST_MANAGER_SUMMARY" ] && grep -q 'operation_result' "$FIXTURE_MANAGER_INPUT"; then
-      printf 'PMC_CONVERSATION %s\n' "$PMC_TEST_MANAGER_SUMMARY"
-    elif [ -n "$PMC_TEST_MANAGER_DECISION" ]; then
-      printf 'PMC_CONVERSATION %s\n' "$PMC_TEST_MANAGER_DECISION"
-    else
-      printf '%s\n' 'PMC_CONVERSATION "{\"kind\":\"reply\",\"reply\":\"The known work is waiting for review.\"}"'
-    fi
-    ;;
-esac
-`
-	if err := os.WriteFile(binary, []byte(fixture), 0700); err != nil {
-		t.Fatal(err)
-	}
 	return inputFile
 }
 
@@ -172,21 +146,7 @@ func TestCodexConversationReadsNativeConfigurationAndCallsResponsesWithoutTools(
 		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"kind\":\"continue_work\",\"reply\":\"I will continue the linked work.\",\"work_id\":\"W_linked\",\"instruction\":\"Preserve the rollout limit.\"}"}]}]}`))
 	}))
 	t.Cleanup(provider.Close)
-	binary := filepath.Join(t.TempDir(), "codex")
-	const fixture = `#!/bin/sh
-test "$1" = app-server || exit 10
-while IFS= read -r message; do
-  case "$message" in
-    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
-    *'"method":"config/read"'*) printf '%s\n' "$PMC_TEST_MANAGER_NATIVE_CONFIG" ;;
-    *'"method":"initialized"'*) ;;
-    *) exit 11 ;;
-  esac
-done
-`
-	if err := os.WriteFile(binary, []byte(fixture), 0700); err != nil {
-		t.Fatal(err)
-	}
+	binary := filepath.Join("testdata", "codex-conversation.sh")
 	t.Setenv("PMC_CODEX_BIN", binary)
 	t.Setenv("PMC_TEST_MANAGER_NATIVE_KEY", "loopback-test-key")
 	t.Setenv("PMC_TEST_MANAGER_NATIVE_CONFIG", `{"id":2,"result":{"config":{"model":"configured-model","model_reasoning_effort":"high","model_provider":"fixture","model_providers":{"fixture":{"base_url":"`+provider.URL+`/v1","wire_api":"responses","env_key":"PMC_TEST_MANAGER_NATIVE_KEY"}}}}}`)
