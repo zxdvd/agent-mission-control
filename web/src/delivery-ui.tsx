@@ -9,6 +9,11 @@ export type DeliveryScope = { counts: Record<string, number>; coverage: Coverage
 export function coverageFor(scope: DeliveryScope, view: string) {
   return view === 'ready' ? scope.ready_coverage ?? scope.coverage : scope.coverage
 }
+
+export function deliveryEnvironment(query: URLSearchParams) {
+  return query.get('environment')?.trim().toLowerCase() || 'production'
+}
+
 export type WorkLink = { work_id: string; artifact_id: string; relation: string; title?: string; note?: string }
 export type Artifact = {
   id: string; title: string; uri: string; project: string; kind: string; revision: number

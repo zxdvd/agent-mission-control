@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
-import { artifactRef, coverageFor, ReviewNext, DeliveryLabel, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
+import { artifactRef, coverageFor, ReviewNext, deliveryEnvironment, DeliveryLabel, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
 import type { Artifact, Coverage, DeliveryScope, Option, Page } from './delivery-ui'
 import { discoveryProviderName, useDiscoveryStatus } from './delivery-sources'
 import './delivery.css'
@@ -24,9 +24,9 @@ const filterFields: [string, string, Option[]][] = [
   ['personal_review', '我的评审', [['', '默认范围'], ['awaiting_review', '当前版本待我评审'], ['re_review', '新版本待我重审'], ['reviewed', '我已审过此版本'], ['review_satisfied', '外部评审已满足']]],
   ['review', '外部评审', [['', '全部评审'], ...reviewOptions]],
   ['merge', '合并', [['', '全部'], ['open', 'Open'], ['merged', 'Merged'], ['unknown', '未知']]],
-  ['deployment', '生产部署', [['', '全部'], ['confirmed', '已确认部署'], ['unconfirmed', '部署未确认'], ['rolled_back', '已知回滚'], ['na', '无记录 / 不适用']]],
 ]
-const filterKeys = ['project', 'q', ...filterFields.map(([field]) => field)]
+const deploymentFilters: Option[] = [['', '全部'], ['confirmed', '已确认部署'], ['unconfirmed', '部署未确认'], ['rolled_back', '已知回滚'], ['na', '无记录 / 不适用']]
+const filterKeys = ['project', 'q', ...filterFields.map(([field]) => field), 'deployment']
 const clearedFilters = Object.fromEntries([...filterKeys, 'view'].map(key => [key, '']))
 
 const mergeStatesByView = new Map([
@@ -77,7 +77,8 @@ export function Delivery() {
   const fallbackView = mergeView || (viewAllowsMerge(defaultView, merge) ? defaultView : 'all')
   const view = selectedView && viewAllowsMerge(selectedView, merge) ? selectedView : fallbackView
   const sort = query.get('sort') || 'attention'
-  const environment = query.get('environment') || 'production'
+  const environment = deliveryEnvironment(query)
+  const deploymentLabel = environment === 'production' ? '生产部署' : `${environment} 部署`
   const [advanced, setAdvanced] = useState(false)
   const compact = query.get('compact') === '1'
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -156,7 +157,10 @@ export function Delivery() {
 
   const project = query.get('project') || ''
   const projects = [...new Set([...repoOptions.data ?? [], ...records.map(a => a.project), project])].filter(Boolean).sort((a, b) => a.localeCompare(b))
-  const fields: [string, string, Option[]][] = [['project', '仓库', [['', '全部仓库'], ...projects.map(repo => [repo, repo] as const)]], ...filterFields]
+  const fields: [string, string, Option[]][] = [
+    ['project', '仓库', [['', '全部仓库'], ...projects.map(repo => [repo, repo] as const)]],
+    ...filterFields, ['deployment', deploymentLabel, deploymentFilters],
+  ]
   const active = fields.filter(([field]) => Boolean(query.get(field)))
   const scopeSummary = summary.data?.[scope]
   const coverage = list.data?.coverage?.state
@@ -329,8 +333,8 @@ export function Delivery() {
       <State loading={list.loading && !list.data} error={list.error} retry={list.reload} empty={list.data && !records.length ? empty : undefined} />
       {records.length > 0 && <div className="table-scroll"><table className={`data-table delivery-table ${compact ? 'compact' : ''}`}>
         <thead><tr><th className="select-col"><input type="checkbox" className="check" aria-label="选择全部可见产物" checked={selectCount === records.length} onChange={event => selectPage(event.target.checked)} /></th>
-          <th className="title-col">产物</th><th scope="col">创建时间</th><th>外部 Review</th><th>独立审查</th><th>合并</th><th>生产部署</th><th>纳管</th><th>最近确认 / 同步</th></tr></thead>
-        <tbody>{records.map(a => <ArtifactRow key={a.id} artifact={a} selected={selected.has(a.id)} onSelect={() => toggle(a.id)} onOpen={() => open('artifact', a.id)} />)}</tbody>
+          <th className="title-col">产物</th><th scope="col">创建时间</th><th>外部 Review</th><th>独立审查</th><th>合并</th><th>{deploymentLabel}</th><th>纳管</th><th>最近确认 / 同步</th></tr></thead>
+        <tbody>{records.map(a => <ArtifactRow key={a.id} artifact={a} deploymentLabel={deploymentLabel} selected={selected.has(a.id)} onSelect={() => toggle(a.id)} onOpen={() => open('artifact', a.id)} />)}</tbody>
       </table></div>}
       {list.data && !records.length && filtered && !advanced && <div className="row delivery-empty-action"><button className="btn small" onClick={clearFilters}>清除筛选</button></div>}
       <div className="tablefoot"><span>{noCount ? '当前数量未知' : countUnconfirmed ? `显示 ${cachedCount}` : `显示 ${records.length} 项${scopeSummary?.counts.all !== undefined ? ` / ${scopeSummary.counts.all} 项缓存产物` : ''}`}</span>
@@ -343,7 +347,9 @@ export function Delivery() {
   </>
 }
 
-function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Artifact; selected: boolean; onSelect: () => void; onOpen: () => void }) {
+function ArtifactRow({ artifact: a, deploymentLabel, selected, onSelect, onOpen }: {
+  artifact: Artifact; deploymentLabel: string; selected: boolean; onSelect: () => void; onOpen: () => void
+}) {
   const ref = artifactRef(a)
   const uri = externalURL(a.uri)
   const managed = a.management_mode === 'managed'
@@ -366,7 +372,7 @@ function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Ar
     <td data-label="外部评审"><DeliveryLabel artifact={a} field="review" /><ReviewNext artifact={a} /></td>
     <td data-label="独立审查"><DeliveryLabel artifact={a} field="verification" /></td>
     <td data-label="合并"><DeliveryLabel artifact={a} field="merge" /></td>
-    <td data-label="生产部署"><DeliveryLabel artifact={a} field="deployment" />{a.delivery.deployment === 'confirmed' && <div className="evidence-caption">最近确认 · 非实时</div>}</td>
+    <td className="deployment-cell" data-label={deploymentLabel}><DeliveryLabel artifact={a} field="deployment" />{a.delivery.deployment === 'confirmed' && <div className="evidence-caption">最近确认 · 非实时</div>}</td>
     <td data-label="纳管"><span className={`mini-state ${managed ? 'managed' : ''}`}>{a.hidden ? '已隐藏' : <><span className={`dot ${managed ? 'blue' : ''}`} />{managed ? '持续跟进' : '仅观察'}</>}</span></td>
     <td data-label="同步"><Freshness artifact={a} /></td>
   </tr>

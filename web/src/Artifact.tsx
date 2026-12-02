@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
 import {
-  artifactRef, ReviewNext, DeliveryLabel, deploymentVerdicts, errorText, externalLabels, externalURL,
+  artifactRef, ReviewNext, deliveryEnvironment, DeliveryLabel, deploymentVerdicts, errorText, externalLabels, externalURL,
   Facts, formatDate, Freshness, independenceOptions, optionLabel, Options, platformName,
   relations, Section, Tag, verificationKinds, verificationVerdicts,
 } from './delivery-ui'
@@ -93,8 +93,10 @@ export function ArtifactCreate() {
 }
 
 export function ArtifactDetail({ id }: { id: string }) {
-  const { notify, refresh, open, detailTab: tab, setDetailTab: setTab } = useApp()
-  const detail = useData<Artifact>(artifactPath(id), signal => api(artifactPath(id), { signal }))
+  const { notify, refresh, open, query, detailTab: tab, setDetailTab: setTab } = useApp()
+  const environment = deliveryEnvironment(query)
+  const path = artifactPath(id) + (environment === 'production' ? '' : `?${new URLSearchParams({ environment })}`)
+  const detail = useData<Artifact>(path, signal => api(path, { signal }))
   const [labelsOpen, setLabelsOpen] = useState(false)
   const [relationshipOpen, setRelationshipOpen] = useState(false)
   const [followupOpen, setFollowupOpen] = useState(false)
@@ -104,9 +106,8 @@ export function ArtifactDetail({ id }: { id: string }) {
   const a = detail.data
   const targetID = a?.id || id
   const verification = useData<Page<Verification>>(`artifact:${targetID}:verification`, signal => api(`/verifications?target=${encoded(targetID)}`, { signal }))
-  const history = useData<Page<Activity>>(`artifact:${targetID}:${tab}:history`, signal => tab === 'history'
-    ? api(`/activity?object_id=${encoded(targetID)}&limit=25`, { signal })
-    : Promise.resolve({ items: [], next_cursor: '' }))
+  const environmentCheckPath = `/verifications?${new URLSearchParams({ target: targetID, kind: 'production_check', environment, limit: '1' })}`
+  const environmentChecks = useData<Page<Verification>>(environmentCheckPath, signal => api(environmentCheckPath, { signal }), tab === 'overview')
   const workFollowup = a?.management_mode === 'managed' && a.primary_followup_kind === 'work' ? a.primary_followup_ref : ''
   const work = useData<{ id: string; title: string; status: string } | undefined>(`artifact:work:${workFollowup}`, signal => workFollowup
     ? api(`/work/${encoded(workFollowup)}`, { signal })
@@ -146,7 +147,8 @@ export function ArtifactDetail({ id }: { id: string }) {
     : detailFresh && a.delivery.mergeability === 'eligible' ? '已确认具备条件' : detailFresh && a.delivery.mergeability === 'blocked' ? '外部平台报告未满足条件'
     : '尚未确认。评审通过不等于可合并'
   const recorded = verification.data?.items ?? []
-  const productionCheck = recorded.find(item => item.kind === 'production_check' && item.environment === a.delivery.environment)
+  const environmentCheck = environmentChecks.data?.items[0]
+  const observationLabel = environment === 'production' ? '生产观察' : `${environment} 环境观察`
 
   async function update(patch: object, message = '已更新产物') {
     await write('PATCH', artifactPath(artifact.id), { expected_revision: artifact.revision, ...patch })
@@ -230,12 +232,7 @@ export function ArtifactDetail({ id }: { id: string }) {
       </div></div>
       {tab === 'history' ? <>
         <ArtifactRuns artifactID={a.id} />
-        <Section title="相关动态">
-        <State loading={history.loading && !history.data} error={history.error} retry={history.reload} empty={history.data?.items.length === 0 ? '暂无相关动态' : undefined} />
-        {Boolean(history.data?.items.length) && <div className="panel activity-list">{[...(history.data?.items ?? [])].reverse().map(item => <div key={item.id} className="panel-row row">
-          <Icon name="activity" size="sm" /><div className="grow"><div className="small bold">{item.summary}</div><div className="tiny muted">{[item.actor, item.kind].filter(Boolean).join(' · ')}</div></div><span className="tiny muted">{formatDate(item.created_at)}</span>
-        </div>)}</div>}
-        </Section>
+        <ArtifactHistory key={a.id} artifactID={a.id} />
       </> : tab === 'verification' ? <>
         <div className="row artifact-evidence-actions"><button className="btn small" onClick={() => setVerificationOpen(!verificationOpen)}><Icon name="plus" size="sm" />登记验证</button></div>
         {verificationOpen && <VerificationForm artifact={a} onClose={() => setVerificationOpen(false)} />}
@@ -245,13 +242,20 @@ export function ArtifactDetail({ id }: { id: string }) {
           <div className="panel-row row space"><span className="small">外部评审</span><DeliveryLabel artifact={a} field="review" /></div>
           <div className="panel-row row space"><span className="small">合并状态</span><DeliveryLabel artifact={a} field="merge" /></div>
           <div className="panel-row row space"><span className="small">{a.delivery.environment} · 最近确认部署</span><DeliveryLabel artifact={a} field="deployment" /></div>
-          <div className="panel-row row space"><span className="small">生产观察</span>{productionCheck ? <button className="link" onClick={() => open('verification', productionCheck.id)}>{verdictLabel(productionCheck)}</button> : <Tag>未确认</Tag>}</div>
+          <div className="panel-row row space"><span className="small">{observationLabel}</span>
+            <State error={environmentChecks.error} retry={environmentChecks.reload} loading={environmentChecks.loading && !environmentChecks.data} />
+            {environmentCheck ? <div className="row">
+              <time className="tiny muted" dateTime={environmentCheck.observed_at}>{formatDate(environmentCheck.observed_at)}</time>
+              <button className="link" onClick={() => open('verification', environmentCheck.id)}>记录结论：{verdictLabel(environmentCheck)}</button>
+              <Tag>{applicabilityLabel(observedApplicability(environmentCheck, a)) || '适用性未确认'}</Tag>
+            </div> : environmentChecks.data && <Tag>暂无观察记录</Tag>}
+          </div>
         </div></Section>
         <Section title="当前跟进"><div className="drawer-note">{continuation}</div></Section>
         <ArtifactRuns artifactID={a.id} />
         <Section title="验证摘要">
           <State loading={verification.loading && !verification.data} error={verification.error} retry={verification.reload} empty={verification.data?.items.length === 0 ? '暂无适用于当前产物的验证记录' : undefined} />
-          {recorded.length > 0 && <div className="panel">{recorded.slice(0, 3).map(item => <EvidenceRow key={item.id} item={item} stale={stale} />)}</div>}
+          {recorded.length > 0 && <div className="panel">{recorded.slice(0, 3).map(item => <EvidenceRow key={item.id} item={item} artifact={a} />)}</div>}
           {recorded.length > 3 && <button className="link" onClick={() => setTab('verification')}>查看全部验证证据 <Icon name="chevron" size="sm" /></button>}
         </Section>
       </>}
@@ -267,6 +271,27 @@ export function ArtifactDetail({ id }: { id: string }) {
       {uri && <a className="btn primary" href={uri} target="_blank" rel="noopener noreferrer"><Icon name="external" size="sm" />打开外部引用</a>}
     </div>
   </>
+}
+
+function ArtifactHistory({ artifactID }: { artifactID: string }) {
+  const [cursor, setCursor] = useState('')
+  const path = `/activity?${new URLSearchParams({ object_id: artifactID, order: 'desc', limit: '25', ...(cursor ? { cursor } : {}) })}`
+  const history = useData<Page<Activity>>(path, signal => api(path, { signal }))
+  const items = history.data?.items ?? []
+  const next = history.data?.next_cursor
+  return <Section title="相关动态">
+    <State loading={history.loading && !history.data} error={history.error} retry={history.reload}
+      empty={history.data && !items.length ? '暂无相关动态' : undefined} />
+    {items.length > 0 && <div className="panel activity-list">{items.map(item => <div key={item.id} className="panel-row row">
+      <Icon name="activity" size="sm" />
+      <div className="grow"><div className="small bold">{item.summary}</div><div className="tiny muted">{[item.actor, item.kind].filter(Boolean).join(' · ')}</div></div>
+      <time className="tiny muted" dateTime={item.created_at}>{formatDate(item.created_at)}</time>
+    </div>)}</div>}
+    {(cursor || next) && <div className="artifact-pagination row">
+      {cursor && <button className="link" onClick={() => setCursor('')}>回到最新动态</button>}
+      {next && <button className="link" onClick={() => setCursor(next)}>查看更早动态 <Icon name="chevron" size="sm" /></button>}
+    </div>}
+  </Section>
 }
 
 function ArtifactRuns({ artifactID }: { artifactID: string }) {
@@ -338,7 +363,7 @@ function VerificationForm({ artifact, onClose }: { artifact: Artifact; onClose: 
       <FormRow label="独立性"><select name="independence"><Options values={independenceOptions} /></select></FormRow>
     </>}
     {['deployment', 'production_check'].includes(kind) && <>
-      <FormRow label="环境"><input name="environment" defaultValue="production" required /></FormRow>
+      <FormRow label="环境"><input name="environment" defaultValue={artifact.delivery.environment || 'production'} required /></FormRow>
       <FormRow label="关联发布工作 ID（可选）"><input name="source_work" /></FormRow>
     </>}
     <FormRow label="观察时间（可选）"><input name="observed_at" type="datetime-local" /></FormRow>
@@ -354,7 +379,7 @@ function EvidenceList({ artifact }: { artifact: Artifact }) {
   const records = list.data?.items ?? []
   return <>
     <State loading={list.loading && !list.data} error={list.error} retry={list.reload} empty={list.data && !records.length ? '暂无验证证据' : undefined} />
-    {records.length > 0 && <div className="panel">{records.map(item => <EvidenceRow key={item.id} item={item} stale={artifact.delivery.freshness === 'stale'} />)}</div>}
+    {records.length > 0 && <div className="panel">{records.map(item => <EvidenceRow key={item.id} item={item} artifact={artifact} />)}</div>}
     <div className="artifact-pagination row">
       {cursor && <button className="link" onClick={() => setCursor('')}>回到首页</button>}
       {list.data?.next_cursor && <button className="link" onClick={() => setCursor(list.data?.next_cursor || '')}>下一页 <Icon name="chevron" size="sm" /></button>}
@@ -366,18 +391,31 @@ function verdictLabel(item: Verification) {
   return optionLabel(item.kind === 'deployment' ? deploymentVerdicts : verificationVerdicts, item.verdict)
 }
 
-function applicabilityLabel(item: Verification, stale: boolean) {
-  if (stale && item.applicability === 'current') return '历史证据 · 待核对'
-  return ({ current: '当前版本适用', historical: '旧版本证据', partial: '范围有限', different_subject: '关联参考', superseded: '已被替代', unknown: '适用性未确认' })[item.applicability ?? '']
+function observedApplicability(item: Verification, artifact?: Artifact) {
+  if (item.applicability !== 'current') return item.applicability
+  if (artifact?.delivery.freshness === 'stale') return 'stale'
+  if (artifact?.delivery.freshness !== 'fresh') return 'unknown'
+  const baseMatches = (item.kind === 'production_check' && !item.subject.base_revision) ||
+    (artifact.snapshot.base_revision || '') === (item.subject.base_revision || '')
+  return artifact.snapshot.revision === item.subject.revision && baseMatches ? 'current' : 'historical'
 }
 
-function EvidenceRow({ item, stale }: { item: Verification; stale: boolean }) {
+function applicabilityLabel(applicability?: string) {
+  return ({ current: '当前版本适用', historical: '旧版本证据', stale: '历史证据 · 待核对', partial: '范围有限', different_subject: '关联参考', superseded: '已被替代', unknown: '适用性未确认' })[applicability ?? '']
+}
+
+function EvidenceRow({ item, artifact }: { item: Verification; artifact: Artifact }) {
   const { open } = useApp()
-  const label = applicabilityLabel(item, stale) || verdictLabel(item)
-  const color = ['passed', 'confirmed'].includes(item.verdict) && ['current', undefined].includes(item.applicability) && !stale ? 'green' : 'amber'
+  const applicability = observedApplicability(item, artifact)
+  const applies = applicabilityLabel(applicability)
+  const observation = item.kind === 'production_check'
+  const label = observation ? `记录结论：${verdictLabel(item)}` : applies || verdictLabel(item)
+  const color = !observation && ['passed', 'confirmed'].includes(item.verdict) && ['current', undefined].includes(applicability) && artifact.delivery.freshness !== 'stale' ? 'green' : 'amber'
   const kind = item.kind === 'deployment' && item.target_refs.length > 1 ? '共享部署记录' : optionLabel(verificationKinds, item.kind)
   return <div className="panel-row">
-    <div className="row space"><button className="link small bold" onClick={() => open('verification', item.id)}>{kind} · {item.id}</button><Tag color={color}>{label}</Tag></div>
+    <div className="row space"><button className="link small bold" onClick={() => open('verification', item.id)}>{kind} · {item.id}</button>
+      <div className="row"><Tag color={color}>{label}</Tag>{observation && applies && <Tag>{applies}</Tag>}</div>
+    </div>
     <div className="source-note artifact-evidence-summary">{item.summary}</div>
     <div className="tiny muted">{[item.environment, item.subject.revision && `版本：${item.subject.revision}`, item.subject.scope && `范围：${item.subject.scope}`, formatDate(item.observed_at)].filter(Boolean).join(' · ')}</div>
     {item.kind === 'independent_review' && <div className="tiny muted">{optionLabel(independenceOptions, item.independence)}</div>}
@@ -396,19 +434,15 @@ export function VerificationDetail({ id }: { id: string }) {
   if (!item) return <State loading={detail.loading} error={detail.error} retry={detail.reload} />
   const uri = externalURL(item.subject.uri)
   const artifact = observed.error ? undefined : observed.data
-  const current = artifact?.delivery.freshness === 'fresh'
-  const versionMatches = artifact?.snapshot.revision === item.subject.revision &&
-    (artifact?.snapshot.base_revision || '') === (item.subject.base_revision || '')
-  const applies = item.applicability !== 'current' ? applicabilityLabel(item, false)
-    : artifact?.delivery.freshness === 'stale' ? applicabilityLabel(item, true)
-    : current ? versionMatches ? applicabilityLabel(item, false) : '旧版本证据'
-    : '适用性未确认'
-  const historical = Boolean(item.applicability && !(item.applicability === 'current' && current && versionMatches))
+  const applicability = observedApplicability(item, artifact)
+  const applies = applicabilityLabel(applicability)
+  const historical = Boolean(applicability && applicability !== 'current')
+  const recorded = historical || item.kind === 'production_check'
   const positive = ['passed', 'confirmed'].includes(item.verdict)
   return <>
     <div className="eyebrow">{optionLabel(verificationKinds, item.kind)}</div>
     <h1>{item.summary}</h1>
-    <div className="tags"><Tag color={positive && !historical ? 'green' : ''}>{historical ? '记录结论：' : ''}{verdictLabel(item)}</Tag>{applies && <Tag color={historical ? 'amber' : ''}>{applies}</Tag>}</div>
+    <div className="tags"><Tag color={positive && !recorded ? 'green' : ''}>{recorded ? '记录结论：' : ''}{verdictLabel(item)}</Tag>{applies && <Tag color={historical ? 'amber' : ''}>{applies}</Tag>}</div>
     <State error={detail.error} retry={detail.reload} />
     <Facts entries={[
       ['观察时间', formatDate(item.observed_at)],

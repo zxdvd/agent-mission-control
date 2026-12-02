@@ -21,6 +21,109 @@ test('distinguishes absent SCM coverage from a confirmed empty list', async ({ p
   await expect(page).toHaveURL(/#\/settings$/)
 })
 
+test('Delivery keeps the deployment evidence environment across the list, drawer, and evidence form', async ({ page, request }) => {
+  const title = '部署证据环境验收产物'
+  const created = await request.post('/api/v1/artifacts', { headers, data: {
+    uri: 'https://fixture.invalid/deployment/evidence/-/merge_requests/8014', title,
+  } })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const { id } = await created.json()
+  for (const [environment, verdict] of [['staging', 'confirmed'], ['production', 'rolled_back']]) {
+    const evidence = await request.post('/api/v1/verifications', { headers, data: {
+      target: id, kind: 'deployment', environment, verdict, summary: `${environment} 部署记录`,
+      evidence_refs: [`https://fixture.invalid/deployment/evidence/${environment}`],
+    } })
+    expect(evidence.ok(), await evidence.text()).toBeTruthy()
+  }
+
+  await connect(page)
+  await page.goto('/#/delivery?' + new URLSearchParams({ audience: 'all', view: 'all', environment: ' STAGING ', deployment: 'confirmed', q: title }))
+  const row = page.getByRole('row', { name: new RegExp(title) })
+  await expect(row.getByText('已确认部署', { exact: true })).toBeVisible()
+  await row.getByText(title, { exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '产物详情' })
+  const staging = drawer.getByText('staging · 最近确认部署', { exact: true })
+  await expect(staging).toBeVisible()
+  await expect(staging.locator('..')).toContainText('已确认部署')
+  await page.reload()
+  await expect(staging.locator('..')).toContainText('已确认部署')
+
+  await drawer.getByRole('tab', { name: '验证证据' }).click()
+  await drawer.getByRole('button', { name: '登记验证' }).click()
+  await drawer.getByLabel('证据类型').selectOption('deployment')
+  await expect(drawer.getByLabel('环境')).toHaveValue('staging')
+  await drawer.getByRole('button', { name: '关闭详情' }).click()
+  await expect(page.getByRole('columnheader', { name: 'staging 部署' })).toBeVisible()
+  await page.getByRole('button', { name: /^筛选/ }).click()
+  await expect(page.getByLabel('staging 部署筛选')).toHaveValue('confirmed')
+
+  await page.goto(`/#/delivery/artifact/${id}`)
+  await expect(drawer.getByText('production · 最近确认部署', { exact: true }).locator('..')).toContainText('已知回滚')
+})
+
+test('artifact overview finds the environment observation beyond the mixed evidence page', async ({ page, request }) => {
+  const created = await request.post('/api/v1/artifacts', { headers, data: {
+    uri: 'https://fixture.invalid/deployment/evidence/-/merge_requests/8015', title: '环境观察范围验收产物',
+  } })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const { id } = await created.json()
+  const summary = '较早登记的 staging 环境检查'
+  const response = await request.post('/api/v1/verifications/bulk', { headers, data: [
+    { target: id, kind: 'production_check', environment: 'staging', verdict: 'passed', summary,
+      subject: { revision: 'unverified-head', scope: 'health endpoint' }, observed_at: '2026-01-01T00:00:00Z' },
+    ...Array.from({ length: 26 }, (_, index) => ({
+      target: id, kind: index % 2 ? 'test' : 'production_check', environment: index % 2 ? 'staging' : 'production',
+      verdict: 'passed', summary: `其他验证 ${index}`, observed_at: '2026-01-02T00:00:00Z',
+    })),
+  ] })
+  expect(response.ok(), await response.text()).toBeTruthy()
+  const saved = await response.json()
+  expect(saved.items).toHaveLength(27)
+  expect(saved.items.every((item: { ok: boolean }) => item.ok)).toBeTruthy()
+
+  await connect(page)
+  await page.goto(`/#/delivery/artifact/${id}?environment=staging`)
+  const drawer = page.getByRole('dialog', { name: '产物详情' })
+  const observation = drawer.getByText('staging 环境观察', { exact: true }).locator('..')
+  await expect(observation.getByText('适用性未确认', { exact: true })).toBeVisible()
+  await expect(observation.locator('time')).toHaveAttribute('datetime', /^2026-01-01T00:00:00/)
+  await observation.getByRole('button', { name: '记录结论：通过', exact: true }).click()
+  const detail = page.getByRole('dialog', { name: '验证详情' })
+  await expect(detail.getByRole('heading', { name: summary })).toBeVisible()
+  await expect(detail.getByText('记录结论：通过', { exact: true })).toBeVisible()
+})
+
+test('artifact history reaches older recorded changes and returns to the latest page', async ({ page, request }) => {
+  const first = '产物动态翻页验收首条'
+  const created = await request.post('/api/v1/artifacts', { headers, data: {
+    uri: 'https://fixture.invalid/deployment/history', title: first,
+  } })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const { id, revision } = await created.json()
+  let expectedRevision = revision
+  const newest = '产物动态翻页验收更新 26'
+  for (let index = 1; index <= 26; index++) {
+    const changed = await request.patch(`/api/v1/artifacts/${id}`, { headers, data: {
+      title: `产物动态翻页验收更新 ${index}`, expected_revision: expectedRevision,
+    } })
+    expect(changed.ok(), await changed.text()).toBeTruthy()
+    expectedRevision = (await changed.json()).revision
+  }
+
+  await connect(page)
+  await page.goto(`/#/delivery/artifact/${id}?detailTab=history`)
+  const drawer = page.getByRole('dialog', { name: '产物详情' })
+  const history = drawer.locator('section').filter({ has: page.getByRole('heading', { name: '相关动态', exact: true }) })
+  await expect(history.getByText(newest, { exact: true })).toBeVisible()
+  await expect(history.getByText(first, { exact: true })).toHaveCount(0)
+  await history.getByRole('button', { name: '查看更早动态' }).click()
+  await expect(history.getByText(first, { exact: true })).toBeVisible()
+  await expect(history.getByText(newest, { exact: true })).toHaveCount(0)
+  await expect(history.getByRole('button', { name: '查看更早动态' })).toHaveCount(0)
+  await history.getByRole('button', { name: '回到最新动态' }).click()
+  await expect(history.getByText(newest, { exact: true })).toBeVisible()
+})
+
 test('switching Delivery scope clears previous filters and selection while preserving sort and density', async ({ page }) => {
   const coverage = { state: 'confirmed', confirmed_zero: true }
   const shared = {
@@ -394,7 +497,9 @@ test('verification detail distinguishes a historical observation from current ap
   const cached = () => ({ ...artifact, delivery: { ...artifact.delivery, freshness } })
   await page.route(/\/api\/v1\/delivery\?/, route => route.fulfill({ json: { items: [cached()], next_cursor: '' } }))
   await page.route('**/api/v1/artifacts/' + id, route => route.fulfill({ json: cached() }))
-  await page.route(/\/api\/v1\/verifications\?target=/, route => route.fulfill({ json: { items: [record], next_cursor: '' } }))
+  await page.route(/\/api\/v1\/verifications\?target=/, route => route.fulfill({ json: {
+    items: new URL(route.request().url()).searchParams.has('kind') ? [] : [record], next_cursor: '',
+  } }))
   await page.route('**/api/v1/verifications/' + record.id, route => route.fulfill({ json: record }))
   await connect(page)
   const row = page.getByRole('row', { name: new RegExp(artifact.title) })

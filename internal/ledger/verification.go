@@ -212,7 +212,7 @@ func (s service) listVerifications(w http.ResponseWriter, r *http.Request) {
 }
 
 func verifyApplicability(ctx context.Context, db queryer, v *Verification, t targetRef) error {
-	if v.Kind == "deployment" || v.Kind == "production_check" {
+	if v.Kind == "deployment" {
 		return nil
 	}
 	if t.kind == "" && v.Target != "" && (strings.HasPrefix(v.Target, "A_") || strings.HasPrefix(v.Target, "A-")) {
@@ -235,6 +235,12 @@ func verifyApplicability(ctx context.Context, db queryer, v *Verification, t tar
 	if err != nil {
 		return err
 	}
+	if v.Kind == "production_check" && !superseded && v.Subject.URI != "" {
+		v.Applicability, err = observationSubjectApplicability(ctx, db, a, v.Subject)
+		if err != nil || v.Applicability != "" {
+			return err
+		}
+	}
 	head, base := snapshotString(snapshot, "revision"), snapshotString(snapshot, "base_revision")
 	switch {
 	case v.Kind == "independent_review" && v.subjectArtifactID != t.id:
@@ -245,6 +251,9 @@ func verifyApplicability(ctx context.Context, db queryer, v *Verification, t tar
 		v.Applicability = "unknown"
 	case head != v.Subject.Revision || (base != "" && v.Subject.BaseRevision != "" && base != v.Subject.BaseRevision):
 		v.Applicability = "historical"
+	case v.Kind == "production_check" && v.Subject.Scope != "" && (v.Subject.BaseRevision == "" || base == v.Subject.BaseRevision):
+		// Runtime observations can identify a version without describing its diff base.
+		v.Applicability = "current"
 	case v.Subject.Scope == "" || base != v.Subject.BaseRevision || (a.Kind == "gitlab_mr" && base == "") ||
 		(v.Kind == "independent_review" && isSCM(a.Kind) && v.Subject.Scope != "full_diff"):
 		v.Applicability = "partial"
@@ -252,6 +261,24 @@ func verifyApplicability(ctx context.Context, db queryer, v *Verification, t tar
 		v.Applicability = "current"
 	}
 	return nil
+}
+
+func observationSubjectApplicability(ctx context.Context, db queryer, artifact Artifact, observed subject) (string, error) {
+	uri, kind, _, _, err := identity(ArtifactInput{URI: observed.URI})
+	if err != nil {
+		return "unknown", nil
+	}
+	if subjectMatchesArtifact(artifact, uri, observed.Revision) {
+		return "", nil
+	}
+	if !isSCM(kind) {
+		return "unknown", nil
+	}
+	id, err := ResolveArtifactURI(ctx, db, observed.URI)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && id != artifact.ID) {
+		return "different_subject", nil
+	}
+	return "", err
 }
 
 func (s service) verificationDetail(w http.ResponseWriter, r *http.Request) {
