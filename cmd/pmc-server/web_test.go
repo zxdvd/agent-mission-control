@@ -16,6 +16,7 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/feishu"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -61,7 +62,8 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 	writeWebFile(t, dir, "index.html", "<!doctype html><title>PMC Web</title>")
 	writeWebFile(t, dir, "assets/app-1234abcD.js", "export {}")
 	databasePath := filepath.Join(t.TempDir(), "pmc.db")
-	db, err := platform.Open(databasePath, ledger.Migration, execution.Migration, managerchat.Migration)
+	db, err := platform.Open(databasePath, ledger.Migration, mission.Migration, execution.Migration,
+		managerchat.Migration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +127,14 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 		if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "cross_origin") {
 			t.Fatalf("cross-origin %s %s: status %d", request.method, request.path, res.Code)
 		}
+	}
+	worker := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/manager/chat/messages", strings.NewReader(`{"request_id":"worker","text":"Create a record"}`))
+	worker.Header.Set("Authorization", "Bearer test-token")
+	worker.Header.Set(execution.Header, "worker-execution-context")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, worker)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "operator_required") {
+		t.Fatalf("execution-context client reached operator chat: %d %s", response.Code, response.Body.String())
 	}
 }
 

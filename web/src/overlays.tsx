@@ -32,15 +32,16 @@ type SearchResult = {
   detail?: { kind: DetailKind; id: string }
 }
 
-export function Search({ panelRef, hidden, onClose, onSelect }: {
+export function Search({ panelRef, hidden, initialText, onClose, onSelect }: {
   panelRef: Ref<HTMLDivElement>
   hidden: boolean
+  initialText: string
   onClose(): void
   onSelect(result: SearchResult): void
 }) {
   const listID = useId()
-  const [term, setTerm] = useState('')
-  const [query, setQuery] = useState('')
+  const [term, setTerm] = useState(initialText)
+  const [query, setQuery] = useState(initialText.trim())
   const [index, setIndex] = useState(0)
   const trimmed = term.trim()
 

@@ -48,6 +48,11 @@ END;
 -- +goose StatementEnd
 `
 
+// ProjectReceiptMigration links Manager project actions to saved mission records.
+const ProjectReceiptMigration = `-- +goose Up
+ALTER TABLE manager_chat_turns ADD COLUMN project_id TEXT REFERENCES missions(id);
+`
+
 type scanner interface{ Scan(...any) error }
 
 type reader interface {
@@ -56,24 +61,35 @@ type reader interface {
 }
 
 const turnFields = `SELECT t.sequence,t.attempt,t.id,t.request_id,t.text,t.state,t.reply,t.decision,
-    t.disposition,t.focus_json,t.error_code,t.error_message,t.work_id,t.run_id,t.blocking_run_id,
+    t.disposition,t.focus_json,t.error_code,t.error_message,COALESCE(p.id,''),COALESCE(p.title,''),t.work_id,t.run_id,t.blocking_run_id,
     COALESCE(w.title,''),COALESCE(w.status,''),COALESCE(r.status,''),
     CASE WHEN json_valid(r.checkpoint) THEN COALESCE(json_extract(r.checkpoint,'$.summary'),'') ELSE '' END,
-    COALESCE(r.error,''),COALESCE(r.needs_review,0),t.created_at,t.updated_at
-    FROM manager_chat_turns t LEFT JOIN work_items w ON w.id=t.work_id LEFT JOIN runs r ON r.id=t.run_id`
+    COALESCE(r.error,''),COALESCE(r.needs_review,0),t.created_at,t.updated_at,COALESCE(d.action_json,''),
+    d.state='pending' AND d.consumed_by IS NULL
+    FROM manager_chat_turns t LEFT JOIN missions p ON p.id=t.project_id AND p.kind='project'
+    LEFT JOIN work_items w ON w.id=t.work_id LEFT JOIN runs r ON r.id=t.run_id
+    LEFT JOIN manager_chat_domain_receipts d ON d.turn_id=t.id AND d.state<>'executing'`
 
 func scanTurn(row scanner) (Turn, error) {
 	var turn Turn
-	var focus, code, message string
+	var focus, code, message, action string
+	var confirmationPending sql.NullBool
 	err := row.Scan(&turn.Sequence, &turn.attempt, &turn.ID, &turn.RequestID, &turn.Text,
-		&turn.State, &turn.Reply, &turn.Decision, &turn.Disposition, &focus, &code, &message,
+		&turn.State, &turn.Reply, &turn.Decision, &turn.Disposition, &focus, &code, &message, &turn.ProjectID, &turn.ProjectTitle,
 		&turn.WorkID, &turn.RunID, &turn.BlockingRunID, &turn.WorkTitle, &turn.WorkStatus,
-		&turn.RunStatus, &turn.RunSummary, &turn.RunError, &turn.RunNeedsReview, &turn.CreatedAt, &turn.UpdatedAt)
+		&turn.RunStatus, &turn.RunSummary, &turn.RunError, &turn.RunNeedsReview, &turn.CreatedAt, &turn.UpdatedAt,
+		&action, &confirmationPending)
 	if err != nil {
 		return turn, err
 	}
 	if code != "" {
 		turn.Error = &Failure{Code: code, Message: message}
+	}
+	if action != "" {
+		if err := json.Unmarshal([]byte(action), &turn.Action); err != nil {
+			return turn, err
+		}
+		turn.Action.ConfirmationPending = confirmationPending.Bool
 	}
 	if focus != "" {
 		err = json.Unmarshal([]byte(focus), &turn.Focus)
@@ -128,6 +144,9 @@ func activeFocus(ctx context.Context, q reader, before int64) (conversationFocus
 		return focus, err
 	}
 	err = json.Unmarshal([]byte(encoded), &focus.CurrentFocus)
+	if !retainsWorkContext(focus.CurrentFocus) {
+		focus.CurrentWorkID, focus.CurrentRunID = "", ""
+	}
 	return focus, err
 }
 
@@ -180,7 +199,7 @@ var errRequestConflict = errors.New("request ID was already used for a different
 var errCannotRetry = errors.New("only the most recent failed message can be retried")
 
 func receive(ctx context.Context, db *sql.DB, request Request) (Turn, error) {
-	payload, err := json.Marshal(request)
+	payload, err := json.Marshal(storedRequest{Request: request, SecureForm: request.secureForm})
 	if err != nil {
 		return Turn{}, err
 	}

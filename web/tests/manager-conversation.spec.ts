@@ -41,6 +41,147 @@ test('a normal chat reply is shared across the full and floating views and survi
   expect(posts).toBe(1)
 })
 
+test('a Manager project request opens the saved project and replay still points to the same record', async ({ page, request }) => {
+  await connect(page)
+  const message = '请帮我创建一个叫 LiCode 的项目。'
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(message)
+  const accepted = page.waitForResponse(response => response.url().endsWith('/manager/chat/messages') && response.request().method() === 'POST')
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const response = await accepted
+  expect(response.ok(), await response.text()).toBeTruthy()
+  const original = await response.json()
+  const turn = page.getByRole('article', { name: message, exact: true })
+  const project = turn.getByRole('button', { name: '查看项目', exact: true })
+  await expect(project).toBeVisible({ timeout: 10_000 })
+  await expect(turn.getByRole('button', { name: /查看工作|查看执行/ })).toHaveCount(0)
+
+  const replay = await request.post('/api/v1/manager/chat/messages', { headers, data: response.request().postDataJSON() })
+  expect(replay.ok(), await replay.text()).toBeTruthy()
+  const saved = await replay.json()
+  expect(saved).toMatchObject({ id: original.id, decision: 'create_project', project_id: expect.stringMatching(/^M_/), project_title: 'LiCode' })
+  expect(saved).not.toHaveProperty('work_id')
+  expect(saved).not.toHaveProperty('run_id')
+
+  await page.reload()
+  await expect(turn).toHaveCount(1)
+  await expect(project).toBeVisible()
+  await page.getByRole('navigation', { name: '主导航' }).getByText('目标与项目', { exact: true }).click()
+  await expect(page.getByRole('button', { name: /LiCode.*项目/ })).toBeVisible()
+  await page.getByRole('button', { name: '打开 Manager Chat' }).click()
+  const floating = page.getByRole('dialog', { name: 'Manager Chat' })
+  await floating.getByRole('article', { name: message, exact: true }).getByRole('button', { name: '查看项目', exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`/mission/${saved.project_id}$`))
+  const drawer = page.getByRole('dialog', { name: '目标与项目详情' })
+  await expect(drawer.getByRole('heading', { name: 'LiCode', exact: true })).toBeVisible()
+  await expect(drawer.getByText('暂无关联工作', { exact: true })).toBeVisible()
+  const records = await request.get('/api/v1/missions?kind=project', { headers })
+  expect(records.ok(), await records.text()).toBeTruthy()
+  expect((await records.json()).items.filter((item: { title: string }) => item.title === 'LiCode')).toMatchObject([
+    { id: saved.project_id, kind: 'project' },
+  ])
+})
+
+test('after a credential request, Manager opens the existing secure entry form on click', async ({ page }) => {
+  const message = '帮我更换 API 令牌。'
+  await connect(page)
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(message)
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const turn = page.getByRole('article', { name: message })
+  const form = turn.getByRole('button', { name: '打开安全令牌表单' })
+  await expect(form).toBeVisible({ timeout: 10_000 })
+  const auth = page.getByRole('dialog', { name: '连接 PMC 服务' })
+  await expect(auth).toBeHidden()
+  await form.click()
+  await expect(auth.getByLabel('API 令牌')).toHaveAttribute('type', 'password')
+  await auth.getByRole('button', { name: '取消' }).click()
+  await expect(form).toBeVisible()
+
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill('打开飞书字段表单。')
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  await page.getByRole('button', { name: '打开飞书配置' }).click({ timeout: 10_000 })
+  await expect(page.getByRole('region', { name: '飞书配置' }).getByLabel('App Secret')).toHaveAttribute('type', 'password')
+})
+
+test('a Manager operation preview is passive until confirmed and the receipt opens the resulting record', async ({ page, request }) => {
+  const prompt = '执行回执导航验收'
+  const response = await request.post('/api/v1/runs', { headers, data: { target_kind: 'manager', prompt, independent: true } })
+  expect(response.ok(), await response.text()).toBeTruthy()
+  const run = await response.json()
+  const message = '请取消执行回执导航验收。'
+  await connect(page)
+  const draft = page.getByRole('textbox', { name: 'Manager 消息' })
+  await draft.fill(message)
+  const submission = page.waitForResponse(response => response.url().endsWith('/manager/chat/messages') && response.request().method() === 'POST')
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const preview = await (await submission).json()
+  const confirm = page.getByRole('button', { name: '确认执行' })
+  await expect(confirm).toBeVisible({ timeout: 10_000 })
+  const readRun = async () => (await request.get('/api/v1/runs/' + run.id, { headers })).json()
+  expect((await readRun()).status).toBe('queued')
+  await draft.fill('保留正在撰写的下一条消息。')
+  const confirmation = page.waitForRequest(outgoing => outgoing.url().endsWith('/manager/chat/messages') && outgoing.method() === 'POST')
+  await confirm.click()
+  expect((await confirmation).postDataJSON()).toMatchObject({ confirm_turn_id: preview.id, request_id: expect.any(String) })
+  await expect(draft).toHaveValue('保留正在撰写的下一条消息。')
+  await expect(confirm).toHaveCount(0)
+  const result = page.getByRole('article', { name: '确认执行已预览的操作。' })
+  await result.getByRole('button', { name: prompt, exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '执行详情' })
+  await expect(drawer.getByRole('heading', { name: prompt })).toBeVisible()
+  await expect(drawer.getByText('已取消', { exact: true })).toBeVisible()
+  expect((await readRun()).status).toBe('cancelled')
+})
+
+test('Manager applies a fresh typed filter in this tab and leaves saved browser actions passive', async ({ page, request }) => {
+  const themeRequest = '切换深色主题。'
+  const seed = await request.post('/api/v1/manager/chat/messages', {
+    headers, data: { text: themeRequest, request_id: 'fixture-saved-theme-request' },
+  })
+  expect(seed.ok(), await seed.text()).toBeTruthy()
+  const previous = await seed.json()
+  await expect.poll(async () => {
+    const response = await request.get('/api/v1/manager/chat/messages/' + previous.id, { headers })
+    return (await response.json()).action?.ui?.kind
+  }).toBe('theme')
+
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.clock.install()
+  await connect(page)
+  const saved = page.getByRole('article', { name: themeRequest })
+  await expect(saved).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await saved.getByRole('button', { name: '切换深色主题' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill('切换主题。')
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await page.clock.fastForward(5100)
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill('打开待执行工作。')
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  await expect(page).toHaveURL(/#\/work\?/, { timeout: 10_000 })
+  expect(Object.fromEntries(new URLSearchParams(new URL(page.url()).hash.split('?')[1]))).toMatchObject({ status: 'open', operational: 'queued' })
+  await expect(page.getByRole('button', { name: '待执行', exact: true })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('Manager offers a canonical workspace link without writing to the clipboard before a click', async ({ page, context, request }) => {
+  const response = await request.post('/api/v1/work', { headers, data: { title: '剪贴板验收事项' } })
+  expect(response.ok(), await response.text()).toBeTruthy()
+  const work = await response.json()
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await connect(page)
+  await page.evaluate(() => navigator.clipboard.writeText('clipboard-before-manager'))
+  const message = '请复制剪贴板验收事项的详情链接。'
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(message)
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const action = page.getByRole('article', { name: message }).getByRole('button', { name: '复制详情链接' })
+  await expect(action).toBeVisible({ timeout: 10_000 })
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('clipboard-before-manager')
+  await action.click()
+  await expect(page.getByText('已复制详情链接', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(new URL(`/#/work/work/${work.id}`, page.url()).href)
+})
+
 test('follow-ups and corrections keep one Work card and permit sends while its Run is outstanding', async ({ page, request }) => {
   await connect(page)
   const composer = page.getByRole('textbox', { name: 'Manager 消息' })
@@ -53,8 +194,13 @@ test('follow-ups and corrections keep one Work card and permit sends while its R
   }
   const initial = await message('请跟进浏览器会话夹具 CR 42。')
   await expect(initial.getByText(/已创建工作.*并排队执行/)).toBeVisible({ timeout: 15_000 })
+  await expect(initial.getByText('Manager · 提交回执', { exact: true })).toBeVisible()
   const card = page.getByRole('region', { name: title, exact: true })
-  await expect(card.getByText('待执行', { exact: true })).toBeVisible()
+  const workStatus = card.getByRole('group', { name: '工作状态' })
+  await expect(workStatus.getByText('开放', { exact: true })).toBeVisible()
+  const runStatus = card.getByRole('group', { name: '关联执行状态' })
+  await expect(runStatus.getByText('待执行', { exact: true })).toBeVisible()
+  await expect(runStatus.getByText('执行中', { exact: true })).toHaveCount(0)
   const historyPath = '/api/v1/manager/chat?limit=30'
   const read = async () => (await request.get(historyPath, { headers })).json()
   const active = await read()
@@ -77,6 +223,53 @@ test('follow-ups and corrections keep one Work card and permit sends while its R
   await card.getByRole('button', { name: '查看执行', exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`/run/${updated.current_run_id}$`))
   await expect(page.getByRole('dialog', { name: '执行详情' })).toBeVisible()
+})
+
+test('the linked Run shows its current stage and reports a Worker PMC failure in chat and Run detail', async ({ page }) => {
+  const failure = "Codex sandbox blocked pmc context from reaching the PMC server at 127.0.0.1:18135 (socket: operation not permitted). Check the Worker's sandbox access to the configured PMC endpoint, then reconcile the Run."
+  const work = { id: 'W_pmc_channel', title: '核对 Worker 接入 PMC', status: 'open' }
+  const run = { id: 'R_pmc_channel', role: 'worker', target_kind: 'work', target: work.id,
+    prompt: '通过 PMC CLI 读取工作上下文', created_at: '2026-01-01T00:00:00Z' }
+  const turn = { id: 'MC_pmc_channel', request_id: 'pmc-channel-fixture', text: '请核对 Worker 接入 PMC。',
+    state: 'dispatched', reply: '已创建工作「核对 Worker 接入 PMC」，并排队执行。', work_id: work.id, work_title: work.title,
+    work_status: work.status, run_id: run.id, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:01Z' }
+  let phase = 'queued'
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: {
+    items: [{ ...turn, run_status: phase, run_needs_review: phase === 'failed', run_error: phase === 'failed' ? failure : undefined }],
+    current_work_id: work.id, current_run_id: run.id,
+  } }))
+  await page.route(`**/api/v1/runs/${run.id}`, route => route.fulfill({ json: {
+    ...run, status: phase, ended_at: '2026-01-01T00:00:02Z', needs_review: true, error: failure,
+  } }))
+  await page.clock.install()
+  await connect(page)
+
+  const chatTurn = page.getByRole('article', { name: turn.text })
+  const card = chatTurn.getByRole('region', { name: work.title })
+  const status = card.getByRole('group', { name: '关联执行状态' })
+  await expect(status.getByText('待执行', { exact: true })).toBeVisible()
+  await expect(status.getByText('执行中', { exact: true })).toHaveCount(0)
+  phase = 'starting'
+  await page.clock.fastForward(5100)
+  await expect(status.getByText('启动中', { exact: true })).toBeVisible()
+  phase = 'running'
+  await page.clock.fastForward(5100)
+  await expect(status.getByText('执行中', { exact: true })).toBeVisible()
+  phase = 'failed'
+  await page.clock.fastForward(5100)
+  await expect(status.getByText('执行异常', { exact: true })).toBeVisible()
+  await expect(status.getByText('待核对', { exact: true })).toBeVisible()
+  await expect(status.getByText('执行中', { exact: true })).toHaveCount(0)
+  await expect(card.getByRole('group', { name: '工作状态' }).getByText('开放', { exact: true })).toBeVisible()
+  await expect(chatTurn.getByText(turn.reply, { exact: true })).toBeVisible()
+  await expect(card.getByRole('alert')).toHaveText(failure)
+
+  await card.getByRole('button', { name: '查看执行', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '执行详情' })
+  await expect(drawer.getByText('执行异常', { exact: true })).toBeVisible()
+  await expect(drawer.getByText('待核对', { exact: true })).toBeVisible()
+  await expect(drawer.getByRole('alert')).toHaveText(failure)
+  await expect(drawer.getByText('进程已退出，业务结果待核对。')).toHaveCount(0)
 })
 
 test('an open artifact appears as a removable message attachment and the next turn can follow its saved reference', async ({ page, request }) => {
@@ -189,4 +382,30 @@ test('opening a conversation with a failed turn does not send again, and explici
   await expect(current).toHaveCount(1)
   expect(attempts).toBe(1)
   expect(newSends).toBe(0)
+})
+
+test('a Manager instruction from the schedule drawer pauses that schedule', async ({ page, request }) => {
+  const response = await request.post('/api/v1/schedules', { headers, data: {
+    target_kind: 'manager', target: 'drawer-fixture', role: 'manager', every: '24h', prompt: '定时安排抽屉验收',
+  } })
+  expect(response.ok(), await response.text()).toBeTruthy()
+  const schedule = await response.json()
+  await connect(page, `/#/schedules/schedule/${schedule.id}`)
+  const drawer = page.getByRole('dialog', { name: '定时安排详情' })
+  await expect(drawer.getByRole('heading', { name: '定时安排抽屉验收' })).toBeVisible()
+  await drawer.getByRole('button', { name: '打开 Manager Chat' }).click()
+  const chat = page.getByRole('dialog', { name: 'Manager Chat' })
+  await expect(chat.getByText(`关联定时安排 · ${schedule.id}`)).toBeVisible()
+  const message = '暂停这个安排。'
+  await chat.getByRole('textbox', { name: 'Manager 消息' }).fill(message)
+  const sent = page.waitForResponse(response => response.url().endsWith('/manager/chat/messages') && response.request().method() === 'POST')
+  await chat.getByRole('button', { name: '发送消息', exact: true }).click()
+  const submission = await sent
+  expect(submission.ok(), await submission.text()).toBeTruthy()
+  expect(submission.request().postDataJSON().focus).toEqual({ kind: 'schedule', id: schedule.id })
+  const result = chat.getByRole('article', { name: message, exact: true })
+  await expect(result.getByRole('region', { name: '操作回执' })).toBeVisible({ timeout: 10000 })
+  const updated = await request.get(`/api/v1/schedules/${schedule.id}`, { headers })
+  expect(updated.ok(), await updated.text()).toBeTruthy()
+  expect(await updated.json()).toMatchObject({ id: schedule.id, state: 'paused' })
 })

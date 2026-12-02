@@ -10,11 +10,15 @@ import (
 
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 )
 
-// ApplyAction accepts a typed Manager decision through the ordinary Work and
-// execution ledger in the same transaction as the accepted chat turn.
+// ApplyAction saves a typed Manager decision through the mission or execution
+// ledger in the same transaction as the accepted chat turn.
 func ApplyAction(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
+	if decision.Kind == CreateProjectDecision {
+		return createChatProject(ctx, tx, decision)
+	}
 	if len(decision.Title) > 1024 || strings.ContainsAny(decision.Title, "\r\n\x00") ||
 		utf8.RuneCountInString(decision.Instruction) > maxMessageRunes || strings.ContainsRune(decision.Instruction, 0) ||
 		utf8.RuneCountInString(decision.Outcome) > maxMessageRunes || strings.ContainsRune(decision.Outcome, 0) {
@@ -31,6 +35,31 @@ func ApplyAction(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision
 	default:
 		return Links{}, &Failure{Code: "invalid_action", Message: "无法执行该工作安排。"}
 	}
+}
+
+func createChatProject(ctx context.Context, tx *sql.Tx, decision Decision) (Links, error) {
+	title := strings.TrimSpace(decision.Title)
+	if title == "" || len(title) > 1024 || strings.ContainsAny(title, "\r\n\x00") {
+		return Links{Clarify: true, Message: "请提供有效的项目名称。"}, nil
+	}
+	var project mission.Project
+	var created bool
+	var err error
+	if len(decision.projectDraft) != 0 {
+		project, created, err = mission.FindOrCreateProjectDraft(ctx, tx, title, decision.projectDraft)
+	} else {
+		project, created, err = mission.FindOrCreateNamedProject(ctx, tx, title)
+	}
+	if errors.Is(err, mission.ErrAmbiguousProjectTitle) {
+		return Links{Clarify: true, Message: "找到多个同名项目。请用项目 ID 指明已有项目，或为新项目提供一个不同的名称。"}, nil
+	}
+	if err != nil {
+		return Links{}, err
+	}
+	if !created {
+		return Links{ProjectID: project.ID, Disposition: "project_exists", Message: "项目「" + project.Title + "」已存在。"}, nil
+	}
+	return Links{ProjectID: project.ID, Disposition: "project_created", Message: "已创建项目「" + project.Title + "」。"}, nil
 }
 
 func createChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
@@ -65,7 +94,7 @@ func chatActionWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, reque
 		switch {
 		case focus != nil && focus.Kind == "work":
 			id = focus.ID
-		default:
+		case retainsWorkContext(focus):
 			id = input.CurrentWorkID
 		}
 	}
@@ -99,7 +128,7 @@ func chatActionWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, reque
 			}
 		}
 	}
-	if !allowed && requested != "" {
+	if !allowed && requested != "" && retainsWorkContext(focus) {
 		allowed = knowsChatWork(input, ref.ID)
 	}
 	if !allowed {
@@ -141,6 +170,13 @@ func knowsChatWork(input ReasoningInput, id string) bool {
 func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
 	work, err := chatActionWork(ctx, tx, input, decision.WorkID)
 	if err != nil {
+		var failure *Failure
+		if !retainsWorkContext(input.CurrentFocus) && errors.As(err, &failure) && failure.Code == "work_focus_required" {
+			if input.CurrentFocus.Kind == "project" {
+				return Links{Clarify: true, Message: "请指明这个项目中要调整的工作，或说明需要安排的新任务。"}, nil
+			}
+			return Links{Clarify: true, Message: "请指明要调整的工作，或说明要对当前记录执行的操作。"}, nil
+		}
 		return Links{}, err
 	}
 	links := Links{WorkID: work.ID}

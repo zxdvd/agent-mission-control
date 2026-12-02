@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -60,6 +61,7 @@ func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge, preferences 
 	}
 	r.Get("/healthz", health)
 	r.Route("/api/v1", func(api chi.Router) {
+		api.Use(operatorManagerChat)
 		api.Use(attributeExecution(db))
 		api.Get("/healthz", health)
 		api.Get("/doctor", func(w http.ResponseWriter, r *http.Request) { doctor(w, r, db, restorePending) })
@@ -75,7 +77,18 @@ func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge, preferences 
 		preferences.scm.Register(api)
 		preferences.feishu.Register(api)
 	})
+	chat.UseDomainHandler(r)
 	return r
+}
+
+func operatorManagerChat(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(execution.Header) != "" && (r.URL.Path == "/api/v1/manager/chat" || strings.HasPrefix(r.URL.Path, "/api/v1/manager/chat/")) {
+			platform.Error(w, http.StatusForbidden, "operator_required", "Manager chat requires the workspace operator")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func recoverRequest(next http.Handler) http.Handler {

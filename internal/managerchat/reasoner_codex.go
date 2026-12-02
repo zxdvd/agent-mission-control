@@ -41,13 +41,14 @@ type codexConversationAPI struct {
 const conversationJSONSchema = `{
   "type":"object", "additionalProperties":false,
   "properties":{
-    "kind":{"type":"string","enum":["reply","clarify","hold","create_work","update_work","continue_work"]},
+    "kind":{"type":"string","enum":["reply","clarify","hold","create_project","create_work","update_work","continue_work","domain_action"]},
     "reply":{"type":"string"},"work_id":{"type":"string"},"title":{"type":"string"},
     "outcome":{"type":"string"},"instruction":{"type":"string"},"resume":{"type":"boolean"},
     "change_model":{"type":"boolean"},"model_preset":{"type":"string"},"model":{"type":"string"},
-    "model_effort":{"type":"string"},"model_reason":{"type":"string"}
+    "model_effort":{"type":"string"},"model_reason":{"type":"string"},
+    "operation_name":{"type":"string"},"operation_args":{"type":"string"}
   },
-  "required":["kind","reply","work_id","title","outcome","instruction","resume","change_model","model_preset","model","model_effort","model_reason"]
+  "required":["kind","reply","work_id","title","outcome","instruction","resume","change_model","model_preset","model","model_effort","model_reason","operation_name","operation_args"]
 }`
 
 func decideWithCodex(ctx context.Context, message nativeRequest) (string, error) {

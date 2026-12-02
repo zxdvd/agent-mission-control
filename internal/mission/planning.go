@@ -3,6 +3,7 @@ package mission
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -39,17 +40,82 @@ func (s store) createMission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.write(w, r, http.StatusCreated, func(ctx context.Context, tx *sql.Tx) (record, error) {
-		defaults := record{
-			"id": platform.ID("M"), "parent_id": nil, "kind": "goal", "title": "", "objective": "",
-			"success_criteria": "", "context_md": "", "status": "open", "value": "", "priority": int64(0),
-			"target_date": "", "health": "",
-		}
-		item := merged(defaults, edit.fields(defaults))
-		if err := validateMission(ctx, tx, item); err != nil {
-			return nil, err
-		}
-		return add(ctx, tx, "missions", "mission.created", item["title"].(string), item)
+		return createMission(ctx, tx, edit)
 	})
+}
+
+func createMission(ctx context.Context, tx *sql.Tx, edit missionEdit) (record, error) {
+	defaults := record{
+		"id": platform.ID("M"), "parent_id": nil, "kind": "goal", "title": "", "objective": "",
+		"success_criteria": "", "context_md": "", "status": "open", "value": "", "priority": int64(0),
+		"target_date": "", "health": "",
+	}
+	item := merged(defaults, edit.fields(defaults))
+	if err := validateMission(ctx, tx, item); err != nil {
+		return nil, err
+	}
+	return add(ctx, tx, "missions", "mission.created", stringValue(item, "title"), item)
+}
+
+// Project identifies a named project mission.
+type Project struct{ ID, Title string }
+
+// ErrAmbiguousProjectTitle indicates that multiple projects have the requested name.
+var ErrAmbiguousProjectTitle = errors.New("multiple projects match the title")
+
+// FindOrCreateNamedProject resolves a project by name or saves it with ordinary mission defaults.
+func FindOrCreateNamedProject(ctx context.Context, tx *sql.Tx, title string) (project Project, created bool, err error) {
+	return findOrCreateProject(ctx, tx, title, missionEdit{})
+}
+
+// FindOrCreateProjectDraft applies the ordinary project fields to a new project.
+// An existing project of the same name is returned without modifying it.
+func FindOrCreateProjectDraft(ctx context.Context, tx *sql.Tx, title string, draft json.RawMessage) (Project, bool, error) {
+	var edit missionEdit
+	if err := json.Unmarshal(draft, &edit); err != nil {
+		return Project{}, false, err
+	}
+	return findOrCreateProject(ctx, tx, title, edit)
+}
+
+func findOrCreateProject(ctx context.Context, tx *sql.Tx, title string, edit missionEdit) (project Project, created bool, err error) {
+	title = strings.TrimSpace(title)
+	project, err = findProjectByTitle(ctx, tx, title, edit.ParentID)
+	if err != nil || project.ID != "" {
+		return project, false, err
+	}
+	kind := "project"
+	edit.Kind, edit.Title = &kind, &title
+	item, err := createMission(ctx, tx, edit)
+	if err != nil {
+		return Project{}, false, err
+	}
+	return Project{ID: stringValue(item, "id"), Title: stringValue(item, "title")}, true, nil
+}
+
+func findProjectByTitle(ctx context.Context, tx *sql.Tx, title string, parent *string) (Project, error) {
+	statement := `SELECT id,title FROM missions WHERE kind='project' AND trim(title,char(9,10,11,12,13,32)) = ? COLLATE NOCASE`
+	args := []any{title}
+	if parent != nil {
+		statement += " AND COALESCE(parent_id,'')=?"
+		args = append(args, *parent)
+	}
+	rows, err := tx.QueryContext(ctx, statement+" LIMIT 2", args...)
+	if err != nil {
+		return Project{}, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return Project{}, rows.Err()
+	}
+	var project Project
+	if err := rows.Scan(&project.ID, &project.Title); err != nil {
+		return Project{}, err
+	}
+	if rows.Next() {
+		return Project{}, ErrAmbiguousProjectTitle
+	}
+	return project, rows.Err()
 }
 
 func (s store) patchMission(w http.ResponseWriter, r *http.Request) {

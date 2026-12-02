@@ -41,7 +41,8 @@ func openChat(t *testing.T, path string, config managerchat.Config) (*sql.DB, *m
 	t.Helper()
 	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration,
 		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration,
-		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration)
+		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration,
+		managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

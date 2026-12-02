@@ -52,7 +52,7 @@ const defaultCreate: Record<Page, CreateKind> = {
   schedules: 'schedule', activity: 'run', settings: 'work', manager: 'work',
 }
 
-type OpenModal = { kind: 'search' } | { kind: 'create'; entity: CreateKind }
+type OpenModal = { kind: 'search'; text: string } | { kind: 'create'; entity: CreateKind }
 
 function startTheme(): Theme {
   try {
@@ -253,7 +253,7 @@ function App() {
     if (route.detail) navigateTo({ ...route, detail: { ...route.detail, tab } }, true)
   }, [navigateTo, route])
 
-  const open = useCallback((kind: string, id: string) => {
+  const open = useCallback((kind: string, id: string, tab?: DetailTab) => {
     if (kind === 'create' && isCreateKind(id)) {
       rememberFocus()
       if (route.detail) {
@@ -267,7 +267,7 @@ function App() {
     if (!isDetailKind(kind) || !id) return
     rememberFocus()
     setModal(undefined)
-    navigateTo({ page: route.page, query: route.query, detail: { kind, id } })
+    navigateTo({ page: route.page, query: route.query, detail: { kind, id, tab } })
   }, [navigateTo, rememberFocus, route])
 
   const showChat = useCallback((opener: HTMLButtonElement) => {
@@ -285,15 +285,16 @@ function App() {
     if (route.page === 'manager') navigateTo(lastWorkspace.current, true)
   }, [navigateTo, route.page])
 
-  const showChatDetail = useCallback((kind: ManagerDetailKind, id: string) => {
+  const showChatDetail = useCallback((kind: ManagerDetailKind, id: string, tab?: DetailTab) => {
     const target = `${kind}:${id}`
     if (detailKey === target) {
       setChatDetailKey('')
+      if (tab) setDetailTab(tab)
       return
     }
     if (route.detail) previousChatDetail.current = { page: route.page, target, detail: route.detail }
-    open(kind, id)
-  }, [detailKey, open, route.detail, route.page])
+    open(kind, id, tab)
+  }, [detailKey, open, route.detail, route.page, setDetailTab])
 
   const close = useCallback(() => {
     if (authOpen) setAuthOpen(false)
@@ -353,11 +354,12 @@ function App() {
     return () => window.removeEventListener(authRequiredEvent, authorize)
   }, [authorize])
 
-  const showSearch = useCallback(() => {
+  const search = useCallback((text: string) => {
     rememberFocus()
-    setModal({ kind: 'search' })
+    setModal({ kind: 'search', text })
     setMenuOpen(false)
   }, [rememberFocus])
+  const showSearch = useCallback(() => search(''), [search])
 
   useEffect(() => {
     const keydown = (event: globalThis.KeyboardEvent) => {
@@ -383,7 +385,7 @@ function App() {
 
   const detailTab: DetailTab = route.detail?.tab ?? 'overview'
   const context = {
-    navigate, open, close, notify, refresh, query: route.query, replaceQuery, theme, toggleTheme, detailTab, setDetailTab,
+    navigate, open, close, notify, refresh, query: route.query, replaceQuery, theme, setTheme, toggleTheme, search, detailTab, setDetailTab,
     authenticate: authorize, authorize, signOut, authenticated: hasSessionToken(), revision, authRevision,
   }
 
@@ -446,10 +448,10 @@ function App() {
     {chatVisible && <section className={`manager-float${chatOverDrawer ? ' manager-float-over-drawer' : ''}`} role="dialog"
       aria-labelledby="manager-float-title" aria-modal={chatOverDrawer || undefined} ref={setChatPanel} tabIndex={-1}>
       <Manager floating onOpenDetail={showChatDetail} onMinimize={minimizeChat}
-        focus={chatOverDrawer && !chatFocusDismissed && (detail?.kind === 'artifact' || detail?.kind === 'work')
+        focus={chatOverDrawer && !chatFocusDismissed && detail
           ? { kind: detail.kind, id: detail.id } : undefined} onRemoveFocus={() => setChatFocusDismissed(true)} />
     </section>}
-    {modal?.kind === 'search' && <Search panelRef={setModalPanel} hidden={authOpen} onClose={close}
+    {modal?.kind === 'search' && <Search panelRef={setModalPanel} hidden={authOpen} initialText={modal.text} onClose={close}
       onSelect={(result) => {
         setModal(undefined)
         navigateTo({ page: result.page, query: new URLSearchParams(), detail: result.detail })

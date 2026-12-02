@@ -126,7 +126,11 @@ case "$*" in
     ;;
   *)
     cat > "$FIXTURE_MANAGER_INPUT"
-    printf '%s\n' 'PMC_CONVERSATION "{\"kind\":\"reply\",\"reply\":\"The known work is waiting for review.\"}"'
+    if [ -n "$PMC_TEST_MANAGER_DECISION" ]; then
+      printf 'PMC_CONVERSATION %s\n' "$PMC_TEST_MANAGER_DECISION"
+    else
+      printf '%s\n' 'PMC_CONVERSATION "{\"kind\":\"reply\",\"reply\":\"The known work is waiting for review.\"}"'
+    fi
     ;;
 esac
 `

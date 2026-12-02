@@ -148,11 +148,13 @@ export function runInfo(run: Row) {
   return runStates[run.status] || ['状态未知', 'amber', 'alert']
 }
 
-export function RunTag({ run }: { run: Row }) {
+export function RunTag({ run, showStatus = false }: { run: Row; showStatus?: boolean }) {
   const [label, tone] = runInfo(run)
-  return <Tag tone={run.manual_hold || run.needs_review ? 'amber' : tone}>
-    {run.needs_review ? '待核对' : run.manual_hold ? '手动接管' : label}
-  </Tag>
+  const notice = run.needs_review ? '待核对' : run.manual_hold ? '手动接管' : ''
+  return <>
+    {(showStatus || !notice) && <Tag tone={tone}>{label}</Tag>}
+    {notice && <Tag tone="amber">{notice}</Tag>}
+  </>
 }
 
 export function runTitle(run: Row) {

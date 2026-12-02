@@ -11,8 +11,11 @@ import { ExecutionForm } from './ExecutionForms'
 import { FeishuPairing } from './Feishu'
 import { FeishuSettings, SCMSettings } from './IntegrationSettings'
 import { ModelSettings } from './ModelSettings'
-import { ManagerHistory, managerMessagesPath, useManagerConversation } from './ManagerConversation'
+import { ManagerHistory, managerFocusLabel, managerMessagesPath, useManagerConversation } from './ManagerConversation'
 import type { ManagerDetailKind, ManagerFocus, ManagerTurn } from './ManagerConversation'
+import type { DetailTab } from './navigation'
+import { useBrowserAction } from './ManagerActions'
+import type { BrowserAction } from './ManagerActions'
 import { modelDispatchFields, modelDraftFrom, ModelOptions, useModelSettings } from './model-options'
 import type { ModelProfile } from './model-options'
 import { artifactRef, Freshness } from './delivery-ui'
@@ -491,7 +494,7 @@ export function RunDetail({ id }: { id: string }) {
   return <>
     <div className="eyebrow">{profileOf(run)}{run.role === 'manager' ? ' · 自动 Manager' : ''}{run.independent ? ' · 独立委托' : ''}</div>
     <h1>{runTitle(run)}</h1>
-    <RunTag run={run} />
+    <div className="row operations-targets"><RunTag run={run} showStatus /></div>
     {run.prompt && <p className="desc operations-preserve">{run.prompt}</p>}
     {runRecord.error && <ErrorNote>{runRecord.error}</ErrorNote>}
     {confirmedExitNeedsCheckpoint(run) && <p className="source-note operations-error-line">进程已退出，业务结果待核对。</p>}
@@ -611,11 +614,15 @@ function ConcurrencyForm({ current, changed, reload }: { current: Concurrency; c
 }
 
 export function Settings() {
-  const { theme, toggleTheme, authorize, signOut, authenticated, refresh, authRevision } = useApp()
+  const { theme, toggleTheme, authorize, signOut, authenticated, refresh, authRevision, query } = useApp()
   const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
   const concurrency = useData<Concurrency>('/runtime/concurrency', () => api<Concurrency>('/runtime/concurrency'))
   const reload = refresh
   const doctor = system.data
+  const panel = query.get('panel')
+  useEffect(() => {
+    if (panel) document.getElementById(`settings-panel-${panel}`)?.scrollIntoView({ block: 'start' })
+  }, [panel])
   return <>
     <PageHeader title="设置" subtitle="独立控制面与可选执行能力。">
       <button className="btn" type="button" onClick={reload}><Icon name="refresh" size={14} /> 刷新状态</button>
@@ -623,7 +630,7 @@ export function Settings() {
     <State loading={system.loading && !doctor} error={system.error} retry={reload} />
     {doctor?.restore_pending && <ErrorNote>备份恢复完成后，自动运行处于暂停状态，等待服务器管理员完成核对。</ErrorNote>}
     <div className="settings-grid">
-      <section className="panel">
+      <section className="panel" id="settings-panel-environment">
         <div className="panel-head"><h3>工作环境</h3><Icon name="server" /></div>
         <SettingsRow label="PMC Server" desc={doctor ? `Go · Chi · SQLite ${doctor.database?.sqlite_version || ''} / WAL` : 'Go · Chi · SQLite / WAL'}>
           <Tag tone={doctor?.status === 'ok' ? 'green' : ''}>{doctor?.status === 'ok' ? '健康' : '未知'}</Tag>
@@ -639,19 +646,19 @@ export function Settings() {
           </SettingsRow>
         })}
       </section>
-      <section className="panel">
+      <section className="panel" id="settings-panel-concurrency">
         <div className="panel-head"><h3>调度与并发</h3><Icon name="clock" /></div>
         <State loading={concurrency.loading && !concurrency.data} error={concurrency.error} retry={concurrency.reload} />
         {concurrency.data && <ConcurrencyForm current={concurrency.data} key={concurrency.data.revision}
           changed={refresh} reload={concurrency.reload} />}
       </section>
-      <section className="panel">
+      <section className="panel" id="settings-panel-runtime">
         <div className="panel-head"><h3>Runtime</h3><Icon name="terminal" /></div>
         <SettingsRow label="Herdr Core · Codex" desc={doctor?.runtime?.worker?.reason || 'Work Agent · 本机可选执行程序'}><RuntimeTag runtime={doctor?.runtime?.worker} /></SettingsRow>
         <SettingsRow label="DSH Headless" desc={doctor?.runtime?.manager?.reason || '自动 Manager · 单次执行'}><RuntimeTag runtime={doctor?.runtime?.manager} /></SettingsRow>
       </section>
       <ModelSettings key={`model:${authRevision}`} />
-      <section className="panel">
+      <section className="panel" id="settings-panel-appearance">
         <div className="panel-head"><h3>界面</h3><Icon name="sun" /></div>
         <SettingsRow label="外观" desc="适合长期使用的明暗主题">
           <button className="btn" type="button" onClick={toggleTheme}><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} /> {theme === 'dark' ? '切换浅色' : '切换深色'}</button>
@@ -668,6 +675,7 @@ export function Settings() {
 }
 
 function useManagerSession(enabled: boolean, visible: boolean, watchUnread: boolean) {
+  const { authRevision, refresh } = useApp()
   const history = useManagerConversation(enabled, visible, watchUnread)
   const projects = useExecutionProjects(enabled)
   const modelSettings = useModelSettings(enabled)
@@ -681,7 +689,35 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
   const [error, setError] = useState('')
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [submissionRevision, setSubmissionRevision] = useState(0)
+  const [confirmation, setConfirmation] = useState<{ id: string; error?: string }>()
+  const [confirmed, setConfirmed] = useState<ReadonlySet<string>>(new Set())
+  const [browserActions, setBrowserActions] = useState<BrowserAction[]>([])
   const attempts = useRef(new Map<string, string>())
+  const localRequests = useRef(new Set<string>())
+  const activeAuth = useRef(authRevision)
+  activeAuth.current = authRevision
+
+  useEffect(() => {
+    localRequests.current.clear()
+    setBrowserActions([])
+    setConfirmation(undefined)
+    setConfirmed(new Set())
+    setBusy(false)
+  }, [authRevision])
+
+  useEffect(() => {
+    const ready: BrowserAction[] = []
+    let changedWorkspace = false
+    for (const turn of history.turns) {
+      if (turn.state === 'queued' || turn.state === 'thinking' || !localRequests.current.delete(turn.request_id)) continue
+      if (turn.project_id || (turn.action?.status === 'completed' && !turn.action.ui)) changedWorkspace = true
+      const action = turn.action?.ui
+      if (visible && action && action.kind !== 'copy_reference') ready.push(action)
+    }
+    if (ready.length > 0) setBrowserActions(previous => [...previous, ...ready])
+    if (!visible) setBrowserActions(previous => previous.length ? [] : previous)
+    if (changedWorkspace) refresh()
+  }, [history.turns, refresh, visible])
 
   async function submit(event: FormEvent<HTMLFormElement>, focus?: ManagerFocus) {
     event.preventDefault()
@@ -710,6 +746,8 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
     setError('')
     try {
       const turn = await write<ManagerTurn>('POST', managerMessagesPath, { ...body, request_id: id })
+      if (authRevision !== activeAuth.current) return
+      localRequests.current.add(id)
       history.record(turn)
       setDraft('')
       setIndependent(false)
@@ -717,14 +755,38 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
       attempts.current.delete(payload)
       setSubmissionRevision(count => count + 1)
     } catch (cause) {
-      setError(textError(cause))
+      if (authRevision === activeAuth.current) setError(textError(cause))
     } finally {
-      setBusy(false)
+      if (authRevision === activeAuth.current) setBusy(false)
+    }
+  }
+
+  async function confirm(id: string) {
+    if (busy || confirmed.has(id)) return
+    const body = { text: '确认执行已预览的操作。', confirm_turn_id: id }
+    const payload = JSON.stringify(body)
+    const request = attempts.current.get(payload) ?? requestID()
+    attempts.current.set(payload, request)
+    setBusy(true)
+    setConfirmation({ id })
+    try {
+      const turn = await write<ManagerTurn>('POST', managerMessagesPath, { ...body, request_id: request })
+      if (authRevision !== activeAuth.current) return
+      localRequests.current.add(request)
+      history.record(turn)
+      attempts.current.delete(payload)
+      setConfirmed(previous => new Set(previous).add(id))
+      setConfirmation(undefined)
+      setSubmissionRevision(count => count + 1)
+    } catch (cause) {
+      if (authRevision === activeAuth.current) setConfirmation({ id, error: textError(cause) })
+    } finally {
+      if (authRevision === activeAuth.current) setBusy(false)
     }
   }
 
   return { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel, cwd, setCwd, independent, setIndependent,
-    busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision }
+    busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision, confirmation, confirm, confirmed, browserActions, setBrowserActions }
 }
 
 const ManagerContext = createContext<ReturnType<typeof useManagerSession> | null>(null)
@@ -755,14 +817,21 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
   floating?: boolean
   focus?: ManagerFocus
   onRemoveFocus?(): void
-  onOpenDetail(kind: ManagerDetailKind, id: string): void
+  onOpenDetail(kind: ManagerDetailKind, id: string, tab?: DetailTab): void
   onMinimize(): void
 }) {
   const { navigate } = useApp()
   const session = useContext(ManagerContext)
   if (!session) throw new Error('Manager session is missing')
   const { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel, cwd, setCwd, independent, setIndependent,
-    busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision } = session
+    busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision, confirmation, confirm, confirmed, browserActions, setBrowserActions } = session
+  const applyBrowserAction = useBrowserAction(onOpenDetail)
+  useEffect(() => {
+    const browserAction = browserActions[0]
+    if (!browserAction || !history.visible) return
+    setBrowserActions(previous => previous.slice(1))
+    applyBrowserAction(browserAction)
+  }, [applyBrowserAction, browserActions, history.visible, setBrowserActions])
   const project = projects.data?.find(item => item.id === projectID)
   const focusComposer = floating && !busy && !window.matchMedia('(pointer: coarse)').matches
   const unreadItem = history.unread.item
@@ -773,7 +842,8 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
         ? () => void history.unread.markViewed(unreadItem.id, true) : history.unread.openUnread}>
         <span className="manager-unread-dot" aria-hidden="true" />{retryRead ? '重试标记已读' : '查看未读事项'}
       </button></div>}
-    <ManagerHistory history={history} floating={floating} submissionRevision={submissionRevision} onOpenDetail={onOpenDetail} />
+    <ManagerHistory history={history} floating={floating} submissionRevision={submissionRevision} onOpenDetail={onOpenDetail}
+      onConfirm={confirm} confirmation={confirmation} confirmed={confirmed} busy={busy} applyBrowserAction={applyBrowserAction} />
   </>
   const options = <>
     <div className="operations-fields operations-manager-options">
@@ -806,10 +876,10 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
     </div>
   </>
   const composer = <form className="chat-composer" onSubmit={event => void submit(event, focus)}>
-    {focus && <div className="tag manager-focus-chip"><span>关联{focus.kind === 'artifact' ? '产物' : '工作'} · <code>{focus.id}</code></span>
+    {focus && <div className="tag manager-focus-chip"><span>关联{managerFocusLabel[focus.kind]} · <code>{focus.id}</code></span>
       <button className="link" type="button" aria-label="移除当前关联" onClick={onRemoveFocus} disabled={busy}><Icon name="x" size={13} /></button>
     </div>}
-    <textarea aria-label="Manager 消息" data-autofocus={focusComposer || undefined} placeholder="向 Manager 提问、补充情况或提出委托…"
+    <textarea aria-label="Manager 消息" data-autofocus={focusComposer || undefined} placeholder="查询记录、操作工作区或发起委托…"
       value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required />
     {floating ? <details className="manager-float-options" open={optionsOpen}
       onToggle={event => setOptionsOpen(event.currentTarget.open)}>
@@ -845,7 +915,7 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
   </>
 
   return <>
-    <PageHeader title="Manager Chat" subtitle="与 Manager 对话，并跟进由对话发起的工作。">
+    <PageHeader title="Manager Chat" subtitle="用自然语言操作 PMC 工作区，跟进项目、工作和执行。">
       <button className="btn optional" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'pending', target_kind: 'manager' }))}><Icon name="clock" size={15} /> 待执行委托</button>
       <button className="btn" type="button" onClick={runHistory}><Icon name="activity" size={15} /> 执行记录</button>
       {minimize}

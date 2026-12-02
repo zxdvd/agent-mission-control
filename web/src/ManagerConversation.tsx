@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ErrorNote, RunTag, Tag, stamp, textError } from './operations-ui'
 import { api, Icon, readQuietly, State, useApp, useData, write } from './shared'
+import { ManagerActionReceipt } from './ManagerActions'
+import type { BrowserAction, ManagerAction } from './ManagerActions'
+import { details } from './navigation'
+import type { DetailKind } from './navigation'
 
 const conversationPath = '/manager/chat?limit=30'
 export const managerMessagesPath = '/manager/chat/messages'
@@ -16,6 +20,9 @@ export type ManagerTurn = {
   reply?: string
   error?: { code: string; message: string }
   focus?: ManagerFocus
+  action?: ManagerAction
+  project_id?: string
+  project_title?: string
   work_id?: string
   work_title?: string
   work_status?: string
@@ -30,8 +37,9 @@ export type ManagerTurn = {
 }
 
 type ManagerPage = { items: ManagerTurn[]; next_cursor?: string; current_work_id?: string; current_run_id?: string }
-export type ManagerFocus = { kind: 'work' | 'artifact'; id: string }
-export type ManagerDetailKind = ManagerFocus['kind'] | 'run' | 'attention'
+export type ManagerFocus = { kind: DetailKind | 'project'; id: string }
+export type ManagerDetailKind = DetailKind
+export const managerFocusLabel = { ...Object.fromEntries(Object.entries(details).map(([kind, { label }]) => [kind, label])), project: '项目' } as Record<ManagerFocus['kind'], string>
 type LiveRun = { id: string; status: string; needs_review?: boolean; error?: string; checkpoint?: { summary?: string } }
 type UnreadItem = { id: string; turn_id: string; kind: 'attention' | 'run_review' | 'run_finished' | 'clarify' | 'chat_failed'; object_id?: string }
 type OpenQuestion = { id: string; state: string; question: string }
@@ -308,9 +316,11 @@ function matchingRun(item: UnreadItem | undefined, run: LiveRun | undefined) {
       item.kind === 'run_review' && (run.needs_review || run.status === 'unknown')) ? run : undefined
 }
 
-export function ManagerHistory({ history, floating, submissionRevision, onOpenDetail }: {
+export function ManagerHistory({ history, floating, submissionRevision, onOpenDetail, onConfirm, confirmation, confirmed, busy, applyBrowserAction }: {
   history: ReturnType<typeof useManagerConversation>; floating: boolean; submissionRevision: number
   onOpenDetail(kind: ManagerDetailKind, id: string): void
+  onConfirm(id: string): void; confirmation?: { id: string; error?: string }; confirmed: ReadonlySet<string>; busy: boolean
+  applyBrowserAction(action: BrowserAction): void
 }) {
   const panel = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
@@ -389,13 +399,15 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       const result = focus ? undefined : matchingRun(selected, destination.data?.run)
       const question = selected?.kind === 'attention' && destination.data?.question?.state === 'open' ? destination.data.question : undefined
       const isRetrying = retrying?.id === turn.id && !retrying.error
+      const projectID = turn.project_id
+      const reference = turn.focus
       return <article key={turn.id} aria-label={turn.text} className="manager-turn">
         <div className="chat-msg user"><div className="chat-bubble operations-preserve"><span className="manager-speaker">你</span><div>{turn.text}</div></div></div>
         {turn.reply && <div className="chat-msg"><div className="avatar" aria-hidden="true">M</div>
           <div className="chat-bubble operations-preserve" aria-live={latest?.id === turn.id ? 'polite' : undefined}
             data-manager-unread-target={focus?.kind === 'clarify' || undefined} tabIndex={focus?.kind === 'clarify' ? -1 : undefined}
             data-manager-readable-notice={readable?.kind === 'clarify' || undefined}>
-            <span className="manager-speaker">{turn.work_id ? 'Manager · 提交时' : 'Manager'}</span><div>{turn.reply}</div>
+            <span className="manager-speaker">{turn.work_id || projectID || turn.action ? 'Manager · 提交回执' : 'Manager'}</span><div>{turn.reply}</div>
           </div>
         </div>}
         {(turn.state === 'queued' || turn.state === 'thinking') && <p className="source-note" role="status">
@@ -410,16 +422,34 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
             {isRetrying ? '正在重试…' : '重试处理'}
           </button>}
         </div>}
+        {projectID && <section className="panel manager-task" aria-label={turn.project_title || '关联项目'}>
+          <div className="row operations-targets">
+            <strong>{turn.project_title || projectID}</strong>
+            <button className="btn small" type="button" onClick={() => onOpenDetail('mission', projectID)}>查看项目 <Icon name="chevron" size={13} /></button>
+          </div>
+        </section>}
+        {turn.action && <ManagerActionReceipt
+          action={confirmed.has(turn.id) ? { ...turn.action, confirmation_pending: false } : turn.action}
+          onOpenDetail={onOpenDetail} onConfirm={busy ? undefined : () => onConfirm(turn.id)} applyBrowserAction={applyBrowserAction}
+          confirming={confirmation?.id === turn.id && !confirmation.error} error={confirmation?.id === turn.id ? confirmation.error : undefined} />}
         {card && (!result || card.run_id !== result.id) && <section className="panel manager-task" aria-label={card.work_title || '关联工作'}
           data-manager-unread-target={Boolean(focus?.object_id && focus.object_id === card.run_id) || undefined}
           tabIndex={focus?.object_id && focus.object_id === card.run_id ? -1 : undefined}
           data-manager-readable-notice={Boolean(readable?.object_id && readable.object_id === card.run_id) || undefined}>
           <div className="row operations-targets"><strong>{card.work_title || '关联工作'}</strong>
             {card.work_id && head.data?.current_work_id === card.work_id && <Tag>当前工作</Tag>}
-            {card.run_status ? <RunTag run={{ status: card.run_status, needs_review: card.run_needs_review }} /> : <Tag>{workStatus[card.work_status ?? ''] || '已登记'}</Tag>}
+          </div>
+          <div className="row operations-targets">
+            {card.work_id && <div className="row tiny muted" role="group" aria-label="工作状态">
+              <span>工作状态</span><Tag>{workStatus[card.work_status ?? ''] || '状态未知'}</Tag>
+            </div>}
+            {card.run_id && <div className="row tiny muted" role="group" aria-label="关联执行状态">
+              <span>关联执行状态</span><RunTag run={{ status: card.run_status, needs_review: card.run_needs_review }} showStatus />
+            </div>}
           </div>
           {card.run_summary && <p className="operations-preserve">{card.run_summary}</p>}
-          {card.run_error && <p className="source-note operations-preserve">{card.run_error}</p>}
+          {card.run_error && (card.run_status === 'failed' ? <ErrorNote>{card.run_error}</ErrorNote> :
+            <p className="source-note operations-preserve">{card.run_error}</p>)}
           <div className="row operations-targets">
             {card.work_id && <button className="btn small" type="button" onClick={() => onOpenDetail('work', card.work_id!)}>查看工作 <Icon name="chevron" size={13} /></button>}
             {card.run_id && <button className="btn small" type="button" onClick={() => onOpenDetail('run', card.run_id!)}>查看执行 <Icon name="chevron" size={13} /></button>}
@@ -428,9 +458,10 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
           </div>
         </section>}
         {result && <section className="panel manager-task" aria-label="相关执行结果" data-manager-unread-target tabIndex={-1}>
-          <RunTag run={result} />
+          <div className="row operations-targets"><RunTag run={result} showStatus /></div>
           {result.checkpoint?.summary && <p className="operations-preserve">{result.checkpoint.summary}</p>}
-          {result.error && <p className="source-note operations-preserve">{result.error}</p>}
+          {result.error && (result.status === 'failed' ? <ErrorNote>{result.error}</ErrorNote> :
+            <p className="source-note operations-preserve">{result.error}</p>)}
           <button className="btn small" type="button" onClick={() => onOpenDetail('run', result.id)}>查看执行 <Icon name="chevron" size={13} /></button>
         </section>}
         {question && <section className="panel manager-task" aria-label="待决定事项"
@@ -442,8 +473,8 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
         </section>}
         <div className="row manager-turn-time">
           <time className="tiny muted" dateTime={turn.created_at}>{stamp(turn.created_at)}</time>
-          {turn.focus && !turn.work_id && <button className="link tiny" type="button"
-            onClick={() => onOpenDetail(turn.focus!.kind, turn.focus!.id)}>查看关联{turn.focus.kind === 'artifact' ? '产物' : '工作'}</button>}
+          {reference && !turn.work_id && !projectID && <button className="link tiny" type="button"
+            onClick={() => onOpenDetail(reference.kind === 'project' ? 'mission' : reference.kind, reference.id)}>查看关联{managerFocusLabel[reference.kind]}</button>}
         </div>
       </article>
     })}

@@ -139,7 +139,7 @@ function ModelSettingsEditor({ current, reload }: { current: ModelSettingsData; 
 
 export function ModelSettings() {
   const current = useModelSettings()
-  return <section className="panel model-settings">
+  return <section className="panel model-settings" id="settings-panel-models">
     <div className="panel-head"><h3>模型设置</h3><Icon name="terminal" /></div>
     <State loading={current.loading && !current.data} error={current.error} retry={current.reload} />
     {current.data && <ModelSettingsEditor current={current.data} reload={current.reload} />}

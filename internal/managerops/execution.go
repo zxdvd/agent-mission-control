@@ -1,0 +1,55 @@
+package managerops
+
+func executionOperations() []Operation {
+	executionTarget := option("", "work", "artifact", "mission", "manager")
+	targetFilters := map[string]Field{"target_kind": executionTarget, "target": reference("$target_kind")}
+	dispatch := merge(nil, "prompt model model_preset model_effort model_reason request_id", map[string]Field{
+		"target_kind": executionTarget, "target": reference("$target_kind"), "project_id": reference("project"),
+		"role": option("", "worker", "manager"), "profile": option("", "codex", "dsh"), "session_id": reference("session"),
+		"cwd":        described(stringField, "Absolute execution-host working directory"),
+		"model_role": option("", "reviewer"), "model_locked": boolField,
+	})
+	run := merge(dispatch, "", map[string]Field{"prompt": required(stringField), "urgent": boolField, "independent": boolField})
+	schedule := merge(dispatch, "skill at after every cron timezone", map[string]Field{"state": option("active", "paused", "cancelled")})
+	modelPreset := object(map[string]Field{
+		"id": required(stringField), "profile": required(option("codex", "dsh")), "model": required(stringField), "effort": stringField,
+	})
+	return []Operation{
+		{Name: "list_runs", Description: "List queued, active, past or reconciliation-needed runs", Method: get, Route: "/runs",
+			Query: merge(merge(page, "status", targetFilters), "", map[string]Field{"active": boolField, "reconcile": boolField})},
+		{Name: "get_run", Description: "Read execution status, checkpoint and queue diagnostics", Method: get, Route: "/runs/{id}", Path: recordPath("run")},
+		{Name: "create_run", Description: "Queue a PMC run for a user-requested task using the prompt as work instructions", Method: post, Route: "/runs", Body: payload(run)},
+		{Name: "batch_create_runs", Description: "Queue multiple PMC runs", Method: post, Route: "/runs/bulk",
+			Body: &Field{Type: "nonempty_array", Required: true, Items: payload(run)}},
+		{Name: "cancel_run", Description: "Cancel a queued run or stop an active attempt through the configured runtime", Method: post, Route: "/runs/{id}/cancel", Path: recordPath("run"), Confirm: true},
+		{Name: "takeover_run", Description: "Pause automatic handling of a run for manual takeover", Method: post, Route: "/runs/{id}/takeover", Path: recordPath("run")},
+		{Name: "resume_run", Description: "Resume automatic handling of a manually held run", Method: post, Route: "/runs/{id}/resume", Path: recordPath("run")},
+		{Name: "reconcile_run", Description: "Record confirmation that an old attempt has stopped and optionally retry unprocessed input", Method: post, Route: "/runs/{id}/reconcile",
+			Path: recordPath("run"), Confirm: true, Body: payload(map[string]Field{"confirmed_inactive": required(boolField), "retry": boolField})},
+		{Name: "list_schedules", Description: "List scheduled runs and monitoring jobs", Method: get, Route: "/schedules",
+			Query: merge(merge(page, "state status", nil), "", targetFilters)},
+		{Name: "get_schedule", Description: "Read schedule settings and its latest run", Method: get, Route: "/schedules/{id}", Path: recordPath("schedule")},
+		{Name: "create_schedule", Description: "Schedule a PMC prompt or Skill using one of at, after, every or cron", Method: post, Route: "/schedules", Body: payload(schedule)},
+		{Name: "update_schedule", Description: "Edit timing, target, prompt or runtime options of a schedule", Method: patch, Route: "/schedules/{id}", Path: recordPath("schedule"),
+			Body: payload(merge(schedule, "", map[string]Field{"revision": revision}))},
+		{Name: "pause_schedule", Description: "Pause a schedule", Method: post, Route: "/schedules/{id}/pause", Path: recordPath("schedule")},
+		{Name: "resume_schedule", Description: "Resume a schedule", Method: post, Route: "/schedules/{id}/resume", Path: recordPath("schedule")},
+		{Name: "cancel_schedule", Description: "Cancel a schedule", Method: post, Route: "/schedules/{id}/cancel", Path: recordPath("schedule"), Confirm: true},
+		{Name: "list_sessions", Description: "List registered execution sessions by runtime and host", Method: get, Route: "/sessions", Query: merge(page, "host harness profile", nil)},
+		{Name: "get_session", Description: "Read the PMC details of a registered session", Method: get, Route: "/sessions/{id}", Path: recordPath("session")},
+		{Name: "list_events", Description: "List events observed by PMC", Method: get, Route: "/events", Query: merge(page, "kind", targetFilters)},
+		{Name: "list_pending", Description: "List pending execution requests and why they are waiting", Method: get, Route: "/pending", Query: merge(page, "state scope", targetFilters)},
+		{Name: "get_continuation_context", Description: "Read continuation context for a work item or mission", Method: get, Route: "/context",
+			Query: map[string]Field{"work_id": reference("work"), "mission_id": reference("mission"), "limit": page["limit"]}},
+		{Name: "get_runtime", Description: "Read runtime readiness and queue configuration", Method: get, Route: "/runtime"},
+		{Name: "get_runtime_concurrency", Description: "Read execution concurrency limits and revision", Method: get, Route: "/runtime/concurrency"},
+		{Name: "update_runtime_concurrency", Description: "Change ordinary or urgent worker slot limits", Method: patch, Route: "/runtime/concurrency",
+			Body: payload(map[string]Field{"work": intField, "urgent": intField, "revision": required(revision)})},
+		{Name: "get_model_settings", Description: "Read model guidance, presets and role defaults", Method: get, Route: "/settings/models"},
+		{Name: "update_model_settings", Description: "Save model guidance, replace presets or edit role defaults", Method: patch, Route: "/settings/models",
+			Body: payload(map[string]Field{
+				"revision": required(revision), "guidance": stringField, "presets": array(modelPreset),
+				"defaults": object(fields("manager worker reviewer")),
+			})},
+	}
+}

@@ -1,11 +1,13 @@
 // Package managerchat stores the operator's Web Manager conversation and acts
-// on reviewed decisions through the existing Work and Run ledger.
+// on reviewed decisions through the existing mission and execution ledgers.
 package managerchat
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
+
+	"github.com/zxdvd/agent-mission-control/internal/managerops"
 )
 
 type Reference struct {
@@ -14,19 +16,27 @@ type Reference struct {
 }
 
 type Request struct {
-	RequestID   string     `json:"request_id"`
-	Text        string     `json:"text"`
-	Focus       *Reference `json:"focus,omitempty"`
-	Profile     string     `json:"profile,omitempty"`
-	ProjectID   string     `json:"project_id,omitempty"`
-	CWD         string     `json:"cwd,omitempty"`
-	ModelPreset string     `json:"model_preset,omitempty"`
-	Model       string     `json:"model,omitempty"`
-	ModelEffort string     `json:"model_effort,omitempty"`
-	ModelReason string     `json:"model_reason,omitempty"`
-	ModelRole   string     `json:"model_role,omitempty"`
-	ModelLocked bool       `json:"model_locked,omitempty"`
-	Independent bool       `json:"independent,omitempty"`
+	RequestID     string     `json:"request_id"`
+	Text          string     `json:"text"`
+	Focus         *Reference `json:"focus,omitempty"`
+	Profile       string     `json:"profile,omitempty"`
+	ProjectID     string     `json:"project_id,omitempty"`
+	CWD           string     `json:"cwd,omitempty"`
+	ModelPreset   string     `json:"model_preset,omitempty"`
+	Model         string     `json:"model,omitempty"`
+	ModelEffort   string     `json:"model_effort,omitempty"`
+	ModelReason   string     `json:"model_reason,omitempty"`
+	ModelRole     string     `json:"model_role,omitempty"`
+	ModelLocked   bool       `json:"model_locked,omitempty"`
+	Independent   bool       `json:"independent,omitempty"`
+	ConfirmTurnID string     `json:"confirm_turn_id,omitempty"`
+
+	secureForm string
+}
+
+type storedRequest struct {
+	Request
+	SecureForm string `json:"secure_form,omitempty"`
 }
 
 type Failure struct {
@@ -37,27 +47,30 @@ type Failure struct {
 func (failure Failure) Error() string { return failure.Message }
 
 type Turn struct {
-	ID             string       `json:"id"`
-	Sequence       int64        `json:"sequence"`
-	RequestID      string       `json:"request_id"`
-	Text           string       `json:"text"`
-	State          string       `json:"state"`
-	Reply          string       `json:"reply,omitempty"`
-	Decision       DecisionKind `json:"decision,omitempty"`
-	Disposition    string       `json:"disposition,omitempty"`
-	Focus          *Reference   `json:"focus,omitempty"`
-	Error          *Failure     `json:"error,omitempty"`
-	WorkID         string       `json:"work_id,omitempty"`
-	WorkTitle      string       `json:"work_title,omitempty"`
-	WorkStatus     string       `json:"work_status,omitempty"`
-	RunID          string       `json:"run_id,omitempty"`
-	BlockingRunID  string       `json:"blocking_run_id,omitempty"`
-	RunStatus      string       `json:"run_status,omitempty"`
-	RunSummary     string       `json:"run_summary,omitempty"`
-	RunError       string       `json:"run_error,omitempty"`
-	RunNeedsReview bool         `json:"run_needs_review,omitempty"`
-	CreatedAt      string       `json:"created_at"`
-	UpdatedAt      string       `json:"updated_at"`
+	ID             string         `json:"id"`
+	Sequence       int64          `json:"sequence"`
+	RequestID      string         `json:"request_id"`
+	Text           string         `json:"text"`
+	State          string         `json:"state"`
+	Reply          string         `json:"reply,omitempty"`
+	Decision       DecisionKind   `json:"decision,omitempty"`
+	Disposition    string         `json:"disposition,omitempty"`
+	Focus          *Reference     `json:"focus,omitempty"`
+	Error          *Failure       `json:"error,omitempty"`
+	Action         *ActionReceipt `json:"action,omitempty"`
+	ProjectID      string         `json:"project_id,omitempty"`
+	ProjectTitle   string         `json:"project_title,omitempty"`
+	WorkID         string         `json:"work_id,omitempty"`
+	WorkTitle      string         `json:"work_title,omitempty"`
+	WorkStatus     string         `json:"work_status,omitempty"`
+	RunID          string         `json:"run_id,omitempty"`
+	BlockingRunID  string         `json:"blocking_run_id,omitempty"`
+	RunStatus      string         `json:"run_status,omitempty"`
+	RunSummary     string         `json:"run_summary,omitempty"`
+	RunError       string         `json:"run_error,omitempty"`
+	RunNeedsReview bool           `json:"run_needs_review,omitempty"`
+	CreatedAt      string         `json:"created_at"`
+	UpdatedAt      string         `json:"updated_at"`
 
 	attempt int64
 }
@@ -75,30 +88,36 @@ type ReasoningInput struct {
 type DecisionKind string
 
 const (
-	ReplyDecision        DecisionKind = "reply"
-	ClarifyDecision      DecisionKind = "clarify"
-	HoldDecision         DecisionKind = "hold"
-	CreateWorkDecision   DecisionKind = "create_work"
-	UpdateWorkDecision   DecisionKind = "update_work"
-	ContinueWorkDecision DecisionKind = "continue_work"
+	ReplyDecision         DecisionKind = "reply"
+	ClarifyDecision       DecisionKind = "clarify"
+	HoldDecision          DecisionKind = "hold"
+	CreateProjectDecision DecisionKind = "create_project"
+	CreateWorkDecision    DecisionKind = "create_work"
+	UpdateWorkDecision    DecisionKind = "update_work"
+	ContinueWorkDecision  DecisionKind = "continue_work"
+	DomainDecision        DecisionKind = "domain_action"
 )
 
 type Decision struct {
-	Kind        DecisionKind `json:"kind"`
-	Reply       string       `json:"reply"`
-	WorkID      string       `json:"work_id,omitempty"`
-	Title       string       `json:"title,omitempty"`
-	Outcome     string       `json:"outcome,omitempty"`
-	Instruction string       `json:"instruction,omitempty"`
-	Resume      bool         `json:"resume,omitempty"`
-	ChangeModel bool         `json:"change_model,omitempty"`
-	ModelPreset string       `json:"model_preset,omitempty"`
-	Model       string       `json:"model,omitempty"`
-	ModelEffort string       `json:"model_effort,omitempty"`
-	ModelReason string       `json:"model_reason,omitempty"`
+	Kind         DecisionKind      `json:"kind"`
+	Reply        string            `json:"reply"`
+	WorkID       string            `json:"work_id,omitempty"`
+	Title        string            `json:"title,omitempty"`
+	Outcome      string            `json:"outcome,omitempty"`
+	Instruction  string            `json:"instruction,omitempty"`
+	Resume       bool              `json:"resume,omitempty"`
+	ChangeModel  bool              `json:"change_model,omitempty"`
+	ModelPreset  string            `json:"model_preset,omitempty"`
+	Model        string            `json:"model,omitempty"`
+	ModelEffort  string            `json:"model_effort,omitempty"`
+	ModelReason  string            `json:"model_reason,omitempty"`
+	Operation    *managerops.Input `json:"-"`
+	projectDraft json.RawMessage
 }
 
 type Links struct {
+	Clarify       bool
+	ProjectID     string
 	WorkID        string
 	RunID         string
 	BlockingRunID string

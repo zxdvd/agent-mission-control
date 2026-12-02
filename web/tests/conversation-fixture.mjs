@@ -5,10 +5,35 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 
+function domainAction(name, args) {
+  return { kind: 'domain_action', reply: '我会处理这项请求。', operation_name: name, operation_args: JSON.stringify(args) }
+}
+
 function decision(input) {
   switch (input.message.text) {
     case '你好，持久会话验收。':
       return { kind: 'reply', reply: '你好，可以继续说明你想处理什么。' }
+    case '请帮我创建一个叫 LiCode 的项目。':
+      return { kind: 'create_project', title: 'LiCode', reply: '我会创建该项目。' }
+    case '切换深色主题。':
+      return domainAction('ui.theme', { path: { theme: 'dark' } })
+    case '切换主题。':
+      return domainAction('ui.theme', { path: { theme: 'toggle' } })
+    case '帮我更换 API 令牌。':
+      return domainAction('ui.open_secure_form', { path: { form: 'api-token' } })
+    case '打开飞书字段表单。':
+      return domainAction('ui.open_secure_form', { path: { form: 'feishu-settings' } })
+    case '打开待执行工作。':
+      return domainAction('ui.navigate', { path: { page: 'work' }, query: { status: 'open', operational: 'queued' } })
+    case '请复制剪贴板验收事项的详情链接。':
+      return domainAction('ui.copy_reference', { path: { kind: 'work', id: '剪贴板验收事项' }, query: { format: 'link' } })
+    case '请取消执行回执导航验收。':
+      return domainAction('cancel_run', { path: { id: '执行回执导航验收' } })
+    case '暂停这个安排。':
+      if (input.current_focus?.kind !== 'schedule' || !input.facts?.details?.some(record => record.id === input.current_focus.id && record.state === 'active')) {
+        throw new Error('Missing the verified active schedule from the detail drawer')
+      }
+      return domainAction('pause_schedule', { path: { id: input.current_focus.id } })
     case '请跟进浏览器会话夹具 CR 42。':
       return { kind: 'create_work', title: '浏览器会话夹具 CR 42', outcome: '查明 CR 42 的评审状态',
         instruction: '核对 CR 42 的评审状态', reply: '已接手 CR 42 的跟进。' }

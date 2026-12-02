@@ -5,6 +5,25 @@ import { Tag, stamp, textError } from './operations-ui'
 import { FeishuStatusTag, useFeishuStatus } from './Feishu'
 import './integration-settings.css'
 
+function useSettingsPanel(name: string, openEditor?: () => void) {
+  const { query } = useApp()
+  const panel = useRef<HTMLElement>(null)
+  const opened = useRef(false)
+  const selected = query.get('panel') === name
+  const requestedEdit = selected && query.get('edit') === '1'
+  useEffect(() => {
+    if (selected) panel.current?.scrollIntoView({ block: 'start' })
+  }, [selected])
+  useEffect(() => {
+    if (!requestedEdit) opened.current = false
+    else if (openEditor && !opened.current) {
+      opened.current = true
+      openEditor()
+    }
+  }, [openEditor, requestedEdit])
+  return panel
+}
+
 function useIntegrationConfig<Config, Draft, Test>(path: string, label: string, errorText = textError) {
   const { notify, refresh } = useApp()
   const current = useData<Config>(path, signal => api(path, { signal }))
@@ -195,6 +214,10 @@ export function SCMSettings() {
   const heading = useId()
   const editor = useIntegrationConfig<SCMSettingsResponse, SCMDraft, SCMTest>('/settings/scm', ' SCM ')
   const { config, draft, busy } = editor
+  const openEditor = config ? () => {
+    if (!draft && !busy) editor.edit(scmDraft(config.saved ?? config.active, config.saved?.activity_window))
+  } : undefined
+  const panel = useSettingsPanel('scm', openEditor)
   const inheritedDays = activityWindowDays(config?.environment_activity_window) || '60'
   const windowField = useRef<HTMLInputElement>(null)
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -208,7 +231,7 @@ export function SCMSettings() {
     }
     void editor.commit('PUT', payload)
   }
-  return <section className="panel integration-settings" aria-labelledby={heading}>
+  return <section className="panel integration-settings" aria-labelledby={heading} ref={panel}>
     <div className="panel-head"><h3 id={heading}>SCM 配置</h3><Icon name="git" /></div>
     <div className="panel-row integration-body">
       <State loading={editor.current.loading && !config} error={editor.current.error} retry={editor.current.reload} />
@@ -217,7 +240,7 @@ export function SCMSettings() {
         restart={config.restart_required} />}
       {config && !draft && <div className="row integration-actions">
         <button type="button" className="btn" ref={editor.editButton} disabled={Boolean(busy)}
-          onClick={() => editor.edit(scmDraft(config.saved ?? config.active, config.saved?.activity_window))}>编辑 SCM 配置</button>
+          onClick={openEditor}>编辑 SCM 配置</button>
         {config.saved_mode === 'saved' && <ResetAction label=" SCM " confirm={editor.confirm} busy={busy} setConfirm={editor.setConfirm}
           details="移除网页保存的 SCM 配置，重启后按服务器环境变量设置。" reset={() => void editor.commit('DELETE')} />}
       </div>}
@@ -292,6 +315,10 @@ export function FeishuSettings() {
   const editor = useIntegrationConfig<FeishuSettingsResponse, FeishuApp, FeishuTest>('/settings/feishu', '飞书', feishuError)
   const status = useFeishuStatus()
   const { config, draft, busy } = editor
+  const openEditor = config ? () => {
+    if (!draft && !busy) editor.edit({ enabled: config.enabled, app_id: config.app_id })
+  } : undefined
+  const panel = useSettingsPanel('feishu', openEditor)
   const runtime = status.error ? undefined : status.data
   const receivedAt = runtime?.last_message_at && (!config || runtime.app_id === config.active.app_id) ? runtime.last_message_at : ''
   const sameApp = Boolean(draft?.app_id.trim() && draft.app_id.trim() === config?.app_id)
@@ -321,7 +348,7 @@ export function FeishuSettings() {
     if (draft && credentials) void editor.commit('PUT', { enabled: draft.enabled, ...credentials })
   }
 
-  return <section className="panel integration-settings" aria-labelledby={heading}>
+  return <section className="panel integration-settings" aria-labelledby={heading} ref={panel}>
     <div className="panel-head"><h3 id={heading}>飞书配置</h3><Icon name="chat" /></div>
     <div className="panel-row integration-body">
       <State loading={editor.current.loading && !config} error={editor.current.error} retry={editor.current.reload} />
@@ -339,7 +366,7 @@ export function FeishuSettings() {
         <span>{config.secret_saved ? '已保存' : config.has_secret ? '由服务器环境变量提供' : '未设置'}</span>
       </div>}
       {config && !draft && <div className="row integration-actions">
-        <button type="button" className="btn" ref={editor.editButton} disabled={Boolean(busy)} onClick={() => editor.edit({ enabled: config.enabled, app_id: config.app_id })}>编辑飞书配置</button>
+        <button type="button" className="btn" ref={editor.editButton} disabled={Boolean(busy)} onClick={openEditor}>编辑飞书配置</button>
         {config.source === 'local' && <ResetAction label="飞书" confirm={editor.confirm} busy={busy} setConfirm={editor.setConfirm}
           details="移除网页保存的飞书配置和 App Secret，重启后使用服务器环境变量或默认设置。" reset={() => void editor.commit('DELETE')} />}
         <button className="link" type="button" onClick={() => navigate('manager', new URLSearchParams({ panel: 'feishu' }))}>管理测试对话<Icon name="chevron" size={13} /></button>

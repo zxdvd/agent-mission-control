@@ -193,7 +193,9 @@ func printJSON(out io.Writer, body []byte, compact bool) {
 var commands = [][]command{coreCommands, ledgerCommands, executionCommands, missionCommands, settingsCommands}
 
 var coreCommands = []command{
+	{name: "health", description: "Check whether PMC can reach its database.", method: "GET", path: "/healthz"},
 	{name: "doctor", description: "Check the server, database, observer and runtime.", method: "GET", path: "/doctor"},
+	{name: "overview counts", description: "Read open work and attention counts, plus delivery counts and coverage.", method: "GET", path: "/navigation/counts"},
 	{name: "overview desk", description: "Read open work by operational state, current focus, and Manager status.", method: "GET", path: "/overview/desk",
 		options: []option{filter("state", "all, running, waiting, queued, reconcile or other"), filter("limit", "Maximum work items to return"),
 			filter("offset", "Continue from the previous next_offset")}},

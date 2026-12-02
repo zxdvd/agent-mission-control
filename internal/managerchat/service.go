@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ const maxMessageRunes = 8000
 type Service struct {
 	db     *sql.DB
 	config Config
+	domain http.Handler
 	start  sync.Once
 	wake   chan struct{}
 	done   chan struct{}
@@ -74,6 +76,7 @@ type job struct {
 	Sequence int64
 	Attempt  int64
 	Request  Request
+	focus    *Reference
 }
 
 func (s *Service) claim(ctx context.Context) (job, error) {
@@ -91,9 +94,12 @@ func (s *Service) claim(ctx context.Context) (job, error) {
 		if err != nil {
 			return job{}, err
 		}
-		if err := json.Unmarshal([]byte(payload), &current.Request); err != nil {
+		var stored storedRequest
+		if err := json.Unmarshal([]byte(payload), &stored); err != nil {
 			return job{}, err
 		}
+		current.Request = stored.Request
+		current.Request.secureForm = stored.SecureForm
 		current.Attempt++
 		_, err = tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state='thinking',attempt=?,updated_at=? WHERE id=?`,
 			current.Attempt, now(), current.TurnID)
@@ -121,6 +127,9 @@ func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInp
 			return input, err
 		}
 	}
+	if !retainsWorkContext(input.CurrentFocus) {
+		input.CurrentWorkID, input.CurrentRunID = "", ""
+	}
 	if s.config.LoadFacts != nil {
 		input.Facts, err = s.config.LoadFacts(ctx, s.db, input)
 	}
@@ -131,6 +140,9 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	current, err := s.claim(ctx)
 	if err != nil || current.TurnID == "" {
 		return false, err
+	}
+	if handled, err := s.preflightDomain(ctx, current); handled || err != nil {
+		return true, err
 	}
 	if s.config.Reasoner == nil {
 		return true, s.fail(ctx, current, &Failure{Code: "reasoner_unavailable", Message: "Manager reasoning is unavailable."})
@@ -150,6 +162,15 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	}
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
+	}
+	if decision.Kind == DomainDecision {
+		current.focus = input.CurrentFocus
+		return true, s.handleDomain(ctx, reasonCtx, current, input, decision)
+	}
+	for _, field := range []string{decision.Reply, decision.Title, decision.Outcome, decision.Instruction, decision.ModelReason} {
+		if containsPrivateValue(field) {
+			return true, s.finishHandoff(ctx, current, ActionReceipt{Name: "secure_settings", Form: requestSecureForm(Request{Text: field})})
+		}
 	}
 	if err := s.finish(ctx, current, input, decision); err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "action_failed", "The conversation action could not be saved."))
@@ -183,25 +204,45 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 			WHERE id=? AND state='thinking' AND attempt=?)`, current.TurnID, current.Attempt).Scan(&valid); err != nil || !valid {
 			return struct{}{}, err
 		}
-		state, reply := "answered", strings.TrimSpace(decision.Reply)
+		state, kind, reply := "answered", decision.Kind, strings.TrimSpace(decision.Reply)
 		focus := input.CurrentFocus
 		var links Links
 		if action {
 			if s.config.ApplyAction == nil {
-				return struct{}{}, &Failure{Code: "action_unavailable", Message: "Manager work actions are unavailable."}
+				return struct{}{}, &Failure{Code: "action_unavailable", Message: "Manager actions are unavailable."}
 			}
 			var err error
 			links, err = s.config.ApplyAction(ctx, tx, input, decision)
 			if err != nil {
 				return struct{}{}, err
 			}
-			if links.WorkID == "" || links.Message == "" {
-				return struct{}{}, errors.New("an action must report its saved Work and factual response")
+			if links.Message == "" {
+				return struct{}{}, errors.New("an action must report a factual response")
 			}
 			reply = links.Message
-			focus = &Reference{Kind: "work", ID: links.WorkID}
-			if links.RunID != "" && (links.Disposition == "" || links.Disposition == "queued") {
-				state = "dispatched"
+			switch {
+			case links.Clarify:
+				if links.ProjectID != "" || links.WorkID != "" || links.RunID != "" || links.BlockingRunID != "" {
+					return struct{}{}, errors.New("a clarification cannot report action links")
+				}
+				kind, focus = ClarifyDecision, nil
+			case decision.Kind == CreateProjectDecision:
+				if links.WorkID != "" || links.RunID != "" || links.BlockingRunID != "" {
+					return struct{}{}, errors.New("project creation cannot report an execution")
+				}
+				project, err := canonicalReference(ctx, tx, Reference{Kind: "project", ID: links.ProjectID})
+				if err != nil {
+					return struct{}{}, err
+				}
+				focus = &project
+			default:
+				if links.WorkID == "" || links.ProjectID != "" {
+					return struct{}{}, errors.New("a work action must report its saved Work")
+				}
+				focus = &Reference{Kind: "work", ID: links.WorkID}
+				if links.RunID != "" && (links.Disposition == "" || links.Disposition == "queued") {
+					state = "dispatched"
+				}
 			}
 		}
 		var focusJSON string
@@ -213,8 +254,8 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 			focusJSON = string(raw)
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state=?,reply=?,decision=?,disposition=?,
-			focus_json=?,work_id=?,run_id=?,blocking_run_id=?,updated_at=? WHERE id=? AND state='thinking' AND attempt=?`,
-			state, reply, decision.Kind, links.Disposition, focusJSON, links.WorkID,
+			focus_json=?,project_id=NULLIF(?,''),work_id=?,run_id=?,blocking_run_id=?,updated_at=? WHERE id=? AND state='thinking' AND attempt=?`,
+			state, reply, kind, links.Disposition, focusJSON, links.ProjectID, links.WorkID,
 			links.RunID, links.BlockingRunID, now(), current.TurnID, current.Attempt)
 		return struct{}{}, err
 	})
@@ -228,7 +269,7 @@ func decisionAction(input ReasoningInput, decision Decision) (bool, error) {
 	case HoldDecision:
 		action = decision.WorkID != "" || (input.CurrentFocus != nil && input.CurrentFocus.Kind == "work") ||
 			(input.CurrentFocus == nil && input.CurrentWorkID != "")
-	case CreateWorkDecision, UpdateWorkDecision, ContinueWorkDecision:
+	case CreateProjectDecision, CreateWorkDecision, UpdateWorkDecision, ContinueWorkDecision:
 		action = true
 	default:
 		return false, &Failure{Code: "invalid_decision", Message: "Manager returned an unsupported response."}

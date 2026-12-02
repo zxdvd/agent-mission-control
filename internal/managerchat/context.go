@@ -29,7 +29,6 @@ var contextLocators = regexp.MustCompile(`https?://[^\s\p{Z}<>"'，。！？；�
 var contextFullID = regexp.MustCompile(`^` + contextIDPattern + `$`)
 
 var contextEntityKinds = map[byte]string{'A': "artifact", 'W': "work", 'R': "run", 'V': "verification"}
-var contextTables = map[string]string{"artifact": "artifacts", "work": "work_items", "run": "runs", "verification": "verifications"}
 
 type factQueries interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -37,12 +36,20 @@ type factQueries interface {
 }
 
 func canonicalReference(ctx context.Context, q factQueries, ref Reference) (Reference, error) {
-	table, ok := contextTables[ref.Kind]
-	if !ok || ref.ID == "" || len(ref.ID) > 96 {
+	if !slices.Contains(browserDetailKinds, ref.Kind) || ref.ID == "" || len(ref.ID) > 96 {
 		return Reference{}, sql.ErrNoRows
 	}
+	if ref.Kind == "mission" {
+		var kind string
+		err := q.QueryRowContext(ctx, `SELECT id,kind FROM missions WHERE id=?`, ref.ID).Scan(&ref.ID, &kind)
+		if kind == "project" {
+			ref.Kind = kind
+		}
+		return ref, err
+	}
+	record := domainRecords[ref.Kind]
 	args := []any{ref.ID}
-	statement := "SELECT id FROM " + table + " WHERE id=?"
+	statement := "SELECT id FROM " + record.table + " WHERE id=?" + record.condition
 	if ref.Kind == "artifact" {
 		statement += " UNION ALL SELECT artifact_id FROM artifact_redirects WHERE id=? LIMIT 1"
 		args = append(args, ref.ID)
@@ -125,12 +132,9 @@ func ResolveFocus(ctx context.Context, db *sql.DB, request Request, previous *Re
 func chooseFocus(ctx context.Context, q factQueries, drawer, previous *Reference, refs messageReferences) (*Reference, error) {
 	var anchor *Reference
 	if drawer != nil {
-		if drawer.Kind != "work" && drawer.Kind != "artifact" {
-			return nil, &Failure{Code: "invalid_focus", Message: "Manager focus must identify a Work item or artifact"}
-		}
 		canonical, err := canonicalReference(ctx, q, *drawer)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, &Failure{Code: "invalid_focus", Message: "The selected Work item or artifact could not be found"}
+			return nil, &Failure{Code: "invalid_focus", Message: "The selected workspace record could not be found"}
 		}
 		if err != nil {
 			return nil, err
@@ -159,16 +163,35 @@ func chooseFocus(ctx context.Context, q factQueries, drawer, previous *Reference
 	return &canonical, nil
 }
 
+func retainsWorkContext(focus *Reference) bool {
+	return focus == nil || focus.Kind == "work" || focus.Kind == "artifact"
+}
+
 type conversationFacts struct {
 	ReadAt        string             `json:"read_at"`
 	Focus         *Reference         `json:"focus,omitempty"`
 	References    messageReferences  `json:"message_references"`
 	CurrentWorkID string             `json:"current_work_id,omitempty"`
 	CurrentRunID  string             `json:"current_run_id,omitempty"`
+	Projects      []projectFact      `json:"projects,omitempty"`
 	Work          []workFact         `json:"work,omitempty"`
 	Artifacts     []artifactFact     `json:"artifacts,omitempty"`
 	Runs          []runFact          `json:"runs,omitempty"`
 	Verifications []verificationFact `json:"verifications,omitempty"`
+	Details       []detailFact       `json:"details,omitempty"`
+}
+
+type detailFact struct {
+	Reference
+	Label     string `json:"label,omitempty"`
+	State     string `json:"state,omitempty"`
+	NextDueAt string `json:"next_due_at,omitempty"`
+}
+
+type projectFact struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
 }
 
 type artifactMarkers struct {
@@ -266,6 +289,9 @@ func LoadFacts(ctx context.Context, db *sql.DB, input ReasoningInput) (json.RawM
 	if err != nil {
 		return nil, err
 	}
+	if !retainsWorkContext(facts.Focus) {
+		facts.CurrentWorkID, facts.CurrentRunID = "", ""
+	}
 	refs := make([]Reference, 0, 16)
 	if facts.Focus != nil {
 		refs = addReference(refs, *facts.Focus)
@@ -273,8 +299,8 @@ func LoadFacts(ctx context.Context, db *sql.DB, input ReasoningInput) (json.RawM
 	for _, ref := range facts.References.Found {
 		refs = addReference(refs, ref)
 	}
-	refs = addReference(refs, Reference{Kind: "work", ID: input.CurrentWorkID})
-	refs = addReference(refs, Reference{Kind: "run", ID: input.CurrentRunID})
+	refs = addReference(refs, Reference{Kind: "work", ID: facts.CurrentWorkID})
+	refs = addReference(refs, Reference{Kind: "run", ID: facts.CurrentRunID})
 	for i := len(input.History) - 1; i >= max(0, len(input.History)-contextReferenceLimit); i-- {
 		refs = addReference(refs, Reference{Kind: "work", ID: input.History[i].WorkID})
 		refs = addReference(refs, Reference{Kind: "run", ID: input.History[i].RunID})
@@ -299,6 +325,16 @@ func (f *conversationFacts) populate(ctx context.Context, q factQueries, refs []
 		ref := refs[i]
 		var err error
 		switch ref.Kind {
+		case "project":
+			if len(f.Projects) >= contextReferenceLimit {
+				continue
+			}
+			var project projectFact
+			err = q.QueryRowContext(ctx, `SELECT id,substr(title,1,240),status FROM missions WHERE id=? AND kind='project'`, ref.ID).
+				Scan(&project.ID, &project.Title, &project.Status)
+			if err == nil {
+				f.Projects = append(f.Projects, project)
+			}
 		case "work":
 			if len(f.Work) >= contextWorkLimit {
 				continue
@@ -348,6 +384,15 @@ func (f *conversationFacts) populate(ctx context.Context, q factQueries, refs []
 			if err == nil {
 				f.Verifications = append(f.Verifications, entry)
 			}
+		case "mission", "plan", "attention", "update", "schedule":
+			if len(f.Details) >= contextReferenceLimit {
+				continue
+			}
+			var detail detailFact
+			detail, err = readDetailFact(ctx, q, ref)
+			if err == nil {
+				f.Details = append(f.Details, detail)
+			}
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -374,6 +419,25 @@ func (f *conversationFacts) populate(ctx context.Context, q factQueries, refs []
 		}
 	}
 	return nil
+}
+
+func readDetailFact(ctx context.Context, q factQueries, ref Reference) (detailFact, error) {
+	fact := detailFact{Reference: ref}
+	state, next := "''", "''"
+	switch ref.Kind {
+	case "mission", "plan":
+		state = "status"
+	case "attention":
+		state = "state"
+	case "schedule":
+		state, next = "state", "next_due_at"
+	}
+	record := domainRecords[ref.Kind]
+	var label string
+	err := q.QueryRowContext(ctx, "SELECT substr("+record.label+",1,320),"+state+","+next+" FROM "+record.table+" WHERE id=?", ref.ID).
+		Scan(&label, &fact.State, &fact.NextDueAt)
+	fact.Label = domainDisplay(label, 240)
+	return fact, err
 }
 
 func readArtifactFact(ctx context.Context, q factQueries, id string) (artifactFact, error) {

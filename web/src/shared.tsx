@@ -135,7 +135,7 @@ export async function listAll<T = Row>(path: string, signal: AbortSignal): Promi
 
 type AppContextValue = {
   navigate(page: string, query?: URLSearchParams): void
-  open(kind: string, id: string): void
+  open(kind: string, id: string, tab?: DetailTab): void
   close(): void
   notify(text: string): void
   refresh(): void
@@ -144,7 +144,9 @@ type AppContextValue = {
   detailTab: DetailTab
   setDetailTab(tab: DetailTab): void
   theme: Theme
+  setTheme(theme: Theme): void
   toggleTheme(): void
+  search(text: string): void
   authenticate(): void
   authorize(): void
   signOut(): void

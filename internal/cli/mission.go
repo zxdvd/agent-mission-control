@@ -74,6 +74,7 @@ var missionCommands = []command{
 	{name: "plan update", description: "Patch an existing plan.", method: "PATCH", path: "/plans/{id}", args: "id", input: true,
 		options: append(append([]option{}, planFields...), number("expected-revision", "Only edit this revision"))},
 	{name: "plan entry list", description: "List entries for a plan.", method: "GET", path: "/plans/{plan}/entries", args: "plan", options: page("cursor")},
+	{name: "plan entry get", description: "Read a specific plan entry.", method: "GET", path: "/plans/{plan}/entries/{entry}", args: "plan entry"},
 	{name: "plan entry add", description: "Add a target or decision to a plan.", method: "POST", path: "/plans/{plan}/entries", args: "plan", input: true,
 		options: planEntryFields, example: "pmc plan entry add P-123 --target-type mission --target-id M-321 --title 'Improve delivery'"},
 	{name: "plan entry update", description: "Patch a plan entry.", method: "PATCH", path: "/plans/{plan}/entries/{entry}", args: "plan entry", input: true,
