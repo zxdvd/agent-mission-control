@@ -139,3 +139,69 @@ func TestHistoricalCompletionSurvivesSCMBurst(t *testing.T) {
 		t.Fatal(len(rows))
 	}
 }
+
+func TestGitLabMRSearchFindsOnlyExactIIDsAcrossRepositories(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	var matches []string
+	const host = "https://gitlab.example.test"
+	for index, change := range []struct{ repo, iid, title string }{
+		{"alpha", "645", "First release"}, {"beta", "645", "Second release"},
+		{"alpha", "1645", "Follow-up to !645"}, {"beta", "6450", "Another change"},
+	} {
+		uri := host + "/" + change.repo + "/-/merge_requests/" + change.iid
+		id := request(t, app, "POST", "/artifacts", fmt.Sprintf(`{"uri":%q,"title":%q}`, uri, change.title), 201)["id"].(string)
+		if index < 2 {
+			matches = append(matches, id)
+			key := fmt.Sprintf("gitlab:%s/%d!%s", host, index+1, change.iid)
+			observe(t, db, id, ledger.Observation{CanonicalKey: key, ObservedAt: "2020-01-01T01:00:00Z",
+				Snapshot: json.RawMessage(`{"iid":645,"merge":"merged"}`)})
+		}
+	}
+	request(t, app, "POST", "/artifacts", `{"uri":"https://gerrit.example.test/c/team/+/645","title":"Comment on !645"}`, 201)
+	request(t, app, "POST", "/work", `{"title":"Review !645 follow-up"}`, 201)
+	for _, path := range []string{"/search", "/artifacts"} {
+		t.Run(path, func(t *testing.T) {
+			result := request(t, app, "GET", path+"?q=%21645&limit=1", "", 200)
+			var ids []string
+			for page := 0; ; page++ {
+				rows := result["items"].([]any)
+				if len(rows) != 1 || page > 1 {
+					t.Fatalf("unexpected exact-IID page %d: %v", page, result)
+				}
+				row := rows[0].(map[string]any)
+				ids = append(ids, row["id"].(string))
+				if path == "/artifacts" && row["delivery"].(map[string]any)["merge"] != "merged" {
+					t.Fatal(row)
+				}
+				next, _ := result["next_cursor"].(string)
+				if next == "" {
+					break
+				}
+				result = request(t, app, "GET", path+"?q=%21645&limit=1&cursor="+url.QueryEscape(next), "", 200)
+			}
+			slices.Sort(ids)
+			want := slices.Clone(matches)
+			slices.Sort(want)
+			if !slices.Equal(ids, want) {
+				t.Fatalf("got %v want %v", ids, want)
+			}
+			uri := host + "/alpha/-/merge_requests/645"
+			byURL := request(t, app, "GET", path+"?q="+url.QueryEscape(uri), "", 200)["items"].([]any)
+			if len(byURL) != 1 || byURL[0].(map[string]any)["id"] != matches[0] {
+				t.Fatal(byURL)
+			}
+			if partial := request(t, app, "GET", path+"?q=645", "", 200)["items"].([]any); len(partial) < 4 {
+				t.Fatal("ordinary numeric search changed", partial)
+			}
+		})
+	}
+	for _, path := range []string{"/search?q=%21645&kind=work", "/artifacts?q=%21645&platform=gerrit", "/delivery?q=%21645"} {
+		if rows := request(t, app, "GET", path, "", 200)["items"].([]any); len(rows) != 0 {
+			t.Fatal(path, rows)
+		}
+	}
+}

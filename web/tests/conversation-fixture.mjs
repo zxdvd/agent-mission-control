@@ -27,6 +27,12 @@ function decision(input) {
       if (!entry || !personal_reviews?.coverage) throw new Error('Missing handoff evidence')
       return { kind: 'reply', reply: '[' + entry.title + '](#/overview/attention/' + entry.id + ')' }
     }
+    case 'GitLab !645 到哪一步了？我不确定是哪个仓库。': {
+      if (!input.operation_result) return domainAction('list_artifacts', { query: { q: '!645' } })
+      const { items } = input.operation_result.result
+      if (items.length !== 2) throw new Error('Expected both repositories with IID 645')
+      return { kind: 'reply', reply: items.map(item => `[${item.project} !645](${item.uri})`).join('、') + '。你指的是哪个仓库？' }
+    }
     case '你好，持久会话验收。':
       return { kind: 'reply', reply: '你好，可以继续说明你想处理什么。' }
     case '请帮我创建一个叫 LiCode 的项目。':

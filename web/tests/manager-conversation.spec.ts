@@ -598,3 +598,29 @@ test('a personal handoff links directly to the open decision in its read-only an
   await link.click()
   await expect(page.getByRole('dialog', { name: '关注事项详情' })).toContainText(title)
 })
+
+test('looking up a GitLab IID without its repository offers both imported candidates', async ({ page, request }) => {
+  const mr = (repo: string, iid: number) => `https://gitlab.example.test/team/${repo}/-/merge_requests/${iid}`
+  for (const [uri, title] of [
+    [mr('billing', 645), 'Invoice totals'], [mr('payments', 645), 'Payment totals'],
+    [mr('billing', 1645), 'Follow-up to !645'], [mr('payments', 6450), 'Cleanup'],
+  ]) {
+    expect((await request.post('/api/v1/artifacts', { headers, data: { uri, title } })).ok()).toBeTruthy()
+  }
+  await connect(page)
+  await page.keyboard.press('Control+k')
+  const search = page.getByRole('dialog', { name: '全局搜索' })
+  await search.getByRole('combobox').fill('!645')
+  await expect(search.getByRole('option')).toHaveCount(2)
+  await expect(search.getByRole('option', { name: /Invoice totals/ })).toContainText(mr('billing', 645))
+  await expect(search.getByRole('option', { name: /Payment totals/ })).toContainText(mr('payments', 645))
+  await page.keyboard.press('Escape')
+  const question = 'GitLab !645 到哪一步了？我不确定是哪个仓库。'
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(question)
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const turn = page.getByRole('article', { name: question, exact: true })
+  for (const repo of ['billing', 'payments']) {
+    await expect(turn.getByRole('link', { name: `team/${repo} !645` })).toHaveAttribute('href', mr(repo, 645))
+  }
+  await expect(turn).toContainText('你指的是哪个仓库？')
+})

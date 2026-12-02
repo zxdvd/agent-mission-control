@@ -474,7 +474,11 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		filter += ` AND a.primary_followup_kind='work' AND a.primary_followup_ref=?`
 		filterArgs = append(filterArgs, workID)
 	}
-	if term := q.Get("q"); term != "" {
+	term := q.Get("q")
+	if iid := platform.GitLabMRQueryIID(term); iid != "" {
+		filter += " AND " + platform.GitLabMRMatchSQL("?")
+		filterArgs = append(filterArgs, iid, iid)
+	} else if term != "" {
 		filter += ` AND (instr(lower(a.title || ' ' || a.uri || ' ' || a.project || ' ' || a.account || ' ' || a.id),lower(?))>0
 			OR EXISTS(SELECT 1 FROM artifact_labels l WHERE l.artifact_id=a.id AND instr(lower(l.label),lower(?))>0))`
 		filterArgs = append(filterArgs, term, term)

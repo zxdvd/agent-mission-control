@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -109,5 +110,22 @@ func TestManagerRecordsVerificationForEachNamedTarget(t *testing.T) {
 	chatRequest(t, router, "GET", "/verifications", "", 200, &saved)
 	if len(saved.Items) != 1 || !slices.Contains(saved.Items[0].TargetRefs, artifact.ID) || !slices.Contains(saved.Items[0].TargetRefs, work.ID) {
 		t.Fatalf("verification did not resolve both named targets: %+v, reply %q", saved, result.Reply)
+	}
+}
+
+func TestManagerArtifactReferenceDoesNotChooseBetweenRepositories(t *testing.T) {
+	router := openReferenceChat(t, managerops.Input{Name: "get_artifact", Path: map[string]string{"id": "!645"}})
+	for _, uri := range []string{
+		"https://gitlab.example.test/team/a/-/merge_requests/645",
+		"https://gitlab.example.test/team/b/-/merge_requests/645",
+		"https://gitlab.example.test/team/a/-/merge_requests/1645",
+	} {
+		chatRequest(t, router, "POST", "/artifacts", `{"uri":"`+uri+`","title":"!645"}`, 201, nil)
+	}
+	turn := sendTurn(t, router, "lookup-iid", "GitLab !645 到哪一步了？我不确定是哪个仓库。")
+	answered := waitTurn(t, router, turn.ID, "answered")
+	if answered.Action == nil || len(answered.Action.Refs) != 2 || !strings.Contains(answered.Reply, "team/a/-/merge_requests/645") ||
+		!strings.Contains(answered.Reply, "team/b/-/merge_requests/645") || strings.Contains(answered.Reply, "1645") {
+		t.Fatalf("ambiguous MR reference did not identify both candidate repositories: %+v", answered)
 	}
 }

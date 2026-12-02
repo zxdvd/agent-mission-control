@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -41,7 +42,7 @@ func search(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(term) + "%"
 	rows, err := db.QueryContext(r.Context(), searchQuery, sql.Named("kind", kind), sql.Named("lastKind", lastKind),
 		sql.Named("lastID", lastID), sql.Named("pattern", pattern), sql.Named("term", term),
-		sql.Named("reference", WorkIdentifierQuery(term)), sql.Named("lim", limit+1))
+		sql.Named("iid", GitLabMRQueryIID(term)), sql.Named("reference", WorkIdentifierQuery(term)), sql.Named("lim", limit+1))
 	if err != nil {
 		slog.ErrorContext(r.Context(), "search objects", "error", err)
 		Error(w, http.StatusInternalServerError, "search_unavailable", "could not search objects")
@@ -70,6 +71,24 @@ func search(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	JSON(w, http.StatusOK, page[objectSummary]{Items: items, NextCursor: next})
 }
 
+var gitLabMRMarker = regexp.MustCompile(`^!0*([1-9][0-9]*)$`)
+
+// GitLabMRQueryIID recognizes a complete, repository-unqualified GitLab MR marker.
+func GitLabMRQueryIID(term string) string {
+	if match := gitLabMRMarker.FindStringSubmatch(strings.TrimSpace(term)); match != nil {
+		return match[1]
+	}
+	return ""
+}
+
+// GitLabMRMatchSQL matches the provider's project-scoped IID, or the normalized
+// MR URL for records awaiting provider identity. Both placeholders bind the same IID.
+func GitLabMRMatchSQL(parameter string) string {
+	return `a.kind='gitlab_mr' AND CASE WHEN a.canonical_key GLOB 'gitlab:*'
+		THEN a.canonical_key GLOB ('gitlab:*!' || ` + parameter + `)
+		ELSE a.uri GLOB ('*/-/merge_requests/' || ` + parameter + `) END`
+}
+
 // WorkSearchTextSQL includes the saved handoff and notes that commonly carry external ticket IDs.
 const WorkSearchTextSQL = `w.title || ' ' || w.outcome || ' ' || w.context_md || ' ' || w.continuation_md || ' ' || w.acceptance_md || ' ' || w.health_reason || ' ' || w.phase || ' ' || w.id || ' ' || coalesce((SELECT group_concat(note,' ') FROM artifact_links WHERE work_id=w.id),'') || ' ' || coalesce((SELECT group_concat(summary,' ') FROM updates WHERE target_type='work' AND target_id=w.id),'') || ' ' || coalesce((SELECT title FROM missions WHERE id=w.mission_id),'')`
 
@@ -92,12 +111,14 @@ var searchQuery = `WITH objects(kind, id, title, status, summary, time) AS (
 SELECT kind, id, COALESCE(substr(title, 1, 240), ''), COALESCE(status, ''),
   COALESCE(substr(summary, 1, 240), ''), COALESCE(time, '')
 FROM ranked WHERE (:lastKind='' OR (priority,kind,id)>(coalesce((SELECT priority FROM ranked WHERE kind=:lastKind AND id=:lastID),5),:lastKind,:lastID))
-  AND (
+  AND CASE WHEN :iid<>'' THEN kind='artifact' AND id IN (
+    SELECT a.id FROM artifacts a WHERE ` + GitLabMRMatchSQL(":iid") + `
+  ) ELSE (
     id=:term COLLATE NOCASE
     OR ((kind<>'work' OR :reference='') AND (id LIKE :pattern ESCAPE '\' OR title LIKE :pattern ESCAPE '\' OR summary LIKE :pattern ESCAPE '\'))
     OR (kind='work' AND EXISTS(SELECT 1 FROM work_items w WHERE w.id=ranked.id AND (
       (:reference='' AND (` + WorkSearchTextSQL + `) LIKE :pattern ESCAPE '\')
       OR (:reference<>'' AND ` + WorkIdentifierMatchSQL(":reference") + `)
     )))
-  )
+  ) END
 ORDER BY priority,kind,id LIMIT :lim`

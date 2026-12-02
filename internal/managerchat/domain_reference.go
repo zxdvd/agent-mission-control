@@ -13,6 +13,7 @@ import (
 
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 type domainRecord struct {
@@ -87,7 +88,12 @@ func resolveScopedDomainReference(ctx context.Context, q factQueries, kind, valu
 	if !errors.Is(err, sql.ErrNoRows) {
 		return reference, err
 	}
-	rows, err := q.QueryContext(ctx, selectRecord+" WHERE "+record.label+"=? COLLATE NOCASE"+condition+" ORDER BY id LIMIT 5", args...)
+	lookup := selectRecord + " WHERE " + record.label + "=? COLLATE NOCASE" + condition
+	if iid := platform.GitLabMRQueryIID(value); kind == "artifact" && iid != "" {
+		lookup = "SELECT a.id,a.uri FROM artifacts a WHERE " + platform.GitLabMRMatchSQL("?")
+		args = []any{iid, iid}
+	}
+	rows, err := q.QueryContext(ctx, lookup+" ORDER BY id LIMIT 5", args...)
 	if err != nil {
 		return reference, err
 	}
