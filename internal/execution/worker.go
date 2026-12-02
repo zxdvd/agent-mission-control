@@ -40,6 +40,14 @@ const activeArtifactRun = `(
     )
 )`
 
+var revokedInputBlock = `EXISTS (
+    SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id
+    JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id
+    WHERE ` + blocksScopeOnThisHost + `
+      AND (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id))
+      AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold)
+)`
+
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput
 	var model string
@@ -113,7 +121,7 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
         AND NOT `+blockedSCMObservationSQL()+`
         AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
         AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+blocksScopeOnThisHost+` AND (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id) OR `+activeArtifactRun+` OR `+managerFamilyBlock("p.target_kind", "p.target", "p.scope")+`) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-        AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+        AND NOT `+revokedInputBlock+`
         ORDER BY p.urgent DESC,p.created_at,p.id LIMIT 500`, scanQueued, nowStamp(), cutoff, cutoff, cutoff)
 	if err != nil {
 		return err
@@ -332,8 +340,8 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
             AND p.model_selection=?
             AND (p.preferred_run='' OR p.preferred_run=? OR p.id=?)
             AND (p.id=? OR (e.kind<>? AND e.kind NOT IN `+chatInputKindsSQL+` AND ?=0))
-            AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-            AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+            AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+blocksScopeOnThisHost+` AND `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
+            AND NOT `+revokedInputBlock+`
           ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, isDistinctInput(live.kind))
 		if err != nil {
 			return empty, err

@@ -17,11 +17,16 @@ type retirementRun struct {
 	db                  *sql.DB
 	router              http.Handler
 	artifact, run, root string
+	target              string
 	inputs              map[string]string
 	stop                func()
 }
 
 func startRetirementRun(t *testing.T) retirementRun {
+	return startRetirementRunForTarget(t, "work")
+}
+
+func startRetirementRunForTarget(t *testing.T, targetKind string) retirementRun {
 	t.Helper()
 	configureSCMWindowRuntime(t)
 	db, router := scmWindowRouter(t)
@@ -53,21 +58,24 @@ esac
 printf '%s' "$PMC_EXECUTION_CONTEXT" > "$PMC_RETIREMENT_FIXTURE_DIR/token"
 printf '%s\n' '{"type":"thread.started","thread_id":"native-retirement-fixture"}' '{"type":"turn.completed"}'
 `)
-	work := request(t, router, "POST", "/work", `{"title":"Follow up on review"}`, "", 201)["id"].(string)
 	artifact := request(t, router, "POST", "/artifacts", `{"uri":"https://gitlab.example.test/team/repo/-/merge_requests/155"}`, "", 201)["id"].(string)
-	request(t, router, "PATCH", "/artifacts/"+artifact, fmt.Sprintf(`{"management_mode":"managed","primary_followup_kind":"work","primary_followup_ref":%q}`, work), "", 200)
+	target := artifact
+	if targetKind == "work" {
+		target = request(t, router, "POST", "/work", `{"title":"Follow up on review"}`, "", 201)["id"].(string)
+	}
+	request(t, router, "PATCH", "/artifacts/"+artifact, fmt.Sprintf(`{"management_mode":"managed","primary_followup_kind":%q,"primary_followup_ref":%q}`, targetKind, target), "", 200)
 	setSCMDetail(t, db, artifact, time.Now(), `{"merge":"open","revision":"head","feedback":[{"key":"gone","message":"First old note"},{"key":"worked","message":"Second old note"},{"key":"current","message":"Still needed"}]}`)
 	stop := startWorker(t, db)
 	var run string
 	waitFor(t, func() bool {
-		runs := request(t, router, "GET", "/runs?status=running&target="+work, "", "", 200)["items"].([]any)
+		runs := request(t, router, "GET", "/runs?status=running&target="+target, "", "", 200)["items"].([]any)
 		if len(runs) == 0 {
 			return false
 		}
 		run = runs[0].(map[string]any)["id"].(string)
 		return true
 	})
-	pending := lookupPending(t, router, "/pending?target="+work+"&state=claimed")
+	pending := lookupPending(t, router, "/pending?target="+target+"&state=claimed")
 	if len(pending) != 3 {
 		t.Fatalf("expected one fixed batch of three observations: %v", pending)
 	}
@@ -76,7 +84,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"native-retirement-fixture"}
 		row := entry.(map[string]any)
 		inputs[row["payload"].(map[string]any)["key"].(string)] = row["id"].(string)
 	}
-	return retirementRun{db: db, router: router, artifact: artifact, run: run, root: root, inputs: inputs, stop: stop}
+	return retirementRun{db: db, router: router, artifact: artifact, run: run, root: root, target: target, inputs: inputs, stop: stop}
 }
 
 func (r retirementRun) withdrawFeedback(t *testing.T) {
@@ -140,6 +148,66 @@ func TestCheckpointKeepsHandledRetiredFeedbackButCancelsUnprocessedRetiredFeedba
 	r.expectInput(t, "gone", "cancelled")
 	r.expectInput(t, "worked", "handled")
 	r.expectInput(t, "current", "queued")
+}
+
+func TestForeignRunOnlyBlocksCurrentObservationWhileItMayBeActive(t *testing.T) {
+	for _, tc := range []struct {
+		name, targetKind, status string
+		settledInputs            bool
+	}{
+		{"ended with retired claims", "work", "failed", false},
+		{"ended direct artifact run", "artifact", "failed", true},
+		{"active with retired claims", "work", "running", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := startRetirementRunForTarget(t, tc.targetKind)
+			r.stop()
+			endedAt := ""
+			if tc.status == "failed" {
+				endedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+			fixture(t, r.db, `UPDATE runs SET execution_host='retired-workstation.example.test',status=?,needs_review=?,ended_at=? WHERE id=?`,
+				tc.status, endedAt != "", endedAt, r.run)
+			if tc.settledInputs {
+				fixture(t, r.db, `UPDATE pending_events SET state='handled' WHERE id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, r.run)
+			}
+			setSCMDetail(t, r.db, r.artifact, time.Now(), `{"merge":"open","revision":"head","feedback":[]}`)
+			if !tc.settledInputs {
+				r.expectInput(t, "gone", "revoked")
+			}
+			target := r.target
+			if tc.targetKind == "work" {
+				target = request(t, r.router, "POST", "/work", `{"title":"New local owner"}`, "", 201)["id"].(string)
+				request(t, r.router, "PATCH", "/artifacts/"+r.artifact, fmt.Sprintf(`{"primary_followup_ref":%q}`, target), "", 200)
+			}
+			setSCMDetail(t, r.db, r.artifact, time.Now(), `{"merge":"open","revision":"head","feedback":[{"key":"local-new","message":"Newly confirmed"}]}`)
+			request(t, r.router, "POST", "/runs/"+r.run+"/reconcile", `{"confirmed_inactive":true,"retry":true}`, "", 409)
+
+			active := lookupPending(t, r.router, "/pending?target="+target+"&state=queued")
+			if len(active) != 1 {
+				t.Fatalf("expected one genuine new local input: %v", active)
+			}
+			newID := active[0].(map[string]any)["id"]
+			// An independent input following the new observation proves the
+			// worker got through the current queue without relying on a sleep.
+			probe := request(t, r.router, "POST", "/work", `{"title":"Independent local execution"}`, "", 201)["id"].(string)
+			dispatched := request(t, r.router, "POST", "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"prompt":"Confirm the scheduler ticked"}`, probe), "", 202)["id"].(string)
+			worker := startWorker(t, r.db)
+			waitFor(t, func() bool {
+				return request(t, r.router, "GET", "/runs/"+dispatched, "", "", 200)["status"] == "running"
+			})
+			worker()
+
+			expected := "claimed"
+			if tc.status == "running" {
+				expected = "queued"
+			}
+			var state string
+			if err := r.db.QueryRowContext(t.Context(), "SELECT state FROM pending_events WHERE id=?", newID).Scan(&state); err != nil || state != expected {
+				t.Fatalf("new local observation with foreign Run %s: got %q, want %q, error=%v", tc.status, state, expected, err)
+			}
+		})
+	}
 }
 
 func TestRetiredObservationMigrationRepairsOnlyUnsettledInput(t *testing.T) {
