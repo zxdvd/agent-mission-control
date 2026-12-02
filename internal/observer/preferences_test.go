@@ -31,7 +31,7 @@ func preferencesFixture(t *testing.T) (*localconfig.Store, *sql.DB) {
 		t.Setenv(name, "")
 	}
 	path := filepath.Join(t.TempDir(), "pmc.db")
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

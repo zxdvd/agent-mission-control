@@ -39,6 +39,9 @@ func upsertSchedule(ctx context.Context, tx *sql.Tx, id string, change scheduleC
 		}
 		var schedule Schedule
 		err = json.Unmarshal([]byte(response), &schedule)
+		if err == nil && schedule.State == "active" && !change.modelAuthority.accepts(schedule.ModelSelection) {
+			err = lockedModelConflict()
+		}
 		return schedule, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {

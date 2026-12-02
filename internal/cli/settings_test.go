@@ -28,7 +28,8 @@ func settingsServer(t *testing.T) string {
 	const auth = "local-settings-test-token"
 	t.Setenv("PMC_API_TOKEN", auth)
 	path := filepath.Join(t.TempDir(), "pmc.db")
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration, execution.ConcurrencyMigration)
+	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration,
+		execution.ConcurrencyMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

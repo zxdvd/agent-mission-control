@@ -31,12 +31,15 @@ type Dispatch struct {
 	Urgent      bool   `json:"urgent,omitempty"`
 	RequestID   string `json:"request_id,omitempty"`
 	Independent bool   `json:"independent,omitempty"`
+	modelRequest
+	model *ModelSelection
 }
 
 type Run struct {
 	Waiting *QueueStatus `json:"waiting,omitempty"`
 	ID      string       `json:"id"`
 	Dispatch
+	ModelSelection           *ModelSelection `json:"model_selection,omitempty"`
 	Status                   string          `json:"status"`
 	Error                    string          `json:"error,omitempty"`
 	Attach                   string          `json:"attach,omitempty"`
@@ -58,21 +61,22 @@ type Run struct {
 }
 
 type Pending struct {
-	Waiting    *QueueStatus `json:"waiting,omitempty"`
-	dispatch   Dispatch
-	scope      string
-	ID         string          `json:"id"`
-	EventID    string          `json:"event_id"`
-	Kind       string          `json:"kind"`
-	SourceKey  string          `json:"source_key"`
-	ArtifactID string          `json:"artifact_id,omitempty"`
-	Payload    json.RawMessage `json:"payload"`
-	TargetKind string          `json:"target_kind,omitempty"`
-	Target     string          `json:"target,omitempty"`
-	ScheduleID string          `json:"schedule_id,omitempty"`
-	State      string          `json:"state"`
-	ObservedAt string          `json:"observed_at"`
-	CreatedAt  string          `json:"created_at"`
+	Waiting        *QueueStatus `json:"waiting,omitempty"`
+	dispatch       Dispatch
+	scope          string
+	ID             string          `json:"id"`
+	EventID        string          `json:"event_id"`
+	Kind           string          `json:"kind"`
+	SourceKey      string          `json:"source_key"`
+	ArtifactID     string          `json:"artifact_id,omitempty"`
+	Payload        json.RawMessage `json:"payload"`
+	TargetKind     string          `json:"target_kind,omitempty"`
+	Target         string          `json:"target,omitempty"`
+	ScheduleID     string          `json:"schedule_id,omitempty"`
+	State          string          `json:"state"`
+	ObservedAt     string          `json:"observed_at"`
+	CreatedAt      string          `json:"created_at"`
+	ModelSelection *ModelSelection `json:"model_selection,omitempty"`
 }
 
 type Event struct {
@@ -114,12 +118,17 @@ func nowStamp() string         { return stamp(time.Now()) }
 
 type scanner interface{ Scan(...any) error }
 
-const runColumns = `id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,error,execution_ref,execution_host,attempt,context_hash,checkpoint,handoff_schedule,handoff_pending,slot,needs_review,manual_hold,requested_at,submitted_at,started_at,ended_at,created_at,updated_at,project_id`
+const runColumns = `id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,error,execution_ref,execution_host,attempt,context_hash,checkpoint,handoff_schedule,handoff_pending,slot,needs_review,manual_hold,requested_at,submitted_at,started_at,ended_at,created_at,updated_at,project_id,model_selection`
 
 func scanRun(s scanner) (Run, error) {
 	var r Run
-	var cp string
-	err := s.Scan(&r.ID, &r.TargetKind, &r.Target, &r.scope, &r.Role, &r.Profile, &r.SessionID, &r.Prompt, &r.CWD, &r.Urgent, &r.Status, &r.Error, &r.ExecutionRef, &r.ExecutionHost, &r.Attempt, &r.contextHash, &cp, &r.HandoffSchedule, &r.HandoffPending, &r.slot, &r.NeedsReview, &r.ManualHold, &r.RequestedAt, &r.SubmittedAt, &r.StartedAt, &r.EndedAt, &r.CreatedAt, &r.UpdatedAt, &r.ProjectID)
+	var cp, model string
+	err := s.Scan(&r.ID, &r.TargetKind, &r.Target, &r.scope, &r.Role, &r.Profile, &r.SessionID, &r.Prompt, &r.CWD, &r.Urgent, &r.Status, &r.Error, &r.ExecutionRef, &r.ExecutionHost, &r.Attempt, &r.contextHash, &cp, &r.HandoffSchedule, &r.HandoffPending, &r.slot, &r.NeedsReview, &r.ManualHold, &r.RequestedAt, &r.SubmittedAt, &r.StartedAt, &r.EndedAt, &r.CreatedAt, &r.UpdatedAt, &r.ProjectID, &model)
+	if err != nil {
+		return r, err
+	}
+	r.model, err = parseModelSelection(model)
+	r.ModelSelection = r.model
 	r.Checkpoint = json.RawMessage(cp)
 	r.Independent = isIndependentManagerScope(r.scope)
 	r.Attach = attach(r)
@@ -372,13 +381,13 @@ func errorInfo(err error) (int, string, string) {
 
 // Queue compatibility uses the concrete defaults of a request. An explicit
 // session must match; a request without a session can reuse compatible history.
-const runBindingSQL = `role=? AND project_id=?
+const runBindingSQL = `role=? AND project_id=? AND model_selection=?
     AND COALESCE(NULLIF(profile,''),CASE WHEN role='manager' THEN 'dsh' ELSE 'codex' END)=?
     AND COALESCE(NULLIF(cwd,''),?)=?
     AND (?='' OR session_id=?)`
 
 func bindingArgs(d Dispatch, defaultCWD string) []any {
-	return []any{d.Role, d.ProjectID, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.SessionID}
+	return []any{d.Role, d.ProjectID, modelSelectionJSON(d.model), roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.SessionID}
 }
 
 func effectiveCWD(value, fallback string) string {

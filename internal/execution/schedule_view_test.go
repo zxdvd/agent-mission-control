@@ -9,7 +9,7 @@ import (
 )
 
 func TestScheduleReadSeparatesBlockedTargetQueuedDispatchAndActualStart(t *testing.T) {
-	db, err := platform.Open(":memory:", workFixtureMigration, execution.Migration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(":memory:", workFixtureMigration, execution.Migration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

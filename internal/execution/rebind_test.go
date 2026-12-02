@@ -14,7 +14,7 @@ import (
 
 func TestDueArtifactScheduleKeepsItsRequestWhenPrimaryWorkChanges(t *testing.T) {
 	t.Setenv("PMC_RUNTIME_DISABLED", "1")
-	db, err := platform.Open(t.TempDir()+"/pmc.db", ledger.Migration, mission.Migration, execution.Migration, execution.ScheduleReceiptsMigration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(t.TempDir()+"/pmc.db", ledger.Migration, mission.Migration, execution.Migration, execution.ScheduleReceiptsMigration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

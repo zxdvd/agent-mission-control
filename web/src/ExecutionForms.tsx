@@ -3,6 +3,8 @@ import type { FormEvent, ReactNode } from 'react'
 import { Icon, State, useApp, write } from './shared'
 import type { Row } from './shared'
 import { ErrorNote, ProjectSelect, requestID, textError, useExecutionProjects } from './operations-ui'
+import { ModelOptions, modelDispatchFields, modelDraftFrom, useModelSettings } from './model-options'
+import type { ModelProfile } from './model-options'
 
 const timingOptions = [
   ['after', '相对延时'],
@@ -33,6 +35,10 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
   const [projectID, setProjectID] = useState(record?.project_id ?? '')
   const projects = useExecutionProjects(managerTarget)
   const [role, setRole] = useState(record?.role || query.get('role') || 'worker')
+  const [profile, setProfile] = useState<ModelProfile | ''>(record?.profile || '')
+  const [initialModel] = useState(() => modelDraftFrom(record?.model_request ?? record))
+  const [model, setModel] = useState(initialModel)
+  const modelSettings = useModelSettings()
   const [timingKind, setTimingKind] = useState(record?.timing_kind || 'after')
   const [initialTimingKind] = useState(timingKind)
   const [error, setError] = useState('')
@@ -59,6 +65,7 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
       target_kind: kind, target: kind ? target.trim() : '',
       role: managerTarget ? 'manager' : role,
       profile: get('profile'), session_id: get('session_id'), cwd: get('cwd'), prompt,
+      ...modelDispatchFields(model, initialModel),
     }
     if (projectID || record?.project_id) body.project_id = managerTarget ? projectID : ''
     if (schedule) {
@@ -122,18 +129,22 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
       <Field title="时间表达式"><input key={timingKind} aria-label="时间表达式" name="timing" defaultValue={timingKind === initialTimingKind ? defaultTiming : ''} placeholder={timingPlaceholders[timingKind]} required /></Field>
       <Field title="时区"><input name="timezone" aria-label="时区" defaultValue={record?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'} placeholder="Asia/Shanghai" /></Field>
     </div>}
-    <details className="operations-options" open={record?.profile || record?.session_id || record?.cwd ? true : undefined}>
+    <details className="operations-options" open={record?.profile || record?.session_id || record?.cwd ||
+      Object.values(initialModel).some(Boolean) ? true : undefined}>
       <summary>运行选项</summary>
       <div className="operations-fields">
         <Field title="执行角色"><select aria-label="执行角色" value={kind === 'manager' ? 'manager' : role} disabled={kind === 'manager'} onChange={event => setRole(event.target.value)}>
           <option value="worker">Work Agent</option><option value="manager">自动 Manager</option>
         </select></Field>
-        <Field title="执行 Runtime"><select name="profile" aria-label="执行 Runtime" defaultValue={record?.profile || ''}>
+        <Field title="执行 Runtime"><select name="profile" aria-label="执行 Runtime" value={profile}
+          onChange={event => setProfile(event.target.value as ModelProfile | '')}>
           <option value="">沿用责任或服务器默认配置</option><option value="codex">Codex · Herdr Core</option><option value="dsh">DSH Headless · Herdr Core</option>
         </select></Field>
         <Field title="Session ID"><input name="session_id" aria-label="Session ID" placeholder="可选，使用 PMC Session ID" defaultValue={record?.session_id || ''} /></Field>
         <Field title="运行主机目录"><input name="cwd" aria-label="运行主机目录" placeholder="可留空，使用默认目录" defaultValue={record?.cwd || ''} /></Field>
       </div>
+      <ModelOptions draft={model} change={setModel} settings={modelSettings} disabled={saving}
+        profile={profile || (managerTarget || role === 'manager' ? 'dsh' : 'codex')} />
       {!schedule && kind !== 'manager' && role !== 'manager' && <label className="operations-check"><input className="check" name="urgent" type="checkbox" /> 加急执行</label>}
     </details>
     {error && <ErrorNote>{error}</ErrorNote>}

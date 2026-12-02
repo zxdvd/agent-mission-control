@@ -48,6 +48,9 @@ func DispatchManagerMessage(ctx context.Context, tx *sql.Tx, binding string, req
 	if err := resolveDispatchCWD(ctx, tx, &request); err != nil {
 		return Run{}, "", err
 	}
+	if err := resolveDispatchModel(ctx, tx, &request, modelAuthority{}, request.Profile); err != nil {
+		return Run{}, "", err
+	}
 	now := nowStamp()
 	run, err := createRun(ctx, tx, request, platform.ID("R"), scope, now)
 	if err != nil {

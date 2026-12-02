@@ -19,7 +19,7 @@ import (
 
 func scmWindowRouter(t *testing.T) (*sql.DB, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(filepath.Join(t.TempDir(), "app.db"), ledger.Migration, mission.Migration, execution.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "app.db"), ledger.Migration, mission.Migration, execution.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

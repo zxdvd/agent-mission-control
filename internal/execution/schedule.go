@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,45 +16,63 @@ import (
 type Schedule struct {
 	ID string `json:"id"`
 	Dispatch
-	Skill          string       `json:"skill,omitempty"`
-	TimingKind     string       `json:"timing_kind"`
-	TimingSpec     string       `json:"timing_spec"`
-	Timezone       string       `json:"timezone"`
-	NextDueAt      string       `json:"next_due_at,omitempty"`
-	LastDispatchAt string       `json:"last_dispatch_at,omitempty"`
-	State          string       `json:"state"`
-	TargetStatus   string       `json:"target_status,omitempty"`
-	LatestRun      *scheduleRun `json:"latest_run,omitempty"`
-	Revision       int          `json:"revision"`
-	CreatedAt      string       `json:"created_at"`
-	UpdatedAt      string       `json:"updated_at"`
+	ModelSelection *ModelSelection `json:"model_selection,omitempty"`
+	Skill          string          `json:"skill,omitempty"`
+	TimingKind     string          `json:"timing_kind"`
+	TimingSpec     string          `json:"timing_spec"`
+	Timezone       string          `json:"timezone"`
+	NextDueAt      string          `json:"next_due_at,omitempty"`
+	LastDispatchAt string          `json:"last_dispatch_at,omitempty"`
+	State          string          `json:"state"`
+	TargetStatus   string          `json:"target_status,omitempty"`
+	LatestRun      *scheduleRun    `json:"latest_run,omitempty"`
+	Revision       int             `json:"revision"`
+	CreatedAt      string          `json:"created_at"`
+	UpdatedAt      string          `json:"updated_at"`
 }
 
 type scheduleChange struct {
-	TargetKind *string `json:"target_kind"`
-	Target     *string `json:"target"`
-	ProjectID  *string `json:"project_id,omitempty"`
-	Role       *string `json:"role"`
-	Profile    *string `json:"profile"`
-	SessionID  *string `json:"session_id"`
-	Prompt     *string `json:"prompt"`
-	Skill      *string `json:"skill"`
-	CWD        *string `json:"cwd"`
-	At         *string `json:"at"`
-	After      *string `json:"after"`
-	Every      *string `json:"every"`
-	Cron       *string `json:"cron"`
-	Timezone   *string `json:"timezone"`
-	State      *string `json:"state"`
-	Revision   *int    `json:"revision"`
-	RequestID  string  `json:"request_id"`
+	TargetKind     *string `json:"target_kind"`
+	Target         *string `json:"target"`
+	ProjectID      *string `json:"project_id,omitempty"`
+	Role           *string `json:"role"`
+	Profile        *string `json:"profile"`
+	SessionID      *string `json:"session_id"`
+	Prompt         *string `json:"prompt"`
+	Skill          *string `json:"skill"`
+	CWD            *string `json:"cwd"`
+	At             *string `json:"at"`
+	After          *string `json:"after"`
+	Every          *string `json:"every"`
+	Cron           *string `json:"cron"`
+	Timezone       *string `json:"timezone"`
+	State          *string `json:"state"`
+	Revision       *int    `json:"revision"`
+	RequestID      string  `json:"request_id"`
+	ModelPreset    *string `json:"model_preset,omitempty"`
+	Model          *string `json:"model,omitempty"`
+	ModelEffort    *string `json:"model_effort,omitempty"`
+	ModelRole      *string `json:"model_role,omitempty"`
+	ModelReason    *string `json:"model_reason,omitempty"`
+	ModelLocked    *bool   `json:"model_locked,omitempty"`
+	modelAuthority modelAuthority
+	modelFromRun   *ModelSelection
 }
 
-const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id`
+const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id,model_request,model_selection`
 
 func scanSchedule(s scanner) (Schedule, error) {
 	var x Schedule
-	err := s.Scan(&x.ID, &x.TargetKind, &x.Target, &x.Role, &x.Profile, &x.SessionID, &x.Prompt, &x.Skill, &x.CWD, &x.TimingKind, &x.TimingSpec, &x.Timezone, &x.NextDueAt, &x.LastDispatchAt, &x.State, &x.Revision, &x.CreatedAt, &x.UpdatedAt, &x.ProjectID)
+	var modelRequest, model string
+	err := s.Scan(&x.ID, &x.TargetKind, &x.Target, &x.Role, &x.Profile, &x.SessionID, &x.Prompt, &x.Skill, &x.CWD, &x.TimingKind, &x.TimingSpec, &x.Timezone, &x.NextDueAt, &x.LastDispatchAt, &x.State, &x.Revision, &x.CreatedAt, &x.UpdatedAt, &x.ProjectID, &modelRequest, &model)
+	if err != nil {
+		return x, err
+	}
+	if err := json.Unmarshal([]byte(modelRequest), &x.modelRequest); err != nil {
+		return x, err
+	}
+	x.model, err = parseModelSelection(model)
+	x.ModelSelection = x.model
 	return x, err
 }
 func getSchedule(ctx context.Context, q queryer, id string) (Schedule, error) {
@@ -118,6 +137,7 @@ func applyScheduleChange(s *Schedule, c scheduleChange, now time.Time) (bool, er
 		src *string
 	}{
 		{&s.TargetKind, c.TargetKind}, {&s.Target, c.Target}, {&s.ProjectID, c.ProjectID}, {&s.Role, c.Role}, {&s.Profile, c.Profile}, {&s.SessionID, c.SessionID}, {&s.Prompt, c.Prompt}, {&s.Skill, c.Skill}, {&s.CWD, c.CWD}, {&s.Timezone, c.Timezone},
+		{&s.ModelPreset, c.ModelPreset}, {&s.Model, c.Model}, {&s.ModelEffort, c.ModelEffort}, {&s.ModelRole, c.ModelRole}, {&s.ModelReason, c.ModelReason},
 	}
 	changed := false
 	for _, f := range fields {
@@ -125,6 +145,10 @@ func applyScheduleChange(s *Schedule, c scheduleChange, now time.Time) (bool, er
 			*f.dst = *f.src
 			changed = true
 		}
+	}
+	if c.ModelLocked != nil && s.ModelLocked != *c.ModelLocked {
+		s.ModelLocked = *c.ModelLocked
+		changed = true
 	}
 	if s.Timezone == "" {
 		s.Timezone = "UTC"
@@ -197,13 +221,18 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 	if initial.State == "completed" && s.State == "completed" && s.NextDueAt != "" {
 		s.State = "active"
 	}
-	if s.State == "active" {
-		if err := normalizeDispatch(ctx, tx, &s.Dispatch, false); err != nil {
+	declaredProfile := s.Profile
+	if s.State == "active" || created || s.modelRequest != initial.modelRequest ||
+		s.Profile != initial.Profile || s.SessionID != initial.SessionID {
+		if err := normalizeDispatch(ctx, tx, &s.Dispatch, s.State != "active"); err != nil {
 			return s, err
 		}
 		if err := validateSelectedProject(ctx, tx, s.ProjectID); err != nil {
 			return s, err
 		}
+	}
+	if err := configureScheduleModel(ctx, tx, &s, initial, c, created, declaredProfile); err != nil {
+		return s, err
 	}
 	if strings.TrimSpace(s.Prompt) == "" && strings.TrimSpace(s.Skill) == "" {
 		return s, invalid("prompt or skill is required")
@@ -213,10 +242,10 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 	}
 	s.UpdatedAt = at
 	if created {
-		_, err = tx.ExecContext(ctx, `INSERT INTO schedules(id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, s.ID, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.LastDispatchAt, s.State, s.Revision, s.CreatedAt, s.UpdatedAt, s.ProjectID)
+		_, err = tx.ExecContext(ctx, `INSERT INTO schedules(id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id,model_request,model_selection) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, s.ID, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.LastDispatchAt, s.State, s.Revision, s.CreatedAt, s.UpdatedAt, s.ProjectID, marshal(s.modelRequest), modelSelectionJSON(s.model))
 	} else {
 		s.Revision++
-		_, err = tx.ExecContext(ctx, `UPDATE schedules SET target_kind=?,target=?,role=?,profile=?,session_id=?,prompt=?,skill=?,cwd=?,timing_kind=?,timing_spec=?,timezone=?,next_due_at=?,state=?,revision=?,updated_at=?,project_id=? WHERE id=?`, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.State, s.Revision, s.UpdatedAt, s.ProjectID, s.ID)
+		_, err = tx.ExecContext(ctx, `UPDATE schedules SET target_kind=?,target=?,role=?,profile=?,session_id=?,prompt=?,skill=?,cwd=?,timing_kind=?,timing_spec=?,timezone=?,next_due_at=?,state=?,revision=?,updated_at=?,project_id=?,model_request=?,model_selection=? WHERE id=?`, s.TargetKind, s.Target, s.Role, s.Profile, s.SessionID, s.Prompt, s.Skill, s.CWD, s.TimingKind, s.TimingSpec, s.Timezone, s.NextDueAt, s.State, s.Revision, s.UpdatedAt, s.ProjectID, marshal(s.modelRequest), modelSelectionJSON(s.model), s.ID)
 		if err == nil {
 			_, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=? WHERE schedule_id=? AND state IN ('queued','claimed')`, at, s.ID)
 		}
@@ -293,6 +322,11 @@ func dispatchSchedule(ctx context.Context, tx *sql.Tx, s Schedule, now time.Time
 	}
 	if created && queued == 0 {
 		d := s.Dispatch
+		if d.model != nil {
+			d.Profile = d.model.Profile
+		} else if err := resolveDispatchModel(ctx, tx, &d, modelAuthority{}, d.Profile); err != nil {
+			return err
+		}
 		if err := resolveDispatchCWD(ctx, tx, &d); err != nil {
 			return err
 		}

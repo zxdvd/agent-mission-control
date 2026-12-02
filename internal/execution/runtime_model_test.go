@@ -1,0 +1,174 @@
+package execution
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestCodexReceivesSelectedModelAndEffortOnFreshAndResumedTurns(t *testing.T) {
+	root := t.TempDir()
+	log := filepath.Join(root, "native-arguments")
+	harness := filepath.Join(root, "fixture-codex")
+	if err := os.WriteFile(harness, []byte("#!/bin/sh\nprintf '%s\\0' \"$@\" > "+shellQuote(log)+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runtimeConfig{codex: harness, hc: "/bin/sh", cli: "/bin/sh", dir: root}
+	run := Run{ID: "R_fixture", Attempt: 1, Dispatch: Dispatch{Profile: "codex", CWD: root, Role: "manager", Prompt: "UNIQUE original task"}}
+	run.ModelSelection = &ModelSelection{PresetID: "precise", Profile: "codex", Model: "fixture-model", Effort: "high", Source: "explicit_preset", Locked: true}
+	unsafeText := "Prefer one 'quoted' model. $(touch " + filepath.Join(root, "ran-as-shell") + ")"
+	policy := &ModelPolicy{Guidance: unsafeText, Presets: []ModelPreset{{ID: "precise", Profile: "codex", Model: "fixture-model", Effort: "high"}}, Defaults: ModelDefaults{Manager: "precise"}}
+	for index, turn := range []struct {
+		label, session string
+		reminder       bool
+	}{
+		{label: "fresh"}, {label: "resume", session: "known-session"}, {label: "checkpoint reminder", session: "known-session", reminder: true},
+	} {
+		t.Run(turn.label, func(t *testing.T) {
+			run.ID = "R_fixture_" + turn.label
+			if turn.reminder {
+				run.Attempt = 2
+			}
+			path, err := cfg.prepare(t.Context(), run, Session{NativeID: turn.session}, "fixture-token", policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, err := exec.CommandContext(t.Context(), "/bin/sh", path).CombinedOutput(); err != nil {
+				t.Fatalf("run process argv fixture: %v %s", err, data)
+			}
+			args := capturedArgs(t, log)
+			requireNativeOption(t, args, "--model", "fixture-model")
+			requireNativeOption(t, args, "--config", `model_reasoning_effort="high"`)
+			if resume := slices.Contains(args, "resume") && slices.Contains(args, turn.session); resume != (index > 0) {
+				t.Fatalf("unexpected native session position in %q", args)
+			}
+			prompt := args[len(args)-1]
+			if turn.reminder {
+				if strings.Contains(prompt, "UNIQUE original task") || !strings.Contains(prompt, "Only record the outcome") {
+					t.Fatalf("unexpected checkpoint reminder: %q", prompt)
+				}
+			} else {
+				for _, text := range []string{unsafeText, `"manager":"precise"`, `"model":"fixture-model"`, "locked", "UNIQUE original task", "settings models get --json"} {
+					if !strings.Contains(prompt, text) {
+						t.Fatalf("launch prompt is missing %q", text)
+					}
+				}
+			}
+			if _, err := os.Stat(filepath.Join(root, "ran-as-shell")); !os.IsNotExist(err) {
+				t.Fatal("advisory guidance ran as a shell instruction")
+			}
+		})
+	}
+}
+
+func TestDSHHeadlessReceivesSelectionThroughAnAttemptLocalPatch(t *testing.T) {
+	root := t.TempDir()
+	log, receipt := filepath.Join(root, "native-arguments"), filepath.Join(root, "applied-patch")
+	harness := filepath.Join(root, "fixture-dsh")
+	fixture := `#!/bin/sh
+patch=''
+for arg in "$@"; do
+  if [ "$previous" = '--patch' ]; then patch="$arg"; fi
+  previous="$arg"
+done
+case "$*" in
+  *--dump-config*)
+    printf '%s\n' '- id: agent-default-model' "  name: '@deepseek-ai/dsh-agent-default-model'" '  config:' '    provider: deepseek-official'
+    if [ -n "$patch" ]; then
+      printf '%s\n' '    model: deepseek-v4-pro'
+      case $(cat -- "$patch") in
+        *'"reasoningEffort":"max"'*) printf '%s\n' '    reasoningEffort: max' ;;
+        *) printf '%s\n' '    reasoningEffort: high' ;;
+      esac
+    else
+      printf '%s\n' '    model: deepseek-flash' '    reasoningEffort: high'
+    fi
+    printf '%s\n' '- id: llm-deepseek' "  name: '@deepseek-ai/dsh-llm-deepseek-api-key'"
+    exit 0
+    ;;
+esac
+printf '%s\0' "$@" > ` + shellQuote(log) + `
+test -n "$patch" && cp -- "$patch" ` + shellQuote(receipt) + `
+exit 0
+`
+	if err := os.WriteFile(harness, []byte(fixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runtimeConfig{dsh: harness, hc: "/bin/sh", cli: "/bin/sh", dir: root}
+	run := Run{ID: "R_dsh_fixture", Attempt: 1, Dispatch: Dispatch{Profile: "dsh", CWD: root, Role: "manager", Prompt: "Delegated task"}}
+	run.ModelSelection = &ModelSelection{PresetID: "deep", Profile: "dsh", Model: "deepseek-v4-pro", Effort: "max", Source: "explicit_preset"}
+	path, err := cfg.prepare(t.Context(), run, Session{NativeID: "existing-dsh-session"}, "fixture-token", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := exec.CommandContext(t.Context(), "/bin/sh", path).CombinedOutput(); err != nil {
+		t.Fatalf("native runtime fixture: %v %s", err, data)
+	}
+	args := capturedArgs(t, log)
+	requireNativeOption(t, args, "--profile", "headless")
+	requireNativeOption(t, args, "--session-id", "existing-dsh-session")
+	raw, err := os.ReadFile(receipt)
+	if err != nil {
+		t.Fatal("the DSH launch did not load a model patch")
+	}
+	var entries []struct {
+		ID     string            `json:"id"`
+		Config map[string]string `json:"config"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 1 {
+		t.Fatalf("invalid native config patch %s: %v", raw, err)
+	}
+	entry := entries[0]
+	if entry.ID != "agent-default-model" || entry.Config["provider"] != "deepseek-official" || entry.Config["model"] != "deepseek-v4-pro" || entry.Config["reasoningEffort"] != "max" {
+		t.Fatalf("DSH received unexpected model settings: %+v", entry)
+	}
+	for i, arg := range args {
+		if arg == "--patch" {
+			if _, err := os.Stat(args[i+1]); !os.IsNotExist(err) {
+				t.Fatal("launch patch remained after the attempt")
+			}
+		}
+	}
+	run.ModelSelection.Effort = ""
+	path, err = cfg.prepare(t.Context(), run, Session{}, "fixture-token", nil)
+	if err != nil {
+		t.Fatalf("model-only selection should retain a native default effort: %v", err)
+	}
+	if data, err := exec.CommandContext(t.Context(), "/bin/sh", path).CombinedOutput(); err != nil {
+		t.Fatalf("native runtime fixture: %v %s", err, data)
+	}
+	raw, err = os.ReadFile(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 1 || entries[0].Config["reasoningEffort"] != "high" {
+		t.Fatalf("model-only launch lost the configured native effort: %s (%v)", raw, err)
+	}
+	run.ModelSelection.Model = "not-in-the-native-catalog"
+	if _, err := cfg.prepare(t.Context(), run, Session{}, "fixture-token", nil); err == nil || !strings.Contains(err.Error(), "DSH catalog") {
+		t.Fatalf("unrecognized DSH model should fail preparation: %v", err)
+	}
+}
+
+func capturedArgs(t *testing.T, log string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+}
+
+func requireNativeOption(t *testing.T, args []string, option, value string) {
+	t.Helper()
+	for i := 1; i < len(args); i++ {
+		if args[i-1] == option && args[i] == value {
+			return
+		}
+	}
+	t.Fatalf("native argv does not include %s %s: %q", option, value, args)
+}

@@ -11,6 +11,10 @@ var executionFields = []option{
 	keyedField("mission", "@mission", "Mission ID"), keyedField("manager", "@manager", "Manager identity"),
 	keyedField("project", "project_id", "Project ID for the Manager, or an empty value to clear the selection"),
 	field("role", "worker or manager"), field("profile", "Runtime profile"),
+	field("model-preset", "Saved model preset ID. Use --model-preset= to clear a schedule's preset"),
+	field("model", "Native model ID supported by this runtime and any configured model catalog"),
+	field("model-effort", "Native reasoning effort for --model"), field("model-role", "Use reviewer to select reviewer model policy"),
+	field("model-reason", "Why the model was chosen"), toggle("model-locked", "Lock the model selection"),
 	field("session-id", "Saved session to resume"), field("prompt", "Execution instruction"),
 	field("cwd", "Execution working directory"),
 }

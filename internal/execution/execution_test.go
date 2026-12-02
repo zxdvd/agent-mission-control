@@ -46,7 +46,7 @@ func request(t *testing.T, r http.Handler, method, path, body, token string, sta
 
 func TestDispatchKeepsResponsibilityWithoutRuntime(t *testing.T) {
 	t.Setenv("PMC_RUNTIME_DISABLED", "1")
-	db, err := platform.Open(t.TempDir()+"/pmc.db", execution.Migration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(t.TempDir()+"/pmc.db", execution.Migration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestDueSchedulesStayQueuedAcrossRestartWithoutRuntime(t *testing.T) {
 	path := t.TempDir() + "/pmc.db"
 	open := func() (*sql.DB, http.Handler) {
 		t.Helper()
-		db, err := platform.Open(path, workFixtureMigration, execution.Migration, execution.ProjectDispatchMigration)
+		db, err := platform.Open(path, workFixtureMigration, execution.Migration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -195,7 +195,7 @@ echo '{"type":"turn.completed"}'
 		t.Fatal(err)
 	}
 	dbPath := filepath.Join(root, "pmc.db")
-	db, err := platform.Open(dbPath, workFixtureMigration, execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(dbPath, workFixtureMigration, execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ echo '{"type":"turn.completed"}'
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = platform.Open(dbPath, workFixtureMigration, execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration)
+	db, err = platform.Open(dbPath, workFixtureMigration, execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestAutomaticRuntimeReportsMissingCLI(t *testing.T) {
 	t.Setenv("PMC_HC_BIN", executable)
 	t.Setenv("PMC_CODEX_BIN", executable)
 	t.Setenv("PMC_CLI_BIN", filepath.Join(t.TempDir(), "missing-pmc"))
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestAutomaticRuntimeReportsMissingCLI(t *testing.T) {
 
 func TestDispatchKeepsIncompatibleManagerRequestsSeparate(t *testing.T) {
 	t.Setenv("PMC_RUNTIME_DISABLED", "1")
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), execution.Migration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

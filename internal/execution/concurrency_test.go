@@ -16,7 +16,7 @@ const concurrencyPath = "/runtime/concurrency"
 
 func concurrencyRouter(t *testing.T, path string) (*sql.DB, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(path, workFixtureMigration, execution.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(path, workFixtureMigration, execution.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

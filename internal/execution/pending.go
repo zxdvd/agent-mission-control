@@ -11,15 +11,19 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-const pendingColumns = `p.id,e.id,e.kind,e.source_key,e.artifact_id,e.payload,p.target_kind,p.target,p.schedule_id,p.state,e.observed_at,p.created_at,p.scope,p.role,p.profile,p.urgent,p.session_id`
+const pendingColumns = `p.id,e.id,e.kind,e.source_key,e.artifact_id,e.payload,p.target_kind,p.target,p.schedule_id,p.state,e.observed_at,p.created_at,p.scope,p.role,p.profile,p.urgent,p.session_id,p.model_selection`
 const pendingJoin = ` FROM pending_events p JOIN events e ON e.id=p.event_id `
 
 func scanPending(s scanner) (Pending, error) {
 	var p Pending
-	var payload string
-	err := s.Scan(&p.ID, &p.EventID, &p.Kind, &p.SourceKey, &p.ArtifactID, &payload, &p.TargetKind, &p.Target, &p.ScheduleID, &p.State, &p.ObservedAt, &p.CreatedAt, &p.scope, &p.dispatch.Role, &p.dispatch.Profile, &p.dispatch.Urgent, &p.dispatch.SessionID)
+	var payload, model string
+	err := s.Scan(&p.ID, &p.EventID, &p.Kind, &p.SourceKey, &p.ArtifactID, &payload, &p.TargetKind, &p.Target, &p.ScheduleID, &p.State, &p.ObservedAt, &p.CreatedAt, &p.scope, &p.dispatch.Role, &p.dispatch.Profile, &p.dispatch.Urgent, &p.dispatch.SessionID, &model)
+	if err != nil {
+		return p, err
+	}
 	p.dispatch.TargetKind, p.dispatch.Target = p.TargetKind, p.Target
 	p.Payload = json.RawMessage(payload)
+	p.ModelSelection, err = parseModelSelection(model)
 	return p, err
 }
 
@@ -35,7 +39,7 @@ func insertEvent(ctx context.Context, tx *sql.Tx, key, kind, artifact, payload s
 
 func enqueue(ctx context.Context, tx *sql.Tx, d Dispatch, scope, event, schedule string, revision int, preferredRun, now string) (string, error) {
 	id := platform.ID("P")
-	_, err := tx.ExecContext(ctx, `INSERT INTO pending_events(id,event_id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,schedule_id,schedule_revision,preferred_run,created_at,updated_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, event, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, schedule, revision, preferredRun, now, now, d.ProjectID)
+	_, err := tx.ExecContext(ctx, `INSERT INTO pending_events(id,event_id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,schedule_id,schedule_revision,preferred_run,created_at,updated_at,project_id,model_selection) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, event, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, schedule, revision, preferredRun, now, now, d.ProjectID, modelSelectionJSON(d.model))
 	return id, err
 }
 
@@ -123,6 +127,9 @@ func appendFact(ctx context.Context, tx *sql.Tx, sourceKey, eventKind, artifactI
 			return err
 		}
 	}
+	if err := resolveDispatchModel(ctx, tx, &d, modelAuthority{}, d.Profile); err != nil {
+		return err
+	}
 	_, err = enqueue(ctx, tx, d, scopeFor(d.TargetKind, d.Target), id, "", 0, "", now)
 	return err
 }
@@ -179,6 +186,9 @@ func Rebind(ctx context.Context, tx *sql.Tx, artifactID string) error {
 	}
 	if len(ids) != 0 {
 		if err := resolveDispatchCWD(ctx, tx, &d); err != nil {
+			return err
+		}
+		if err := resolveDispatchModel(ctx, tx, &d, modelAuthority{}, d.Profile); err != nil {
 			return err
 		}
 	}
@@ -247,9 +257,13 @@ func scanString(s scanner) (string, error) {
 	return x, err
 }
 
-func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error) {
+func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string) (Run, error) {
 	run, err := record(ctx, db, func(tx *sql.Tx) (Run, error) {
 		d := request
+		authority, err := dispatchModelAuthority(ctx, tx, token)
+		if err != nil {
+			return Run{}, err
+		}
 		if d.RequestID != "" {
 			var body, id string
 			err := tx.QueryRowContext(ctx, "SELECT request_json,run_id FROM dispatch_requests WHERE request_id=?", d.RequestID).Scan(&body, &id)
@@ -260,10 +274,17 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 				if body != marshal(request) {
 					return Run{}, conflict("request_id already belongs to a different dispatch")
 				}
-				return getRun(ctx, tx, id)
+				prior, err := getRun(ctx, tx, id)
+				if err == nil && !authority.accepts(prior.ModelSelection) {
+					err = lockedModelConflict()
+				}
+				return prior, err
 			}
 		}
 		if err := normalizeDispatch(ctx, tx, &d, false); err != nil {
+			return Run{}, err
+		}
+		if err := resolveDispatchModel(ctx, tx, &d, authority, request.Profile); err != nil {
 			return Run{}, err
 		}
 		if err := validateSelectedProject(ctx, tx, d.ProjectID); err != nil {
@@ -308,8 +329,8 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 		duplicate := `SELECT COUNT(*) FROM pending_events p JOIN events e ON e.id=p.event_id
             WHERE p.scope=? AND e.kind='manual' AND p.prompt=? AND p.state IN ('queued','claimed') AND p.role=?
               AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
-              AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=? AND p.project_id=?`
-		duplicateArgs := []any{scope, d.Prompt, d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.ProjectID}
+              AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=? AND p.project_id=? AND p.model_selection=?`
+		duplicateArgs := []any{scope, d.Prompt, d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.ProjectID, modelSelectionJSON(d.model)}
 		if d.TargetKind == "manager" {
 			duplicate += ` AND (p.preferred_run=? OR (p.preferred_run='' AND p.state='queued')
                 OR EXISTS (SELECT 1 FROM run_inputs i WHERE i.run_id=? AND i.pending_id=p.id))`
@@ -341,7 +362,7 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch) (Run, error)
 }
 
 func createRun(ctx context.Context, tx *sql.Tx, d Dispatch, id, scope, now string) (Run, error) {
-	_, err := tx.ExecContext(ctx, `INSERT INTO runs(id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,created_at,updated_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`, id, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, now, now, d.ProjectID)
+	_, err := tx.ExecContext(ctx, `INSERT INTO runs(id,target_kind,target,scope,role,profile,session_id,prompt,cwd,urgent,status,created_at,updated_at,project_id,model_selection) VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?)`, id, d.TargetKind, d.Target, scope, d.Role, d.Profile, d.SessionID, d.Prompt, d.CWD, d.Urgent, now, now, d.ProjectID, modelSelectionJSON(d.model))
 	if err != nil {
 		return Run{}, err
 	}

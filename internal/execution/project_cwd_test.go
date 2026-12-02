@@ -66,7 +66,7 @@ printf '%s' "$PMC_EXECUTION_CONTEXT" > "$PMC_CWD_FIXTURE/$PMC_CWD_FIXTURE_RUN.co
 		t.Setenv(name, value)
 	}
 	db, err := platform.Open(filepath.Join(root, "app.db"), ledger.Migration, mission.Migration, execution.Migration,
-		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration)
+		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

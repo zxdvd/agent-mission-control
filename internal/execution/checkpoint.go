@@ -101,7 +101,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		}
 		if cp.After != "" {
 			role, kind, target, session, profile, cwd := r.Role, r.TargetKind, r.Target, r.SessionID, r.Profile, r.CWD
-			schedule, err := upsertSchedule(ctx, tx, "", scheduleChange{TargetKind: &kind, Target: &target, ProjectID: &r.ProjectID, Role: &role, Profile: &profile, SessionID: &session, CWD: &cwd, Prompt: &cp.Next, After: &cp.After}, now)
+			schedule, err := upsertSchedule(ctx, tx, "", scheduleChange{TargetKind: &kind, Target: &target, ProjectID: &r.ProjectID, Role: &role, Profile: &profile, SessionID: &session, CWD: &cwd, Prompt: &cp.Next, After: &cp.After, modelFromRun: r.ModelSelection}, now)
 			if err != nil {
 				return Run{}, err
 			}

@@ -82,7 +82,7 @@ func TestDeliverySummarySeparatesOwnershipAndScopeCoverage(t *testing.T) {
 
 func TestOverviewDeskAndWorkFilterShareLiveOperationalFacts(t *testing.T) {
 	t.Setenv("PMC_RUNTIME_DISABLED", "true")
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), ledger.Migration, mission.Migration, execution.Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), ledger.Migration, mission.Migration, execution.Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

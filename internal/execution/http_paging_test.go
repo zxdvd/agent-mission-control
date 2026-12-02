@@ -20,7 +20,7 @@ const pageTestTime = "2026-12-01T13:00:00.000000000Z"
 
 func pagingRouter(t *testing.T) (*sql.DB, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(":memory:", execution.Migration, execution.ProjectDispatchMigration)
+	db, err := platform.Open(":memory:", execution.Migration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

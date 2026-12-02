@@ -22,7 +22,7 @@ type queuedInput struct {
 	Dispatch
 }
 
-const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload),e.kind,p.project_id`
+const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload),e.kind,p.project_id,p.model_selection`
 
 // A direct Artifact run may have started under the former placement of an
 // Artifact. Its process still owns that input until it settles or is reviewed.
@@ -39,7 +39,11 @@ const activeArtifactRun = `(
 
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput
-	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind, &p.ProjectID)
+	var model string
+	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind, &p.ProjectID, &model)
+	if err == nil {
+		p.model, err = parseModelSelection(model)
+	}
 	return p, err
 }
 
@@ -111,13 +115,13 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	if err != nil {
 		return err
 	}
-	type queueKey struct{ scope, role, profile, cwd, session, project, preferredRun string }
+	type queueKey struct{ scope, role, profile, cwd, session, project, model, preferredRun string }
 	attempted := map[queueKey]bool{}
 	for _, p := range candidates {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		key := queueKey{p.scope, p.Role, roleProfile(p.Dispatch), effectiveCWD(p.CWD, cfg.cwd), p.SessionID, p.ProjectID, p.preferredRun}
+		key := queueKey{p.scope, p.Role, roleProfile(p.Dispatch), effectiveCWD(p.CWD, cfg.cwd), p.SessionID, p.ProjectID, modelSelectionJSON(p.model), p.preferredRun}
 		if attempted[key] {
 			continue
 		}
@@ -182,7 +186,8 @@ func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
 			return false, err
 		}
 		d, err := currentBinding(ctx, tx, p.artifact)
-		return err == nil && d.TargetKind == p.TargetKind && d.Target == p.Target && d.Profile == p.Profile, err
+		profileMatches := d.Profile == p.Profile || (d.Profile == "" && p.model != nil)
+		return err == nil && d.TargetKind == p.TargetKind && d.Target == p.Target && profileMatches, err
 	}
 	d := p.Dispatch
 	if err := normalizeDispatch(ctx, tx, &d, false); err != nil {
@@ -275,11 +280,18 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			if s.Host != cfg.host || s.Harness != d.Profile || s.CWD != d.CWD || s.StoreRef != cfg.store(d.Profile) || s.Paused {
 				return empty, nil
 			}
+			pinned, err := pinnedModel(ctx, tx, d.SessionID)
+			if err != nil || !sameExecutionModel(d.model, pinned) {
+				return empty, err
+			}
 		} else {
+			model, effort := d.model.modelAndEffort()
 			sessionID, err := scanString(tx.QueryRowContext(ctx, `SELECT s.id FROM sessions s JOIN runs r ON r.session_id=s.id
                  WHERE r.scope=? AND r.project_id=? AND r.status='finished' AND r.profile=? AND s.host=? AND s.cwd=? AND s.store_ref=? AND s.native_id<>'' AND s.paused=0
+                   AND COALESCE(json_extract(NULLIF(r.model_selection,''),'$.model'),'')=?
+                   AND COALESCE(json_extract(NULLIF(r.model_selection,''),'$.effort'),'')=?
                    AND NOT EXISTS (SELECT 1 FROM runs bad WHERE bad.session_id=s.id AND (bad.needs_review OR bad.status IN ('failed','unknown')))
-                 ORDER BY r.ended_at DESC LIMIT 1`, live.scope, d.ProjectID, d.Profile, cfg.host, d.CWD, cfg.store(d.Profile)))
+                 ORDER BY r.ended_at DESC LIMIT 1`, live.scope, d.ProjectID, d.Profile, cfg.host, d.CWD, cfg.store(d.Profile), model, effort))
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return empty, err
 			}
@@ -315,11 +327,12 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
           WHERE p.scope=? AND p.state='queued' AND p.updated_at<=? AND p.role=? AND p.project_id=? AND (p.session_id='' OR p.session_id=?)
             AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
             AND COALESCE(NULLIF(p.cwd,''),?)=?
+            AND p.model_selection=?
             AND (p.preferred_run='' OR p.preferred_run=? OR p.id=?)
             AND (p.id=? OR (e.kind<>? AND ?<>?))
             AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, r.ID, live.id, live.id, channelInput, live.kind, channelInput)
+          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, live.kind, channelInput)
 		if err != nil {
 			return empty, err
 		}
@@ -401,7 +414,15 @@ func availableSlot(ctx context.Context, tx *sql.Tx, cfg runtimeConfig, d Dispatc
 
 func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launchPlan) error {
 	r := plan.run
-	script, err := cfg.prepare(r, plan.session, plan.token)
+	var policy *ModelPolicy
+	if r.Role == "manager" && r.Attempt <= 1 {
+		settings, err := CurrentModelPolicy(ctx, db)
+		if err != nil {
+			return failRun(ctx, db, r, "failed", "Runtime preparation failed: model policy could not be loaded", true)
+		}
+		policy = &settings
+	}
+	script, err := cfg.prepare(ctx, r, plan.session, plan.token, policy)
 	if err != nil {
 		return failRun(ctx, db, r, "failed", "Runtime preparation failed: "+err.Error(), true)
 	}

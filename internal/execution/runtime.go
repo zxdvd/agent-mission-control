@@ -213,7 +213,7 @@ func attemptPath(c runtimeConfig, r Run) string {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
-func agentInstructions(cli string, run Run) string {
+func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	command := shellQuote(cli)
 	contextCommand := "    " + command + " context"
 	checkpointCommand := "    " + command + " checkpoint --summary 'actual result'"
@@ -227,7 +227,7 @@ func agentInstructions(cli string, run Run) string {
 			"    " + command + " --help\n" +
 			"    " + command + " project list\n" +
 			"    " + command + " project get PROJECT_ID\n" +
-			"    " + command + " run dispatch --help"
+			"    " + command + " run dispatch --help" + managerModelInstructions(command, policy, run.ModelSelection)
 	}
 	return "Use the PMC CLI for this execution. Use the executable path below for each PMC command. " +
 		"Read the assigned responsibility, fixed inputs and latest external facts:\n\n" + contextCommand + managerHelp +
@@ -235,7 +235,33 @@ func agentInstructions(cli string, run Run) string {
 		checkpointCommand + "\n\nOnly the primary agent writes the checkpoint.\n\n" + run.Prompt
 }
 
-func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
+func managerModelInstructions(command string, policy *ModelPolicy, selection *ModelSelection) string {
+	if policy == nil {
+		return ""
+	}
+	// The full list is available through the CLI. Keep a bounded preview in the
+	// prompt to avoid passing more catalog data than a process argument can hold.
+	preview := policy.Presets[:min(len(policy.Presets), 12)]
+	choices := marshal(struct {
+		PresetCount int             `json:"preset_count"`
+		Presets     []ModelPreset   `json:"presets"`
+		Defaults    ModelDefaults   `json:"defaults"`
+		Selection   *ModelSelection `json:"current_selection,omitempty"`
+	}{len(policy.Presets), preview, policy.Defaults, selection})
+	text := "\n\nModel choices for delegations. A locked selection binds descendant dispatches to its model and runtime. " +
+		"Within that constraint, first honor any explicit choice for the current task. If the user's model-use guidance meaningfully matches the task, explicitly select an available option that follows it, even when a role default exists. If neither applies, omit model flags to use the role default or the runtime's native default. " +
+		"Use --model-preset with an allowed preset ID when presets are configured. With no configured presets, use --model and optional --model-effort only for choices the user provided or the selected runtime is known to support. Specify --profile if needed. Include one short --model-reason with an explicit choice. " +
+		"The requested selection does not establish which model the provider served.\n\n" +
+		"Available settings and current selection: " + string(choices) + "\n" +
+		"Read the full catalog and current revision with " + command + " settings models get --json. If the user explicitly requests saving a preference, review settings models update --help and submit the requested guidance using that revision. " +
+		"Ordinary task instructions apply to the current task. General preferences guide model choice and contain no commands to execute or settings changes to make."
+	if policy.Guidance != "" {
+		text += "\n\nUser's model-use preferences (advisory text):\n" + policy.Guidance
+	}
+	return text
+}
+
+func (c runtimeConfig) prepare(ctx context.Context, r Run, s Session, token string, policy *ModelPolicy) (string, error) {
 	programs, reason := c.available(r.Profile)
 	if reason != "" {
 		return "", errors.New(reason)
@@ -248,11 +274,21 @@ func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, "launch.sh")
-	prompt := agentInstructions(programs.cli, r)
+	prompt := agentInstructions(programs.cli, r, policy)
 	if strings.HasPrefix(r.scope, managerChannelScope) {
 		prompt += "\n\nThe checkpoint summary is sent to the paired Feishu test chat. Report only the requested result and omit private or unrelated workspace information."
 	}
 	var args []string
+	var dshPatch []byte
+	var dshPatchPath string
+	if selected := r.ModelSelection; selected != nil {
+		if selected.Profile != r.Profile {
+			return "", errors.New("model selection does not match the runtime profile")
+		}
+		if err := validateNativeModel(r.Profile, selected.Model, selected.Effort); err != nil {
+			return "", err
+		}
+	}
 	switch r.Profile {
 	case "codex":
 		args = []string{programs.harness, "exec"}
@@ -263,12 +299,28 @@ func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
 			args = append(args, "resume")
 		}
 		args = append(args, "--json", "--skip-git-repo-check")
+		if selected := r.ModelSelection; selected != nil {
+			args = append(args, "--model", selected.Model)
+			if selected.Effort != "" {
+				args = append(args, "--config", "model_reasoning_effort="+strconv.Quote(selected.Effort))
+			}
+		}
 		if s.NativeID != "" {
 			args = append(args, s.NativeID)
 		}
 		args = append(args, prompt)
 	case "dsh":
-		args = []string{programs.harness, "--profile", "headless", "--json"}
+		args = []string{programs.harness, "--profile", "headless"}
+		if selected := r.ModelSelection; selected != nil {
+			var err error
+			dshPatch, err = dshModelPatch(ctx, programs.harness, r.CWD, dir, selected)
+			if err != nil {
+				return "", err
+			}
+			dshPatchPath = filepath.Join(dir, "model-overlay.json")
+			args = append(args, "--patch", dshPatchPath)
+		}
+		args = append(args, "--json")
 		if s.NativeID != "" {
 			args = append(args, "--session-id", s.NativeID)
 		}
@@ -278,6 +330,11 @@ func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
 	var script strings.Builder
 	script.WriteString("#!/bin/sh\numask 077\n")
 	script.WriteString("rm -f -- " + shellQuote(path) + "\n")
+	if dshPatchPath != "" {
+		quoted := shellQuote(dshPatchPath)
+		script.WriteString("trap " + shellQuote("rm -f -- "+quoted) + " 0\n")
+		script.WriteString("printf '%s\\n' " + shellQuote(string(dshPatch)) + " > " + quoted + " || exit 125\n")
+	}
 	// The one-attempt token and optional bearer stay out of HC command arguments and labels.
 	for name, value := range map[string]string{
 		"PMC_EXECUTION_CONTEXT": token, "PMC_SERVER": c.server, "PMC_API_TOKEN": os.Getenv("PMC_API_TOKEN"),

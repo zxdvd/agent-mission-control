@@ -1,0 +1,17 @@
+.model-settings-section { display: block; }
+.model-settings-section summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.model-settings-form { margin-top: 10px; }
+.model-settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr)); gap: 8px; }
+.model-preset { min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 0 0 8px; }
+.model-preset legend { padding: 0 4px; font-size: 12px; }
+.model-preset .link { margin-top: 7px; }
+.model-field { display: grid; gap: 5px; min-width: 0; font-size: 12px; color: var(--muted); }
+.model-field :is(input, select, textarea) {
+  width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 6px;
+  padding: 7px 9px; font: inherit; color: var(--text); background: var(--panel);
+}
+.model-field textarea { resize: vertical; }
+.model-settings-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 8px; }
+.model-execution-options { margin: 8px 0; }
+.model-execution-options summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-bottom: 7px; }
+.model-wide { grid-column: 1 / -1; }

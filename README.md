@@ -190,6 +190,45 @@ The Run settings panel can save work slots from 1 to 100 and urgent slots from 0
 
 An agent reads `pmc context` for its assigned inputs and submits `pmc checkpoint --summary '…'` before its turn ends. The launcher binds those commands to the run attempt and server. Use `pmc run get ID` to inspect the recorded session, runtime outcome and checkpoint.
 
+### Model preferences and selection
+
+In **设置 → 模型设置**, use **模型使用偏好** to describe which models you have and when to use them. You can also save a preference by sending a message to Manager Chat.
+
+> 把以下内容保存为模型使用偏好：我有 ab、cd、ef。日常整理优先 ab，复杂分析优先 cd，独立审查优先 ef。请记录选择理由。
+
+Replace the example names with model IDs available to your runtime. The Manager can read the latest settings revision and save the requested preference through the CLI. Use an explicit save request to change the standing preference. Instructions about the model for a single task apply to that task. The Manager can use the standing preference for later delegations. Its own launch uses the explicit selection, a compatible role default, or the runtime default.
+
+```sh
+revision=$(pmc settings models get --json | jq -er .revision)
+pmc settings models update --revision "$revision" \
+  --guidance '我有 ab、cd、ef。日常整理优先 ab，复杂分析优先 cd，独立审查优先 ef。请记录选择理由。'
+```
+
+With an empty catalog, a delegation can name a native model directly. For example, `pmc run dispatch --work WORK_ID --profile codex --model MODEL_ID --model-effort high --prompt 'Review the release'`.
+
+For a controlled catalog, define **模型预设** with an ID, runtime, model and optional effort. Set **角色默认预设** using the `manager`, `worker` and `reviewer` roles. With a nonempty catalog, a native selection must match a configured runtime, model and effort. Selecting a preset by ID automatically uses its saved effort. Pass a partial JSON update through `--input FILE` or `--input -` with `revision` from the latest read. A supplied `presets` list or `defaults` object replaces that collection. Pass `--guidance=` with the current revision to clear the text. To clear the entire catalog and its defaults together, pass `"presets":[]` and `"defaults":{}`. Saved choices apply to new selections without a restart.
+
+```sh
+# Use a model available to the execution host's Codex runtime.
+review_model='your-codex-model-id'
+revision=$(pmc settings models get --json | jq -er .revision)
+jq -n --argjson revision "$revision" --arg model "$review_model" \
+  '{revision:$revision, presets:[{id:"review",profile:"codex",model:$model,effort:"high"}], defaults:{reviewer:"review"}}' |
+  pmc settings models update --input - --json
+
+pmc run dispatch --work WORK_ID --model-preset review --model-role reviewer \
+  --model-reason 'Review the release diff' --model-locked --prompt 'Review the release changes'
+```
+
+Choose a per-run preset under **执行选项** in Manager Chat or in the execution and schedule forms. An explicit selection wins over a compatible role default. Use `--model-reason` to preserve why you chose it. A lock requires a concrete preset or native model. A locked Manager selection applies to child dispatches and schedules created using its active execution context. An accepted Run retains its selection. A resumed session uses its pinned model and effort. Start a new session to change either. A schedule with an explicit model keeps that selection. A schedule without a concrete selection resolves the role default when each occurrence is admitted.
+
+When switching a schedule from a native model to a preset, pass `--model= --model-effort= --model-preset PRESET_ID` together to `pmc schedule update`. When switching to a native model, pass `--model-preset=` with the native options. Use `--expected-revision` with the current schedule revision.
+
+`pmc run get RUN_ID --json` reports the selected policy in `model_selection`. When an active Agent selected it through its execution context, `selected_by_run_id` identifies that Run. These fields record what PMC asked the runtime to use. The current adapters leave the provider-reported model unknown. Runtime setup failures appear in the Run status.
+
+- **Codex CLI.** PMC forwards `--model` and, when set, the `model_reasoning_effort` override on a fresh or resumed turn. The native CLI and provider determine whether the requested model and effort are available. The model flags were checked with Codex CLI 0.172.
+- **DSH Headless.** Explicit selection uses a per-launch model patch with the supported DeepSeek API-key profile from DSH 0.2.2-rc.5. The native default and models in the provider's configured list are selectable. If that list is absent, the built-in choices are `deepseek-flash` and `deepseek-v4-pro`. Supported effort settings are `off`, `low`, `high`, and `max`. A provider configuration with reasoning disabled accepts only `off` as an explicit effort.
+
 ### Codex CLI 0.166.0 on macOS
 
 Use a private `CODEX_HOME/config.toml` for the PMC Codex worker and launch the server from a clean environment with the variables that worker needs. The launcher forwards `CODEX_HOME` and supplies `PMC_SERVER` and `PMC_EXECUTION_CONTEXT` for each run. In the reported Mac setup, enabling `network_proxy` made the configured network allowlist take effect. Keep the worker's existing permission policy and restrict its destination allowlist to the approved PMC host.

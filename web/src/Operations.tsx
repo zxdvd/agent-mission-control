@@ -10,6 +10,9 @@ import {
 import { ExecutionForm } from './ExecutionForms'
 import { FeishuPairing } from './Feishu'
 import { FeishuSettings, SCMSettings } from './IntegrationSettings'
+import { ModelSettings } from './ModelSettings'
+import { modelDispatchFields, modelDraftFrom, modelProfileLabels, ModelOptions, selectedPreset, useModelSettings } from './model-options'
+import type { ModelProfile } from './model-options'
 import { artifactRef, Freshness } from './delivery-ui'
 import type { Artifact, Coverage } from './delivery-ui'
 import './operations.css'
@@ -436,11 +439,17 @@ function useRunRefresh(active: boolean, reload: () => void) {
   }, [active, reload])
 }
 
+const modelSelectionSources: Record<string, string> = {
+  explicit: '本次指定', explicit_model: '本次指定', role_default: '角色默认预设',
+  inherited_lock: '继承委托的模型锁定', pinned_session: '沿用固定会话',
+}
+
 export function RunDetail({ id }: { id: string }) {
   const { open, notify } = useApp()
   const path = `/runs/${encodeURIComponent(id)}`
   const runRecord = useData<Row>(path, (signal) => api(path, { signal }))
   const run = runRecord.data
+  const model = run?.model_selection
   const sessionID: string | undefined = run?.session_id
   const sessionRecord = useData<Row | undefined>(`run-session:${sessionID}`, () =>
     sessionID ? api<Row>(`/sessions/${encodeURIComponent(sessionID)}`) : Promise.resolve(undefined))
@@ -460,6 +469,15 @@ export function RunDetail({ id }: { id: string }) {
   const waiting = run.waiting
   const waitLabel = queueLabels[waiting?.code]?.[0]
   const visibleRunError = run.status === 'queued' && waitLabel ? undefined : run.error
+  const modelFacts: [string, ReactNode][] = [
+    ['已解析模型', model?.model ? <>{model.preset_id ? `${model.preset_id} · ` : ''}<code>{model.model}</code>{model.effort ? ` · ${model.effort}` : ''}{model.locked ? ' · 已锁定' : ''}</> : '沿用 Runtime 默认配置'],
+    ['实际使用模型', '未知（Runtime 未报告）'],
+  ]
+  if (model) {
+    modelFacts.push(['模型选择来源', modelSelectionSources[model.source] ?? model.source], ['模型选择理由', model.reason])
+    if (model.selected_by_run_id) modelFacts.push(['选择来源 Run', <button className="link mono" type="button"
+      onClick={() => open('run', model.selected_by_run_id)}>{model.selected_by_run_id}</button>])
+  }
   const copyAttach = async () => {
     try {
       await navigator.clipboard.writeText(run.attach)
@@ -482,6 +500,7 @@ export function RunDetail({ id }: { id: string }) {
     </div></Section>}
     <Facts entries={[
       ['Run', <code>{run.id}</code>], ['关联责任', <TargetLink row={run} />], ['执行载体', run.execution_ref || undefined],
+      ...modelFacts,
       ['原生会话', session?.native_id ? <code>{session.native_id}</code> : sessionID ? '尚未获取原生 Session ID' : undefined],
       ['请求时间', stamp(run.requested_at || run.created_at)], ['提交时间', stamp(run.submitted_at)],
       ['开始时间', stamp(run.started_at)], ['结束时间', stamp(run.ended_at)],
@@ -629,6 +648,7 @@ export function Settings() {
         <SettingsRow label="Herdr Core · Codex" desc={doctor?.runtime?.worker?.reason || 'Work Agent · 本机可选执行程序'}><RuntimeTag runtime={doctor?.runtime?.worker} /></SettingsRow>
         <SettingsRow label="DSH Headless" desc={doctor?.runtime?.manager?.reason || '自动 Manager · 单次执行'}><RuntimeTag runtime={doctor?.runtime?.manager} /></SettingsRow>
       </section>
+      <ModelSettings key={`model:${authRevision}`} />
       <section className="panel">
         <div className="panel-head"><h3>界面</h3><Icon name="sun" /></div>
         <SettingsRow label="外观" desc="适合长期使用的明暗主题">
@@ -678,9 +698,11 @@ function useManagerSession(enabled: boolean, visible: boolean) {
   const list = useList('/runs?target_kind=manager&limit=10', enabled)
   const runtime = useData<Row>('/runtime', (signal) => api('/runtime', { signal }), enabled)
   const projects = useExecutionProjects(enabled)
+  const modelSettings = useModelSettings(enabled)
   const rows = list.data?.items || []
   const [draft, setDraft] = useState('')
-  const [profile, setProfile] = useState<'dsh' | 'codex'>('dsh')
+  const [profile, setProfile] = useState<ModelProfile | ''>('')
+  const [model, setModel] = useState(() => modelDraftFrom())
   const [cwd, setCwd] = useState('')
   const [projectID, setProjectID] = useState('')
   const [independent, setIndependent] = useState(false)
@@ -689,8 +711,9 @@ function useManagerSession(enabled: boolean, visible: boolean) {
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [submissionRevision, setSubmissionRevision] = useState(0)
   const attempts = useRef(new Map<string, string>())
-  const profileLabel = profile === 'codex' ? 'Codex' : 'DSH Headless'
-  const capability = runtime.error ? undefined : profile === 'codex' ? runtime.data?.worker : runtime.data?.manager
+  const runtimeProfile = profile || (!model.model.trim() && selectedPreset(modelSettings.data, model, 'manager')?.profile) || 'dsh'
+  const profileLabel = modelProfileLabels[runtimeProfile]
+  const capability = runtime.error ? undefined : runtimeProfile === 'codex' ? runtime.data?.worker : runtime.data?.manager
   let runtimeHint = `正在检查 ${profileLabel} 的可用性…`
   if (capability?.available === false) runtimeHint = `${profileLabel} 当前不可用，委托会保留在队列中。`
   else if (capability?.available && runtime.data?.slots?.manager === 0) runtimeHint = `${profileLabel} 程序可用，自动 Manager 执行槽为 0，委托会保留在队列中。`
@@ -711,6 +734,7 @@ function useManagerSession(enabled: boolean, visible: boolean) {
     }
     const body = {
       target_kind: 'manager', target: 'default', role: 'manager', prompt, profile, cwd: directory,
+      ...modelDispatchFields(model),
       ...(projectID ? { project_id: projectID } : {}),
       ...(independent ? { independent: true } : {}),
     }
@@ -723,6 +747,7 @@ function useManagerSession(enabled: boolean, visible: boolean) {
       await write<Row>('POST', '/runs', { ...body, request_id: id })
       setDraft('')
       setIndependent(false)
+      setModel(previous => ({ ...previous, model_reason: '' }))
       attempts.current.delete(payload)
       notify('已登记 Manager 委托')
       list.first?.()
@@ -735,7 +760,7 @@ function useManagerSession(enabled: boolean, visible: boolean) {
     }
   }
 
-  return { list, runtime, projects, projectID, setProjectID, rows, draft, setDraft, profile, setProfile, cwd, setCwd, independent, setIndependent,
+  return { list, runtime, projects, projectID, setProjectID, rows, draft, setDraft, profile, setProfile, modelSettings, model, setModel, cwd, setCwd, independent, setIndependent,
     busy, error, optionsOpen, setOptionsOpen, runtimeHint, capability, submit, submissionRevision }
 }
 
@@ -754,7 +779,7 @@ export function Manager({ floating = false, onOpenRun, onMinimize }: {
   const { navigate } = useApp()
   const session = useContext(ManagerContext)
   if (!session) throw new Error('Manager session is missing')
-  const { list, runtime, projects, projectID, setProjectID, rows, draft, setDraft, profile, setProfile, cwd, setCwd, independent, setIndependent,
+  const { list, runtime, projects, projectID, setProjectID, rows, draft, setDraft, profile, setProfile, modelSettings, model, setModel, cwd, setCwd, independent, setIndependent,
     busy, error, optionsOpen, setOptionsOpen, runtimeHint, capability, submit, submissionRevision } = session
   const project = projects.data?.find(item => item.id === projectID)
 
@@ -786,8 +811,9 @@ export function Manager({ floating = false, onOpenRun, onMinimize }: {
   const options = <>
     <div className="operations-fields operations-manager-options">
       <label className="form-row"><span>执行 Runtime</span>
-        <select aria-label="执行 Runtime" value={profile} onChange={event => setProfile(event.target.value === 'codex' ? 'codex' : 'dsh')} disabled={busy}>
-          <option value="dsh">DSH Headless（默认）</option>
+        <select aria-label="执行 Runtime" value={profile} onChange={event => setProfile(event.target.value as ModelProfile | '')} disabled={busy}>
+          <option value="">使用角色默认或 Runtime 配置</option>
+          <option value="dsh">DSH Headless</option>
           <option value="codex">Codex · Herdr Core</option>
         </select>
       </label>
@@ -803,6 +829,7 @@ export function Manager({ floating = false, onOpenRun, onMinimize }: {
           : projectID && !project ? '项目默认目录或执行主机的默认目录' : '执行主机的默认目录'}。</span>
       </label>
     </div>
+    <ModelOptions draft={model} change={setModel} settings={modelSettings} profile={profile || 'dsh'} disabled={busy} />
     <div className="operations-manager-mode">
       <label className="operations-check"><input className="check" type="checkbox" checked={independent} disabled={busy}
         aria-describedby="manager-delegation-scope" onChange={event => setIndependent(event.target.checked)} /> 新建独立委托</label>
@@ -816,7 +843,11 @@ export function Manager({ floating = false, onOpenRun, onMinimize }: {
       value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required />
     {floating ? <details className="manager-float-options" open={optionsOpen}
       onToggle={event => setOptionsOpen(event.currentTarget.open)}>
-      <summary>执行选项{(profile === 'codex' || independent || projectID || cwd.trim()) && <span className="muted"> · {profileOf({ profile })}{projectID ? ` · ${project?.title ?? projectID}` : ''}{cwd.trim() ? ' · 自定义目录' : ''}{independent ? ' · 独立委托' : ''}</span>}</summary>
+      <summary>执行选项{profile && <span className="muted"> · {profileOf({ profile })}</span>}
+        {projectID && <span className="muted"> · {project?.title ?? projectID}</span>}
+        {(model.model_preset || model.model) && <span className="muted"> · {model.model_preset || model.model}</span>}
+        {cwd.trim() && <span className="muted"> · 自定义目录</span>}{independent && <span className="muted"> · 独立委托</span>}
+      </summary>
       <div className="manager-float-options-fields">{options}</div>
     </details> : options}
     {error && <ErrorNote>{error}</ErrorNote>}
@@ -852,7 +883,7 @@ export function Manager({ floating = false, onOpenRun, onMinimize }: {
       <div className="chat-banner"><Icon name="chat" /><span>网页委托和已配对的飞书测试对话共用 Manager 执行记录。</span></div>
       {history}
       {composer}
-      <FeishuPairing profile={profile} cwd={cwd} />
+      <FeishuPairing profile={profile || 'dsh'} cwd={cwd} />
     </div>
   </>
 }

@@ -63,7 +63,7 @@ func Register(router chi.Router, db *sql.DB) {
 		if !platform.Decode(w, r, &d) {
 			return
 		}
-		run, err := dispatchRun(r.Context(), db, d)
+		run, err := dispatchRun(r.Context(), db, d, r.Header.Get(Header))
 		reply(w, 202, run, err)
 	})
 	router.Post("/runs/bulk", func(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +77,7 @@ func Register(router chi.Router, db *sql.DB) {
 		}
 		out := make([]map[string]any, 0, len(requests))
 		for i, d := range requests {
-			run, err := dispatchRun(r.Context(), db, d)
+			run, err := dispatchRun(r.Context(), db, d, r.Header.Get(Header))
 			item := map[string]any{"index": i, "ok": err == nil}
 			if err == nil {
 				item["data"] = run
@@ -136,7 +136,14 @@ func Register(router chi.Router, db *sql.DB) {
 		reply(w, 200, s, err)
 	})
 	writeSchedule := func(w http.ResponseWriter, r *http.Request, id string, status int, c scheduleChange) {
-		s, err := record(r.Context(), db, func(tx *sql.Tx) (Schedule, error) { return upsertSchedule(r.Context(), tx, id, c, time.Now()) })
+		s, err := record(r.Context(), db, func(tx *sql.Tx) (Schedule, error) {
+			authority, err := dispatchModelAuthority(r.Context(), tx, r.Header.Get(Header))
+			if err != nil {
+				return Schedule{}, err
+			}
+			c.modelAuthority = authority
+			return upsertSchedule(r.Context(), tx, id, c, time.Now())
+		})
 		reply(w, status, s, err)
 	}
 	router.Post("/schedules", func(w http.ResponseWriter, r *http.Request) {
@@ -227,6 +234,7 @@ func Register(router chi.Router, db *sql.DB) {
 		platform.JSON(w, 200, Status(r.Context(), db))
 	})
 	registerConcurrency(router, db)
+	registerModelPolicy(router, db)
 }
 
 func reply[T any](w http.ResponseWriter, status int, v T, err error) {
@@ -417,6 +425,13 @@ func readScopedContext(ctx context.Context, db *sql.DB, token, kind, id string, 
 		return nil, err
 	}
 	result["run"] = run
+	if run.Role == "manager" {
+		policy, err := CurrentModelPolicy(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		result["model_policy"] = policy
+	}
 	result["inputs"], result["inputs_count"] = fixed, len(fixed)
 	result["later_pending"], result["later_pending_count"] = later.Items, laterCount
 	result["later_pending_next_cursor"] = later.NextCursor
