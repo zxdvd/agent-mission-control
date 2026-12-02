@@ -205,7 +205,7 @@ function actionCount(count: number, coverage: Coverage) {
   return count > 0 ? '≥ ' + count : '未知'
 }
 
-function HumanDelivery({ summary, show }: { summary: ViewResult<DeliverySummary>; show(scope: string, view: string): void }) {
+function HumanDelivery({ summary, scope, view, show }: { summary: ViewResult<DeliverySummary>; scope: string; view: string; show(scope: string, view: string): void }) {
   const ready = summary.data?.mine
   const review = summary.data?.review
   const readyCoverage = ready && coverageFor(ready, 'ready')
@@ -218,10 +218,10 @@ function HumanDelivery({ summary, show }: { summary: ViewResult<DeliverySummary>
     <span className="muted small">交付操作</span>
     {unavailable ? <LoadNote {...summary} /> : sameIncompleteState && !hasKnown ?
       <span className="small muted">{coverageLabel[readyCoverage.state]}</span> : <>
-        <button type="button" className="human-action" title={coverageLabel[readyCoverage.state]} onClick={() => show('mine', 'ready')}>
+        <button type="button" className="human-action" aria-pressed={scope === 'mine' && view === 'ready'} title={coverageLabel[readyCoverage.state]} onClick={() => show('mine', 'ready')}>
           <Icon name="merge" size="sm" /><b>{actionCount(ready.counts.ready, readyCoverage)}</b> 待我合并 <Icon name="chevron" size="sm" />
         </button>
-        <button type="button" className="human-action" title={coverageLabel[review.coverage.state]} onClick={() => show('review', 'all')}>
+        <button type="button" className="human-action" aria-pressed={scope === 'review' && view === 'all'} title={coverageLabel[review.coverage.state]} onClick={() => show('review', 'all')}>
           <Icon name="git" size="sm" /><b>{actionCount(review.counts.open, review.coverage)}</b> 待我评审 <Icon name="chevron" size="sm" />
         </button>
       </>}
@@ -290,6 +290,9 @@ function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, co
   const rows = result.data?.items
   const label = deliveryFilters.find(([key]) => view === key)?.[2]
   const coverage = summary && coverageFor(summary, view)
+  const shown = '显示 ' + (rows?.length ?? 0)
+  const countLabel = coverage?.state === 'confirmed' && count !== undefined && count >= (rows?.length ?? 0)
+    ? shown + ' / ' + count + ' 项' : shown + ' 项缓存产物 · 总数待核对'
   return <div className="home-data-panel" role="tabpanel" aria-labelledby="overview-delivery-tab">
     <div className="home-list-controls home-delivery-controls">
       <span className="home-list-label">{scope === 'review' ? '待我评审' : '我的交付'} · {label}</span>
@@ -315,7 +318,7 @@ function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, co
         </button>
       })}
       {(result.data?.next_cursor || expanded) && <div className="home-list-footer">
-        <span>{count === undefined ? '显示 ' + rows.length + ' 项' : '显示 ' + rows.length + ' / ' + count + ' 项'}</span>
+        <span role="status">{countLabel}</span>
         <div className="row">
           {expanded && <button type="button" className="link" onClick={collapse}>收起</button>}
           {result.data?.next_cursor && <button type="button" className="link" onClick={expand}>显示更多产物 <Icon name="down" size="sm" /></button>}
@@ -429,7 +432,7 @@ export function Overview() {
   return <>
     <h1 className="overview-sr">工作总览</h1>
     <AttentionSection count={desk.error ? undefined : desk.data?.attention_count}>
-      <HumanDelivery summary={summary} show={showDelivery} />
+      <HumanDelivery summary={summary} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
     </AttentionSection>
     <div className="home-desk-layout">
       <section className="home-section home-desk" aria-label="首页工作视图">

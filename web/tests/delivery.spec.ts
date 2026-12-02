@@ -200,3 +200,118 @@ test('uses merge readiness coverage independently of incomplete review coverage'
   await expect(main.getByRole('button', { name: /待我评审/ })).toContainText('未知')
   await expect(main.getByRole('tabpanel', { name: '代码交付' }).getByText('没有符合当前筛选的产物')).toBeVisible()
 })
+
+test('labels incomplete Delivery counts as cached and exposes the active Overview action', async ({ page }) => {
+  let coverage = { state: 'partial', confirmed_zero: false }
+  const counts = { all: 9, open: 9, ready: 0, pending: 9, feedback: 0, unrequested: 0, unconfirmed: 0, sync: 0 }
+  const artifacts = Array.from({ length: counts.all }, (_, index) => ({
+    id: 'A_count-' + index, title: '已缓存的评审 ' + index, uri: 'https://fixture.invalid/team/repo/-/merge_requests/' + (index + 1),
+    project: 'team/repo', kind: 'gitlab_mr', management_mode: 'tracked', observation_supported: true,
+    delivery: { freshness: 'fresh', merge: 'open', review: 'pending', review_assignment: 'assigned', verification: 'unknown', deployment: 'unconfirmed' },
+  }))
+  await page.route('**/api/v1/discovery', route => route.fulfill({ json: { items: [
+    { provider: 'gitlab', configured: true, discovery_enabled: true, status: 'synced', last_success_at: new Date().toISOString() },
+  ] } }))
+  await page.route(/\/api\/v1\/delivery(?:\?|\/summary|$)/, route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/summary')) {
+      const scope = { counts, coverage }
+      return route.fulfill({ json: { mine: scope, review: scope, all: scope } })
+    }
+    const limit = Number(url.searchParams.get('limit')) || 25
+    return route.fulfill({ json: { items: artifacts.slice(0, limit), next_cursor: limit < artifacts.length ? 'next' : '', coverage } })
+  })
+  await connect(page)
+  await page.goto('/#/overview')
+  const main = page.getByRole('main')
+  const review = main.getByRole('button', { name: /待我评审/ })
+  await review.click()
+  const overviewList = main.getByRole('tabpanel', { name: '代码交付' })
+  await expect(overviewList.getByText('显示 8 项缓存产物 · 总数待核对')).toBeVisible()
+  await expect(review).toHaveAttribute('aria-pressed', 'true')
+  await expect(main.getByRole('button', { name: /待我合并/ })).toHaveAttribute('aria-pressed', 'false')
+  await main.getByRole('button', { name: '打开 Delivery' }).click()
+  await expect(main.getByText('9 项缓存产物 · 总数待核对', { exact: true })).toBeVisible()
+
+  coverage = { state: 'confirmed', confirmed_zero: false }
+  await page.reload()
+  await expect(main.getByText('9 个产物', { exact: true })).toBeVisible()
+})
+
+test('verification detail distinguishes a historical observation from current applicability', async ({ page }) => {
+  let freshness = 'stale'
+  const id = 'A_cached-proof'
+  const artifact = {
+    id, title: '保留上次版本证明的交付', uri: 'https://fixture.invalid/team/repo/-/merge_requests/12',
+    snapshot: { revision: 'cached-head' }, labels: [], discovery_reasons: ['owned'],
+    project: 'team/repo', kind: 'gitlab_mr', management_mode: 'tracked', observation_supported: true,
+    delivery: { merge: 'open', review: 'approved', verification: 'passed', deployment: 'unconfirmed' },
+  }
+  const record = {
+    id: 'V_cached-proof', target: id, target_refs: [id], kind: 'independent_review', applicability: 'current',
+    verdict: 'passed', summary: '已核对上次确认版本', independence: 'reported',
+    subject: { uri: artifact.uri, revision: artifact.snapshot.revision, scope: 'full_diff' },
+    reviewer: {}, details: {}, evidence: [], evidence_refs: [], findings: [],
+  }
+  const cached = () => ({ ...artifact, delivery: { ...artifact.delivery, freshness } })
+  await page.route(/\/api\/v1\/delivery\?/, route => route.fulfill({ json: { items: [cached()], next_cursor: '' } }))
+  await page.route('**/api/v1/artifacts/' + id, route => route.fulfill({ json: cached() }))
+  await page.route(/\/api\/v1\/verifications\?target=/, route => route.fulfill({ json: { items: [record], next_cursor: '' } }))
+  await page.route('**/api/v1/verifications/' + record.id, route => route.fulfill({ json: record }))
+  await connect(page)
+  const row = page.getByRole('row', { name: new RegExp(artifact.title) })
+  await row.getByText(artifact.title).click()
+  const drawer = page.getByRole('dialog', { name: '产物详情' })
+  await expect(drawer.getByText('历史证据 · 待核对', { exact: true })).toBeVisible()
+  await drawer.getByRole('button', { name: /独立代码 Review/ }).click()
+  const verification = page.getByRole('dialog').filter({ hasText: record.summary })
+  await expect(verification.getByText('历史证据 · 待核对', { exact: true })).toBeVisible()
+  await expect(verification.getByText('当前版本适用', { exact: true })).toHaveCount(0)
+  await expect(verification.getByText('记录结论：通过', { exact: true })).toBeVisible()
+
+  freshness = 'fresh'
+  await page.reload()
+  await expect(verification.getByText('当前版本适用', { exact: true })).toBeVisible()
+})
+
+test('bulk management keeps existing Work bindings while following newly selected artifacts', async ({ page, request }) => {
+  const workResponse = await request.post('/api/v1/work', { headers, data: { title: '已有的持续跟进责任' } })
+  expect(workResponse.ok()).toBeTruthy()
+  const work = await workResponse.json()
+  const existingResponse = await request.post('/api/v1/artifacts', { headers, data: {
+    uri: 'https://delivery-ui.example.org/bulk-manage/already-managed', title: '批量启用 · 已有接续工作',
+    management_mode: 'managed', primary_followup_kind: 'work', primary_followup_ref: work.id,
+  } })
+  const trackedResponse = await request.post('/api/v1/artifacts', { headers, data: {
+    uri: 'https://delivery-ui.example.org/bulk-manage/previously-tracked', title: '批量启用 · 尚未持续跟进',
+  } })
+  expect(existingResponse.ok()).toBeTruthy()
+  expect(trackedResponse.ok()).toBeTruthy()
+  const existing = await existingResponse.json()
+  const tracked = await trackedResponse.json()
+  expect(tracked.primary_followup_ref).toBeFalsy()
+  await connect(page)
+  await page.goto('/#/delivery?audience=all&q=' + encodeURIComponent('批量启用'))
+  const main = page.getByRole('main')
+  const choices = await Promise.all([existing, tracked].map(async artifact => {
+    const checkbox = main.getByRole('row', { name: new RegExp(artifact.title) }).getByRole('checkbox')
+    await expect(checkbox).toBeVisible()
+    return checkbox
+  }))
+  await choices[0].check()
+  await choices[1].check()
+  await main.getByRole('button', { name: '设为持续跟进' }).click()
+  await main.getByRole('button', { name: '确认跟进' }).click()
+  await expect(choices[1]).not.toBeChecked()
+
+  const after = await Promise.all([existing, tracked].map(async artifact => {
+    const response = await request.get('/api/v1/artifacts/' + artifact.id, { headers })
+    return response.json()
+  }))
+  expect(after[0]).toMatchObject({ revision: existing.revision, primary_followup_kind: 'work', primary_followup_ref: work.id })
+  expect(after[1]).toMatchObject({ management_mode: 'managed', primary_followup_kind: 'artifact', primary_followup_ref: tracked.id })
+  await choices[0].check()
+  await choices[1].check()
+  await expect(main.getByText('所选产物均已持续跟进')).toBeVisible()
+  await expect(main.getByRole('button', { name: '设为持续跟进' })).toHaveCount(0)
+})

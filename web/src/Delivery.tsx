@@ -113,7 +113,10 @@ export function Delivery() {
   }, [pendingDiscovery, sourceItems, sources.error])
   const repoOptions = useData(`delivery:repositories:${scope}:${advanced}`, signal => advanced ? repositories(scope, signal) : Promise.resolve([]))
   const records = list.data?.items ?? []
-  const selectCount = records.filter(a => selected.has(a.id)).length
+  const selectedRecords = records.filter(a => selected.has(a.id))
+  const selectCount = selectedRecords.length
+  const toManage = selectedRecords.filter(a => a.management_mode !== 'managed')
+  const newSelfTargets = toManage.filter(a => !a.primary_followup_ref).length
 
   useEffect(() => {
     if (!list.data) return
@@ -141,7 +144,9 @@ export function Delivery() {
     : coverage === 'initial' || scms.some(source => source.configured && !source.last_success_at && ['pending_initial_sync', 'queued'].includes(source.status)) ? 'initial'
     : coverage === 'partial' && (!records.length || !scms.some(source => source.discovery_enabled)) ? 'partial'
     : undefined
-  const noCount = Boolean(list.error) || !list.data || (!records.length && (readyUnknown || Boolean(availability)))
+  const countUnconfirmed = scope !== 'hidden' && provider !== 'other' && (coverage !== 'confirmed' || Boolean(availability))
+  const noCount = Boolean(list.error) || !list.data || (!records.length && (readyUnknown || countUnconfirmed))
+  const cachedCount = `${records.length} 项缓存产物 · 总数待核对`
   const refreshLocked = saving || Boolean(pendingDiscovery && !pendingDiscovery.timedOut)
 
   function visibleCount(rollup: DeliveryScope | undefined, key: string, local = false) {
@@ -182,8 +187,7 @@ export function Delivery() {
     setSelected(checked ? new Set(records.map(a => a.id)) : new Set())
   }
 
-  async function editSelected(patch: (a: Artifact) => object) {
-    const chosen = records.filter(a => selected.has(a.id))
+  async function editSelected(patch: (a: Artifact) => object, chosen = selectedRecords) {
     if (!chosen.length || saving) return
     setSaving(true)
     setFlashedErrors([])
@@ -244,7 +248,7 @@ export function Delivery() {
       <button className={`btn ${advanced ? 'selected' : ''}`} aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}><Icon name="filter" size="sm" />筛选{active.length ? ` · ${active.length}` : ''}</button>
       <div className="field sort-field"><select aria-label="排序" value={sort} onChange={event => change({ sort: event.target.value })}><Options values={sorts} /></select></div>
       <span className="grow" />
-      <span className="tiny muted result-count">{noCount ? '数量未确认' : `${records.length}${list.data?.next_cursor ? '+' : ''} 个产物`}</span>
+      <span className="tiny muted result-count" role="status">{noCount ? '数量未确认' : countUnconfirmed ? cachedCount : `${records.length}${list.data?.next_cursor ? '+' : ''} 个产物`}</span>
       <button className="btn density-btn" onClick={toggleDensity}><Icon name="list" size="sm" />{compact ? '舒适' : '紧凑'}</button>
       <button className="btn small" onClick={refreshCache} disabled={refreshLocked}><Icon name="refresh" size="sm" />刷新缓存</button>
     </div>
@@ -277,7 +281,13 @@ export function Delivery() {
     {records.length > 0 && <div className="mobile-select-all"><label className="row"><input type="checkbox" className="check" checked={selectCount === records.length} onChange={event => selectPage(event.target.checked)} />选择全部可见产物</label></div>}
     {selectCount > 0 && <div className="selectionbar">
       <b>已选 {selectCount} 项可见产物</b><span className="grow" />
-      {confirmManage ? <><span>主要接续目标为各产物自身</span><button className="btn small primary" disabled={saving} onClick={() => editSelected(() => ({ management_mode: 'managed', primary_followup_ref: 'self' }))}>确认跟进</button></> : <button className="btn small" disabled={saving} onClick={() => setConfirmManage(true)}>设为持续跟进</button>}
+      {!toManage.length ? <span>所选产物均已持续跟进</span> : confirmManage ? <>
+        <span>为 {toManage.length} 项启用持续跟进{newSelfTargets > 0 && `，其中 ${newSelfTargets} 项以产物自身为主要接续目标`}</span>
+        <button className="btn small primary" disabled={saving} onClick={() => editSelected(a => ({
+          management_mode: 'managed',
+          ...(a.primary_followup_ref ? {} : { primary_followup_ref: 'self' }),
+        }), toManage)}>确认跟进</button>
+      </> : <button className="btn small" disabled={saving} onClick={() => setConfirmManage(true)}>设为持续跟进</button>}
       <button className="btn small" disabled={saving} onClick={() => editSelected(() => ({ management_mode: 'tracked' }))}>仅观察</button>
       <button className="btn small" disabled={saving} onClick={() => editSelected(() => ({ hidden: scope !== 'hidden' }))}>{scope === 'hidden' ? '恢复纳管' : '隐藏'}</button>
       <button className="btn small ghost" disabled={saving} onClick={() => { setSelected(new Set()); setConfirmManage(false) }}>取消选择</button>
@@ -290,7 +300,7 @@ export function Delivery() {
         <tbody>{records.map(a => <ArtifactRow key={a.id} artifact={a} selected={selected.has(a.id)} onSelect={() => toggle(a.id)} onOpen={() => open('artifact', a.id)} />)}</tbody>
       </table></div>}
       {list.data && !records.length && (active.length > 0 || searchQuery || view !== 'all') && <div className="row delivery-empty-action"><button className="btn small" onClick={clearFilters}>清除筛选</button></div>}
-      <div className="tablefoot"><span>{noCount ? '当前数量未知' : `显示 ${records.length} 项${scopeSummary?.counts.all !== undefined ? ` / ${scopeSummary.counts.all} 项缓存产物` : ''}`}</span>
+      <div className="tablefoot"><span>{noCount ? '当前数量未知' : countUnconfirmed ? `显示 ${cachedCount}` : `显示 ${records.length} 项${scopeSummary?.counts.all !== undefined ? ` / ${scopeSummary.counts.all} 项缓存产物` : ''}`}</span>
         <div className="row">
           {query.has('cursor') && <button className="link" onClick={() => change({ cursor: '' }, true)}>回到首页</button>}
           {list.data?.next_cursor && <button className="link" onClick={() => change({ cursor: list.data?.next_cursor || '' }, true)}>下一页 <Icon name="chevron" size="sm" /></button>}

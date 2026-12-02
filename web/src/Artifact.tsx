@@ -385,14 +385,27 @@ function EvidenceRow({ item, stale }: { item: Verification; stale: boolean }) {
 export function VerificationDetail({ id }: { id: string }) {
   const { open } = useApp()
   const path = verificationPath(id)
-  const detail = useData<Verification>(path, signal => api(path, { signal }))
+  const detail = useData<Verification & { target?: string }>(path, signal => api(path, { signal }))
   const item = detail.data
+  const targetID = item?.applicability === 'current' && /^A[_-]/.test(item.target || '') ? item.target : undefined
+  const observed = useData<Artifact | undefined>(`verification-artifact:${targetID || ''}`, signal => targetID
+    ? api(artifactPath(targetID), { signal }) : Promise.resolve(undefined))
   if (!item) return <State loading={detail.loading} error={detail.error} retry={detail.reload} />
   const uri = externalURL(item.subject.uri)
+  const artifact = observed.error ? undefined : observed.data
+  const current = artifact?.delivery.freshness === 'fresh'
+  const versionMatches = artifact?.snapshot.revision === item.subject.revision &&
+    (artifact?.snapshot.base_revision || '') === (item.subject.base_revision || '')
+  const applies = item.applicability !== 'current' ? applicabilityLabel(item, false)
+    : artifact?.delivery.freshness === 'stale' ? applicabilityLabel(item, true)
+    : current ? versionMatches ? applicabilityLabel(item, false) : '旧版本证据'
+    : '适用性未确认'
+  const historical = Boolean(item.applicability && !(item.applicability === 'current' && current && versionMatches))
+  const positive = ['passed', 'confirmed'].includes(item.verdict)
   return <>
     <div className="eyebrow">{optionLabel(verificationKinds, item.kind)}</div>
     <h1>{item.summary}</h1>
-    <div className="tags"><Tag color={['passed', 'confirmed'].includes(item.verdict) ? 'green' : ''}>{verdictLabel(item)}</Tag>{item.applicability && <Tag>{applicabilityLabel(item, false)}</Tag>}</div>
+    <div className="tags"><Tag color={positive && !historical ? 'green' : ''}>{historical ? '记录结论：' : ''}{verdictLabel(item)}</Tag>{applies && <Tag color={historical ? 'amber' : ''}>{applies}</Tag>}</div>
     <State error={detail.error} retry={detail.reload} />
     <Facts entries={[
       ['观察时间', formatDate(item.observed_at)],
