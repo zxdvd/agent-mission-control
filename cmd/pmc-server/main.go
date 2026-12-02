@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/execution"
+	"github.com/zxdvd/agent-mission-control/internal/feishu"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/observer"
@@ -99,7 +100,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		return err
 	}
 	defer release()
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration)
+	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, feishu.Migration)
 	if err != nil {
 		return err
 	}
@@ -125,11 +126,31 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		return err
 	}
 
+	// Capture the dedicated bot credentials before starting any subprocesses.
+	var transport feishu.Transport
+	var feishuConfigErr error
+	if !restorePending {
+		wire, err := feishu.NewTransportFromEnv()
+		if err != nil {
+			feishuConfigErr = err
+			slog.Warn("Feishu integration unavailable", "error", err)
+		} else if wire != nil {
+			transport = wire
+		}
+	}
+	if err := os.Unsetenv("PMC_FEISHU_APP_SECRET"); err != nil {
+		return err
+	}
+	bridge := feishu.New(db, transport)
+	bridge.SetAcknowledgment(os.Getenv("PMC_FEISHU_ACK_EMOJI"))
+	if feishuConfigErr != nil {
+		bridge.SetConfigError(feishuConfigErr)
+	}
 	workerCtx, stopWorkers := context.WithCancel(ctx)
 	defer stopWorkers()
-	workers := []<-chan struct{}{execution.Start(workerCtx, db), observer.Start(workerCtx, db)}
+	workers := []<-chan struct{}{execution.Start(workerCtx, db), observer.Start(workerCtx, db), bridge.Start(workerCtx)}
 	server := &http.Server{
-		Handler:           serverHandler(router(db, restorePending), site, token),
+		Handler:           serverHandler(router(db, restorePending, bridge), site, token),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute,

@@ -241,6 +241,9 @@ func (c runtimeConfig) prepare(r Run, s Session, token string) (string, error) {
 	}
 	path := filepath.Join(dir, "launch.sh")
 	prompt := agentInstructions(programs.cli, r.Prompt, r.Attempt > 1)
+	if strings.HasPrefix(r.scope, managerChannelScope) {
+		prompt += "\n\nThe checkpoint summary is sent to the paired Feishu test chat. Report only the requested result and omit private or unrelated workspace information."
+	}
 	var args []string
 	switch r.Profile {
 	case "codex":

@@ -8,6 +8,7 @@ import {
   textError, timing, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
+import { FeishuPairing, FeishuStatusTag, useFeishuStatus } from './Feishu'
 import { artifactRef, Freshness } from './delivery-ui'
 import type { Artifact, Coverage } from './delivery-ui'
 import './operations.css'
@@ -579,7 +580,8 @@ export function Settings() {
   const { navigate, theme, toggleTheme, authorize, signOut, authenticated, refresh } = useApp()
   const system = useData<Doctor>('/doctor', () => api<Doctor>('/doctor'))
   const concurrency = useData<Concurrency>('/runtime/concurrency', () => api<Concurrency>('/runtime/concurrency'))
-  function reload() { system.reload(); concurrency.reload() }
+  const feishu = useFeishuStatus()
+  function reload() { system.reload(); concurrency.reload(); feishu.reload() }
   const doctor = system.data
   return <>
     <PageHeader title="设置" subtitle="独立控制面与可选执行能力。">
@@ -612,8 +614,11 @@ export function Settings() {
         <div className="panel-head"><h3>Runtime</h3><Icon name="terminal" /></div>
         <SettingsRow label="Herdr Core · Codex" desc={doctor?.runtime?.worker?.reason || 'Work Agent · 本机可选执行程序'}><RuntimeTag runtime={doctor?.runtime?.worker} /></SettingsRow>
         <SettingsRow label="DSH Headless" desc={doctor?.runtime?.manager?.reason || '自动 Manager · 单次执行'}><RuntimeTag runtime={doctor?.runtime?.manager} /></SettingsRow>
-        <SettingsRow label="飞书 / 原生 Chat" desc="后续集成">
-          <button className="link" type="button" onClick={() => navigate('manager')}>查看 Manager <Icon name="chevron" size={13} /></button>
+        <SettingsRow label="飞书测试对话" desc={feishu.data?.error || '与默认 Manager 配对'}>
+          <div className="row operations-targets">
+            <FeishuStatusTag status={feishu.error ? undefined : feishu.data} />
+            <button className="link" type="button" onClick={() => navigate('manager', new URLSearchParams({ panel: 'feishu' }))}>管理测试对话 <Icon name="chevron" size={13} /></button>
+          </div>
         </SettingsRow>
       </section>
       <section className="panel">
@@ -721,7 +726,7 @@ export function Manager() {
       <button className="btn" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'runs', target_kind: 'manager' }))}><Icon name="activity" size={15} /> 执行记录</button>
     </PageHeader>
     <div className="chat-layout">
-      <div className="chat-banner"><Icon name="chat" /><span>原生对话与飞书尚未接入。委托通过持久队列交给自动 Manager。</span></div>
+      <div className="chat-banner"><Icon name="chat" /><span>网页委托和已配对的飞书测试对话共用 Manager 执行记录。</span></div>
       {runtime.error && <ErrorNote>{runtime.error}</ErrorNote>}
       <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无自动 Manager 执行' : undefined} retry={list.reload} />
       {[...rows].reverse().map(run => <ManagerRunCard key={run.id} run={run} />)}
@@ -754,6 +759,7 @@ export function Manager() {
           <button className="btn primary" type="submit" disabled={busy || !draft.trim()}><Icon name="send" size={14} /> {busy ? '正在提交…' : '提交委托'}</button>
         </footer>
       </form>
+      <FeishuPairing profile={profile} cwd={cwd} />
     </div>
   </>
 }

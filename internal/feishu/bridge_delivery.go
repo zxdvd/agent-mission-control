@@ -1,0 +1,257 @@
+package feishu
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// Start owns the transport worker and the local durable reply loop. It does not
+// invoke a model or depend on a model being available.
+func (b *Bridge) Start(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	if !b.enabled() {
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		child, cancel := context.WithCancel(ctx)
+		defer cancel()
+		wireDone := b.transport.Start(child, b.Receive)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for child.Err() == nil {
+			if err := b.deliver(child); err != nil && child.Err() == nil {
+				slog.Warn("Feishu reply queue unavailable")
+			}
+			select {
+			case <-child.Done():
+				if wireDone != nil {
+					<-wireDone
+				}
+				return
+			case <-ticker.C:
+			}
+		}
+		if wireDone != nil && child.Err() != nil {
+			<-wireDone
+		}
+	}()
+	return done
+}
+
+func (b *Bridge) addReply(ctx context.Context, tx *sql.Tx, original, kind, text, now string) error {
+	uuid := keyDigest("feishu-reply\x00" + b.appID + "\x00" + original + "\x00" + kind)[:32]
+	_, err := tx.ExecContext(ctx, `INSERT INTO feishu_outbox(app_id,message_id,kind,uuid,text,next_attempt_at)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(app_id,message_id,kind) DO NOTHING`, b.appID, original, kind, uuid, text, now)
+	return err
+}
+
+func (b *Bridge) collect(ctx context.Context) error {
+	_, err := inTx(ctx, b.db, func(tx *sql.Tx) (struct{}, error) {
+		// Use the completed Run that actually handled this exact input. A
+		// receipt might point to an earlier failed or unprocessed attempt.
+		rows, err := tx.QueryContext(ctx, `SELECT i.message_id,
+            (SELECT r.checkpoint FROM run_inputs x JOIN runs r ON r.id=x.run_id
+             WHERE x.pending_id=p.id AND r.status='finished' AND r.checkpoint<>''
+               AND NOT EXISTS(SELECT 1 FROM json_each(r.checkpoint,'$.unprocessed') WHERE value=p.id)
+             ORDER BY r.ended_at DESC LIMIT 1)
+            FROM feishu_inbox i
+            JOIN feishu_bindings b ON b.id=i.binding_id
+            JOIN pending_events p ON p.id=i.pending_id AND p.state='handled'
+            WHERE i.app_id=? AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
+              AND NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id AND o.kind='result')
+            ORDER BY i.received_at,i.message_id LIMIT 30`, b.appID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		type result struct{ original, text string }
+		var ready []result
+		for rows.Next() {
+			var original string
+			var checkpoint sql.NullString
+			if err := rows.Scan(&original, &checkpoint); err != nil {
+				rows.Close()
+				return struct{}{}, err
+			}
+			if !checkpoint.Valid {
+				continue
+			}
+			var cp struct {
+				Summary string `json:"summary"`
+			}
+			if err := json.Unmarshal([]byte(checkpoint.String), &cp); err != nil {
+				rows.Close()
+				return struct{}{}, err
+			}
+			if summary := strings.TrimSpace(cp.Summary); summary != "" {
+				ready = append(ready, result{original, limitReply(summary)})
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return struct{}{}, err
+		}
+		now := stamp(time.Now())
+		for _, r := range ready {
+			if err := b.addReply(ctx, tx, r.original, "result", r.text, now); err != nil {
+				return struct{}{}, err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE feishu_outbox SET abandoned_at=? WHERE app_id=? AND message_id=? AND kind='terminal' AND sent_at='' AND abandoned_at=''", now, b.appID, r.original); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, b.collectTerminal(ctx, tx, now)
+	})
+	return err
+}
+
+func (b *Bridge) collectTerminal(ctx context.Context, tx *sql.Tx, now string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT i.message_id,r.id,r.status,r.needs_review
+		FROM feishu_inbox i JOIN feishu_bindings b ON b.id=i.binding_id
+		JOIN pending_events p ON p.id=i.pending_id AND p.state IN ('claimed','parked','cancelled')
+		JOIN runs r ON r.id=(
+		    SELECT recent.id FROM runs recent
+		    WHERE recent.id IN (SELECT x.run_id FROM run_inputs x WHERE x.pending_id=p.id
+		                        UNION SELECT p.preferred_run WHERE p.preferred_run<>'')
+		    ORDER BY recent.created_at DESC,recent.id LIMIT 1)
+		WHERE i.app_id=? AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
+		  AND r.status IN ('failed','cancelled') AND r.ended_at<>''
+		  AND NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id AND o.kind='terminal')
+		ORDER BY i.received_at,i.message_id LIMIT 30`, b.appID)
+	if err != nil {
+		return err
+	}
+	type notice struct{ messageID, text string }
+	var notices []notice
+	for rows.Next() {
+		var messageID, runID, status string
+		var review bool
+		if err := rows.Scan(&messageID, &runID, &status, &review); err != nil {
+			rows.Close()
+			return err
+		}
+		text := "执行未完成，可在 PMC 查看。"
+		if status == "cancelled" {
+			text = "执行已取消。"
+		} else if review {
+			text = "执行需核对，请在 PMC 查看。"
+		}
+		notices = append(notices, notice{messageID, text + " Run " + runID})
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, n := range notices {
+		if err := b.addReply(ctx, tx, n.messageID, "terminal", n.text, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func limitReply(text string) string {
+	const max = 20 << 10
+	if len(text) <= max {
+		return text
+	}
+	n := max
+	for !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:n] + "\n…"
+}
+
+type outgoing struct {
+	messageID, kind, uuid, text, first string
+	attempts                           int
+}
+
+func (b *Bridge) nextReply(ctx context.Context, now time.Time) (outgoing, error) {
+	var reply outgoing
+	var res outgoing
+	err := b.db.QueryRowContext(ctx, `SELECT o.message_id,o.kind,o.uuid,o.text,o.first_attempt_at,o.attempts
+        FROM feishu_outbox o JOIN feishu_inbox i ON i.app_id=o.app_id AND i.message_id=o.message_id
+        JOIN feishu_bindings b ON b.id=i.binding_id
+        WHERE o.app_id=? AND o.sent_at='' AND o.abandoned_at='' AND o.next_attempt_at<=?
+          AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
+        ORDER BY o.next_attempt_at,o.message_id LIMIT 1`, b.appID, stamp(now)).Scan(&res.messageID, &res.kind, &res.uuid, &res.text, &res.first, &res.attempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return reply, nil
+	}
+	return res, err
+}
+
+const replyWindow = 55 * time.Minute
+
+func (b *Bridge) deliver(ctx context.Context) error {
+	if err := b.collect(ctx); err != nil {
+		return err
+	}
+	for range 10 {
+		sent, err := b.deliverNext(ctx)
+		if err != nil || !sent {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *Bridge) deliverNext(ctx context.Context) (bool, error) {
+	b.delivery.Lock()
+	defer b.delivery.Unlock()
+	now := time.Now()
+	r, err := b.nextReply(ctx, now)
+	if err != nil || r.messageID == "" {
+		return false, err
+	}
+	if r.first != "" {
+		first, err := time.Parse(timeLayout, r.first)
+		if err != nil {
+			return false, err
+		}
+		// The provider only deduplicates a UUID for one hour. Do not make
+		// an uncertain send again after its deduplication window.
+		if !now.Before(first.Add(replyWindow)) {
+			_, err := b.db.ExecContext(ctx, "UPDATE feishu_outbox SET abandoned_at=? WHERE app_id=? AND message_id=? AND kind=?", stamp(now), b.appID, r.messageID, r.kind)
+			return true, err
+		}
+	}
+	delay := time.Second << min(r.attempts, 8)
+	_, err = b.db.ExecContext(ctx, `UPDATE feishu_outbox SET attempts=attempts+1,next_attempt_at=?,
+		first_attempt_at=CASE WHEN first_attempt_at='' THEN ? ELSE first_attempt_at END WHERE app_id=? AND message_id=? AND kind=?`,
+		stamp(now.Add(delay)), stamp(now), b.appID, r.messageID, r.kind)
+	if err != nil {
+		return false, err
+	}
+	call, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	id, err := b.transport.Reply(call, r.messageID, r.text, r.uuid)
+	if err != nil || id == "" {
+		var rejected *FeishuAPIError
+		if errors.As(err, &rejected) {
+			switch rejected.HTTPStatus {
+			case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+				_, err := b.db.ExecContext(ctx, "UPDATE feishu_outbox SET abandoned_at=? WHERE app_id=? AND message_id=? AND kind=?", stamp(now), b.appID, r.messageID, r.kind)
+				return true, err
+			}
+		}
+		return true, nil
+	}
+	// If shutdown arrives after an accepted reply, record acknowledgement
+	// when possible. A restart still retries with the same provider UUID.
+	commit, finish := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer finish()
+	_, err = b.db.ExecContext(commit, "UPDATE feishu_outbox SET sent_at=?,reply_id=? WHERE app_id=? AND message_id=? AND kind=?", stamp(time.Now()), id, b.appID, r.messageID, r.kind)
+	return true, err
+}

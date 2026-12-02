@@ -35,3 +35,15 @@ button.operations-title:hover { color: var(--accent); }
   .operations-fields { grid-template-columns: minmax(0, 1fr); }
   .operations-row .status-icon { flex-shrink: 0; }
 }
+
+.operations-feishu { margin-top: 16px; }
+.operations-feishu-pair { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.operations-feishu-pair .form-row { flex: 1 1 170px; margin: 0; }
+.operations-feishu-pair .form-row span { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12px; }
+.operations-feishu-pair input {
+  width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text);
+}
+.operations-feishu-code { margin-top: 9px; }
+.operations-feishu-code .row { flex-wrap: wrap; }
+.operations-feishu-code code { overflow-wrap: anywhere; }
+.operations-feishu-binding { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

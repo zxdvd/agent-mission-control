@@ -17,12 +17,12 @@ import (
 )
 
 type queuedInput struct {
-	id, event, artifact, schedule, preferredRun, scope string
-	revision, size                                     int
+	id, event, artifact, schedule, preferredRun, scope, kind string
+	revision, size                                           int
 	Dispatch
 }
 
-const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload)`
+const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload),e.kind`
 
 // A direct Artifact run may have started under the former placement of an
 // Artifact. Its process still owns that input until it settles or is reviewed.
@@ -39,7 +39,7 @@ const activeArtifactRun = `(
 
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput
-	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size)
+	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind)
 	return p, err
 }
 
@@ -208,7 +208,13 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		d := live.Dispatch
 		// A manual input attached to an explicit queued Run should claim that
 		// Run, rather than whichever other instruction shares its scope.
-		matchArgs := append([]any{live.scope, live.preferredRun, live.preferredRun}, bindingArgs(d, cfg.cwd)...)
+		preferred := live.preferredRun
+		if preferred == "" && live.kind == channelInput {
+			// A retried channel message may no longer have a preferred Run.
+			// Do not attach it to any other message's still-queued Run.
+			preferred = live.id
+		}
+		matchArgs := append([]any{live.scope, preferred, preferred}, bindingArgs(d, cfg.cwd)...)
 		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
             WHERE scope=? AND status='queued' AND (?='' OR id=?) AND `+runBindingSQL+`
             ORDER BY created_at LIMIT 1`, matchArgs...))
@@ -293,9 +299,10 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
             AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
             AND COALESCE(NULLIF(p.cwd,''),?)=?
             AND (p.preferred_run='' OR p.preferred_run=? OR p.id=?)
+            AND (p.id=? OR (e.kind<>? AND ?<>?))
             AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.SessionID, d.Profile, cfg.cwd, d.CWD, r.ID, live.id)
+          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.SessionID, d.Profile, cfg.cwd, d.CWD, r.ID, live.id, live.id, channelInput, live.kind, channelInput)
 		if err != nil {
 			return empty, err
 		}

@@ -61,7 +61,7 @@ test('persists the selected Manager runtime and host directory across retries', 
   })
 
   await connect(page, 'manager')
-  await expect(page.getByText('原生对话与飞书尚未接入。委托通过持久队列交给自动 Manager。')).toBeVisible()
+  await expect(page.getByText('网页委托和已配对的飞书测试对话共用 Manager 执行记录。')).toBeVisible()
   const profile = page.getByLabel('执行 Runtime', { exact: true })
   const draft = page.getByLabel('Manager 委托')
   const submit = page.getByRole('button', { name: '提交委托' })

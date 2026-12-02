@@ -9,13 +9,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/execution"
+	"github.com/zxdvd/agent-mission-control/internal/feishu"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/observer"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-func router(db *sql.DB, restorePending bool) http.Handler {
+func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge) http.Handler {
 	r := chi.NewRouter()
 	r.Use(recoverRequest)
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -48,6 +49,7 @@ func router(db *sql.DB, restorePending bool) http.Handler {
 		mission.Register(api, db)
 		execution.Register(api, db)
 		observer.Register(api, db)
+		bridge.Register(api)
 	})
 	return r
 }

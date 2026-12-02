@@ -201,7 +201,7 @@ func cancelQueued(ctx context.Context, tx *sql.Tx, run Run) (Run, error) {
 func cancelPreferredInputs(ctx context.Context, tx *sql.Tx, id, now string) error {
 	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
 		WHERE preferred_run=? AND state IN ('queued','claimed','parked')
-		AND EXISTS (SELECT 1 FROM events e WHERE e.id=pending_events.event_id AND e.kind='manual')`, now, id)
+		AND EXISTS (SELECT 1 FROM events e WHERE e.id=pending_events.event_id AND e.kind IN ('manual',?))`, now, id, channelInput)
 	return err
 }
 

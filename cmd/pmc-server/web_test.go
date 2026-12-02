@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zxdvd/agent-mission-control/internal/feishu"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -26,7 +27,7 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := serverHandler(router(db, false), site, "test-token")
+	handler := serverHandler(router(db, false, feishu.New(db, nil)), site, "test-token")
 
 	for _, tc := range []struct {
 		name, method, route, token string
@@ -37,6 +38,7 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 		{"deep link", "GET", "/work/work_12", "", 200, "PMC Web", "no-cache"},
 		{"hashed asset", "GET", "/assets/app-1234abcD.js", "", 200, "export {}", "immutable"},
 		{"asset head", "HEAD", "/assets/app-1234abcD.js", "", 200, "", "immutable"},
+		{"Feishu pairing auth", "POST", "/api/v1/feishu/pairing", "", 401, "unauthorized", "no-store"},
 		{"api auth", "GET", "/api/v1/healthz", "", 401, "unauthorized", "no-store"},
 		{"health auth", "GET", "/healthz", "", 401, "unauthorized", "no-store"},
 		{"known api", "GET", "/api/v1/healthz", "test-token", 200, `"status":"ok"`, "no-store"},
