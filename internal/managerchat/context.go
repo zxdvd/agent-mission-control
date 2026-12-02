@@ -224,20 +224,23 @@ type artifactFact struct {
 }
 
 type workFact struct {
-	ID                     string                 `json:"id"`
-	Title                  string                 `json:"title"`
-	Status                 string                 `json:"status"`
-	Outcome                string                 `json:"outcome,omitempty"`
-	Continuation           string                 `json:"continuation_md,omitempty"`
-	HistoricalContinuation string                 `json:"historical_continuation_md,omitempty"`
-	NextStep               *platform.WorkNextStep `json:"next_step,omitempty"`
-	MissionID              string                 `json:"mission_id,omitempty"`
-	Operational            string                 `json:"operational,omitempty"`
-	OperationalReason      string                 `json:"operational_reason,omitempty"`
-	NextDueAt              string                 `json:"next_due_at,omitempty"`
-	UpdatedAt              string                 `json:"updated_at"`
-	ArtifactIDs            []string               `json:"linked_artifact_ids,omitempty"`
-	RecentUpdates          []updateFact           `json:"recent_updates,omitempty"`
+	ID                     string                     `json:"id"`
+	Title                  string                     `json:"title"`
+	Status                 string                     `json:"status"`
+	Outcome                string                     `json:"outcome,omitempty"`
+	Continuation           string                     `json:"continuation_md,omitempty"`
+	HistoricalContinuation string                     `json:"historical_continuation_md,omitempty"`
+	NextStep               *platform.WorkNextStep     `json:"next_step,omitempty"`
+	MissionID              string                     `json:"mission_id,omitempty"`
+	Operational            string                     `json:"operational,omitempty"`
+	OperationalReason      string                     `json:"operational_reason,omitempty"`
+	NextDueAt              string                     `json:"next_due_at,omitempty"`
+	UpdatedAt              string                     `json:"updated_at"`
+	ArtifactIDs            []string                   `json:"linked_artifact_ids,omitempty"`
+	ArtifactIDsTruncated   bool                       `json:"linked_artifact_ids_truncated"`
+	LinkedArtifacts        linkedWorkArtifactEvidence `json:"linked_artifacts"`
+	StageEvidence          ledger.WorkStageEvidence   `json:"recorded_stage_evidence"`
+	RecentUpdates          []updateFact               `json:"recent_updates,omitempty"`
 }
 
 type updateFact struct {
@@ -351,8 +354,11 @@ func (f *conversationFacts) populate(ctx context.Context, q factQueries, refs []
 			work, err = readWorkFact(ctx, q, ref.ID)
 			if err == nil {
 				f.Work = append(f.Work, work)
-				for _, id := range work.ArtifactIDs {
-					refs = addReference(refs, Reference{Kind: "artifact", ID: id})
+				for _, artifact := range work.LinkedArtifacts.OpenPreview {
+					refs = addReference(refs, Reference{Kind: "artifact", ID: artifact.ID})
+				}
+				for _, artifact := range work.LinkedArtifacts.Preview {
+					refs = addReference(refs, Reference{Kind: "artifact", ID: artifact.ID})
 				}
 				var runs []string
 				runs, err = factIDs(ctx, q, `SELECT id FROM runs WHERE target_kind='work' AND target=? ORDER BY updated_at DESC,id DESC LIMIT 3`, ref.ID)
@@ -498,12 +504,24 @@ func readWorkFact(ctx context.Context, q factQueries, id string) (workFact, erro
 	if f.NextStep != nil {
 		f.HistoricalContinuation, f.Continuation = f.Continuation, ""
 	}
-	f.ArtifactIDs, err = factIDs(ctx, q, `SELECT a.id FROM artifacts a WHERE a.hidden=0 AND
-		((a.primary_followup_kind='work' AND a.primary_followup_ref=?) OR
-		 EXISTS (SELECT 1 FROM artifact_links l WHERE l.work_id=? AND l.artifact_id=a.id))
-		ORDER BY a.updated_at DESC,a.id DESC LIMIT 4`, id, id)
+	f.LinkedArtifacts, err = readLinkedWorkArtifacts(ctx, q, id)
 	if err != nil {
 		return f, err
+	}
+	// Preserve the original IDs as the same bounded preview, with an explicit limit signal.
+	for _, artifact := range f.LinkedArtifacts.Preview {
+		f.ArtifactIDs = append(f.ArtifactIDs, artifact.ID)
+	}
+	f.ArtifactIDsTruncated = f.LinkedArtifacts.PreviewTruncated
+	f.StageEvidence, err = ledger.ReadWorkStageEvidence(ctx, q, id, contextEvidenceLimit/2)
+	if err != nil {
+		return f, err
+	}
+	for i := range f.StageEvidence.Preview {
+		stage := &f.StageEvidence.Preview[i]
+		stage.Title = boundedText(stage.Title, 240)
+		stage.Summary = boundedText(stage.Summary, 500)
+		stage.Next, stage.Owner = "", ""
 	}
 	rows, err := q.QueryContext(ctx, `SELECT id,kind,substr(summary,1,500),run_id,created_at FROM updates
 		WHERE target_type='work' AND target_id=? ORDER BY created_at DESC,id DESC LIMIT 2`, id)
