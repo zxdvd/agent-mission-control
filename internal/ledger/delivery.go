@@ -20,12 +20,14 @@ type artifactDelivery struct {
 	ReviewAssignment string `json:"review_assignment"`
 	Mine             bool   `json:"mine"`
 	Merge            string `json:"merge"`
+	MergeSource      string `json:"merge_source"`
 	Verification     string `json:"verification"`
 	Deployment       string `json:"deployment"`
 	Environment      string `json:"environment"`
 	EverDeployed     bool   `json:"ever_deployed"`
 	DeploymentID     string `json:"deployment_id"`
 	DeploymentAt     string `json:"deployment_observed_at"`
+	detailConflict   bool
 }
 
 const deploymentEffectiveSQL = ` FROM verification_targets t JOIN verifications v ON v.id=t.verification_id
@@ -67,7 +69,11 @@ const verificationStateSQL = `CASE
 			AND (v.base_revision='' OR coalesce(json_extract(a.snapshot_json,'$.base_revision'),'')='' OR v.base_revision=json_extract(a.snapshot_json,'$.base_revision'))))) THEN 'partial'
 			WHEN EXISTS(SELECT 1` + verificationEffectiveSQL + `) THEN 'historical' ELSE 'unknown' END) END`
 
-const mergeStateSQL = `coalesce(nullif(json_extract(a.snapshot_json,'$.merge'),''),'unknown')`
+var mergeStateSQL = platform.SCMEffectiveMergeSQL("a")
+var openMergeSQL = `(` + mergeStateSQL + `)='open'`
+var mergedLifecycleSQL = `(` + mergeStateSQL + `)='merged'`
+var unsettledMergeSQL = `(` + mergeStateSQL + `) IN ('open','unknown')`
+
 const reviewStateSQL = `coalesce(nullif(json_extract(a.snapshot_json,'$.review'),''),'unknown')`
 const mergeabilityStateSQL = `coalesce(nullif(json_extract(a.snapshot_json,'$.mergeability'),''),'unknown')`
 
@@ -77,6 +83,7 @@ const scmArtifactSQL = `a.kind IN ('gitlab_mr','gerrit_change')`
 
 var externalActivitySQL = platform.SCMExternalActivitySQL("a")
 var detailActivitySQL = platform.SCMLocalDetailActivitySQL("a")
+var detailConflictSQL = platform.SCMDetailLifecycleConflictSQL("a")
 
 // A known old provider timestamp moves an SCM row out of current delivery.
 // A missing timestamp is insufficient to rule out in-scope work.
@@ -87,9 +94,14 @@ var freshnessSQL = `CASE
 	WHEN a.observation_supported=0 THEN 'unsupported'
 	WHEN a.sync_status='error' THEN 'stale'
 	WHEN a.sync_status<>'synced' OR a.observed_at='' THEN 'initial'
-	WHEN (` + scmArtifactSQL + `) AND ((` + detailActivitySQL + `) IS NULL OR (` + externalActivitySQL + `) > (` + detailActivitySQL + `)) THEN 'stale'
+	WHEN (` + scmArtifactSQL + `) AND ((` + detailActivitySQL + `) IS NULL OR (` + externalActivitySQL + `) > (` + detailActivitySQL + `) OR (` + detailConflictSQL + `)) THEN 'stale'
 	WHEN a.observed_at < (SELECT CASE WHEN ` + mergeStateSQL + ` IN ('merged','closed','abandoned') THEN terminal_before ELSE open_before END FROM freshness_limit) THEN 'stale'
 	ELSE 'fresh' END`
+
+var mergeSourceSQL = `CASE WHEN (` + freshnessSQL + `)<>'fresh'
+	AND (` + platform.SCMDiscoveryLifecycleOrderSQL("a") + `)=0
+	AND (` + platform.SCMDiscoveryMergeSQL("a") + `)=(` + platform.SCMDetailMergeSQL("a") + `)
+	THEN 'discovery' ELSE (` + platform.SCMEffectiveMergeSourceSQL("a") + `) END`
 
 const historicalOwnedSQL = `EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='owned')`
 const historicalReviewSQL = `EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='review_requested')`
@@ -120,23 +132,26 @@ const reviewAssignmentSQL = `CASE WHEN coalesce(json_extract(a.snapshot_json,'$.
 	THEN CASE json_extract(a.snapshot_json,'$.review_assignment')
 		WHEN 'assigned' THEN 'assigned' WHEN 'not_assigned' THEN 'not_assigned' ELSE 'unknown' END
 	ELSE 'unknown' END`
-const reviewQueueSQL = `((` + reviewAssignmentSQL + `)='assigned' AND (` + mergeStateSQL + `)='open')`
+
+var reviewQueueSQL = `((` + reviewAssignmentSQL + `)='assigned' AND ` + openMergeSQL + `)`
 
 var reviewQueueIncompleteSQL = `(((` + reviewAssignmentSQL + `)='assigned' OR ` + historicalReviewSQL + `)
-	AND ((` + freshnessSQL + `)<>'fresh' OR (` + mergeStateSQL + `)='unknown' OR
-	((` + mergeStateSQL + `)='open' AND ((` + reviewAssignmentSQL + `)='unknown' OR
-	((` + reviewAssignmentSQL + `)='assigned' AND (` + reviewStateSQL + `)='unknown')))))`
+	AND (` + unsettledMergeSQL + ` OR NOT ` + currentLifecycleSQL + `) AND ((` + freshnessSQL + `)<>'fresh' OR (` + mergeStateSQL + `)='unknown'
+	OR (` + reviewAssignmentSQL + `)='unknown' OR ((` + reviewAssignmentSQL + `)='assigned' AND (` + reviewStateSQL + `)='unknown')))`
 
-var readySQL = `(` + mineSQL + ` AND (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='eligible')`
-var deployViewSQL = `(` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='merged'`
+var readySQL = `(` + mineSQL + ` AND (` + freshnessSQL + `)='fresh' AND ` + openMergeSQL + ` AND (` + mergeabilityStateSQL + `)='eligible')`
 
-var deploymentColumns = reviewStateSQL + `,` + reviewAssignmentSQL + `,` + mineSQL + `,` + mergeStateSQL + `,` + mergeabilityStateSQL + `,` + freshnessSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
+func currentDetailSQL(field string) string {
+	return `CASE WHEN a.observed_at='' OR (` + detailConflictSQL + `) THEN 'unknown' ELSE (` + field + `) END`
+}
+
+var deploymentColumns = currentDetailSQL(reviewStateSQL) + `,` + currentDetailSQL(reviewAssignmentSQL) + `,` + mineSQL + `,` + mergeStateSQL + `,` + mergeSourceSQL + `,` + currentDetailSQL(mergeabilityStateSQL) + `,` + freshnessSQL + `,` + detailConflictSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
 	EXISTS(SELECT 1 FROM verification_targets t JOIN verifications v ON v.id=t.verification_id
 	WHERE t.target_kind='artifact' AND t.target_id=a.id AND v.kind='deployment' AND v.environment=? AND v.verdict='confirmed'),
 	COALESCE((SELECT v.id` + deploymentEffectiveSQL + `),''), COALESCE((SELECT v.observed_at` + deploymentEffectiveSQL + `),'')`
 
 func (d *artifactDelivery) destinations() []any {
-	return []any{&d.Review, &d.ReviewAssignment, &d.Mine, &d.Merge, &d.Mergeability, &d.Freshness, &d.Verification, &d.Deployment, &d.EverDeployed, &d.DeploymentID, &d.DeploymentAt}
+	return []any{&d.Review, &d.ReviewAssignment, &d.Mine, &d.Merge, &d.MergeSource, &d.Mergeability, &d.Freshness, &d.detailConflict, &d.Verification, &d.Deployment, &d.EverDeployed, &d.DeploymentID, &d.DeploymentAt}
 }
 
 func deliveryContext() []any {
@@ -175,7 +190,7 @@ func (s service) coverage(ctx context.Context, provider, view string, emptyOnFir
 	}
 	if result.State == "confirmed" {
 		query := deliveryContextSQL + `SELECT EXISTS(SELECT 1 FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1
-			AND ` + currentDeliverySQL + `
+			AND ` + currentDeliverySQL + ` AND (` + unsettledMergeSQL + ` OR NOT ` + currentLifecycleSQL + `)
 			AND (` + unknownOwnershipSQL + ` OR (` + mineSQL + ` AND ((` + freshnessSQL + `)<>'fresh'
 				OR (` + mergeStateSQL + `)='unknown' OR ((` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='unknown'))))`
 		args := deliveryContext()
@@ -303,22 +318,27 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	}
 	switch view {
 	case "", "all":
+	case "open":
+		filter += " AND " + openMergeSQL + " AND " + currentLifecycleSQL
+		if audience == "review" {
+			filter += " AND (" + freshnessSQL + ")='fresh'"
+		}
 	case "ready":
 		filter += " AND " + readySQL
 	case "unrequested", "feedback", "pending":
-		filter += ` AND (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + reviewStateSQL + `)=?`
+		filter += ` AND (` + freshnessSQL + `)='fresh' AND ` + openMergeSQL + ` AND (` + reviewStateSQL + `)=?`
 		if view == "unrequested" {
 			filterArgs = append(filterArgs, "not_requested")
 		} else {
 			filterArgs = append(filterArgs, view)
 		}
 	case "unconfirmed":
-		filter += ` AND ` + deployViewSQL + ` AND (` + deploymentStateSQL + `)='unconfirmed'`
+		filter += ` AND (` + freshnessSQL + `)='fresh' AND ` + mergedLifecycleSQL + ` AND (` + deploymentStateSQL + `)='unconfirmed'`
 		filterArgs = append(filterArgs, environment)
 	case "merged":
-		filter += ` AND ` + deployViewSQL
+		filter += " AND " + mergedLifecycleSQL + " AND " + currentLifecycleSQL
 	case "unknown":
-		filter += ` AND a.observation_supported=1 AND ((` + mergeStateSQL + `)='unknown' OR (` + reviewStateSQL + `)='unknown')`
+		filter += ` AND a.observation_supported=1 AND ((` + mergeStateSQL + `)='unknown' OR (` + openMergeSQL + ` AND (` + currentDetailSQL(reviewStateSQL) + `)='unknown'))`
 	case "sync":
 		filter += ` AND (` + freshnessSQL + `) IN ('stale','initial')`
 	case "rollback":
@@ -343,7 +363,7 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, field := range []struct{ key, expr string }{
-		{"review", reviewStateSQL}, {"merge", mergeStateSQL}, {"mergeability", mergeabilityStateSQL},
+		{"review", currentDetailSQL(reviewStateSQL)}, {"merge", mergeStateSQL}, {"mergeability", currentDetailSQL(mergeabilityStateSQL)},
 		{"verification", verificationStateSQL}, {"deployment", deploymentStateSQL},
 	} {
 		v := q.Get(field.key)
@@ -467,7 +487,7 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		}
 		a.Delivery = d
 		a.listSortKey = sortKey
-		a.Snapshot = snapshotSummary(a.Snapshot)
+		a.Snapshot = snapshotSummary(a.Snapshot, a.ObservedAt != "" && !d.detailConflict)
 		items = append(items, a)
 	}
 	rows.Close()
@@ -488,7 +508,7 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		var err error
 		empty := len(result.Items) == 0 && p.id == ""
 		if audience == "review" && view != "ready" {
-			coverage, err = s.reviewCoverage(ctx, provider, empty && (view == "" || view == "all"))
+			coverage, err = s.reviewCoverage(ctx, provider, empty && (view == "" || view == "all" || view == "open"))
 		} else {
 			coverage, err = s.coverage(ctx, provider, view, empty)
 		}
@@ -501,13 +521,18 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result, nil)
 }
 
-func snapshotSummary(raw json.RawMessage) json.RawMessage {
+func snapshotSummary(raw json.RawMessage, includeDetailState bool) json.RawMessage {
 	var snapshot map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &snapshot); err != nil {
 		return json.RawMessage("{}")
 	}
 	summary := map[string]json.RawMessage{}
-	for _, field := range []string{"revision", "base_revision", "review", "merge", "mergeability", "ci", "external_labels", "draft", "discussion_coverage", "state", "number", "author"} {
+	fields := []string{"revision", "base_revision", "merge", "external_labels", "draft", "discussion_coverage", "state", "number", "author",
+		"discovered_merge", "discovered_merge_updated_at", "external_created_at"}
+	if includeDetailState {
+		fields = append(fields, "review", "mergeability", "ci")
+	}
+	for _, field := range fields {
 		if value, ok := snapshot[field]; ok {
 			summary[field] = value
 		}

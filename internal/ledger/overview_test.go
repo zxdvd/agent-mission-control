@@ -201,3 +201,29 @@ func TestLegacyOwnershipUsesIdentifiedOwnerAndKeepsOpaqueRowsUncertain(t *testin
 		t.Fatalf("historical actors leaked into the new account or opaque ownership confirmed zero: %v", queue)
 	}
 }
+
+func TestOverviewOmitsListConfirmedTerminalChangesWhileWatchIsPending(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	merged := createMR(t, handler, 101, "")
+	open := createMR(t, handler, 102, "")
+	updated := time.Now().UTC().Format(time.RFC3339Nano)
+	for id, state := range map[string]string{merged: "merged", open: "open"} {
+		_, err := db.Exec(`UPDATE artifacts SET snapshot_json=json_object('discovered_merge',?,
+			'discovered_merge_updated_at',?) WHERE id=?`, state, updated, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := chi.NewRouter()
+	platform.Register(r, db)
+	ledger.Register(r, db, ledger.WithSCMCoverage(func(context.Context, string) (string, error) { return "confirmed", nil }))
+	nav := request(t, r, http.MethodGet, "/navigation/counts", "", http.StatusOK)
+	if nav["delivery"] != float64(1) || nav["delivery_coverage"] != "confirmed" {
+		t.Fatalf("sidebar should count one listed open change while details are pending: %v", nav)
+	}
+	artifacts := request(t, r, http.MethodGet, "/overview", "", http.StatusOK)["artifacts"].([]any)
+	if len(artifacts) != 1 || artifacts[0].(map[string]any)["id"] != open {
+		t.Fatalf("unexpected active artifacts while detail is pending: %+v", artifacts)
+	}
+}

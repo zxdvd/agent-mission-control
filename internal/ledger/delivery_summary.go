@@ -3,7 +3,14 @@ package ledger
 import (
 	"context"
 	"net/http"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
+
+// A dated list lifecycle can settle an open/merged filter while Watch is
+// pending. Detail-only cache entries retain their normal freshness limit.
+var currentListLifecycleSQL = `COALESCE((` + platform.SCMDiscoveryLifecycleOrderSQL("a") + `) >= 0,0)`
+var currentLifecycleSQL = `((` + freshnessSQL + `)='fresh' OR ` + currentListLifecycleSQL + `)`
 
 type deliveryScopeSummary struct {
 	Counts        map[string]int   `json:"counts"`
@@ -13,39 +20,39 @@ type deliveryScopeSummary struct {
 
 func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	query := deliveryContextSQL + `, facts AS (
+	query := deliveryContextSQL + `, facts AS MATERIALIZED (
 		SELECT ` + mineSQL + ` AS mine, ` + unknownOwnershipSQL + ` AS owner_unknown, a.hidden, a.observation_supported,
-			` + currentDeliverySQL + ` AS current_delivery,
+			` + currentDeliverySQL + ` AS current_delivery, ` + currentListLifecycleSQL + ` AS listed,
 			` + reviewQueueSQL + ` AS reviewer, ` + reviewQueueIncompleteSQL + ` AS review_incomplete,
 			` + freshnessSQL + ` AS freshness, ` + mergeStateSQL + ` AS merge_state,
-			` + reviewStateSQL + ` AS review_state, ` + mergeabilityStateSQL + ` AS mergeability,
+			` + currentDetailSQL(reviewStateSQL) + ` AS review_state, ` + mergeabilityStateSQL + ` AS mergeability,
 			` + deploymentStateSQL + ` AS deployment
 		FROM artifacts a
 	), scoped AS (
 		SELECT scope, CASE scope WHEN 'hidden' THEN hidden WHEN 'all' THEN NOT hidden
 			WHEN 'mine' THEN NOT hidden AND current_delivery AND mine ELSE NOT hidden AND current_delivery AND reviewer END AS included,
-			f.*, (current_delivery OR scope='hidden') AS current_view,
+			f.*, (current_delivery OR scope='hidden') AS current_view, (listed OR freshness='fresh') AS known_lifecycle,
 			((current_delivery OR scope='hidden') AND freshness='fresh' AND merge_state='open') AS fresh_open
 		FROM (SELECT 'mine' AS scope UNION ALL SELECT 'review' UNION ALL SELECT 'all' UNION ALL SELECT 'hidden') AS scopes LEFT JOIN facts f ON true
 	)
 	SELECT scope,
 		count(*) FILTER (WHERE included),
-		count(*) FILTER (WHERE included AND fresh_open),
+		count(*) FILTER (WHERE included AND current_view AND known_lifecycle AND merge_state='open' AND (scope<>'review' OR freshness='fresh')),
 		count(*) FILTER (WHERE included AND fresh_open AND review_state='not_requested'),
 		count(*) FILTER (WHERE included AND fresh_open AND review_state='pending'),
 		count(*) FILTER (WHERE included AND fresh_open AND review_state='feedback'),
 		count(*) FILTER (WHERE included AND mine AND fresh_open AND mergeability='eligible'),
 		count(*) FILTER (WHERE included AND current_view AND freshness='fresh' AND merge_state='merged' AND deployment='unconfirmed'),
 		count(*) FILTER (WHERE included AND current_view AND freshness IN ('stale','initial')),
-		count(*) FILTER (WHERE included AND current_view AND freshness='fresh' AND merge_state='merged'),
-		count(*) FILTER (WHERE included AND current_view AND observation_supported AND (merge_state='unknown' OR review_state='unknown')),
+		count(*) FILTER (WHERE included AND current_view AND known_lifecycle AND merge_state='merged'),
+		count(*) FILTER (WHERE included AND current_view AND observation_supported AND (merge_state='unknown' OR (merge_state='open' AND review_state='unknown'))),
 		count(*) FILTER (WHERE included AND deployment='rolled_back'),
 		count(*) FILTER (WHERE current_delivery AND observation_supported AND (
 			(scope='review' AND NOT hidden AND review_incomplete) OR
 			(scope='mine' AND NOT hidden AND owner_unknown) OR
 			(scope<>'review' AND included AND
-				(freshness<>'fresh' OR merge_state='unknown' OR (merge_state='open' AND
-					(review_state='unknown' OR (mine AND mergeability='unknown')))))))
+				(NOT known_lifecycle OR merge_state='unknown' OR (merge_state='open' AND
+					(freshness<>'fresh' OR review_state='unknown' OR (mine AND mergeability='unknown')))))))
 	FROM scoped GROUP BY scope`
 	rows, err := s.db.QueryContext(ctx, query, append(deliveryContext(), env(r.URL.Query()))...)
 	if err != nil {
@@ -127,15 +134,15 @@ type navigationCounts struct {
 
 func (s service) navigationCounts(w http.ResponseWriter, r *http.Request) {
 	var counts navigationCounts
-	var freshOpen, incomplete int
+	var open, incomplete int
 	ctx := r.Context()
 	err := s.db.QueryRowContext(ctx, deliveryContextSQL+`
 		SELECT (SELECT count(*) FROM attentions WHERE state='open'),
 			(SELECT count(*) FROM work_items WHERE status='open'),
-			count(*) FILTER (WHERE `+mineSQL+` AND (`+freshnessSQL+`)='fresh' AND (`+mergeStateSQL+`)='open'),
-			count(*) FILTER (WHERE `+unknownOwnershipSQL+` OR (`+mergeStateSQL+`)='unknown' OR (`+freshnessSQL+`)<>'fresh')
+			count(*) FILTER (WHERE `+mineSQL+` AND `+currentLifecycleSQL+` AND `+openMergeSQL+`),
+			count(*) FILTER (WHERE NOT `+currentLifecycleSQL+` OR (`+mergeStateSQL+`)='unknown' OR (`+unknownOwnershipSQL+` AND `+openMergeSQL+`))
 		FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1 AND `+currentDeliverySQL+` AND (`+mineSQL+` OR `+unknownOwnershipSQL+`)`,
-		deliveryContext()...).Scan(&counts.Attentions, &counts.Work, &freshOpen, &incomplete)
+		deliveryContext()...).Scan(&counts.Attentions, &counts.Work, &open, &incomplete)
 	if err != nil {
 		respond(w, 0, nil, err)
 		return
@@ -144,8 +151,8 @@ func (s service) navigationCounts(w http.ResponseWriter, r *http.Request) {
 	if counts.Coverage == "confirmed" && incomplete > 0 {
 		counts.Coverage = "partial"
 	}
-	if freshOpen > 0 || counts.Coverage == "confirmed" {
-		counts.Delivery = &freshOpen
+	if open > 0 || counts.Coverage == "confirmed" {
+		counts.Delivery = &open
 	}
 	respond(w, http.StatusOK, counts, nil)
 }

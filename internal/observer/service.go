@@ -54,9 +54,9 @@ type source struct {
 	configError      string
 }
 
-// Discovery cursors and zero-count evidence only cover the window used to query the source.
+// A cursor confirms the window and the list facts collected by that version of Discovery.
 func (s source) key(window time.Duration) string {
-	return s.windowKeyPrefix() + window.String()
+	return s.windowKeyPrefix() + window.String() + "|list-facts=1"
 }
 
 func (s source) windowKeyPrefix() string {
@@ -322,6 +322,11 @@ func (s service) registerDiscovered(ctx context.Context, src source, item review
 	if item.updatedAt.IsZero() {
 		return tx.Commit()
 	}
+	if err := ledger.MergeDiscoveryEvidence(ctx, tx, record.ID, ledger.DiscoveryEvidence{
+		Merge: item.merge, UpdatedAt: item.mergeUpdatedAt, CreatedAt: item.createdAt,
+	}); err != nil {
+		return err
+	}
 	proof := timestamp(item.updatedAt)
 	evidence, err := tx.ExecContext(ctx, `
 		UPDATE artifacts SET snapshot_json = json_set(snapshot_json, '$.discovered_updated_at', ?)
@@ -337,8 +342,9 @@ func (s service) registerDiscovered(ctx context.Context, src source, item review
 	}
 	detailTime, _ := time.Parse(time.RFC3339Nano, record.ExternalUpdatedAt)
 	cutoff := started.Add(-s.settings.history)
+	reopened := item.merge == "open" && !item.mergeUpdatedAt.Before(detailTime) && isTerminal(record.Snapshot)
 	if advanced != 0 && !record.Hidden && !item.updatedAt.Before(detailTime) &&
-		(detailTime.Before(cutoff) || item.open && isTerminal(record.Snapshot)) {
+		(detailTime.Before(cutoff) || reopened) {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO observer_refresh (artifact_id, queued_at) VALUES (?, ?)
 			ON CONFLICT(artifact_id) DO UPDATE SET queued_at = excluded.queued_at, next_attempt_at = ''
@@ -460,6 +466,9 @@ func (s service) watch(ctx context.Context, task watchTask) error {
 	}
 	observation.UnconfirmedActivity = observation.UnconfirmedActivity || errors.Is(fetchErr, errInvalidSourceJSON)
 	if fetchErr == nil {
+		if created := timeValue(snapshot.ref.createdAt); created != "" {
+			snapshot.fields["external_created_at"] = created
+		}
 		var err error
 		observation.Snapshot, err = json.Marshal(snapshot.fields)
 		if err != nil {
@@ -528,10 +537,5 @@ func isTerminal(snapshot json.RawMessage) bool {
 		Merge string `json:"merge"`
 	}
 	_ = json.Unmarshal(snapshot, &fields)
-	switch fields.Merge {
-	case "merged", "closed", "abandoned":
-		return true
-	default:
-		return false
-	}
+	return isTerminalMerge(fields.Merge)
 }

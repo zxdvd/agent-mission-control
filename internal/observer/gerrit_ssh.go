@@ -69,6 +69,7 @@ type gerritSSHChange struct {
 	Status          string                  `json:"status"`
 	Owner           *gerritAccount          `json:"owner"`
 	Updated         sshInteger              `json:"lastUpdated"`
+	Created         json.RawMessage         `json:"createdOn"`
 	WorkInProgress  *bool                   `json:"wip"`
 	Mergeable       *bool                   `json:"mergeable"`
 	CurrentPatchSet *gerritSSHPatchSet      `json:"currentPatchSet"`
@@ -234,6 +235,10 @@ func (c gerritSSHChange) change() gerritChange {
 	if updated := c.updatedAt(); !updated.IsZero() {
 		change.Updated = updated.Format(time.RFC3339)
 	}
+	var created sshInteger
+	if len(c.Created) > 0 && json.Unmarshal(c.Created, &created) == nil && created > 0 {
+		change.Created = optionalDate(time.Unix(int64(created), 0).UTC().Format(time.RFC3339))
+	}
 	if c.CurrentPatchSet != nil {
 		change.CurrentRevision = c.CurrentPatchSet.Revision
 	}
@@ -295,19 +300,11 @@ func (a *adapter) fetchGerritSSH(ctx context.Context, ref reviewRef) (externalSn
 		return externalSnapshot{}, err
 	}
 	fields := map[string]any{"provider": "gerrit", "transport": "ssh", "change_number": change.Number, "gerrit_status": change.Status}
-	switch change.Status {
-	case "NEW":
-		fields["merge"] = "open"
-	case "MERGED":
-		fields["merge"] = "merged"
-	case "ABANDONED":
-		fields["merge"] = "abandoned"
-	case "DRAFT":
-		fields["merge"] = "open"
-		fields["draft"] = true
-	case "":
+	if change.Status == "" {
 		return externalSnapshot{}, errors.New("Gerrit SSH response is missing change status")
-	default:
+	}
+	fields["merge"] = authoritative.merge
+	if authoritative.merge == "" {
 		fields["merge"] = "unknown"
 	}
 	for name, value := range map[string]string{"title": change.Subject, "branch": change.Branch, "change_id": change.ChangeID, "revision": change.CurrentRevision} {

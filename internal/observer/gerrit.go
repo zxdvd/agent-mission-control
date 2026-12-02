@@ -28,6 +28,7 @@ type gerritChange struct {
 	Status          string         `json:"status"`
 	Owner           *gerritAccount `json:"owner"`
 	Updated         string         `json:"updated"`
+	Created         optionalDate   `json:"created"`
 	CurrentRevision string         `json:"current_revision"`
 	Revisions       map[string]struct {
 		Number int `json:"_number"`
@@ -94,11 +95,20 @@ func (a *adapter) gerritRef(change gerritChange) (reviewRef, error) {
 	if original := a.gerritSourceLink(change.BrowserURI, change.Number, change.Project); original != "" {
 		uri = original
 	}
+	var merge string
+	switch change.Status {
+	case "NEW", "DRAFT":
+		merge = "open"
+	case "MERGED":
+		merge = "merged"
+	case "ABANDONED":
+		merge = "abandoned"
+	}
 	return reviewRef{
 		key: fmt.Sprintf("gerrit:%s/%d", a.instance(), change.Number), uri: uri,
-		title: change.Subject, project: change.Project, number: change.Number, open: change.Status == "NEW" || change.Status == "DRAFT",
+		title: change.Subject, project: change.Project, number: change.Number,
 		updatedAt: gerritTime(change.Updated).UTC(),
-	}, nil
+	}.withEvidence(merge, gerritTime(string(change.Created))), nil
 }
 
 func (a *adapter) gerritSourceLink(raw string, number int64, project string) string {
@@ -250,16 +260,11 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	fields := map[string]any{
 		"provider": "gerrit", "change_number": change.Number, "comments": comments,
 	}
-	switch change.Status {
-	case "NEW":
-		fields["merge"] = "open"
-	case "MERGED":
-		fields["merge"] = "merged"
-	case "ABANDONED":
-		fields["merge"] = "abandoned"
-	case "":
+	if change.Status == "" {
 		return externalSnapshot{}, errors.New("Gerrit response is missing change status")
-	default:
+	}
+	fields["merge"] = authoritative.merge
+	if authoritative.merge == "" {
 		fields["merge"] = "unknown"
 	}
 	fields["gerrit_status"] = change.Status
@@ -274,7 +279,7 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	}
 	a.setGerritOwner(fields, change.Owner)
 	// Gerrit omits work_in_progress when false.
-	draft := change.WorkInProgress != nil && *change.WorkInProgress
+	draft := change.Status == "DRAFT" || change.WorkInProgress != nil && *change.WorkInProgress
 	fields["draft"] = draft
 	mergeable, err := a.gerritMergeable(ctx, endpoint, change, draft)
 	if err != nil {

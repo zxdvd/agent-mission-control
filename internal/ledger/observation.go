@@ -106,6 +106,19 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 	if err != nil {
 		return Artifact{}, err
 	}
+	conflict, terminal := detailLifecycleConflict(before, incoming, o.ExternalUpdatedAt)
+	if conflict && !terminal {
+		created, _ := time.Parse(time.RFC3339Nano, snapshotString(incoming, "external_created_at"))
+		if retainProviderCreation(before, created) {
+			if _, err := tx.ExecContext(ctx, "UPDATE artifacts SET snapshot_json=? WHERE id=?", jsonValue(before), current.ID); err != nil {
+				return Artifact{}, err
+			}
+		}
+		if err := setSyncError(ctx, tx, current, o.ObservedAt, o.CheckedAt, "provider detail has not caught up with its listed lifecycle"); err != nil {
+			return Artifact{}, err
+		}
+		return getArtifact(ctx, tx, current.ID)
+	}
 	after := mergeSnapshot(before, incoming)
 	if o.ExternalUpdatedAt != "" && !changedAfter(current.observationStartedAt, o.ObservedAt) {
 		delete(after, "scm_detail_activity_unconfirmed")
@@ -147,8 +160,12 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 		uri, title, project, account, jsonValue(unionLabels(current.DiscoveryReasons, o.DiscoveryReasons)), jsonValue(after), o.ObservedAt, checked, started, status, lastError, external, current.ID); err != nil {
 		return Artifact{}, err
 	}
-	if err := recordChanges(ctx, tx, current.ID, o.ObservedAt, before, after, o.SuppressContinuation); err != nil {
-		return Artifact{}, err
+	// An equal-time terminal detail closes the active queue. Other cached detail
+	// claims still lack matching lifecycle proof and cannot produce new events.
+	if !conflict {
+		if err := recordChanges(ctx, tx, current.ID, o.ObservedAt, before, after, o.SuppressContinuation); err != nil {
+			return Artifact{}, err
+		}
 	}
 	return getArtifact(ctx, tx, current.ID)
 }
@@ -192,10 +209,12 @@ func mergeSnapshot(before, incoming map[string]any) map[string]any {
 		delete(after, "mergeability")
 	}
 	for field, value := range incoming {
-		if value != nil && field != "ci" {
+		if value != nil && field != "ci" && field != "external_created_at" {
 			after[field] = value
 		}
 	}
+	created, _ := time.Parse(time.RFC3339Nano, snapshotString(incoming, "external_created_at"))
+	retainProviderCreation(after, created)
 	if ci, ok := incoming["ci"].(map[string]any); ok {
 		if revision := snapshotString(ci, "revision"); revision != "" && revision == snapshotString(after, "revision") {
 			after["ci"] = ci
@@ -426,6 +445,10 @@ func mergeSnapshotMetadata(facts, health, from, into Artifact) (string, error) {
 			selected[field] = candidate
 		}
 	}
+	state, at := discoveryLifecycle(alternate)
+	mergeDiscoveryLifecycle(selected, state, at)
+	created, _ := time.Parse(time.RFC3339Nano, snapshotString(alternate, "external_created_at"))
+	retainProviderCreation(selected, created)
 	if health.ID != facts.ID {
 		const activityUnconfirmed = "scm_detail_activity_unconfirmed"
 		delete(selected, activityUnconfirmed)

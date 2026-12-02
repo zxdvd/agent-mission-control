@@ -140,7 +140,8 @@ func TestOldArtifactTimerDefersAndManualRunAndWorkTimerRemainAvailable(t *testin
 	}
 }
 
-func TestUnconfirmedSCMActivityDoesNotAuthorizeAutomaticRun(t *testing.T) {
+func configureSCMWindowRuntime(t *testing.T) {
+	t.Helper()
 	t.Setenv("PMC_RUNTIME_DISABLED", "0")
 	t.Setenv("PMC_SCM_HISTORY", "1h")
 	root := t.TempDir()
@@ -161,7 +162,10 @@ esac
 	} {
 		t.Setenv(name, value)
 	}
+}
 
+func TestUnconfirmedSCMActivityDoesNotAuthorizeAutomaticRun(t *testing.T) {
+	configureSCMWindowRuntime(t)
 	db, router := scmWindowRouter(t)
 	id := request(t, router, "POST", "/artifacts", `{"uri":"https://gitlab.example.test/project/repo/-/merge_requests/59"}`, "", 201)["id"].(string)
 	request(t, router, "PATCH", "/artifacts/"+id, `{"management_mode":"managed","primary_followup_ref":"self"}`, "", 200)
@@ -195,5 +199,77 @@ esac
 	detail := request(t, router, "GET", "/schedules/"+schedule["id"].(string), "", "", 200)
 	if detail["target_status"] != "activity_unconfirmed" || detail["last_dispatch_at"] != nil {
 		t.Fatalf("missing detail authorized the scheduled check or showed the wrong reason: %v", detail)
+	}
+}
+
+func TestDiscoveryLifecycleHoldsAutomaticWorkUntilMatchingDetail(t *testing.T) {
+	configureSCMWindowRuntime(t)
+	db, router := scmWindowRouter(t)
+	work := request(t, router, "POST", "/work", `{"title":"Explicit work"}`, "", 201)["id"].(string)
+	id := request(t, router, "POST", "/artifacts", `{"uri":"https://gitlab.example.test/project/repo/-/merge_requests/8","work_id":"`+work+`"}`, "", 201)["id"].(string)
+	request(t, router, "PATCH", "/artifacts/"+id, `{"management_mode":"managed","primary_followup_kind":"work","primary_followup_ref":"`+work+`"}`, "", 200)
+	now := time.Now()
+	setSCMDetail(t, db, id, now.Add(-time.Minute), `{"merge":"open","revision":"head","feedback":[{"key":"old","message":"Open review feedback"}]}`)
+	prev := lookupPending(t, router, "/pending?target="+work)
+	if len(prev) != 1 {
+		t.Fatalf("missing pending detail input before discovery: %v", prev)
+	}
+	discovery := now.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if _, err := db.Exec(`UPDATE artifacts SET snapshot_json=json_set(snapshot_json,
+		'$.discovered_updated_at',?,'$.discovered_merge','merged','$.discovered_merge_updated_at',?) WHERE id=?`, discovery, discovery, id); err != nil {
+		t.Fatal(err)
+	}
+	waiting := lookupPending(t, router, "/pending?target="+work)
+	if len(waiting) != 1 {
+		t.Fatalf("discovery changed the queued inputs: %v", waiting)
+	}
+	blocker, _ := waiting[0].(map[string]any)["waiting"].(map[string]any)
+	if blocker["code"] != "artifact_activity_unknown" {
+		t.Fatalf("superseded open detail still authorized automatic work: %v", waiting)
+	}
+
+	schedule := request(t, router, "POST", "/schedules", `{"target_kind":"artifact","target":"`+id+`","prompt":"Scheduled artifact check","at":"2020-01-01T00:00:00Z"}`, "", 201)
+	manual := request(t, router, "POST", "/runs", `{"target_kind":"artifact","target":"`+id+`","prompt":"Explicit artifact inspection"}`, "", 202)["id"].(string)
+	stop := startWorker(t, db)
+	waitFor(t, func() bool {
+		return request(t, router, "GET", "/runs/"+manual, "", "", 200)["status"] == "running"
+	})
+	stop()
+	claimed := lookupPending(t, router, "/pending?state=claimed")
+	if len(claimed) != 1 || claimed[0].(map[string]any)["kind"] != "manual" {
+		t.Fatalf("explicit run consumed an input based on superseded detail: %v", claimed)
+	}
+	timerPath := "/schedules/" + schedule["id"].(string)
+	timer := request(t, router, "GET", timerPath, "", "", 200)
+	if timer["target_status"] != "activity_unconfirmed" || timer["last_dispatch_at"] != nil {
+		t.Fatalf("timer dispatched using superseded detail: %v", timer)
+	}
+
+	work = request(t, router, "POST", "/work", `{"title":"New responsibility"}`, "", 201)["id"].(string)
+	request(t, router, "PATCH", "/artifacts/"+id, `{"primary_followup_kind":"work","primary_followup_ref":"`+work+`"}`, "", 200)
+	rebound := lookupPending(t, router, "/pending?target="+work)
+	if len(rebound) != 1 {
+		t.Fatalf("rebind lost a temporarily held observation: %v", rebound)
+	}
+	reboundInput := rebound[0].(map[string]any)
+	blocker, _ = reboundInput["waiting"].(map[string]any)
+	if reboundInput["event_id"] != prev[0].(map[string]any)["event_id"] || blocker["code"] != "artifact_activity_unknown" {
+		t.Fatalf("rebind changed the held source or let it dispatch: %v", reboundInput)
+	}
+
+	setSCMDetail(t, db, id, now, `{"merge":"merged","revision":"head","feedback":[{"key":"old","message":"Open review feedback"},{"key":"new","message":"Verified post-merge feedback"}]}`)
+	active := lookupPending(t, router, "/pending?target="+work)
+	if len(active) != 2 {
+		t.Fatalf("matching detail did not preserve pending work or queue new confirmed feedback: %v", active)
+	}
+	for _, item := range active {
+		blocker, _ := item.(map[string]any)["waiting"].(map[string]any)
+		if blocker["code"] == "artifact_activity_unknown" {
+			t.Fatalf("matching confirmation still blocked an eligible input: %v", item)
+		}
+	}
+	timer = request(t, router, "GET", timerPath, "", "", 200)
+	if timer["target_status"] == "activity_unconfirmed" {
+		t.Fatalf("matching detail did not restore the timer: %v", timer)
 	}
 }

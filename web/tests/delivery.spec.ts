@@ -56,6 +56,90 @@ test('switching Delivery scope clears previous filters and selection while prese
   await expect(page).toHaveURL(/#\/delivery\?audience=review&sort=observed&compact=1$/)
 })
 
+test.describe('current Delivery and creation time', () => {
+  test.use({ timezoneId: 'Asia/Shanghai' })
+
+  test('defaults to known open work and preserves explicit All and Merged links', async ({ page }) => {
+    const providerCreatedAt = '2026-12-01T23:35:00-05:00'
+    const base = {
+      project: 'team/repo', kind: 'gitlab_mr', management_mode: 'tracked', observation_supported: true,
+      discovery_reasons: ['owned'], labels: [], created_at: '2026-12-02T12:00:00Z',
+      delivery: {
+        freshness: 'initial', merge: 'open', merge_source: 'discovery', mergeability: 'unknown',
+        review: 'unknown', verification: 'unknown', deployment: 'unconfirmed',
+      },
+    }
+    const current = {
+      ...base, id: 'A_fixture-open', title: '列表已确认开放的产物', uri: 'https://fixture.invalid/team/repo/-/merge_requests/301',
+      snapshot: { external_created_at: providerCreatedAt },
+    }
+    const old = {
+      ...base, id: 'A_fixture-old', title: '没有外部创建时间的旧产物', uri: 'https://fixture.invalid/team/repo/-/merge_requests/302', snapshot: {},
+    }
+    const merged = {
+      ...base, id: 'A_fixture-merged', title: '列表已确认合并的产物', uri: 'https://fixture.invalid/team/repo/-/merge_requests/303',
+      snapshot: {}, delivery: { ...base.delivery, merge: 'merged', mergeability: 'blocked', freshness: 'stale' },
+    }
+    await page.route(/\/api\/v1\/delivery\?/, route => {
+      const view = new URL(route.request().url()).searchParams.get('view')
+      const items = view === 'open' ? [current, old] : view === 'merged' ? [merged] : [current, old, merged]
+      return route.fulfill({ json: { items, next_cursor: '', coverage: { state: 'confirmed', confirmed_zero: false } } })
+    })
+    for (const artifact of [current, merged]) {
+      await page.route('**/api/v1/artifacts/' + artifact.id, route => route.fulfill({ json: artifact }))
+    }
+    await connect(page)
+    const main = page.getByRole('main')
+    await expect(main.getByRole('button', { name: /^我的交付/ })).toHaveAttribute('aria-pressed', 'true')
+    await expect(main.getByRole('button', { name: /^进行中/ })).toHaveAttribute('aria-pressed', 'true')
+    const currentRow = main.getByRole('row', { name: new RegExp(current.title) })
+    const oldRow = main.getByRole('row', { name: new RegExp(old.title) })
+    const mergedRow = main.getByRole('row', { name: new RegExp(merged.title) })
+    await expect(currentRow.getByText('Open', { exact: true })).toBeVisible()
+    await expect(currentRow.getByText('Open', { exact: true })).toHaveAttribute('title', '来源列表确认的合并状态')
+    await expect(currentRow.locator('[data-label="外部评审"]')).toHaveText('未确认')
+    await expect(currentRow.getByText('详情状态待核对')).toBeVisible()
+    await expect(mergedRow).toBeHidden()
+    await expect(main.getByRole('columnheader', { name: '创建时间' })).toBeVisible()
+    await expect(currentRow.locator('time')).toHaveAttribute('datetime', providerCreatedAt)
+    await expect(currentRow.locator('time')).toHaveText('2026年12月2日 12:35')
+    await expect(oldRow.getByRole('cell', { name: '创建时间未知' })).toHaveText('创建时间—')
+
+    await main.getByRole('button', { name: /^全部 / }).click()
+    await expect(page).toHaveURL(/view=all/)
+    await expect(mergedRow.getByText('Merged', { exact: true })).toBeVisible()
+    await page.reload()
+    await expect(mergedRow).toBeVisible()
+    await main.getByLabel('更多快捷视图').selectOption('merged')
+    await expect(page).toHaveURL(/view=merged/)
+    await expect(mergedRow).toBeVisible()
+    await expect(currentRow).toBeHidden()
+    await page.goBack()
+    await expect(page).toHaveURL(/view=all/)
+    await expect(currentRow).toBeVisible()
+    await page.goBack()
+    await expect(main.getByRole('button', { name: /^进行中/ })).toHaveAttribute('aria-pressed', 'true')
+    await expect(mergedRow).toBeHidden()
+
+    await page.setViewportSize({ width: 390, height: 840 })
+    await expect(currentRow.getByText('创建时间', { exact: true })).toBeVisible()
+    await expect(currentRow.locator('time')).toHaveText('2026年12月2日 12:35')
+    await expect(oldRow.getByRole('cell', { name: '创建时间未知' })).toBeVisible()
+
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    await page.goto('/#/overview?homeScope=mine&homeDelivery=all')
+    await main.getByRole('button', { name: '打开 Delivery' }).click()
+    await expect(page).toHaveURL(/audience=mine&view=all/)
+    await expect(mergedRow).toBeVisible()
+    await currentRow.getByText(current.title, { exact: true }).click()
+    const drawer = page.getByRole('dialog', { name: '产物详情' })
+    await expect(drawer.getByText('尚未确认。评审通过不等于可合并', { exact: true })).toBeVisible()
+    await drawer.getByRole('button', { name: '关闭详情' }).click()
+    await mergedRow.getByText(merged.title, { exact: true }).click()
+    await expect(drawer.getByText('来源列表显示已合并', { exact: true })).toBeVisible()
+  })
+})
+
 test('registers an artifact, filters Delivery, and records linked verification through the UI', async ({ page, request }) => {
   await connect(page)
   await page.getByRole('button', { name: '登记产物', exact: true }).click()
@@ -75,6 +159,7 @@ test('registers an artifact, filters Delivery, and records linked verification t
   await drawer.getByRole('button', { name: '关闭详情' }).click()
 
   const main = page.getByRole('main')
+  await main.getByRole('button', { name: /^全部 / }).click()
   await main.getByRole('button', { name: '筛选', exact: true }).click()
   await main.getByLabel('来源筛选').selectOption('other')
   await expect(page).toHaveURL(/platform=other/)

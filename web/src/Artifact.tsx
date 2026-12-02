@@ -139,8 +139,11 @@ export function ArtifactDetail({ id }: { id: string }) {
     reasons.includes('review_requested') ? '曾列入我的评审范围' : '',
     reasons.includes('manual') ? '手工登记' : reasons.length ? '自动发现' : '',
   ].filter(Boolean).join(' · ')
-  const externalCondition = !a.observation_supported ? '不适用' : a.delivery.merge === 'merged' && !stale ? '已合并'
-    : !stale && a.delivery.mergeability === 'eligible' ? '已确认具备条件' : !stale && a.delivery.mergeability === 'blocked' ? '外部平台报告未满足条件'
+  const listMerged = a.delivery.merge === 'merged' && a.delivery.merge_source === 'discovery'
+  const detailFresh = a.delivery.freshness === 'fresh'
+  const externalCondition = !a.observation_supported ? '不适用' : listMerged ? '来源列表显示已合并'
+    : a.delivery.merge === 'merged' && !stale ? '已合并'
+    : detailFresh && a.delivery.mergeability === 'eligible' ? '已确认具备条件' : detailFresh && a.delivery.mergeability === 'blocked' ? '外部平台报告未满足条件'
     : '尚未确认。评审通过不等于可合并'
   const recorded = verification.data?.items ?? []
   const productionCheck = recorded.find(item => item.kind === 'production_check' && item.environment === a.delivery.environment)

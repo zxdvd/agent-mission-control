@@ -31,16 +31,28 @@ type sourceConfig struct {
 	glabExplicitEndpoint bool
 }
 
+// Optional creation metadata can be unusable even when the rest of a row is valid.
+type optionalDate string
+
+func (d *optionalDate) UnmarshalJSON(raw []byte) error {
+	var value string
+	_ = json.Unmarshal(raw, &value)
+	*d = optionalDate(value)
+	return nil
+}
+
 type reviewRef struct {
-	key       string
-	uri       string
-	title     string
-	project   string
-	number    int64
-	open      bool
-	projectID int64
-	updatedAt time.Time
-	reasons   []string
+	key            string
+	uri            string
+	title          string
+	project        string
+	number         int64
+	projectID      int64
+	updatedAt      time.Time
+	createdAt      time.Time
+	merge          string
+	mergeUpdatedAt time.Time
+	reasons        []string
 }
 
 type externalSnapshot struct {
@@ -365,18 +377,49 @@ func optionalEndpoint(err error) bool {
 	return errors.As(err, &status) && (status.status == 403 || status.status == 404 || status.status == 405)
 }
 
+func (ref reviewRef) withEvidence(merge string, created time.Time) reviewRef {
+	ref.merge = merge
+	if merge != "" {
+		ref.mergeUpdatedAt = ref.updatedAt
+	}
+	if !created.IsZero() && !ref.updatedAt.IsZero() && !created.After(ref.updatedAt) {
+		ref.createdAt = created.UTC()
+	}
+	return ref
+}
+
+func isTerminalMerge(merge string) bool {
+	return merge == "merged" || merge == "closed" || merge == "abandoned"
+}
+
 func mergeReason(items []reviewRef, positions map[string]int, item reviewRef, reason string) []reviewRef {
 	if position, found := positions[item.key]; found {
-		if item.updatedAt.After(items[position].updatedAt) {
-			item.reasons = items[position].reasons
-			items[position] = item
+		previous := items[position]
+		latest := previous
+		if item.updatedAt.After(previous.updatedAt) {
+			latest = item
 		}
-		for _, previous := range items[position].reasons {
-			if previous == reason {
+		latest.reasons = previous.reasons
+		// A newer row without a known state cannot change the date of older
+		// explicit evidence. For an equal-date conflict, keep terminal proof.
+		if item.mergeUpdatedAt.After(previous.mergeUpdatedAt) ||
+			(item.mergeUpdatedAt.Equal(previous.mergeUpdatedAt) && previous.merge == "open" && isTerminalMerge(item.merge)) {
+			latest.merge, latest.mergeUpdatedAt = item.merge, item.mergeUpdatedAt
+		} else {
+			latest.merge, latest.mergeUpdatedAt = previous.merge, previous.mergeUpdatedAt
+		}
+		if previous.createdAt.IsZero() || (!item.createdAt.IsZero() && item.createdAt.Before(previous.createdAt)) {
+			latest.createdAt = item.createdAt
+		} else {
+			latest.createdAt = previous.createdAt
+		}
+		items[position] = latest
+		for _, previousReason := range latest.reasons {
+			if previousReason == reason {
 				return items
 			}
 		}
-		items[position].reasons = append(items[position].reasons, reason)
+		items[position].reasons = append(latest.reasons, reason)
 		return items
 	}
 	item.reasons = []string{reason}

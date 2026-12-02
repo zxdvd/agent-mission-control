@@ -127,9 +127,10 @@ func TestOwnershipScopeChangesWithoutRemovingDiscoveryHistory(t *testing.T) {
 					Delivery *int
 				}
 				request(t, h, http.MethodGet, "/navigation/counts", "", http.StatusOK, &sidebar)
-				if ready && (sidebar.Delivery == nil || *sidebar.Delivery != 1) ||
+				// Discovery already knows this change is open before Watch confirms readiness.
+				if mine && (sidebar.Delivery == nil || *sidebar.Delivery != 1) ||
 					zero && (sidebar.Delivery == nil || *sidebar.Delivery != 0) ||
-					!ready && !zero && sidebar.Delivery != nil {
+					!mine && !zero && sidebar.Delivery != nil {
 					t.Fatalf("sidebar membership or uncertainty differs: count %v", sidebar.Delivery)
 				}
 				var catalog ledger.Artifact

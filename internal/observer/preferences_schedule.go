@@ -28,8 +28,19 @@ func reconcileIntervals(ctx context.Context, svc service) error {
 		if src.adapter == nil {
 			continue
 		}
+		key := src.key(svc.settings.history)
+		// The previous bounded scan collected identities and last activity only.
+		// Reconcile unchanged rows once under the same provider cutoff. Preserve
+		// queued requests and the deadline from a failed provider request.
+		oldKey := src.windowKeyPrefix() + svc.settings.history.String()
+		if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE observer_discovery
+			SET source_key=?,cursor='',last_success_at='',
+			    next_attempt_at=CASE WHEN failures>0 THEN next_attempt_at ELSE '' END
+			WHERE source_key=?`, key, oldKey); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM observer_discovery
-			WHERE instr(source_key,?)=1 AND source_key<>?`, src.windowKeyPrefix(), src.key(svc.settings.history)); err != nil {
+			WHERE instr(source_key,?)=1 AND source_key<>?`, src.windowKeyPrefix(), key); err != nil {
 			return err
 		}
 	}

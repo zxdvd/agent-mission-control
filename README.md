@@ -133,9 +133,12 @@ Set `PMC_GITLAB_URL` or `PMC_GERRIT_URL` to the instance URL before starting the
 
 Use a read-only account credential in `PMC_GITLAB_TOKEN` or `PMC_GERRIT_TOKEN` where required. For Gerrit, supply the account name with its HTTP credential. Some public GitLab instances allow anonymous MR reads while restricting discussions. Inspect the returned snapshot's coverage and last successful observation time.
 
-For the v1.3.3 delivery views, list fresh changes the SCM reports as eligible to merge, or switch to the reviewer's queue.
+Delivery opens on **我的交付 → 进行中**. Switch to **全部** or **已合并** to see completed changes. A source list can confirm that an MR or CR is open or merged while its detail is still pending. Review and merge readiness require detail evidence. The creation date comes from the source and appears as a dash when unavailable.
+
+The CLI can list ongoing changes, confirmed merge candidates or the assigned review queue.
 
 ```sh
+./bin/pmc delivery --audience mine --view open --json
 ./bin/pmc delivery --audience mine --view ready --json
 ./bin/pmc delivery --audience review --merge open --json
 ```

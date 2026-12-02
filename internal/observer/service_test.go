@@ -68,7 +68,8 @@ func awaitArtifact(t *testing.T, h http.Handler, id, status, merge string) ledge
 		if err := json.Unmarshal(a.Snapshot, &fields); err != nil {
 			t.Fatal(err)
 		}
-		if a.SyncStatus == status && fields["merge"] == merge {
+		currentMerge, _ := fields["merge"].(string)
+		if a.SyncStatus == status && currentMerge == merge {
 			return a
 		}
 		time.Sleep(25 * time.Millisecond)

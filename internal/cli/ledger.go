@@ -22,7 +22,7 @@ var artifactFilters = page("cursor",
 	filter("hidden", "false, true or any"), filter("sort", "newest, oldest, updated, observed or title"),
 	filter("platform", "gitlab, gerrit or other"), filter("freshness", "fresh, issues, stale, initial or unsupported"),
 	filter("mergeability", "eligible, blocked or unknown"),
-	filter("view", "ready, unrequested, feedback, pending, unconfirmed, merged, unknown, sync or rollback"),
+	filter("view", "all, open, ready, unrequested, feedback, pending, unconfirmed, merged, unknown, sync or rollback"),
 )
 
 var ledgerCommands = []command{

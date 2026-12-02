@@ -28,6 +28,7 @@ type gitlabMR struct {
 	State                       string           `json:"state"`
 	SHA                         string           `json:"sha"`
 	UpdatedAt                   time.Time        `json:"updated_at"`
+	CreatedAt                   optionalDate     `json:"created_at"`
 	Author                      *gitlabAccount   `json:"author"`
 	Reviewers                   *[]gitlabAccount `json:"reviewers"`
 	Labels                      *[]string        `json:"labels"`
@@ -54,11 +55,19 @@ func (a *adapter) gitlabRef(mr gitlabMR) (reviewRef, error) {
 	path := fmt.Sprintf("/projects/%d/-/merge_requests/%d", mr.ProjectID, mr.IID)
 	uri := a.location(mr.URL, path)
 	parsed, _ := a.refFromURL(uri)
+	created, _ := time.Parse(time.RFC3339Nano, string(mr.CreatedAt))
+	var merge string
+	switch mr.State {
+	case "opened", "reopened":
+		merge = "open"
+	case "merged", "closed":
+		merge = mr.State
+	}
 	return reviewRef{
 		key: fmt.Sprintf("gitlab:%s/%d!%d", a.instance(), mr.ProjectID, mr.IID),
-		uri: uri, title: mr.Title, project: parsed.project, number: mr.IID, projectID: mr.ProjectID, open: mr.State == "opened" || mr.State == "reopened",
+		uri: uri, title: mr.Title, project: parsed.project, number: mr.IID, projectID: mr.ProjectID,
 		updatedAt: mr.UpdatedAt.UTC(),
-	}, nil
+	}.withEvidence(merge, created), nil
 }
 
 func (a *adapter) discoverGitLab(ctx context.Context, cutoff time.Time) ([]reviewRef, error) {
@@ -234,14 +243,11 @@ func (a *adapter) fetchGitLab(ctx context.Context, ref reviewRef) (externalSnaps
 	fields := map[string]any{
 		"provider": "gitlab", "project_id": mr.ProjectID, "iid": mr.IID, "discussion_coverage": discussionCoverage,
 	}
-	switch mr.State {
-	case "opened", "reopened":
-		fields["merge"] = "open"
-	case "merged", "closed":
-		fields["merge"] = mr.State
-	case "":
+	if mr.State == "" {
 		return externalSnapshot{}, errors.New("GitLab response is missing merge request state")
-	default:
+	}
+	fields["merge"] = authoritative.merge
+	if authoritative.merge == "" {
 		fields["merge"] = "unknown"
 	}
 	fields["gitlab_state"] = mr.State

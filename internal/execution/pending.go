@@ -165,10 +165,12 @@ func Rebind(ctx context.Context, tx *sql.Tx, artifactID string) error {
 	if d.Target == "" {
 		return nil
 	}
+	// A temporarily superseded detail moves with the current binding; the
+	// claim gate still holds it until Watch confirms the latest lifecycle.
 	cutoff := platform.SCMActivityCutoff(time.Now())
 	ids, err := scanList(ctx, tx, `SELECT e.id FROM events e WHERE e.artifact_id=? AND e.actionable AND NOT e.retired
 		AND NOT EXISTS (SELECT 1 FROM pending_events p WHERE p.event_id=e.id AND p.state IN ('handled','expired'))
-		AND NOT `+blockedSCMObservationSQL()+` ORDER BY e.observed_at,e.id`, scanString, artifactID, cutoff, cutoff)
+		AND NOT `+scmArtifactFilter("e.artifact_id", scmObservationWithoutRecentActivitySQL())+` ORDER BY e.observed_at,e.id`, scanString, artifactID, cutoff, cutoff)
 	if err != nil {
 		return err
 	}

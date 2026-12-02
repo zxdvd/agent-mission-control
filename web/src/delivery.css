@@ -13,3 +13,9 @@
 .artifact-relations .link { text-align: left; overflow-wrap: anywhere; }
 
 .delivery-source-notice { margin-bottom: 10px; }
+.delivery-created-label { display: none; }
+.delivery-created time { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 760px) {
+  .delivery-created-label { display: block; font-size: 11px; color: var(--muted); }
+}

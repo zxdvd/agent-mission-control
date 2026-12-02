@@ -13,7 +13,7 @@ type DeliveryList = Page<Artifact> & { coverage?: Coverage }
 type BatchResult = { items: { index: number; ok: boolean; error?: { message: string } }[] }
 
 const scopes: Option[] = [['mine', '我的交付'], ['review', '待我评审'], ['all', '全部纳管'], ['hidden', '已隐藏']]
-const quickViews: Option[] = [['all', '全部'], ['ready', '待合并'], ['unrequested', '未请求 Review'], ['feedback', '有意见'], ['unconfirmed', '部署未确认']]
+const quickViews: Option[] = [['open', '进行中'], ['all', '全部'], ['ready', '待合并'], ['unrequested', '未请求 Review'], ['feedback', '有意见'], ['unconfirmed', '部署未确认']]
 const extraViews: Option[] = [['pending', '评审中'], ['merged', '已合并'], ['unknown', '状态未知'], ['sync', '同步待核对'], ['rollback', '已知回滚']]
 const sorts: Option[] = [['attention', '按关注顺序'], ['observed', '最近确认'], ['repo', '仓库'], ['title', '标题']]
 const filterFields: [string, string, Option[]][] = [
@@ -57,7 +57,8 @@ async function repositories(scope: string, signal: AbortSignal) {
 export function Delivery() {
   const { query, navigate, open, refresh, notify, replaceQuery } = useApp()
   const scope = query.get('scope') || (query.get('hidden') === 'true' ? 'hidden' : query.get('audience')) || 'mine'
-  const view = query.get('view') || 'all'
+  const defaultView = scope === 'mine' ? 'open' : 'all'
+  const view = query.get('view') || defaultView
   const sort = query.get('sort') || 'attention'
   const environment = query.get('environment') || 'production'
   const [advanced, setAdvanced] = useState(false)
@@ -220,8 +221,9 @@ export function Delivery() {
     finally { setSaving(false) }
   }
 
+  const filtered = Boolean(active.length || searchQuery || (view !== 'all' && view !== defaultView))
   const empty = availability ? '暂无可显示的缓存产物' : view === 'ready' && readyUnknown ? '可合并数量未确认，等待 SCM 同步'
-    : active.length || searchQuery || view !== 'all' ? '未找到匹配产物' : '暂无产物'
+    : filtered ? '未找到匹配产物' : view === 'open' ? '暂无进行中的产物' : '暂无产物'
 
   return <>
     <div className="scopebar" aria-label="交付范围">
@@ -237,7 +239,7 @@ export function Delivery() {
     </div>
     <div className="status-filterbar">
       {quickViews.map(([key, label]) => <button key={key} className={`status-filter ${view === key ? 'active' : ''}`} aria-pressed={view === key}
-        onClick={() => change({ view: key === 'all' ? '' : key })}>{label} <span>{visibleCount(scopeSummary, key, scope === 'hidden')}</span></button>)}
+        onClick={() => change({ view: key })}>{label} <span>{visibleCount(scopeSummary, key, scope === 'hidden')}</span></button>)}
       <select className="details-field extra-views" aria-label="更多快捷视图" value={extraViews.some(([key]) => key === view) ? view : ''}
         onChange={event => change({ view: event.target.value })}>
         <Options values={[[ '', '更多视图' ], ...extraViews.map(([key, label]) => [key, `${label} ${visibleCount(scopeSummary, key, scope === 'hidden')}`] as const)]} />
@@ -296,10 +298,10 @@ export function Delivery() {
       <State loading={list.loading && !list.data} error={list.error} retry={list.reload} empty={list.data && !records.length ? empty : undefined} />
       {records.length > 0 && <div className="table-scroll"><table className={`data-table delivery-table ${compact ? 'compact' : ''}`}>
         <thead><tr><th className="select-col"><input type="checkbox" className="check" aria-label="选择全部可见产物" checked={selectCount === records.length} onChange={event => selectPage(event.target.checked)} /></th>
-          <th className="title-col">产物</th><th>外部 Review</th><th>独立审查</th><th>合并</th><th>生产部署</th><th>纳管</th><th>最近确认 / 同步</th></tr></thead>
+          <th className="title-col">产物</th><th scope="col">创建时间</th><th>外部 Review</th><th>独立审查</th><th>合并</th><th>生产部署</th><th>纳管</th><th>最近确认 / 同步</th></tr></thead>
         <tbody>{records.map(a => <ArtifactRow key={a.id} artifact={a} selected={selected.has(a.id)} onSelect={() => toggle(a.id)} onOpen={() => open('artifact', a.id)} />)}</tbody>
       </table></div>}
-      {list.data && !records.length && (active.length > 0 || searchQuery || view !== 'all') && <div className="row delivery-empty-action"><button className="btn small" onClick={clearFilters}>清除筛选</button></div>}
+      {list.data && !records.length && filtered && <div className="row delivery-empty-action"><button className="btn small" onClick={clearFilters}>清除筛选</button></div>}
       <div className="tablefoot"><span>{noCount ? '当前数量未知' : countUnconfirmed ? `显示 ${cachedCount}` : `显示 ${records.length} 项${scopeSummary?.counts.all !== undefined ? ` / ${scopeSummary.counts.all} 项缓存产物` : ''}`}</span>
         <div className="row">
           {query.has('cursor') && <button className="link" onClick={() => change({ cursor: '' }, true)}>回到首页</button>}
@@ -316,6 +318,8 @@ function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Ar
   const managed = a.management_mode === 'managed'
   const issue = ['initial', 'stale'].includes(a.delivery.freshness)
   const needsReview = a.delivery.review_assignment === 'assigned' && a.delivery.merge === 'open' && !a.delivery.mine
+  const createdAt = a.snapshot?.external_created_at
+  const knownCreationTime = createdAt && Number.isFinite(Date.parse(createdAt))
   return <tr className={`${issue ? 'sync-alert' : ''} ${!a.observation_supported ? 'no-deploy' : ''}`} tabIndex={0} onClick={onOpen}
     onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); onOpen() } }}>
     <td className="select-col"><input type="checkbox" className="check select-artifact" aria-label={`选择 ${ref}`} checked={selected} onClick={event => event.stopPropagation()} onChange={onSelect} /></td>
@@ -324,6 +328,10 @@ function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Ar
       <div className="grow"><strong>{a.title}</strong><div className="sub"><span className="mono">{ref}</span>{a.project && <><span>·</span><span className="truncate">{a.project}</span></>}{needsReview && <span className="scope-sub">{a.delivery.freshness === 'stale' ? '上次待我评审' : '待我评审'}</span>}</div></div>
       {uri && <a className="external-link" href={uri} target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()} aria-label={`打开 ${ref} 外部链接`}><Icon name="external" size="sm" /></a>}
     </div></td>
+    <td className="delivery-created" aria-label={knownCreationTime ? undefined : '创建时间未知'}>
+      <span className="delivery-created-label">创建时间</span>
+      {knownCreationTime ? <time dateTime={createdAt}>{formatDate(createdAt)}</time> : <span className="faint">—</span>}
+    </td>
     <td data-label="外部评审"><DeliveryLabel artifact={a} field="review" /></td>
     <td data-label="独立审查"><DeliveryLabel artifact={a} field="verification" /></td>
     <td data-label="合并"><DeliveryLabel artifact={a} field="merge" /></td>

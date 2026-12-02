@@ -89,7 +89,7 @@ func readOverview(ctx context.Context, db *sql.DB, limit int) (map[string]any, e
 	return result, nil
 }
 
-const overviewQuery = `WITH objects(group_name, kind, id, title, status, summary, time, sort_order) AS (
+var overviewQuery = `WITH objects(group_name, kind, id, title, status, summary, time, sort_order) AS (
   SELECT 'missions', 'mission', id, title, status, objective, updated_at, 0 FROM missions WHERE status IN ('open', 'active')
   UNION ALL SELECT 'plans', 'plan', id, title, status, summary_md, updated_at, 0 FROM plans
     WHERE status = 'active' AND date('now') BETWEEN period_start AND period_end
@@ -97,8 +97,8 @@ const overviewQuery = `WITH objects(group_name, kind, id, title, status, summary
     FROM plan_entries e JOIN plans p ON e.plan_id = p.id
     WHERE e.status = 'committed' AND p.status = 'active' AND date('now') BETWEEN p.period_start AND p.period_end
   UNION ALL SELECT 'work', 'work', id, title, status, outcome, updated_at, 0 FROM work_items WHERE status IN ('backlog', 'open', 'paused')
-  UNION ALL SELECT 'artifacts', 'artifact', id, title, sync_status, uri, updated_at, 0 FROM artifacts
-    WHERE hidden = 0 AND COALESCE(json_extract(snapshot_json, '$.merge'), '') NOT IN ('merged', 'closed', 'abandoned')
+  UNION ALL SELECT 'artifacts', 'artifact', id, title, sync_status, uri, updated_at, 0 FROM artifacts a
+    WHERE hidden = 0 AND (` + SCMEffectiveMergeSQL("a") + `) NOT IN ('merged', 'closed', 'abandoned')
   UNION ALL SELECT 'runs', 'run', id, target, status, role, updated_at, 0 FROM runs
     WHERE status IN ('queued', 'starting', 'running', 'unknown')
   UNION ALL SELECT 'schedules', 'schedule', id, target, state, prompt, next_due_at, 0 FROM schedules WHERE state = 'active'

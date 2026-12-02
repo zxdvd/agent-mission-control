@@ -15,9 +15,9 @@ export type Artifact = {
   hidden: boolean; labels: string[]; discovery_reasons: string[]; management_mode: string
   primary_followup_kind: string; primary_followup_ref: string; runtime_binding: string
   observation_supported: boolean; observed_at: string; checked_at: string; last_error: string
-  snapshot: { revision?: string; base_revision?: string; external_labels?: string[] | Record<string, unknown> }
+  snapshot: { revision?: string; base_revision?: string; external_created_at?: string; external_labels?: string[] | Record<string, unknown> }
   delivery: {
-    review: string; review_assignment?: string; mine?: boolean; merge: string; mergeability: string; freshness: string; verification: string
+    review: string; review_assignment?: string; mine?: boolean; merge: string; merge_source?: string; mergeability: string; freshness: string; verification: string
     deployment: string; environment: string; ever_deployed: boolean; deployment_observed_at: string
   }
   work?: WorkLink[]
@@ -60,8 +60,8 @@ export function Options({ values }: { values: Option[] }) {
   return <>{values.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</>
 }
 
-export function Tag({ children, color = '', icon }: { children: ReactNode; color?: string; icon?: string }) {
-  return <span className={`tag ${color}`.trim()}>{icon && <Icon name={icon} size="sm" />}{children}</span>
+export function Tag({ children, color = '', icon, title }: { children: ReactNode; color?: string; icon?: string; title?: string }) {
+  return <span className={`tag ${color}`.trim()} title={title}>{icon && <Icon name={icon} size="sm" />}{children}</span>
 }
 
 export function DeliveryLabel({ artifact: a, field }: { artifact: Artifact; field: 'review' | 'merge' | 'verification' | 'deployment' }) {
@@ -72,12 +72,16 @@ export function DeliveryLabel({ artifact: a, field }: { artifact: Artifact; fiel
     case 'review': {
       const known = optionLabel(reviewOptions, facts.review) || '未确认'
       const color = facts.review === 'approved' ? 'green' : ['feedback', 'not_requested'].includes(facts.review) ? 'amber' : ''
-      return <Tag color={stale ? '' : color}>{stale ? `上次：${known}` : known}</Tag>
+      return <Tag color={stale ? '' : color}>{stale && facts.review && facts.review !== 'unknown' ? `上次：${known}` : known}</Tag>
     }
     case 'merge': {
       const label = ({ open: 'Open', merged: 'Merged', closed: 'Closed', abandoned: 'Abandoned', unknown: '未知' })[facts.merge] ?? facts.merge
-      return <Tag color={!stale && facts.merge === 'merged' ? 'green' : ''} icon={!stale && facts.merge === 'merged' ? 'check' : undefined}>
-        {stale ? `上次：${label}` : label}
+      const listConfirmed = facts.merge_source === 'discovery'
+      const historical = stale && !listConfirmed
+      const merged = !historical && facts.merge === 'merged'
+      return <Tag color={merged ? 'green' : ''} icon={merged ? 'check' : undefined}
+        title={listConfirmed ? '来源列表确认的合并状态' : undefined}>
+        {historical && facts.merge !== 'unknown' ? `上次：${label}` : label}
       </Tag>
     }
     case 'verification':
@@ -120,7 +124,7 @@ export function Freshness({ artifact: a }: { artifact: Artifact }) {
       <span className="bad"><Icon name="alert" size="sm" /> {a.last_error ? '同步失败' : '同步待核对'}</span>
       <div className="subsync">{a.observed_at ? `上次成功 ${relativeDate(a.observed_at)}` : '尚无成功快照'}</div>
     </div>
-    case 'initial': return <div className="sync-cell"><span className="pending"><Icon name="clock" size="sm" /> 等待首次同步</span><div className="subsync">状态未知</div></div>
+    case 'initial': return <div className="sync-cell"><span className="pending"><Icon name="clock" size="sm" /> 等待首次同步</span><div className="subsync">{a.delivery.merge_source === 'discovery' ? '详情状态待核对' : '状态未知'}</div></div>
     default: return <div className="sync-cell" title={formatDate(a.observed_at)}>{relativeDate(a.observed_at)}<div className="subsync">最近确认</div></div>
   }
 }

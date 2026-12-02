@@ -17,6 +17,8 @@ import (
 )
 
 func TestGerritSSHObservesOwnerAndCurrentReviewerAcrossPages(t *testing.T) {
+	updated := time.Now().UTC().Truncate(time.Second)
+	created := updated.Add(-75 * 24 * time.Hour)
 	dir := t.TempDir()
 	mode := filepath.Join(dir, "mode")
 	program := filepath.Join(dir, "ssh")
@@ -54,22 +56,25 @@ case "$last" in
       removed) participants=',"allReviewers":[{"username":"alice"}],"url":"https://review.example.test/review/c/999"' ;;
       *) participants=',"allReviewers":[{"username":"alice"}],"url":"https://unexpected.invalid/c/17"' ;;
     esac
-    printf '%s\n' "{\"number\":17,\"project\":\"tools/review\",\"branch\":\"main\",\"status\":\"NEW\",\"lastUpdated\":@UPDATED@,\"wip\":false,\"subject\":\"SSH fixture\",\"owner\":{\"username\":\"alice\"},\"currentPatchSet\":{\"number\":3,\"revision\":\"head\",\"parents\":[\"parent\"],\"approvals\":[{\"type\":\"Code-Review\",\"value\":\"-1\",\"by\":{\"username\":\"bob\"}}]},\"comments\":[{\"timestamp\":1800000000,\"reviewer\":{\"username\":\"bob\"},\"message\":\"Please fix\"}],\"submitRecords\":[{\"status\":\"NOT_READY\"}]$participants}"
+    printf '%s\n' "{\"number\":17,\"project\":\"tools/review\",\"branch\":\"main\",\"status\":\"NEW\",\"lastUpdated\":@UPDATED@,\"createdOn\":@CREATED@,\"wip\":false,\"subject\":\"SSH fixture\",\"owner\":{\"username\":\"alice\"},\"currentPatchSet\":{\"number\":3,\"revision\":\"head\",\"parents\":[\"parent\"],\"approvals\":[{\"type\":\"Code-Review\",\"value\":\"-1\",\"by\":{\"username\":\"bob\"}}]},\"comments\":[{\"timestamp\":1800000000,\"reviewer\":{\"username\":\"bob\"},\"message\":\"Please fix\"}],\"submitRecords\":[{\"status\":\"NOT_READY\"}]$participants}"
     stats 1 false ;;
   *'change:18 limit:2'*)
     printf '%s\n' '{"number":18,"lastUpdated":@UPDATED@,"project":"tools/review","owner":{"username":"alice"},"status":"NEW","mergeable":true,"currentPatchSet":{"number":1,"revision":"fresh-eligible"},"submitRecords":[{"status":"OK"}]}'
     stats 1 false ;;
-  *'change:19 limit:2'*) change 19 bob; stats 1 false ;;
+  *'change:19 limit:2'*) exit 6 ;;
   *'--start 0 --all-reviewers '*"owner:"*'status:open'*) change 17 alice; stats 1 true ;;
   *'--start 1 --all-reviewers '*"owner:"*'status:open'*)
     change 18 alice
     [ "$mode" = broken ] || stats 1 false ;;
-  *'reviewer:"alice" status:open'*) change 17 alice; change 19 bob; stats 2 false ;;
+  *'reviewer:"alice" status:open'*)
+    change 17 alice
+    printf '%s\n' '{"number":19,"lastUpdated":@UPDATED@,"createdOn":"@CREATED@","project":"tools/review","owner":{"username":"bob"},"status":"ABANDONED"}'
+    stats 2 false ;;
   *'status:merged'*) stats 0 false ;;
   *) exit 25 ;;
 esac
 `
-	script = strings.ReplaceAll(script, "@UPDATED@", strconv.FormatInt(time.Now().Unix(), 10))
+	script = strings.NewReplacer("@UPDATED@", strconv.FormatInt(updated.Unix(), 10), "@CREATED@", strconv.FormatInt(created.Unix(), 10)).Replace(script)
 	if err := os.WriteFile(program, []byte(strings.ReplaceAll(script, "@MODE@", sshQuote(mode))), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -110,8 +115,15 @@ esac
 	}
 	fresh := awaitSSHAssignment(t, h, item.ID, "assigned")
 	if fresh["reviewers"] != nil || fresh["revision"] != "head" || fresh["base_revision"] != "parent" ||
-		fresh["mergeability"] != "blocked" || len(fresh["feedback"].([]any)) != 2 {
+		fresh["mergeability"] != "blocked" || len(fresh["feedback"].([]any)) != 2 ||
+		fresh["discovered_merge"] != "open" || fresh["external_created_at"] != timestamp(created) {
 		t.Fatalf("SSH snapshot did not preserve actual version and feedback: %+v", fresh)
+	}
+	listOnly := awaitArtifact(t, h, byKey[prefix+"19"].ID, "error", "")
+	var listProof map[string]any
+	if err := json.Unmarshal(listOnly.Snapshot, &listProof); err != nil || listProof["discovered_merge"] != "abandoned" ||
+		listProof["discovered_merge_updated_at"] != timestamp(updated) || listProof["external_created_at"] != timestamp(created) {
+		t.Fatalf("Gerrit SSH list-only snapshot lost explicit dated evidence: %+v", listProof)
 	}
 	eligible := awaitSSHAssignment(t, h, byKey[prefix+"18"].ID, "not_assigned")
 	if eligible["mergeability"] != "eligible" || eligible["draft"] != false {

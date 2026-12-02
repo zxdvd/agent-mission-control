@@ -14,6 +14,7 @@ import (
 
 func TestOldReviewCanBeRefreshedOnceWithoutReenteringWatch(t *testing.T) {
 	old := time.Now().Add(-61 * 24 * time.Hour)
+	created := old.Add(-14 * 24 * time.Hour)
 	var detailCalls atomic.Int32
 	var missingTime atomic.Bool
 	var unknownCalls atomic.Int32
@@ -24,7 +25,7 @@ func TestOldReviewCanBeRefreshedOnceWithoutReenteringWatch(t *testing.T) {
 			if missingTime.Load() {
 				fmt.Fprint(w, `{"project_id":8,"iid":2,"state":"merged"}`)
 			} else {
-				fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"opened","updated_at":%q}`, timestamp(old))
+				fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"opened","created_at":%q,"updated_at":%q}`, timestamp(created), timestamp(old))
 			}
 		case "/api/v4/projects/team/repo/merge_requests/3":
 			unknownCalls.Add(1)
@@ -63,8 +64,10 @@ func TestOldReviewCanBeRefreshedOnceWithoutReenteringWatch(t *testing.T) {
 	unknown := imported.Items[0].Data
 	start()
 	first := awaitArtifact(t, h, a.ID, "synced", "open")
-	if first.ExternalUpdatedAt != timestamp(old) {
-		t.Fatalf("initial read did not retain provider activity: %+v", first)
+	var firstSnapshot map[string]any
+	if err := json.Unmarshal(first.Snapshot, &firstSnapshot); err != nil || first.ExternalUpdatedAt != timestamp(old) ||
+		firstSnapshot["external_created_at"] != timestamp(created) || firstSnapshot["discovered_merge"] != nil {
+		t.Fatalf("initial Watch did not record detail-only provider evidence: %+v", first)
 	}
 	var pending struct{ Items []json.RawMessage }
 	request(t, h, http.MethodGet, "/pending?target="+a.ID, "", http.StatusOK, &pending)
