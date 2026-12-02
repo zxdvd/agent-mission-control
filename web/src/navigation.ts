@@ -69,6 +69,50 @@ function decode(value: string | undefined): string {
   }
 }
 
+function restorePreviewFilter(page: Page, filter: string, query: URLSearchParams) {
+  function defaultParam(key: string, value: string) {
+    if (value && !query.has(key)) query.set(key, value)
+  }
+
+  if (page === 'delivery') {
+    const [scope, view] = filter.includes(':') ? filter.split(':', 2) : ['mine', filter]
+    if (!query.has('audience') && !query.has('hidden') && ['mine', 'review', 'all', 'hidden'].includes(scope)) {
+      defaultParam('scope', scope)
+    }
+    if (['all', 'ready', 'unrequested', 'pending', 'feedback', 'unconfirmed', 'merged', 'unknown', 'sync', 'rollback'].includes(view)) {
+      defaultParam('view', view)
+    }
+    const filters: [string, string, Record<string, string>?][] = [
+      ['repo', 'project'], ['mode', 'management_mode'], ['verify', 'verification', { stale: 'historical' }],
+      ['mergeFilter', 'merge'], ['deployFilter', 'deployment', { deployed: 'confirmed', rollback: 'rolled_back' }],
+      ['reviewFilter', 'review', { unrequested: 'not_requested', ready: 'approved', merged: 'unknown' }],
+    ]
+    for (const [from, to, aliases] of filters) {
+      const value = query.get(from)
+      if (value && value !== 'all' && !query.has(to)) {
+        query.set(to, aliases && Object.hasOwn(aliases, value) ? aliases[value] : value)
+        if (from === 'reviewFilter' && value === 'merged') defaultParam('merge', 'merged')
+      }
+      query.delete(from)
+    }
+    const platform = query.get('platform')
+    if (platform) query.set('platform', platform.toLowerCase())
+    if (query.get('sort') === 'recent') query.set('sort', 'observed')
+  } else if (page === 'work') {
+    const operation = filter === 'waiting' ? 'waiting' : filter.startsWith('op:') ? filter.slice(3) : ''
+    if (['reconcile', 'queued', 'running', 'waiting', 'other'].includes(operation) && !query.has('status')) {
+      defaultParam('operational', operation)
+      defaultParam('status', 'open')
+    } else if (['open', 'done', 'paused', 'backlog', 'cancelled'].includes(filter) && !query.has('operational')) {
+      defaultParam('status', filter)
+    }
+  } else if (page === 'plans' && ['week', 'month', 'half'].includes(filter)) {
+    defaultParam('period', filter)
+  } else if (page === 'activity' && !query.has('view')) {
+    if (['all', '成果', '外部事实', '经营', 'runs', 'pending', 'diagnostics'].includes(filter)) defaultParam('tab', filter)
+  }
+}
+
 export function readRoute(hash = window.location.hash): Route {
   const location = hash.replace(/^#\/?/, '')
   const queryIndex = location.indexOf('?')
@@ -79,10 +123,13 @@ export function readRoute(hash = window.location.hash): Route {
 
   let kind = decode(secondSegment)
   let id = decode(thirdSegment)
-  if (!isDetailKind(kind) && id.includes(':')) {
-    const delimiter = id.indexOf(':')
-    kind = id.slice(0, delimiter)
-    id = id.slice(delimiter + 1)
+  if (kind && kind !== 'create' && !isDetailKind(kind)) {
+    restorePreviewFilter(page, kind, query)
+    if (id.includes(':')) {
+      const delimiter = id.indexOf(':')
+      kind = id.slice(0, delimiter)
+      id = id.slice(delimiter + 1)
+    }
   }
   const detailTab = query.get('detailTab')
   const tab = detailTab === 'verification' || detailTab === 'history' ? detailTab : undefined

@@ -70,35 +70,59 @@ function focusableElements(panel: HTMLElement): HTMLElement[] {
   )).filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
 }
 
+function canRestoreFocus(element: HTMLElement | null | undefined): element is HTMLElement {
+  return Boolean(element?.isConnected && !element.closest('[inert]') && !element.matches(':disabled') && element.getClientRects().length > 0)
+}
+
 function useOverlayFocus(active: HTMLElement | null, enabled: boolean, focusKey: string, returnFocus: React.RefObject<HTMLElement | null>) {
+  const savedFocus = useRef(new WeakMap<HTMLElement, { key: string; element: HTMLElement }>())
+  const hadOverlay = useRef(false)
+
   useEffect(() => {
     if (!enabled || !active) return
+    function remember(event: FocusEvent) {
+      if (active && event.target instanceof HTMLElement) {
+        savedFocus.current.set(active, { key: focusKey, element: event.target })
+      }
+    }
+    active.addEventListener('focusin', remember)
+    const saved = savedFocus.current.get(active)
+    const restored = saved?.key === focusKey && active.contains(saved.element) && canRestoreFocus(saved.element) ? saved.element : undefined
     const preferred = active.querySelector<HTMLElement>('[data-autofocus], .modal-body form input:not([type=hidden]):not([disabled])')
-    const first = preferred ?? focusableElements(active)[0] ?? active
+    const first = restored ?? preferred ?? focusableElements(active)[0] ?? active
     first.focus({ preventScroll: true })
 
     function trapTab(event: globalThis.KeyboardEvent) {
-      if (event.key !== 'Tab' || !active) return
+      if (event.key !== 'Tab' || event.defaultPrevented || !active) return
       const controls = focusableElements(active)
       const start = controls[0] ?? active
       const end = controls.at(-1) ?? active
-      if (event.shiftKey && (document.activeElement === start || document.activeElement === active)) {
+      const outside = !active.contains(document.activeElement)
+      if (event.shiftKey && (document.activeElement === start || document.activeElement === active || outside)) {
         event.preventDefault()
         end.focus()
-      } else if (!event.shiftKey && (document.activeElement === end || !active.contains(document.activeElement))) {
+      } else if (!event.shiftKey && (document.activeElement === end || outside)) {
         event.preventDefault()
         start.focus()
       }
     }
     document.addEventListener('keydown', trapTab)
-    return () => document.removeEventListener('keydown', trapTab)
+    return () => {
+      active.removeEventListener('focusin', remember)
+      document.removeEventListener('keydown', trapTab)
+    }
   }, [active, enabled, focusKey])
 
   useLayoutEffect(() => {
-    if (enabled || !returnFocus.current) return
+    if (enabled) {
+      hadOverlay.current = true
+      return
+    }
+    if (!hadOverlay.current) return
+    hadOverlay.current = false
     const previous = returnFocus.current
     returnFocus.current = null
-    const target = previous.isConnected && previous.getClientRects().length > 0 ? previous : document.getElementById('content')
+    const target = canRestoreFocus(previous) ? previous : document.getElementById('content')
     target?.focus({ preventScroll: true })
   }, [enabled, returnFocus])
 }
