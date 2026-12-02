@@ -90,10 +90,14 @@ func TestWatchRetainsLastConfirmationThroughFailureAndSeesReopen(t *testing.T) {
 		case r.URL.EscapedPath() == "/api/v4/projects/team%2Frepo/merge_requests/2",
 			r.URL.EscapedPath() == "/api/v4/projects/8/merge_requests/2":
 			state := "merged"
-			if current >= 2 {
+			providerAt := updated
+			if current == 2 {
+				providerAt = updated.Add(-time.Second)
+			} else if current == 3 {
 				state = "opened"
+				providerAt = updated.Add(time.Second)
 			}
-			fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":%q,"title":"Review","sha":"c123","updated_at":%q}`, state, timestamp(updated.Add(time.Duration(current)*time.Second)))
+			fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":%q,"title":"Review","sha":"c123","updated_at":%q}`, state, timestamp(providerAt))
 		case r.URL.Path == "/api/v4/projects/8/merge_requests/2/discussions":
 			if current == 1 {
 				if r.URL.Query().Get("page") == "1" {
@@ -116,28 +120,69 @@ func TestWatchRetainsLastConfirmationThroughFailureAndSeesReopen(t *testing.T) {
 	t.Setenv("PMC_GITLAB_USER", "")
 	t.Setenv("PMC_GITLAB_TOKEN", "")
 	t.Setenv("PMC_GERRIT_URL", "")
-	h, _, start := testObserverService(t)
+	h, db, _ := testObserverService(t)
 	var artifact ledger.Artifact
 	request(t, h, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q}`, scm.URL+"/team/repo/-/merge_requests/2"), http.StatusCreated, &artifact)
 	if artifact.ID == "" {
 		t.Fatal("register did not return the artifact ID")
 	}
 	path := "/artifacts/" + artifact.ID + "/refresh"
-	var accepted map[string]any
-	request(t, h, http.MethodPost, path, "", http.StatusAccepted, &accepted)
-	if accepted["status"] != "accepted" {
-		t.Fatalf("refresh must report accepted, got %v", accepted)
+	svc := loadService(db)
+	refresh := func() {
+		t.Helper()
+		var accepted map[string]any
+		request(t, h, http.MethodPost, path, "", http.StatusAccepted, &accepted)
+		if accepted["status"] != "accepted" {
+			t.Fatalf("refresh must report accepted, got %v", accepted)
+		}
+		if err := svc.runWatch(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	start()
+	retry := func() (int, string) {
+		t.Helper()
+		var failures int
+		var next string
+		if err := db.QueryRow(`SELECT failures, next_attempt_at FROM observer_refresh WHERE artifact_id=?`, artifact.ID).Scan(&failures, &next); err != nil {
+			t.Fatal(err)
+		}
+		return failures, next
+	}
+	refresh()
 	merged := awaitArtifact(t, h, artifact.ID, "synced", "merged")
+	phase.Store(2)
+	refresh()
+	retained := awaitArtifact(t, h, artifact.ID, "synced", "merged")
+	if failures, _ := retry(); failures != 0 || retained.CheckedAt != merged.CheckedAt || retained.ObservedAt != merged.ObservedAt || retained.LastError != "" {
+		t.Fatalf("an older successful response changed the retained confirmation: %+v, %d failures", retained, failures)
+	}
 	phase.Store(1)
-	request(t, h, http.MethodPost, path, "", http.StatusAccepted, nil)
+	refresh()
 	stale := awaitArtifact(t, h, artifact.ID, "error", "merged")
 	if stale.ObservedAt != merged.ObservedAt || stale.CheckedAt <= merged.CheckedAt || string(stale.Snapshot) != string(merged.Snapshot) {
 		t.Fatalf("failed pagination changed last confirmation: original=%+v stale=%+v", merged, stale)
 	}
+	failures, next := retry()
 	phase.Store(2)
-	request(t, h, http.MethodPost, path, "", http.StatusAccepted, nil)
+	refresh()
+	retained = awaitArtifact(t, h, artifact.ID, "error", "merged")
+	if retained.CheckedAt != stale.CheckedAt || retained.LastError != stale.LastError || retained.ObservedAt != stale.ObservedAt {
+		t.Fatalf("an older successful response changed the retained failure or confirmation: %+v", retained)
+	}
+	if count, deadline := retry(); count != failures || deadline != next {
+		t.Fatalf("ignored detail changed the existing retry: (%d, %s) instead of (%d, %s)", count, deadline, failures, next)
+	}
+	if _, err := db.Exec(`UPDATE observer_refresh SET next_attempt_at=? WHERE artifact_id=?`, timestamp(time.Now().Add(-time.Second)), artifact.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.runWatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if count, deadline := retry(); count != failures || deadline <= timestamp(time.Now()) {
+		t.Fatalf("ignored detail left an expired retry or changed its failure count: (%d, %s)", count, deadline)
+	}
+	phase.Store(3)
+	refresh()
 	reopened := awaitArtifact(t, h, artifact.ID, "synced", "open")
 	if reopened.ObservedAt <= merged.ObservedAt || reopened.CanonicalKey != "gitlab:"+scm.URL+"/8!2" {
 		t.Fatalf("reopen should refresh the same stable record: %+v", reopened)

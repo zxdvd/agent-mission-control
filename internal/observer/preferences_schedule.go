@@ -10,10 +10,11 @@ const scheduledDiscovery = `SELECT source_key, last_success_at, next_attempt_at,
 	FROM observer_discovery
 	WHERE failures=0 AND queued_at='' AND last_success_at<>'' AND next_attempt_at<>''`
 
-const scheduledWatch = `SELECT r.artifact_id, a.checked_at, r.next_attempt_at,
-	coalesce(json_extract(a.snapshot_json,'$.merge') IN ('merged','closed','abandoned'), 0)
+// Earlier versions could store a regular deadline for a rejected detail read.
+// Recalculate those zero-retry deadlines alongside successful checks.
+var scheduledWatch = `SELECT r.artifact_id, a.checked_at, r.next_attempt_at, ` + watchTerminalSQL + `
 	FROM observer_refresh r JOIN artifacts a ON a.id=r.artifact_id
-	WHERE r.failures=0 AND r.queued_at='' AND a.sync_status='synced' AND a.checked_at<>'' AND r.next_attempt_at<>''`
+	WHERE r.failures=0 AND r.queued_at='' AND a.sync_status IN ('synced','error') AND a.checked_at<>'' AND r.next_attempt_at<>''`
 
 func reconcileIntervals(ctx context.Context, svc service) error {
 	tx, err := svc.db.BeginTx(ctx, nil)

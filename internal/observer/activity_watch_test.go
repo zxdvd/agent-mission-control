@@ -117,6 +117,7 @@ func TestDiscoveryActivityRevivesWatchWithoutReplacingDetail(t *testing.T) {
 	old := time.Now().Add(-61 * 24 * time.Hour)
 	recent := time.Now().Add(-time.Minute)
 	var updated atomic.Bool
+	var detailBehind atomic.Bool
 	var malformed atomic.Bool
 	release := make(chan struct{})
 	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,9 +137,13 @@ func TestDiscoveryActivityRevivesWatchWithoutReplacingDetail(t *testing.T) {
 				case <-r.Context().Done():
 					return
 				}
-				fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"opened","sha":"new-head","updated_at":%q}`, timestamp(recent))
+				if detailBehind.Load() {
+					fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"closed","sha":"old-head","updated_at":%q}`, timestamp(old))
+				} else {
+					fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"opened","sha":"new-head","updated_at":%q}`, timestamp(recent))
+				}
 			} else {
-				fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"merged","sha":"old-head","updated_at":%q}`, timestamp(old))
+				fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"closed","sha":"old-head","updated_at":%q}`, timestamp(old))
 			}
 		case "/api/v4/projects/8/merge_requests/2/discussions":
 			fmt.Fprint(w, "[]")
@@ -157,21 +162,22 @@ func TestDiscoveryActivityRevivesWatchWithoutReplacingDetail(t *testing.T) {
 	t.Setenv("PMC_GITLAB_TOKEN", "")
 	t.Setenv("PMC_GERRIT_URL", "")
 	t.Setenv("PMC_SCM_HISTORY", "1440h")
-	t.Setenv("PMC_SCM_WATCH_INTERVAL", "1h")
+	t.Setenv("PMC_SCM_WATCH_INTERVAL", "50ms")
 	t.Setenv("PMC_SCM_TERMINAL_INTERVAL", "1h")
 	t.Setenv("PMC_SCM_DISCOVERY_INTERVAL", "1h")
 
-	h, _, start := testObserverService(t)
+	h, db, start := testObserverService(t)
 	var a ledger.Artifact
 	request(t, h, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q}`, scm.URL+"/team/repo/-/merge_requests/2"), http.StatusCreated, &a)
 	start()
-	first := awaitArtifact(t, h, a.ID, "synced", "merged")
+	first := awaitArtifact(t, h, a.ID, "synced", "closed")
 	awaitDiscovery(t, h, "gitlab", "synced")
 
+	detailBehind.Store(true)
 	updated.Store(true)
 	request(t, h, http.MethodPost, "/discovery/refresh?provider=gitlab", "", http.StatusAccepted, nil)
 	awaitDiscovery(t, h, "gitlab", "synced")
-	listOnly := awaitArtifact(t, h, a.ID, "synced", "merged")
+	listOnly := awaitArtifact(t, h, a.ID, "synced", "closed")
 	var snapshot map[string]any
 	if err := json.Unmarshal(listOnly.Snapshot, &snapshot); err != nil || snapshot["discovered_updated_at"] != timestamp(recent) ||
 		snapshot["revision"] != "old-head" || listOnly.ExternalUpdatedAt != first.ExternalUpdatedAt ||
@@ -179,6 +185,23 @@ func TestDiscoveryActivityRevivesWatchWithoutReplacingDetail(t *testing.T) {
 		t.Fatalf("Discovery must update provider list proof without replacing detail: %+v %s", listOnly, listOnly.Snapshot)
 	}
 	close(release)
+	waiting := awaitArtifact(t, h, a.ID, "error", "closed")
+	if waiting.ObservedAt != first.ObservedAt || waiting.LastError != "provider detail has not caught up with its listed lifecycle" {
+		t.Fatalf("lagging detail did not preserve the prior confirmation and report its conflict: %+v", waiting)
+	}
+	var failures int
+	var next string
+	checked, err := time.Parse(time.RFC3339Nano, waiting.CheckedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT failures, next_attempt_at FROM observer_refresh WHERE artifact_id=?`, a.ID).Scan(&failures, &next); err != nil {
+		t.Fatal(err)
+	}
+	if expected := timestamp(checked.Add(time.Second)); failures != 1 || next != expected {
+		t.Fatalf("rejected detail should back off from its failed check: got %d failures and next %s, want 1 and %s", failures, next, expected)
+	}
+	detailBehind.Store(false)
 	refreshed := awaitArtifact(t, h, a.ID, "synced", "open")
 	if err := json.Unmarshal(refreshed.Snapshot, &snapshot); err != nil || snapshot["discovered_updated_at"] != timestamp(recent) ||
 		snapshot["revision"] != "new-head" || refreshed.ExternalUpdatedAt != timestamp(recent) {

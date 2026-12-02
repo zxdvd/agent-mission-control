@@ -269,30 +269,33 @@ func TestSCMIntervalChangesRescheduleSuccessfulChecksAndPreserveRetry(t *testing
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, merge, syncStatus string
-		delay                   time.Duration
-		queued                  bool
+		name, merge, listed, syncStatus string
+		delay                           time.Duration
+		queued                          bool
+		failures                        int
 	}{
-		{"open", "open", "synced", 2 * time.Minute, false},
-		{"terminal", "merged", "synced", 32 * time.Minute, false},
-		{"manual", "open", "synced", time.Hour, true},
-		{"failed", "open", "error", time.Hour, false},
+		{"open", "open", "", "synced", 2 * time.Minute, false, 0},
+		{"terminal", "merged", "", "synced", 32 * time.Minute, false, 0},
+		{"reopened", "closed", "open", "synced", 2 * time.Minute, false, 0},
+		{"legacy_conflict", "closed", "open", "error", 2 * time.Minute, false, 0},
+		{"manual", "open", "", "synced", time.Hour, true, 0},
+		{"failed", "open", "", "error", time.Hour, false, 1},
 	} {
 		blob := fmt.Sprintf(`{"merge":%q}`, tc.merge)
-		if _, err := db.Exec(`INSERT INTO artifacts (id,kind,canonical_key,uri,title,sync_status,snapshot_json,checked_at,created_at,updated_at)
-			VALUES (?,'gitlab_mr',?,?,?,?,?,?,?,?)`, tc.name, tc.name, "https://example.test", tc.name, tc.syncStatus, blob, checked, checked, checked); err != nil {
-			t.Fatal(err)
+		if tc.listed != "" {
+			blob = fmt.Sprintf(`{"merge":%q,"discovered_merge":%q,"discovered_merge_updated_at":%q}`, tc.merge, tc.listed, checked)
 		}
-		failures := 0
-		if tc.syncStatus == "error" {
-			failures = 1
+		detailAt := timestamp(stamp.Add(-time.Minute))
+		if _, err := db.Exec(`INSERT INTO artifacts (id,kind,canonical_key,uri,title,sync_status,snapshot_json,external_updated_at,checked_at,created_at,updated_at)
+			VALUES (?,'gitlab_mr',?,?,?,?,?,?,?,?,?)`, tc.name, tc.name, "https://example.test", tc.name, tc.syncStatus, blob, detailAt, checked, checked, checked); err != nil {
+			t.Fatal(err)
 		}
 		queued := ""
 		if tc.queued {
 			queued = checked
 		}
 		if _, err := db.Exec(`INSERT INTO observer_refresh (artifact_id,queued_at,failures,next_attempt_at) VALUES (?,?,?,?)`,
-			tc.name, queued, failures, oldNext); err != nil {
+			tc.name, queued, tc.failures, oldNext); err != nil {
 			t.Fatal(err)
 		}
 		nexts[tc.name] = timestamp(stamp.Add(tc.delay))

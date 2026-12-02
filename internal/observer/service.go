@@ -342,7 +342,7 @@ func (s service) registerDiscovered(ctx context.Context, src source, item review
 	}
 	detailTime, _ := time.Parse(time.RFC3339Nano, record.ExternalUpdatedAt)
 	cutoff := started.Add(-s.settings.history)
-	reopened := item.merge == "open" && !item.mergeUpdatedAt.Before(detailTime) && isTerminal(record.Snapshot)
+	reopened := item.merge == "open" && !item.mergeUpdatedAt.Before(detailTime) && hasTerminalDetail(record.Snapshot)
 	if advanced != 0 && !record.Hidden && !item.updatedAt.Before(detailTime) &&
 		(detailTime.Before(cutoff) || reopened) {
 		if _, err := tx.ExecContext(ctx, `
@@ -382,6 +382,10 @@ const watchRequestAt = "COALESCE(json_extract(a.snapshot_json, '$.refresh_reques
 var watchEligibility = `a.observation_supported = 1 AND a.hidden = 0
 	AND (` + watchRequestAt + ` <> '' OR
 	     (` + platform.SCMExternalActivitySQL("a") + ` >= julianday(?) AND COALESCE(r.next_attempt_at, '') <= ?))`
+
+// The slower interval requires terminal detail that agrees with the latest lifecycle evidence.
+var watchTerminalSQL = `COALESCE((` + platform.SCMDetailMergeSQL("a") + `) IN ('merged','closed','abandoned'), 0)
+	AND NOT (` + platform.SCMDetailLifecycleConflictSQL("a") + `)`
 
 func (s service) runWatch(ctx context.Context) error {
 	now := time.Now()
@@ -511,20 +515,33 @@ func (s service) watch(ctx context.Context, task watchTask) error {
 	}
 	failures := 0
 	delay := s.settings.watchInterval
-	if isTerminal(record.Snapshot) {
+	var terminal bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+watchTerminalSQL+` FROM artifacts a WHERE a.id=?`, record.ID).Scan(&terminal); err != nil {
+		return err
+	}
+	if terminal {
 		delay = s.settings.terminalInterval
 	}
-	if fetchErr != nil {
+	// An older successful response does not advance the retained check timestamp.
+	ignored := fetchErr == nil && record.CheckedAt != observation.CheckedAt
+	switch {
+	case ignored:
+		failures = task.failures
+	case fetchErr != nil || record.SyncStatus == "error":
 		failures = task.failures + 1
+	}
+	if failures > 0 {
 		delay = afterRetry(delay, failures, fetchErr)
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO observer_refresh (artifact_id, failures, next_attempt_at) VALUES (?, ?, ?)
 		ON CONFLICT(artifact_id) DO UPDATE SET
 		  queued_at = CASE WHEN ? = 0 OR ? <> 0 THEN '' ELSE observer_refresh.queued_at END,
-		  failures = excluded.failures, next_attempt_at = excluded.next_attempt_at
+		  failures = excluded.failures,
+		  next_attempt_at = CASE WHEN ? AND observer_refresh.next_attempt_at > ?
+		    THEN observer_refresh.next_attempt_at ELSE excluded.next_attempt_at END
 		WHERE observer_refresh.queued_at <= ?`,
-		record.ID, failures, timestamp(checked.Add(delay)), failures, removed, timestamp(started),
+		record.ID, failures, timestamp(checked.Add(delay)), failures, removed, ignored, observation.CheckedAt, observation.ObservedAt,
 	)
 	if err != nil {
 		return err
@@ -532,7 +549,7 @@ func (s service) watch(ctx context.Context, task watchTask) error {
 	return tx.Commit()
 }
 
-func isTerminal(snapshot json.RawMessage) bool {
+func hasTerminalDetail(snapshot json.RawMessage) bool {
 	var fields struct {
 		Merge string `json:"merge"`
 	}
