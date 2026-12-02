@@ -1,0 +1,241 @@
+package managerchat
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+const maxMessageRunes = 8000
+
+type Service struct {
+	db     *sql.DB
+	config Config
+	start  sync.Once
+	wake   chan struct{}
+	done   chan struct{}
+}
+
+func New(db *sql.DB, config Config) *Service {
+	return &Service{db: db, config: config, wake: make(chan struct{}, 1), done: make(chan struct{})}
+}
+
+// Start resumes saved turns in order. Restored databases stay read-only until
+// the operator resumes runtime. The database lock at server startup ensures
+// that only one server can own a conversation's worker.
+func (s *Service) Start(ctx context.Context) <-chan struct{} {
+	s.start.Do(func() {
+		if s.config.Hold {
+			close(s.done)
+			return
+		}
+		go s.process(ctx)
+	})
+	return s.done
+}
+
+func (s *Service) notify() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) process(ctx context.Context) {
+	defer close(s.done)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		worked, err := s.advance(ctx)
+		if err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "Manager chat could not process a saved turn")
+		}
+		if worked && err == nil {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-s.wake:
+		case <-ticker.C:
+		}
+	}
+}
+
+type job struct {
+	TurnID   string
+	Sequence int64
+	Attempt  int64
+	Request  Request
+}
+
+func (s *Service) claim(ctx context.Context) (job, error) {
+	return transaction(ctx, s.db, nil, func(tx *sql.Tx) (job, error) {
+		var current job
+		var payload string
+		// A thinking turn without this process's worker is an interrupted
+		// attempt. Select it before any subsequent queued user message.
+		err := tx.QueryRowContext(ctx, `SELECT id,sequence,attempt,request_json FROM manager_chat_turns
+			WHERE state IN ('queued','thinking') ORDER BY sequence LIMIT 1`).
+			Scan(&current.TurnID, &current.Sequence, &current.Attempt, &payload)
+		if errors.Is(err, sql.ErrNoRows) {
+			return job{}, nil
+		}
+		if err != nil {
+			return job{}, err
+		}
+		if err := json.Unmarshal([]byte(payload), &current.Request); err != nil {
+			return job{}, err
+		}
+		current.Attempt++
+		_, err = tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state='thinking',attempt=?,updated_at=? WHERE id=?`,
+			current.Attempt, now(), current.TurnID)
+		return current, err
+	})
+}
+
+func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInput, error) {
+	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request}
+	input, err := transaction(ctx, s.db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (ReasoningInput, error) {
+		focus, err := activeFocus(ctx, tx, current.Sequence)
+		if err != nil {
+			return input, err
+		}
+		input.CurrentFocus, input.CurrentWorkID, input.CurrentRunID = focus.CurrentFocus, focus.CurrentWorkID, focus.CurrentRunID
+		input.History, err = loadReasoningHistory(ctx, tx, current.Sequence, current.Request.Text)
+		return input, err
+	})
+	if err != nil {
+		return input, err
+	}
+	if s.config.ResolveFocus != nil {
+		input.CurrentFocus, err = s.config.ResolveFocus(ctx, s.db, input.Message, input.CurrentFocus)
+		if err != nil {
+			return input, err
+		}
+	}
+	if s.config.LoadFacts != nil {
+		input.Facts, err = s.config.LoadFacts(ctx, s.db, input)
+	}
+	return input, err
+}
+
+func (s *Service) advance(ctx context.Context) (bool, error) {
+	current, err := s.claim(ctx)
+	if err != nil || current.TurnID == "" {
+		return false, err
+	}
+	if s.config.Reasoner == nil {
+		return true, s.fail(ctx, current, &Failure{Code: "reasoner_unavailable", Message: "Manager reasoning is unavailable."})
+	}
+	reasonCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	input, err := s.reasoningInput(reasonCtx, current)
+	if err != nil {
+		return true, s.fail(ctx, current, publicFailure(err, "chat_context_unavailable", "Manager could not load the conversation context."))
+	}
+	decision, err := s.config.Reasoner.Decide(reasonCtx, input)
+	if ctx.Err() != nil {
+		return true, ctx.Err()
+	}
+	if reasonCtx.Err() != nil {
+		return true, s.fail(ctx, current, &Failure{Code: "reasoner_timeout", Message: "Manager did not finish the response in time."})
+	}
+	if err != nil {
+		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
+	}
+	if err := s.finish(ctx, current, input, decision); err != nil {
+		return true, s.fail(ctx, current, publicFailure(err, "action_failed", "The conversation action could not be saved."))
+	}
+	return true, nil
+}
+
+func publicFailure(err error, code, message string) *Failure {
+	var supplied *Failure
+	if errors.As(err, &supplied) && supplied.Code != "" && supplied.Message != "" {
+		return supplied
+	}
+	return &Failure{Code: code, Message: message}
+}
+
+func (s *Service) fail(ctx context.Context, current job, failure *Failure) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE manager_chat_turns SET state='failed',error_code=?,error_message=?,updated_at=?
+		WHERE id=? AND state='thinking' AND attempt=?`, failure.Code, failure.Message, now(), current.TurnID, current.Attempt)
+	return err
+}
+
+func (s *Service) finish(ctx context.Context, current job, input ReasoningInput, decision Decision) error {
+	action, err := decisionAction(input, decision)
+	if err != nil {
+		return err
+	}
+	ctx = platform.WithActor(ctx, "manager-chat:"+current.TurnID)
+	_, err = transaction(ctx, s.db, nil, func(tx *sql.Tx) (struct{}, error) {
+		var valid bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM manager_chat_turns
+			WHERE id=? AND state='thinking' AND attempt=?)`, current.TurnID, current.Attempt).Scan(&valid); err != nil || !valid {
+			return struct{}{}, err
+		}
+		state, reply := "answered", strings.TrimSpace(decision.Reply)
+		focus := input.CurrentFocus
+		var links Links
+		if action {
+			if s.config.ApplyAction == nil {
+				return struct{}{}, &Failure{Code: "action_unavailable", Message: "Manager work actions are unavailable."}
+			}
+			var err error
+			links, err = s.config.ApplyAction(ctx, tx, input, decision)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if links.WorkID == "" || links.Message == "" {
+				return struct{}{}, errors.New("an action must report its saved Work and factual response")
+			}
+			reply = links.Message
+			focus = &Reference{Kind: "work", ID: links.WorkID}
+			if links.RunID != "" && (links.Disposition == "" || links.Disposition == "queued") {
+				state = "dispatched"
+			}
+		}
+		var focusJSON string
+		if focus != nil {
+			raw, err := json.Marshal(focus)
+			if err != nil {
+				return struct{}{}, err
+			}
+			focusJSON = string(raw)
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state=?,reply=?,decision=?,disposition=?,
+			focus_json=?,work_id=?,run_id=?,blocking_run_id=?,updated_at=? WHERE id=? AND state='thinking' AND attempt=?`,
+			state, reply, decision.Kind, links.Disposition, focusJSON, links.WorkID,
+			links.RunID, links.BlockingRunID, now(), current.TurnID, current.Attempt)
+		return struct{}{}, err
+	})
+	return err
+}
+
+func decisionAction(input ReasoningInput, decision Decision) (bool, error) {
+	action := false
+	switch decision.Kind {
+	case ReplyDecision, ClarifyDecision:
+	case HoldDecision:
+		action = decision.WorkID != "" || (input.CurrentFocus != nil && input.CurrentFocus.Kind == "work") ||
+			(input.CurrentFocus == nil && input.CurrentWorkID != "")
+	case CreateWorkDecision, UpdateWorkDecision, ContinueWorkDecision:
+		action = true
+	default:
+		return false, &Failure{Code: "invalid_decision", Message: "Manager returned an unsupported response."}
+	}
+	reply := strings.TrimSpace(decision.Reply)
+	if (!action && reply == "") || utf8.RuneCountInString(reply) > maxMessageRunes || strings.ContainsRune(reply, 0) {
+		return false, &Failure{Code: "invalid_decision", Message: "Manager did not return a usable response."}
+	}
+	return action, nil
+}

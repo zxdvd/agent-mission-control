@@ -251,12 +251,18 @@ func artDelivery(ctx context.Context, db queryer, a *Artifact, environment strin
 	return db.QueryRowContext(ctx, deliveryContextSQL+"SELECT "+deploymentColumns+" FROM artifacts a WHERE a.id=?", args...).Scan(a.Delivery.destinations()...)
 }
 
+// GetArtifactDelivery returns the artifact with the same delivery and freshness facts as the detail API.
+func GetArtifactDelivery(ctx context.Context, db queryer, id, environment string) (Artifact, error) {
+	a, err := getArtifact(ctx, db, id)
+	if err == nil {
+		err = artDelivery(ctx, db, &a, environment)
+	}
+	return a, err
+}
+
 func (s service) artifactDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	a, err := getArtifact(ctx, s.db, chi.URLParam(r, "id"))
-	if err == nil {
-		err = artDelivery(ctx, s.db, &a, env(r.URL.Query()))
-	}
+	a, err := GetArtifactDelivery(ctx, s.db, chi.URLParam(r, "id"), env(r.URL.Query()))
 	if err == nil {
 		a.Labels, err = labels(ctx, s.db, a.ID)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -212,7 +213,7 @@ func (s service) createWork(w http.ResponseWriter, r *http.Request) {
 	if !platform.Decode(w, r, &input) {
 		return
 	}
-	item, err := s.saveWork(r.Context(), "", input)
+	item, err := s.saveWork(r.Context(), "", input, r.Header.Get(execution.Header))
 	respond(w, http.StatusCreated, item, err)
 }
 
@@ -221,7 +222,7 @@ func (s service) updateWork(w http.ResponseWriter, r *http.Request) {
 	if !platform.Decode(w, r, &input) {
 		return
 	}
-	item, err := s.saveWork(r.Context(), chi.URLParam(r, "id"), input)
+	item, err := s.saveWork(r.Context(), chi.URLParam(r, "id"), input, r.Header.Get(execution.Header))
 	respond(w, http.StatusOK, item, err)
 }
 
@@ -234,64 +235,75 @@ func (s service) bulkWork(w http.ResponseWriter, r *http.Request) {
 		if input.ID == "" {
 			return nil, invalid("work update requires id")
 		}
-		return s.saveWork(r.Context(), input.ID, input)
+		return s.saveWork(r.Context(), input.ID, input, r.Header.Get(execution.Header))
 	})
 }
 
-func (s service) saveWork(ctx context.Context, id string, in workInput) (Work, error) {
+func (s service) saveWork(ctx context.Context, id string, in workInput, token string) (Work, error) {
 	return write(ctx, s.db, func(tx *sql.Tx) (Work, error) {
-		creating := id == ""
-		before := Work{Status: "open"}
-		if !creating {
-			var err error
-			before, err = getWork(ctx, tx, id)
-			if err != nil {
-				return Work{}, err
+		if err := execution.CheckChatWorkWrite(ctx, tx, token); err != nil {
+			if errors.Is(err, execution.ErrStaleExecutionContext) {
+				err = &problem{Status: http.StatusConflict, Code: "stale_execution_context", Message: "execution was superseded by revised Work instructions"}
 			}
-			if in.ExpectedRevision != nil && *in.ExpectedRevision != before.Revision {
-				return Work{}, staleRevision(before.ID, before.Revision)
-			}
-		}
-		after, err := prepareWork(ctx, tx, before, in)
-		if err != nil {
 			return Work{}, err
 		}
-		time := now()
-		if creating {
-			after.ID, after.Revision, after.CreatedAt, after.UpdatedAt = platform.ID("W"), 1, time, time
-			_, err = tx.ExecContext(ctx, `INSERT INTO work_items (id,mission_id,parent_id,title,outcome,acceptance_md,status,phase,priority,context_md,continuation_md,runtime_binding,health,health_reason,health_updated_at,cancel_reason,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				after.ID, after.MissionID, nullable(after.ParentID), after.Title, after.Outcome, after.Acceptance, after.Status, after.Phase, after.Priority, after.Context, after.Continuation, after.RuntimeBinding, after.Health, after.HealthReason, after.HealthUpdatedAt, after.CancelReason, after.Revision, after.CreatedAt, after.UpdatedAt)
-		} else if !sameWork(before, after) {
-			after.Revision, after.UpdatedAt = before.Revision+1, time
-			_, err = tx.ExecContext(ctx, `UPDATE work_items SET mission_id=?,parent_id=?,title=?,outcome=?,acceptance_md=?,status=?,phase=?,priority=?,context_md=?,continuation_md=?,runtime_binding=?,health=?,health_reason=?,health_updated_at=?,cancel_reason=?,revision=?,updated_at=? WHERE id=?`,
-				after.MissionID, nullable(after.ParentID), after.Title, after.Outcome, after.Acceptance, after.Status, after.Phase, after.Priority, after.Context, after.Continuation, after.RuntimeBinding, after.Health, after.HealthReason, after.HealthUpdatedAt, after.CancelReason, after.Revision, after.UpdatedAt, after.ID)
+		item, err := saveWorkInTx(ctx, tx, id, in)
+		if err == nil {
+			err = summarizeWork(ctx, tx, &item, "production")
 		}
-		if err != nil {
-			return Work{}, err
-		}
-		if creating || after.Revision != before.Revision {
-			kind := "work.updated"
-			if creating {
-				kind = "work.created"
-			}
-			summary := after.Title
-			if before.Status != after.Status && !creating {
-				summary += " moved from " + before.Status + " to " + after.Status
-			}
-			if err := platform.Activity(ctx, tx, kind, after.ID, summary); err != nil {
-				return Work{}, err
-			}
-		}
-		if !creating && (before.Status != after.Status || before.RuntimeBinding != after.RuntimeBinding) {
-			if err := rebindWorkArtifacts(ctx, tx, after.ID); err != nil {
-				return Work{}, err
-			}
-		}
-		if err := summarizeWork(ctx, tx, &after, "production"); err != nil {
-			return Work{}, err
-		}
-		return after, nil
+		return item, err
 	})
+}
+
+func saveWorkInTx(ctx context.Context, tx *sql.Tx, id string, in workInput) (Work, error) {
+	creating := id == ""
+	before := Work{Status: "open"}
+	if !creating {
+		var err error
+		before, err = getWork(ctx, tx, id)
+		if err != nil {
+			return Work{}, err
+		}
+		if in.ExpectedRevision != nil && *in.ExpectedRevision != before.Revision {
+			return Work{}, staleRevision(before.ID, before.Revision)
+		}
+	}
+	after, err := prepareWork(ctx, tx, before, in)
+	if err != nil {
+		return Work{}, err
+	}
+	time := now()
+	if creating {
+		after.ID, after.Revision, after.CreatedAt, after.UpdatedAt = platform.ID("W"), 1, time, time
+		_, err = tx.ExecContext(ctx, `INSERT INTO work_items (id,mission_id,parent_id,title,outcome,acceptance_md,status,phase,priority,context_md,continuation_md,runtime_binding,health,health_reason,health_updated_at,cancel_reason,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			after.ID, after.MissionID, nullable(after.ParentID), after.Title, after.Outcome, after.Acceptance, after.Status, after.Phase, after.Priority, after.Context, after.Continuation, after.RuntimeBinding, after.Health, after.HealthReason, after.HealthUpdatedAt, after.CancelReason, after.Revision, after.CreatedAt, after.UpdatedAt)
+	} else if !sameWork(before, after) {
+		after.Revision, after.UpdatedAt = before.Revision+1, time
+		_, err = tx.ExecContext(ctx, `UPDATE work_items SET mission_id=?,parent_id=?,title=?,outcome=?,acceptance_md=?,status=?,phase=?,priority=?,context_md=?,continuation_md=?,runtime_binding=?,health=?,health_reason=?,health_updated_at=?,cancel_reason=?,revision=?,updated_at=? WHERE id=?`,
+			after.MissionID, nullable(after.ParentID), after.Title, after.Outcome, after.Acceptance, after.Status, after.Phase, after.Priority, after.Context, after.Continuation, after.RuntimeBinding, after.Health, after.HealthReason, after.HealthUpdatedAt, after.CancelReason, after.Revision, after.UpdatedAt, after.ID)
+	}
+	if err != nil {
+		return Work{}, err
+	}
+	if creating || after.Revision != before.Revision {
+		kind := "work.updated"
+		if creating {
+			kind = "work.created"
+		}
+		summary := after.Title
+		if before.Status != after.Status && !creating {
+			summary += " moved from " + before.Status + " to " + after.Status
+		}
+		if err := platform.Activity(ctx, tx, kind, after.ID, summary); err != nil {
+			return Work{}, err
+		}
+	}
+	if !creating && (before.Status != after.Status || before.RuntimeBinding != after.RuntimeBinding) {
+		if err := rebindWorkArtifacts(ctx, tx, after.ID); err != nil {
+			return Work{}, err
+		}
+	}
+	return after, nil
 }
 
 func prepareWork(ctx context.Context, tx *sql.Tx, w Work, in workInput) (Work, error) {

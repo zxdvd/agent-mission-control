@@ -104,30 +104,32 @@ test('a Manager role default chooses its runtime until the operator selects a ru
   expect(configured.ok(), await configured.text()).toBeTruthy()
 
   try {
-    await connect(page, 'manager')
-    const runtime = page.getByRole('combobox', { name: '执行 Runtime', exact: true })
-    await expect(runtime).toHaveValue('')
-    async function submit(prompt: string) {
-      await page.getByLabel('Manager 委托').fill(prompt)
-      await page.getByRole('checkbox', { name: '新建独立委托' }).check()
+    const route = 'activity/create/run?target_kind=manager'
+    await connect(page, route)
+    const form = page.getByRole('dialog', { name: '派发执行' })
+    const runtime = form.getByRole('combobox', { name: '执行 Runtime', exact: true })
+    async function submit(prompt: string, manager: string, profile = '') {
+      await form.getByRole('textbox', { name: '指令' }).fill(prompt)
+      await form.getByRole('textbox', { name: 'Manager 标识' }).fill(manager)
+      await form.getByText('运行选项', { exact: true }).click()
+      await expect(runtime).toHaveValue('')
+      if (profile) await runtime.selectOption(profile)
       const accepted = page.waitForResponse(response => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST')
-      await page.getByRole('button', { name: '提交委托' }).click()
+      await form.getByRole('button', { name: '提交执行' }).click()
       const response = await accepted
       expect(response.status(), await response.text()).toBe(202)
-      await expect(page.getByLabel('Manager 委托')).toHaveValue('')
+      await expect(form).toBeHidden()
       return response.json()
     }
     const prompt = '检查采用角色默认模型的委托'
-    const resolved = await submit(prompt)
+    const resolved = await submit(prompt, 'model-default-fixture')
     expect(resolved.profile).toBe('codex')
     expect(resolved.model_selection).toMatchObject({ model: preset.model, source: 'role_default', effort: preset.effort })
-    await page.getByRole('article', { name: prompt }).getByRole('button', { name: '查看执行' }).click()
     const detail = page.getByRole('dialog', { name: '执行详情' })
     await expect(detail.getByText('角色默认预设', { exact: true })).toBeVisible()
     await expect(detail.getByText('未知（Runtime 未报告）', { exact: true })).toBeVisible()
-    await detail.getByRole('button', { name: '关闭详情' }).click()
-    await runtime.selectOption('dsh')
-    const explicit = await submit('显式使用 DSH 运行时')
+    await page.goto('/#/' + route)
+    const explicit = await submit('显式使用 DSH 运行时', 'model-explicit-fixture', 'dsh')
     expect(explicit.profile).toBe('dsh')
     expect(explicit.model_selection).toBeUndefined()
   } finally {

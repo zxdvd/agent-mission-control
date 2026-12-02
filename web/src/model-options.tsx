@@ -51,11 +51,6 @@ export function modelDispatchFields(draft: ModelDraft, previous?: ModelDraft) {
   return Object.fromEntries(keys.filter(key => previous ? normalized[key] !== previous[key] : normalized[key]).map(key => [key, normalized[key]]))
 }
 
-export function selectedPreset(settings: ModelSettingsData | undefined, draft: ModelDraft, role: ModelRole) {
-  const id = draft.model_preset || settings?.defaults[draft.model_role || role]
-  return settings?.presets.find(preset => preset.id === id)
-}
-
 export function ModelOptions({ draft, change, settings, profile, disabled }: {
   draft: ModelDraft; change(value: ModelDraft): void; settings: ReturnType<typeof useModelSettings>
   profile: ModelProfile; disabled: boolean

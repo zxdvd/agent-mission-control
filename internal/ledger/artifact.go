@@ -253,7 +253,7 @@ func normalizeNumber(value string) string {
 
 func isSCM(kind string) bool { return kind == "gitlab_mr" || kind == "gerrit_change" }
 
-func lookupKey(ctx context.Context, tx *sql.Tx, key string) (string, error) {
+func lookupKey(ctx context.Context, tx queryer, key string) (string, error) {
 	if key == "" {
 		return "", nil
 	}
@@ -262,6 +262,20 @@ func lookupKey(ctx context.Context, tx *sql.Tx, key string) (string, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
+	return id, err
+}
+
+// ResolveArtifactURI resolves a known locator without discovering or creating a record.
+func ResolveArtifactURI(ctx context.Context, db queryer, raw string) (string, error) {
+	uri, _, key, _, err := identity(ArtifactInput{URI: raw})
+	if err != nil {
+		return "", sql.ErrNoRows
+	}
+	id, err := lookupKey(ctx, db, key)
+	if err != nil || id != "" {
+		return id, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT min(id) FROM artifacts WHERE uri=? HAVING count(*)=1`, uri).Scan(&id)
 	return id, err
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/feishu"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/observer"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
@@ -100,7 +101,9 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		return err
 	}
 	defer release()
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration, execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, feishu.Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
+	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, observer.Migration,
+		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, feishu.Migration, mission.ProjectDefaultCWDMigration,
+		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration)
 	if err != nil {
 		return err
 	}
@@ -150,15 +153,19 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		return err
 	}
 	bridge := feishu.New(db, transport)
+	chat := managerchat.New(db, managerchat.Config{
+		Reasoner: managerchat.NewNativeReasoner(db), ResolveFocus: managerchat.ResolveFocus,
+		LoadFacts: managerchat.LoadFacts, ApplyAction: managerchat.ApplyAction, Hold: restorePending,
+	})
 	bridge.SetAcknowledgment(os.Getenv("PMC_FEISHU_ACK_EMOJI"))
 	if feishuConfigErr != nil {
 		bridge.SetConfigError(feishuConfigErr)
 	}
 	workerCtx, stopWorkers := context.WithCancel(ctx)
 	defer stopWorkers()
-	workers := []<-chan struct{}{execution.Start(workerCtx, db), observer.Start(workerCtx, db), bridge.Start(workerCtx)}
+	workers := []<-chan struct{}{execution.Start(workerCtx, db), observer.Start(workerCtx, db), bridge.Start(workerCtx), chat.Start(workerCtx)}
 	server := &http.Server{
-		Handler:           serverHandler(router(db, restorePending, bridge, preferences), site, token),
+		Handler:           serverHandler(router(db, restorePending, bridge, preferences, chat), site, token),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      2 * time.Minute,

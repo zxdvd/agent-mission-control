@@ -141,6 +141,7 @@ function App() {
   const [chatStarted, setChatStarted] = useState(route.page === 'manager')
   const [chatOpen, setChatOpen] = useState(false)
   const [chatDetailKey, setChatDetailKey] = useState('')
+  const [chatFocusDismissed, setChatFocusDismissed] = useState(false)
   const [toast, setToast] = useState<{ text: string; sequence: number }>()
   const [revision, setRevision] = useState(0)
   const [authRevision, setAuthRevision] = useState(0)
@@ -150,7 +151,7 @@ function App() {
   const drawerLauncher = useRef<HTMLButtonElement>(null)
   const restoreLauncher = useRef(false)
   const lastWorkspace = useRef<Route>({ page: 'overview', query: new URLSearchParams() })
-  const previousChatDetail = useRef<{ page: Page; run: string; detail: NonNullable<Route['detail']> } | null>(null)
+  const previousChatDetail = useRef<{ page: Page; target: string; detail: NonNullable<Route['detail']> } | null>(null)
 
   const detailKey = route.detail ? `${route.detail.kind}:${route.detail.id}` : ''
   const chatAllowed = route.page !== 'manager' && !authOpen && !modal && !menuOpen
@@ -190,7 +191,7 @@ function App() {
     if (route.page === 'manager') setChatStarted(true)
     else if (!route.create) lastWorkspace.current = route
     if (previousChatDetail.current &&
-        (route.page !== previousChatDetail.current.page || detailKey !== `run:${previousChatDetail.current.run}`)) {
+        (route.page !== previousChatDetail.current.page || detailKey !== previousChatDetail.current.target)) {
       previousChatDetail.current = null
     }
   }, [route, detailKey])
@@ -272,6 +273,7 @@ function App() {
     opener.focus({ preventScroll: true })
     setChatStarted(true)
     setChatDetailKey(detailKey)
+    setChatFocusDismissed(false)
     setChatOpen(true)
   }, [detailKey])
 
@@ -282,14 +284,15 @@ function App() {
     if (route.page === 'manager') navigateTo(lastWorkspace.current, true)
   }, [navigateTo, route.page])
 
-  const showChatRun = useCallback((id: string) => {
-    if (route.detail?.kind === 'run' && route.detail.id === id) {
+  const showChatDetail = useCallback((kind: 'work' | 'artifact' | 'run', id: string) => {
+    const target = `${kind}:${id}`
+    if (detailKey === target) {
       setChatDetailKey('')
       return
     }
-    if (route.detail) previousChatDetail.current = { page: route.page, run: id, detail: route.detail }
-    open('run', id)
-  }, [open, route.detail, route.page])
+    if (route.detail) previousChatDetail.current = { page: route.page, target, detail: route.detail }
+    open(kind, id)
+  }, [detailKey, open, route.detail, route.page])
 
   const close = useCallback(() => {
     if (authOpen) setAuthOpen(false)
@@ -297,13 +300,13 @@ function App() {
     else if (chatVisible) minimizeChat()
     else if (route.create || route.detail) {
       const previous = previousChatDetail.current
-      const detail = previous?.page === route.page && route.detail?.kind === 'run' && previous.run === route.detail.id
+      const detail = previous?.page === route.page && detailKey === previous.target
         ? previous.detail : undefined
       previousChatDetail.current = null
       navigateTo({ page: route.page, query: route.query, detail }, true)
     }
     else setMenuOpen(false)
-  }, [authOpen, chatVisible, ephemeralModal, minimizeChat, navigateTo, route])
+  }, [authOpen, chatVisible, detailKey, ephemeralModal, minimizeChat, navigateTo, route])
 
   const notify = useCallback((text: string) => {
     setToast((previous) => ({ text, sequence: (previous?.sequence ?? 0) + 1 }))
@@ -411,7 +414,7 @@ function App() {
           onSearch={showSearch} onCreate={() => open('create', defaultCreate[route.page])} />
         <div id="content" className="content" tabIndex={-1} ref={contentRef}>
           <div className={route.page === 'overview' ? 'page overview-page' : 'page'}>
-            {View ? <View /> : <Manager onOpenRun={id => open('run', id)} onMinimize={minimizeChat} />}
+            {View ? <View /> : <Manager onOpenDetail={open} onMinimize={minimizeChat} />}
           </div>
         </div>
       </main>
@@ -443,7 +446,9 @@ function App() {
       aria-haspopup="dialog" ref={floatingLauncher} onClick={event => showChat(event.currentTarget)}><Icon name="chat" /> Manager Chat</button>}
     {chatVisible && <section className={`manager-float${chatOverDrawer ? ' manager-float-over-drawer' : ''}`} role="dialog"
       aria-labelledby="manager-float-title" aria-modal={chatOverDrawer || undefined} ref={setChatPanel} tabIndex={-1}>
-      <Manager floating onOpenRun={showChatRun} onMinimize={minimizeChat} />
+      <Manager floating onOpenDetail={showChatDetail} onMinimize={minimizeChat}
+        focus={chatOverDrawer && !chatFocusDismissed && (detail?.kind === 'artifact' || detail?.kind === 'work')
+          ? { kind: detail.kind, id: detail.id } : undefined} onRemoveFocus={() => setChatFocusDismissed(true)} />
     </section>}
     {modal?.kind === 'search' && <Search panelRef={setModalPanel} hidden={authOpen} onClose={close}
       onSelect={(result) => {

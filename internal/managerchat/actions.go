@@ -1,0 +1,276 @@
+package managerchat
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/zxdvd/agent-mission-control/internal/execution"
+	"github.com/zxdvd/agent-mission-control/internal/ledger"
+)
+
+// ApplyAction accepts a typed Manager decision through the ordinary Work and
+// execution ledger in the same transaction as the accepted chat turn.
+func ApplyAction(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
+	if len(decision.Title) > 1024 || strings.ContainsAny(decision.Title, "\r\n\x00") ||
+		utf8.RuneCountInString(decision.Instruction) > maxMessageRunes || strings.ContainsRune(decision.Instruction, 0) ||
+		utf8.RuneCountInString(decision.Outcome) > maxMessageRunes || strings.ContainsRune(decision.Outcome, 0) {
+		return Links{}, &Failure{Code: "invalid_action", Message: "工作标题或执行要求超出支持范围。"}
+	}
+	if decision.ChangeModel && input.Message.ModelPreset == "" && input.Message.Model == "" && decision.ModelPreset == "" && decision.Model == "" {
+		return Links{}, &Failure{Code: "model_choice_required", Message: "请指明这次使用的模型或预设。"}
+	}
+	switch decision.Kind {
+	case CreateWorkDecision:
+		return createChatWork(ctx, tx, input, decision)
+	case UpdateWorkDecision, ContinueWorkDecision, HoldDecision:
+		return reviseChatWork(ctx, tx, input, decision)
+	default:
+		return Links{}, &Failure{Code: "invalid_action", Message: "无法执行该工作安排。"}
+	}
+}
+
+func createChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
+	title, instruction := strings.TrimSpace(decision.Title), strings.TrimSpace(decision.Instruction)
+	if title == "" || instruction == "" {
+		return Links{}, &Failure{Code: "task_details_required", Message: "需要明确的工作标题与执行要求。"}
+	}
+	work, err := ledger.CreateChatWork(ctx, tx, title, strings.TrimSpace(decision.Outcome), input.Message.ProjectID, instruction)
+	if err != nil {
+		return Links{}, err
+	}
+	if focus := input.CurrentFocus; focus != nil && focus.Kind == "artifact" && !input.Message.Independent {
+		artifact, err := canonicalReference(ctx, tx, *focus)
+		if err != nil {
+			return Links{}, err
+		}
+		if err := ledger.LinkChatArtifact(ctx, tx, work.ID, artifact.ID); err != nil {
+			return Links{}, err
+		}
+	}
+	run, err := queueChatWork(ctx, tx, input, decision, work.ID, instruction, false)
+	if err != nil {
+		return Links{}, err
+	}
+	return Links{WorkID: work.ID, RunID: run.ID, Disposition: "queued", Message: "已创建工作「" + work.Title + "」，并排队执行。"}, nil
+}
+
+func chatActionWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, requested string) (ledger.Work, error) {
+	focus := input.CurrentFocus
+	id := strings.TrimSpace(requested)
+	if id == "" {
+		switch {
+		case focus != nil && focus.Kind == "work":
+			id = focus.ID
+		default:
+			id = input.CurrentWorkID
+		}
+	}
+	ref, err := canonicalReference(ctx, tx, Reference{Kind: "work", ID: id})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ledger.Work{}, &Failure{Code: "work_focus_required", Message: "请指明要调整的现有工作。"}
+	}
+	if err != nil {
+		return ledger.Work{}, err
+	}
+	allowed := (focus == nil && ref.ID == input.CurrentWorkID) || (focus != nil && focus.Kind == "work" && focus.ID == ref.ID)
+	if !allowed && focus != nil && focus.Kind == "artifact" {
+		canonical, err := canonicalReference(ctx, tx, *focus)
+		if err != nil {
+			return ledger.Work{}, err
+		}
+		allowed, err = ledger.ChatWorkHasArtifact(ctx, tx, ref.ID, canonical.ID)
+		if err != nil {
+			return ledger.Work{}, err
+		}
+	}
+	if !allowed {
+		refs, err := readMessageReferences(ctx, tx, input.Message.Text)
+		if err != nil {
+			return ledger.Work{}, err
+		}
+		for _, found := range refs.Found {
+			if found == ref {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed && requested != "" {
+		allowed = knowsChatWork(input, ref.ID)
+	}
+	if !allowed {
+		return ledger.Work{}, &Failure{Code: "work_focus_required", Message: "这条消息没有确定可调整的工作，请指明工作。"}
+	}
+	work, err := ledger.ReadChatWork(ctx, tx, ref.ID)
+	if err != nil {
+		return ledger.Work{}, err
+	}
+	if input.Message.ProjectID != "" {
+		project, err := execution.ChatWorkProject(ctx, tx, work.ID)
+		if err != nil {
+			return ledger.Work{}, err
+		}
+		if project != input.Message.ProjectID {
+			return ledger.Work{}, &Failure{Code: "work_project_conflict", Message: "这项工作不属于所选项目，请选对项目后再继续。"}
+		}
+	}
+	return work, nil
+}
+
+func knowsChatWork(input ReasoningInput, id string) bool {
+	for _, turn := range input.History {
+		if turn.WorkID == id || (turn.Focus != nil && turn.Focus.Kind == "work" && turn.Focus.ID == id) {
+			return true
+		}
+	}
+	var facts conversationFacts
+	if json.Unmarshal(input.Facts, &facts) == nil {
+		for _, work := range facts.Work {
+			if work.ID == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
+	work, err := chatActionWork(ctx, tx, input, decision.WorkID)
+	if err != nil {
+		return Links{}, err
+	}
+	links := Links{WorkID: work.ID}
+	instruction := strings.TrimSpace(decision.Instruction)
+	pause := decision.Kind == HoldDecision
+	replace := decision.Kind == UpdateWorkDecision || decision.ChangeModel
+	if decision.Kind == UpdateWorkDecision && instruction == "" {
+		return Links{}, &Failure{Code: "task_details_required", Message: "请说明新的执行范围。"}
+	}
+	if decision.Kind == ContinueWorkDecision && !replace && work.Status == "open" {
+		run, err := execution.ReadChatWorkExecution(ctx, tx, work.ID)
+		if err != nil {
+			return Links{}, err
+		}
+		replace = run.ID != "" && changesWorkExecution(input.Message, run)
+		switch {
+		case !replace && (run.NeedsReview || run.ManualHold || run.Status == "unknown"):
+			links.BlockingRunID, links.Disposition, links.Message = run.ID, "waiting_previous_attempt", "先前执行尚未核对，当前没有重新派发。"
+			return links, nil
+		case !replace && (run.Status == "queued" || run.Status == "starting" || run.Status == "running"):
+			links.BlockingRunID, links.Disposition, links.Message = run.ID, "already_arranged", "原工作已有排队或正在运行的执行，没有重复派发。"
+			return links, nil
+		}
+	}
+	if pause || replace {
+		links.BlockingRunID, err = execution.SteerChatWork(ctx, tx, work.ID)
+		if err != nil {
+			return Links{}, err
+		}
+	}
+	work, err = ledger.ReviseChatWork(ctx, tx, work.ID, instruction, pause, !pause && decision.Resume, decision.Kind == UpdateWorkDecision)
+	if err != nil {
+		return Links{}, err
+	}
+	switch {
+	case pause && links.BlockingRunID != "":
+		links.Disposition, links.Message = "pause_pending_stop", "已暂停自动接续。先前执行是否已停止仍待确认。"
+	case pause && work.Status == "paused":
+		links.Disposition, links.Message = "paused", "已暂停这项工作，没有安排新的执行。"
+	case pause:
+		links.Disposition, links.Message = "not_dispatched", "这项工作当前已结束，没有安排新的执行。"
+	case work.Status != "open":
+		links.Disposition, links.Message = "instructions_saved", "已保留这项工作的执行要求。工作当前未开启，没有安排执行。"
+	default:
+		if instruction == "" {
+			instruction = firstInstruction(work.Continuation, work.Context, work.Outcome, work.Title)
+		}
+		if replace {
+			instruction = "本轮按以下最新范围执行。先核对已有结果，勿重复执行与当前范围冲突的旧指令。\n\n" + instruction
+		} else if decision.Kind == ContinueWorkDecision && work.Context != "" && instruction != work.Context {
+			instruction = "接续时遵循工作记录中的当前执行范围。\n\n" + instruction
+		}
+		run, err := queueChatWork(ctx, tx, input, decision, work.ID, instruction, replace)
+		if err != nil {
+			return Links{}, err
+		}
+		links.RunID, links.Disposition, links.Message = run.ID, "queued", "已在原工作下安排执行。"
+		if links.BlockingRunID != "" {
+			links.Disposition, links.Message = "waiting_previous_attempt", "已保存新的执行范围并排队。先前执行尚未确认停止，新执行会等待。"
+		}
+	}
+	return links, nil
+}
+
+func changesWorkExecution(request Request, run execution.Run) bool {
+	profile := run.Profile
+	if profile == "" {
+		profile = "codex"
+	}
+	if request.Profile != "" && request.Profile != profile || request.CWD != "" && request.CWD != run.CWD {
+		return true
+	}
+	selected := run.ModelSelection
+	if request.ModelPreset != "" {
+		return selected == nil || request.ModelPreset != selected.PresetID
+	}
+	if request.Model != "" {
+		return selected == nil || request.Model != selected.Model || request.ModelEffort != selected.Effort
+	}
+	return request.ModelLocked && (selected == nil || !selected.Locked)
+}
+
+func firstInstruction(options ...string) string {
+	for _, option := range options {
+		if value := strings.TrimSpace(option); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision, workID, instruction string, revised bool) (execution.Run, error) {
+	message := input.Message
+	d := execution.Dispatch{Target: workID, Profile: message.Profile, CWD: message.CWD, Prompt: instruction}
+	d.ModelPreset, d.Model, d.ModelEffort = message.ModelPreset, message.Model, message.ModelEffort
+	d.ModelRole, d.ModelReason, d.ModelLocked = message.ModelRole, message.ModelReason, message.ModelLocked
+	explicitModel := message.ModelPreset != "" || message.Model != ""
+	if !explicitModel {
+		d.ModelPreset, d.Model, d.ModelEffort = decision.ModelPreset, decision.Model, decision.ModelEffort
+		if d.Model != "" {
+			policy, err := execution.CurrentModelPolicy(ctx, tx)
+			if err != nil {
+				return execution.Run{}, err
+			}
+			if len(policy.Presets) == 0 && !mentionsModel(message.Text, d.Model) && !mentionsModel(policy.Guidance, d.Model) {
+				return execution.Run{}, &Failure{Code: "model_choice_required", Message: "请指明这次使用的模型或预设。"}
+			}
+		}
+	}
+	if d.ModelReason == "" {
+		d.ModelReason = decision.ModelReason
+	}
+	run, err := execution.QueueChatWork(ctx, tx, input.TurnID, d, input.CurrentRunID, explicitModel || decision.ChangeModel && (d.ModelPreset != "" || d.Model != ""), revised)
+	if err != nil {
+		if code, message, ok := execution.ChatWorkError(err); ok {
+			return execution.Run{}, &Failure{Code: code, Message: message}
+		}
+	}
+	return run, err
+}
+
+func mentionsModel(text, model string) bool {
+	isModelCharacter := func(r rune) bool {
+		return r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
+			strings.ContainsRune("._-/:", r)
+	}
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool { return !isModelCharacter(r) }) {
+		if word == model {
+			return true
+		}
+	}
+	return false
+}

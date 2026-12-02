@@ -198,17 +198,17 @@ func resolvePolicyModel(ctx context.Context, q queryer, d *Dispatch, explicitPro
 	source := "role_default"
 	switch {
 	case d.Model != "":
-		preset, err = policy.resolveModel(roleProfile(*d), d.Model, d.ModelEffort)
+		preset, err = policy.ResolveModel(roleProfile(*d), d.Model, d.ModelEffort)
 		source = "explicit_model"
 	case d.ModelPreset != "":
 		profile := explicitProfile
 		if d.SessionID != "" {
 			profile = d.Profile
 		}
-		preset, err = policy.resolvePreset(profile, purpose, d.ModelPreset)
+		preset, err = policy.ResolvePreset(profile, purpose, d.ModelPreset)
 		source = "explicit"
 	default:
-		preset, err = policy.resolvePreset(d.Profile, purpose, "")
+		preset, err = policy.ResolvePreset(d.Profile, purpose, "")
 	}
 	if err != nil {
 		return err

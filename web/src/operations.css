@@ -11,7 +11,6 @@ button.operations-title:hover { color: var(--accent); }
 .operations-actions { padding-top: 10px; flex-wrap: wrap; }
 .operations-targets { flex-wrap: wrap; margin-top: 5px; }
 .operations-time { flex-shrink: 0; white-space: nowrap; }
-.operations-chat-status { gap: 12px; }
 .operations-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
 .operations-options { margin: 6px 0 14px; }
 .operations-options summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-bottom: 9px; }
@@ -25,10 +24,10 @@ button.operations-title:hover { color: var(--accent); }
 .operations-edit .form-row input, .operations-edit .form-row textarea, .operations-edit .form-row select {
   width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text);
 }
-.operations-manager-queue { margin-block: 7px; }
 .operations-manager-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; margin-bottom: 10px; }
 .operations-manager-mode .operations-check { margin-top: 0; }
 .chat-composer footer .btn { flex-shrink: 0; }
+.chat-composer footer { justify-content: flex-end; }
 .operations-edit textarea { min-height: 85px; resize: vertical; }
 .operations-concurrency > .settings-row:last-child { border-top: 1px solid var(--line); }
 .operations-concurrency button:disabled, .chat-composer button:disabled { opacity: .55; cursor: not-allowed; }
@@ -91,6 +90,18 @@ button.operations-title:hover { color: var(--accent); }
 .manager-float-header > .row { flex-shrink: 0; }
 .manager-minimize-mark { width: 12px; height: 2px; border-radius: 1px; background: currentColor; }
 .manager-float-history { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 12px; }
+.manager-page-history { max-height: min(520px, 55dvh); overflow: auto; overscroll-behavior: contain; padding: 0 6px; }
+.manager-history-earlier { padding: 10px 0; text-align: center; }
+.manager-turn { padding-bottom: 8px; }
+.manager-turn .chat-msg { margin-block: 11px; }
+.manager-speaker { display: block; color: var(--muted); font-size: 11px; margin-bottom: 3px; }
+.manager-task { margin: 8px 0; padding: 10px 12px; overflow-wrap: anywhere; }
+.manager-task p { margin: 8px 0; }
+.manager-turn-time { margin-top: 6px; flex-wrap: wrap; }
+.manager-conversation-error > .btn { margin-top: 6px; }
+.manager-focus-chip { display: inline-flex; max-width: 100%; align-items: center; gap: 6px; margin-bottom: 6px; white-space: normal; }
+.manager-focus-chip > span { overflow-wrap: anywhere; }
+.manager-focus-chip > button { display: grid; place-items: center; min-width: 24px; min-height: 24px; }
 .manager-float-history .chat-msg { margin-block: 10px; }
 .manager-float-history .chat-bubble { padding: 8px 10px; }
 .manager-float .chat-composer {
@@ -128,6 +139,9 @@ button.operations-title:hover { color: var(--accent); }
   }
   .manager-float { width: min(435px, calc(100% - 18px)); }
   .manager-float .chat-composer textarea { font-size: 16px; }
+}
+@media (max-width: 370px) {
+  .manager-float-history-link { display: none; }
 }
 @media (max-height: 370px) {
   .manager-float { height: calc(100dvh - 24px); overflow: auto; }

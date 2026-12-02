@@ -37,8 +37,12 @@ type dshCatalogModel struct {
 type dshProfileEntry struct {
 	ID       string    `yaml:"id"`
 	Name     string    `yaml:"name"`
-	Disabled bool      `yaml:"disabled"`
+	Disabled yaml.Node `yaml:"disabled"`
 	Config   yaml.Node `yaml:"config"`
+}
+
+func (e dshProfileEntry) enabled() bool {
+	return e.Disabled.Kind == 0 || (e.Disabled.Tag == "!!bool" && e.Disabled.Value == "false")
 }
 
 // Headless 0.2.2-rc.5 reads agent-default-model on both first turns and
@@ -129,12 +133,15 @@ func readDSHProfile(ctx context.Context, harness, cwd, patch string) (dshSelecti
 		switch {
 		case row.ID == dshDefaultModelID:
 			modelRows++
-			if row.Name != dshDefaultModelPlugin || row.Disabled || row.Config.Decode(&selection) != nil {
+			if row.Name != dshDefaultModelPlugin || !row.enabled() || row.Config.Decode(&selection) != nil {
 				return selection, provider, errors.New("installed DSH model selection is unsupported")
 			}
-		case row.Name == dshDeepSeekPlugin && !row.Disabled:
+		case row.Name == dshDeepSeekPlugin:
+			if row.Disabled.Tag == "!!bool" && row.Disabled.Value == "true" {
+				continue
+			}
 			providerRows++
-			if row.Config.Kind != 0 && row.Config.Decode(&provider) != nil {
+			if !row.enabled() || (row.Config.Kind != 0 && row.Config.Decode(&provider) != nil) {
 				return selection, provider, errors.New("DSH model catalog and reasoning capabilities could not be verified")
 			}
 		}

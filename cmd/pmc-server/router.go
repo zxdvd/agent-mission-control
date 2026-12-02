@@ -12,6 +12,7 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/feishu"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/localconfig"
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/observer"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
@@ -36,7 +37,7 @@ func loadIntegrationPreferences(databasePath string) (integrationPreferences, er
 	return p, err
 }
 
-func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge, preferences integrationPreferences) http.Handler {
+func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge, preferences integrationPreferences, chat *managerchat.Service) http.Handler {
 	r := chi.NewRouter()
 	r.Use(recoverRequest)
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -70,6 +71,7 @@ func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge, preferences 
 		execution.Register(api, db)
 		observer.Register(api, db)
 		bridge.Register(api)
+		chat.Register(api)
 		preferences.scm.Register(api)
 		preferences.feishu.Register(api)
 	})
@@ -94,7 +96,18 @@ func recoverRequest(next http.Handler) http.Handler {
 func attributeExecution(db *sql.DB) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if token := r.Header.Get("X-PMC-Execution-Context"); token != "" {
+			if token := r.Header.Get(execution.Header); token != "" {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+					revoked, err := execution.ContextRevoked(r.Context(), db, token)
+					if err != nil {
+						platform.Error(w, http.StatusServiceUnavailable, "context_unavailable", "could not verify execution context")
+						return
+					}
+					if revoked {
+						platform.Error(w, http.StatusConflict, "stale_execution_context", "the Work instructions changed")
+						return
+					}
+				}
 				if run, err := execution.Resolve(r.Context(), db, token); err == nil {
 					r = r.WithContext(platform.WithActor(r.Context(), run.ID))
 				}

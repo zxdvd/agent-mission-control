@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -10,16 +12,56 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/feishu"
+	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
+
+func TestSupersededWorkerCannotSubmitWritesWithItsEarlierCredential(t *testing.T) {
+	db, err := platform.Open(filepath.Join(t.TempDir(), "steering.db"), execution.Migration, managerchat.Migration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	token := strings.Repeat("a", 64)
+	sum := sha256.Sum256([]byte(token))
+	hash := hex.EncodeToString(sum[:])
+	for _, statement := range []string{
+		"INSERT INTO runs(id,scope,role,status,context_hash,created_at,updated_at) VALUES('R_old','work:W_test','worker','running',?,'today','today')",
+		"INSERT INTO run_contexts(hash,run_id,attempt) VALUES(?,'R_old',1)",
+		"UPDATE runs SET context_hash='' WHERE context_hash=?",
+		"UPDATE runs SET context_hash='another-attempt',attempt=2 WHERE id=(SELECT run_id FROM run_contexts WHERE hash=?)",
+	} {
+		if _, err := db.Exec(statement, hash); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := attributeExecution(db)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }))
+	for _, route := range []string{"/api/v1/updates", "/api/v1/work/W_test/dependencies", "/api/v1/manager/chat/messages"} {
+		request := httptest.NewRequest(http.MethodPost, route, nil)
+		request.Header.Set(execution.Header, token)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "stale_execution_context") {
+			t.Fatalf("superseded credential %s: %d %s", route, response.Code, response.Body.String())
+		}
+		request.Header.Del(execution.Header)
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("operator request rejected: %d", response.Code)
+		}
+	}
+}
 
 func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 	dir := t.TempDir()
 	writeWebFile(t, dir, "index.html", "<!doctype html><title>PMC Web</title>")
 	writeWebFile(t, dir, "assets/app-1234abcD.js", "export {}")
 	databasePath := filepath.Join(t.TempDir(), "pmc.db")
-	db, err := platform.Open(databasePath)
+	db, err := platform.Open(databasePath, ledger.Migration, execution.Migration, managerchat.Migration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +74,7 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := serverHandler(router(db, false, feishu.New(db, nil), preferences), site, "test-token")
+	handler := serverHandler(router(db, false, feishu.New(db, nil), preferences, managerchat.New(db, managerchat.Config{})), site, "test-token")
 
 	for _, tc := range []struct {
 		name, method, route, token string
@@ -47,6 +89,9 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 		{"Feishu settings write auth", "PUT", "/api/v1/settings/feishu", "", 401, "unauthorized", "no-store"},
 		{"Feishu settings", "GET", "/api/v1/settings/feishu", "test-token", 200, `"restart_required":false`, "no-store"},
 		{"Feishu pairing auth", "POST", "/api/v1/feishu/pairing", "", 401, "unauthorized", "no-store"},
+		{"Manager conversation read auth", "GET", "/api/v1/manager/chat", "", 401, "unauthorized", "no-store"},
+		{"Manager conversation write auth", "POST", "/api/v1/manager/chat/messages", "", 401, "unauthorized", "no-store"},
+		{"Manager conversation history", "GET", "/api/v1/manager/chat", "test-token", 200, `"items":[]`, "no-store"},
 		{"api auth", "GET", "/api/v1/healthz", "", 401, "unauthorized", "no-store"},
 		{"health auth", "GET", "/healthz", "", 401, "unauthorized", "no-store"},
 		{"known api", "GET", "/api/v1/healthz", "test-token", 200, `"status":"ok"`, "no-store"},
@@ -68,13 +113,18 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 			}
 		})
 	}
-	req := httptest.NewRequest("PUT", "http://127.0.0.1/api/v1/settings/feishu", strings.NewReader(`{"enabled":false}`))
-	req.Header.Set("Origin", "https://other.example.invalid")
-	req.Header.Set("Authorization", "Bearer test-token")
-	res := httptest.NewRecorder()
-	handler.ServeHTTP(res, req)
-	if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "cross_origin") {
-		t.Fatalf("cross-origin settings change: status %d", res.Code)
+	for _, request := range []struct{ method, path, body string }{
+		{"PUT", "/api/v1/settings/feishu", `{"enabled":false}`},
+		{"POST", "/api/v1/manager/chat/messages", `{"request_id":"cross-origin","text":"Test"}`},
+	} {
+		req := httptest.NewRequest(request.method, "http://127.0.0.1"+request.path, strings.NewReader(request.body))
+		req.Header.Set("Origin", "https://other.example.invalid")
+		req.Header.Set("Authorization", "Bearer test-token")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "cross_origin") {
+			t.Fatalf("cross-origin %s %s: status %d", request.method, request.path, res.Code)
+		}
 	}
 }
 

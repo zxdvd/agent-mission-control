@@ -77,6 +77,7 @@ for arg in "$@"; do
 done
 case "$*" in
   *--dump-config*)
+    printf '%s\n' '- id: other-native-plugin' '  disabled: !!js process.platform === "win32"'
     printf '%s\n' '- id: agent-default-model' "  name: '@deepseek-ai/dsh-agent-default-model'" '  config:' '    provider: deepseek-official'
     if [ -n "$patch" ]; then
       printf '%s\n' '    model: deepseek-v4-pro'
@@ -151,6 +152,22 @@ exit 0
 	run.ModelSelection.Model = "not-in-the-native-catalog"
 	if _, err := cfg.prepare(t.Context(), run, Session{}, "fixture-token", nil); err == nil || !strings.Contains(err.Error(), "DSH catalog") {
 		t.Fatalf("unrecognized DSH model should fail preparation: %v", err)
+	}
+}
+
+func TestInstalledDSHWorkPreflightsTheConfiguredModel(t *testing.T) {
+	binary := os.Getenv("PMC_TEST_DSH")
+	if binary == "" {
+		t.Skip("set PMC_TEST_DSH to an installed DSH Headless executable")
+	}
+	t.Setenv("DSH_HOME", t.TempDir())
+	t.Setenv("DSH_TELEMETRY_DISABLED", "1")
+	root := t.TempDir()
+	cfg := runtimeConfig{dsh: binary, hc: "/bin/sh", cli: "/bin/sh", dir: root}
+	run := Run{ID: "R_installed_dsh", Attempt: 1, Dispatch: Dispatch{Profile: "dsh", CWD: root, Role: "worker", Prompt: "Fixture"}}
+	run.ModelSelection = &ModelSelection{Profile: "dsh", Model: "deepseek-v4-pro", Effort: "max", Source: "explicit_model"}
+	if _, err := cfg.prepare(t.Context(), run, Session{}, "fixture-token", nil); err != nil {
+		t.Fatalf("installed DSH rejected a known model and effort in preparation: %v", err)
 	}
 }
 

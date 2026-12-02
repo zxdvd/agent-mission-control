@@ -1,0 +1,238 @@
+package managerchat
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"math"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+// Migration stores one ordered Web conversation with a durable receipt per
+// operator message. Work and Run IDs point at the existing execution ledger.
+const Migration = `-- +goose Up
+CREATE TABLE manager_chat_turns (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    request_id TEXT NOT NULL UNIQUE,
+    request_json TEXT NOT NULL,
+    text TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('queued','thinking','answered','dispatched','failed')),
+    attempt INTEGER NOT NULL DEFAULT 0,
+    reply TEXT NOT NULL DEFAULT '',
+    decision TEXT NOT NULL DEFAULT '',
+    disposition TEXT NOT NULL DEFAULT '',
+    focus_json TEXT NOT NULL DEFAULT '',
+    error_code TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT '',
+    work_id TEXT NOT NULL DEFAULT '',
+    run_id TEXT NOT NULL DEFAULT '',
+    blocking_run_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX manager_chat_pending_idx ON manager_chat_turns(sequence) WHERE state IN ('queued','thinking');
+
+ALTER TABLE run_contexts ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0;
+-- +goose StatementBegin
+CREATE TRIGGER revoke_superseded_context AFTER UPDATE OF context_hash ON runs
+WHEN OLD.context_hash<>'' AND NEW.context_hash=''
+BEGIN
+    UPDATE run_contexts SET revoked=1 WHERE hash=OLD.context_hash AND run_id=OLD.id;
+END;
+-- +goose StatementEnd
+`
+
+type scanner interface{ Scan(...any) error }
+
+type reader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+const turnFields = `SELECT t.sequence,t.attempt,t.id,t.request_id,t.text,t.state,t.reply,t.decision,
+    t.disposition,t.focus_json,t.error_code,t.error_message,t.work_id,t.run_id,t.blocking_run_id,
+    COALESCE(w.title,''),COALESCE(w.status,''),COALESCE(r.status,''),
+    CASE WHEN json_valid(r.checkpoint) THEN COALESCE(json_extract(r.checkpoint,'$.summary'),'') ELSE '' END,
+    COALESCE(r.error,''),COALESCE(r.needs_review,0),t.created_at,t.updated_at
+    FROM manager_chat_turns t LEFT JOIN work_items w ON w.id=t.work_id LEFT JOIN runs r ON r.id=t.run_id`
+
+func scanTurn(row scanner) (Turn, error) {
+	var turn Turn
+	var focus, code, message string
+	err := row.Scan(&turn.Sequence, &turn.attempt, &turn.ID, &turn.RequestID, &turn.Text,
+		&turn.State, &turn.Reply, &turn.Decision, &turn.Disposition, &focus, &code, &message,
+		&turn.WorkID, &turn.RunID, &turn.BlockingRunID, &turn.WorkTitle, &turn.WorkStatus,
+		&turn.RunStatus, &turn.RunSummary, &turn.RunError, &turn.RunNeedsReview, &turn.CreatedAt, &turn.UpdatedAt)
+	if err != nil {
+		return turn, err
+	}
+	if code != "" {
+		turn.Error = &Failure{Code: code, Message: message}
+	}
+	if focus != "" {
+		err = json.Unmarshal([]byte(focus), &turn.Focus)
+	}
+	return turn, err
+}
+
+func listTurns(ctx context.Context, q reader, before int64, limit int) ([]Turn, error) {
+	rows, err := q.QueryContext(ctx, turnFields+` WHERE t.sequence<? ORDER BY t.sequence DESC LIMIT ?`, before, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	turns := make([]Turn, 0, limit)
+	for rows.Next() {
+		turn, err := scanTurn(rows)
+		if err != nil {
+			return nil, err
+		}
+		turns = append(turns, turn)
+	}
+	return turns, rows.Err()
+}
+
+func turnByID(ctx context.Context, q reader, id string) (Turn, error) {
+	return scanTurn(q.QueryRowContext(ctx, turnFields+` WHERE t.id=?`, id))
+}
+
+type conversationFocus struct {
+	CurrentWorkID string     `json:"current_work_id,omitempty"`
+	CurrentRunID  string     `json:"current_run_id,omitempty"`
+	CurrentFocus  *Reference `json:"current_focus,omitempty"`
+}
+
+func activeFocus(ctx context.Context, q reader, before int64) (conversationFocus, error) {
+	var focus conversationFocus
+	err := q.QueryRowContext(ctx, `SELECT t.work_id, COALESCE((
+		SELECT r.run_id FROM manager_chat_turns r
+		WHERE r.sequence<=t.sequence AND r.work_id=t.work_id AND r.run_id<>'' ORDER BY r.sequence DESC LIMIT 1
+	),'') FROM manager_chat_turns t WHERE t.sequence<? AND t.work_id<>'' ORDER BY t.sequence DESC LIMIT 1`,
+		before).Scan(&focus.CurrentWorkID, &focus.CurrentRunID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return focus, err
+	}
+	var encoded string
+	err = q.QueryRowContext(ctx, `SELECT focus_json FROM manager_chat_turns
+		WHERE sequence<? AND focus_json<>'' ORDER BY sequence DESC LIMIT 1`, before).Scan(&encoded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return focus, nil
+	}
+	if err != nil {
+		return focus, err
+	}
+	err = json.Unmarshal([]byte(encoded), &focus.CurrentFocus)
+	return focus, err
+}
+
+type conversationPage struct {
+	conversationFocus
+	Items      []Turn          `json:"items"`
+	NextCursor string          `json:"next_cursor,omitempty"`
+	Facts      json.RawMessage `json:"facts,omitempty"`
+	FactsError *Failure        `json:"facts_error,omitempty"`
+}
+
+func loadPage(ctx context.Context, db *sql.DB, before int64, limit int) (conversationPage, error) {
+	return transaction(ctx, db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (conversationPage, error) {
+		items, err := listTurns(ctx, tx, before, limit+1)
+		if err != nil {
+			return conversationPage{}, err
+		}
+		result := conversationPage{}
+		if len(items) > limit {
+			items = items[:limit]
+			result.NextCursor = strconv.FormatInt(items[limit-1].Sequence, 10)
+		}
+		slices.Reverse(items)
+		result.Items = items
+		result.conversationFocus, err = activeFocus(ctx, tx, math.MaxInt64)
+		return result, err
+	})
+}
+
+func transaction[T any](ctx context.Context, db *sql.DB, options *sql.TxOptions, run func(*sql.Tx) (T, error)) (T, error) {
+	var empty T
+	tx, err := db.BeginTx(ctx, options)
+	if err != nil {
+		return empty, err
+	}
+	defer tx.Rollback()
+	result, err := run(tx)
+	if err != nil {
+		return empty, err
+	}
+	if err := tx.Commit(); err != nil {
+		return empty, err
+	}
+	return result, nil
+}
+
+func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+var errRequestConflict = errors.New("request ID was already used for a different message")
+var errCannotRetry = errors.New("only the most recent failed message can be retried")
+
+func receive(ctx context.Context, db *sql.DB, request Request) (Turn, error) {
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return Turn{}, err
+	}
+	return transaction(ctx, db, nil, func(tx *sql.Tx) (Turn, error) {
+		var id, previous string
+		err := tx.QueryRowContext(ctx, `SELECT id,request_json FROM manager_chat_turns WHERE request_id=?`,
+			request.RequestID).Scan(&id, &previous)
+		if err == nil {
+			if previous != string(payload) {
+				return Turn{}, errRequestConflict
+			}
+			return turnByID(ctx, tx, id)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return Turn{}, err
+		}
+		id = platform.ID("MC")
+		at := now()
+		_, err = tx.ExecContext(ctx, `INSERT INTO manager_chat_turns(id,request_id,request_json,text,state,created_at,updated_at)
+			VALUES(?,?,?,?,'queued',?,?)`, id, request.RequestID, string(payload), request.Text, at, at)
+		if err != nil {
+			return Turn{}, err
+		}
+		return turnByID(ctx, tx, id)
+	})
+}
+
+func retry(ctx context.Context, db *sql.DB, id string) (Turn, error) {
+	return transaction(ctx, db, nil, func(tx *sql.Tx) (Turn, error) {
+		turn, err := turnByID(ctx, tx, id)
+		if err != nil || turn.State == "queued" || turn.State == "thinking" {
+			return turn, err
+		}
+		if turn.State != "failed" {
+			// A retry may finish before its HTTP receipt reaches the client.
+			if turn.attempt > 1 {
+				return turn, nil
+			}
+			return Turn{}, errCannotRetry
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state='queued',error_code='',error_message='',updated_at=?
+			WHERE id=? AND sequence=(SELECT MAX(sequence) FROM manager_chat_turns)`, now(), id)
+		if err != nil {
+			return Turn{}, err
+		}
+		rows, err := result.RowsAffected()
+		if err == nil && rows == 0 {
+			return Turn{}, errCannotRetry
+		}
+		if err != nil {
+			return Turn{}, err
+		}
+		return turnByID(ctx, tx, id)
+	})
+}

@@ -34,32 +34,32 @@ test('Manager uses an explicitly selected project across both chat surfaces and 
   await expect(picker.getByRole('option', { name: goal.title })).toHaveCount(0)
   await picker.selectOption(selected.id)
   const draft = '沿用显式项目的默认目录'
-  await chat.getByRole('textbox', { name: 'Manager 委托' }).fill(draft)
+  await chat.getByRole('textbox', { name: 'Manager 消息' }).fill(draft)
   await chat.getByRole('button', { name: minimizeName, exact: true }).click()
   await page.getByRole('button', { name: '关闭详情' }).click()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: 'Manager', exact: true }).click()
 
   const manager = page.getByRole('main')
-  const composer = manager.getByRole('textbox', { name: 'Manager 委托' })
+  const composer = manager.getByRole('textbox', { name: 'Manager 消息' })
   const cwd = manager.getByRole('textbox', { name: '运行主机目录' })
   await expect(manager.getByRole('combobox', { name: '关联项目' })).toHaveValue(selected.id)
   await expect(composer).toHaveValue(draft)
   await expect(cwd).toHaveValue('')
   await expect(cwd).toHaveAccessibleDescription(new RegExp(directory))
 
-  async function submit(prompt: string, override = '') {
-    await composer.fill(prompt)
+  async function submit(text: string, override = '') {
+    await composer.fill(text)
     await cwd.fill(override)
     await manager.getByRole('checkbox', { name: '新建独立委托' }).check()
-    const accepted = page.waitForResponse(response => response.url().endsWith('/api/v1/runs') && response.request().method() === 'POST')
-    await manager.getByRole('button', { name: '提交委托', exact: true }).click()
+    const accepted = page.waitForResponse(response => response.url().endsWith('/manager/chat/messages') && response.request().method() === 'POST')
+    await manager.getByRole('button', { name: '发送消息', exact: true }).click()
     const response = await accepted
     expect(response.status(), await response.text()).toBe(202)
-    expect(response.request().postDataJSON()).toMatchObject({ target_kind: 'manager', target: 'default', project_id: selected.id, cwd: override })
-    const run = await response.json()
-    const saved = await request.get(`/api/v1/runs/${run.id}`, { headers })
+    expect(response.request().postDataJSON()).toMatchObject({ text, project_id: selected.id, cwd: override })
+    const turn = await response.json()
+    const saved = await request.get('/api/v1/manager/chat', { headers })
     expect(saved.ok(), await saved.text()).toBeTruthy()
-    expect(await saved.json()).toMatchObject({ cwd: override || directory, project_id: selected.id })
+    expect((await saved.json()).items).toEqual(expect.arrayContaining([expect.objectContaining({ id: turn.id, text })]))
     await expect(composer).toHaveValue('')
   }
 
@@ -71,7 +71,7 @@ test('keyboard opens and minimizes Manager Chat and its draft survives workspace
   await connect(page)
   const launcher = page.getByRole('button', { name: launcherName, exact: true })
   const chat = page.getByRole('dialog', { name: panelName, exact: true })
-  const composer = chat.getByRole('textbox', { name: 'Manager 委托' })
+  const composer = chat.getByRole('textbox', { name: 'Manager 消息' })
   await expect(launcher).toBeVisible()
   await expect(chat).toBeHidden()
   await launcher.focus()
@@ -107,17 +107,17 @@ test('keyboard opens and minimizes Manager Chat and its draft survives workspace
   await expect(page).toHaveURL(/#\/plans$/)
 })
 
-test('a submitting delegation survives minimizing and navigating and is registered once', async ({ page, request }) => {
+test('a sending message survives minimizing and navigating and is registered once', async ({ page, request }) => {
   const prompt = '浏览器在途委托跨页面登记夹具'
-  const submissions: { prompt: string; request_id: string }[] = []
-  let runID = ''
+  const submissions: { text: string; request_id: string }[] = []
+  let turnID = ''
   let releaseReceipt!: () => void
   const holdReceipt = new Promise<void>(resolve => { releaseReceipt = resolve })
-  await page.route('**/api/v1/runs', async route => {
+  await page.route('**/api/v1/manager/chat/messages', async route => {
     if (route.request().method() !== 'POST') return route.continue()
     submissions.push(route.request().postDataJSON())
     const receipt = await route.fetch()
-    if (receipt.ok()) runID = (await receipt.json()).id
+    if (receipt.ok()) turnID = (await receipt.json()).id
     await holdReceipt
     await route.fulfill({ response: receipt })
   })
@@ -126,14 +126,14 @@ test('a submitting delegation survives minimizing and navigating and is register
     await connect(page, '/#/delivery')
     const launcher = page.getByRole('button', { name: launcherName, exact: true })
     const chat = page.getByRole('dialog', { name: panelName, exact: true })
-    const composer = chat.getByRole('textbox', { name: 'Manager 委托' })
+    const composer = chat.getByRole('textbox', { name: 'Manager 消息' })
     await expect(launcher).toBeVisible()
     await launcher.click()
     await chat.getByText('执行选项', { exact: true }).click()
     await chat.getByRole('checkbox', { name: '新建独立委托' }).check()
     await composer.fill(prompt)
-    await chat.getByRole('button', { name: '提交委托', exact: true }).click()
-    await expect.poll(() => runID).toMatch(/^R_/)
+    await chat.getByRole('button', { name: '发送消息', exact: true }).click()
+    await expect.poll(() => turnID).toMatch(/^MC_/)
     await expect(composer).toBeDisabled()
 
     await chat.getByRole('button', { name: minimizeName, exact: true }).click()
@@ -143,7 +143,7 @@ test('a submitting delegation survives minimizing and navigating and is register
     await launcher.click()
     await expect(composer).toHaveValue(prompt)
     await expect(composer).toBeDisabled()
-    await expect(chat.getByRole('button', { name: '正在提交…', exact: true })).toBeDisabled()
+    await expect(chat.getByRole('button', { name: '正在发送…', exact: true })).toBeDisabled()
 
     releaseReceipt()
     await expect(composer).toBeEnabled()
@@ -153,10 +153,10 @@ test('a submitting delegation survives minimizing and navigating and is register
     await expect(page).toHaveURL(/#\/missions$/)
     await expect(chat.getByRole('article', { name: prompt, exact: true })).toHaveCount(1)
     expect(submissions).toHaveLength(1)
-    expect(submissions[0]).toMatchObject({ prompt, request_id: expect.any(String) })
-    const saved = await request.get(`/api/v1/runs/${runID}`, { headers })
+    expect(submissions[0]).toMatchObject({ text: prompt, request_id: expect.any(String), independent: true })
+    const saved = await request.get('/api/v1/manager/chat', { headers })
     expect(saved.ok(), await saved.text()).toBeTruthy()
-    expect(await saved.json()).toMatchObject({ id: runID, prompt, target_kind: 'manager', independent: true })
+    expect((await saved.json()).items.filter((turn: { id: string }) => turn.id === turnID)).toHaveLength(1)
   } finally {
     releaseReceipt()
   }
@@ -166,10 +166,16 @@ test('the mobile chat launcher works over a deep-linked Work drawer and restores
   const result = await request.post('/api/v1/work', { headers, data: { title: '打开 Manager 前查看的原工作' } })
   expect(result.ok(), await result.text()).toBeTruthy()
   const work = await result.json()
-  const prompt = '移动端抽屉切换的本地 Run'
-  const created = await request.post('/api/v1/runs', { headers, data: { target_kind: 'manager', prompt, independent: true } })
+  const prompt = '请发起移动端抽屉验收工作。'
+  const created = await request.post('/api/v1/manager/chat/messages', { headers, data: { request_id: 'mobile-drawer-fixture', text: prompt, independent: true } })
   expect(created.ok(), await created.text()).toBeTruthy()
-  const run = await created.json()
+  const sent = await created.json()
+  let runID = ''
+  await expect.poll(async () => {
+    const history = await (await request.get('/api/v1/manager/chat', { headers })).json()
+    runID = history.items.find((turn: { id: string }) => turn.id === sent.id)?.run_id
+    return runID
+  }, { timeout: 15_000 }).toMatch(/^R_/)
   const width = 390
   const height = 740
   await page.setViewportSize({ width, height })
@@ -178,7 +184,7 @@ test('the mobile chat launcher works over a deep-linked Work drawer and restores
   const workDrawer = page.getByRole('dialog', { name: '工作详情', exact: true })
   const launcher = page.getByRole('button', { name: launcherName, exact: true })
   const chat = page.getByRole('dialog', { name: panelName, exact: true })
-  const composer = chat.getByRole('textbox', { name: 'Manager 委托' })
+  const composer = chat.getByRole('textbox', { name: 'Manager 消息' })
   await expect(workDrawer.getByRole('heading', { name: work.title })).toBeVisible()
   await expect(launcher).toBeVisible()
   await launcher.click()
@@ -194,8 +200,8 @@ test('the mobile chat launcher works over a deep-linked Work drawer and restores
   await expect(composer).toBeInViewport()
   await chat.getByRole('article', { name: prompt, exact: true }).getByRole('button', { name: '查看执行', exact: true }).click()
   const runDrawer = page.getByRole('dialog', { name: '执行详情', exact: true })
-  await expect(page).toHaveURL(new RegExp(`/run/${run.id}(?:\\?|$)`))
-  await expect(runDrawer.getByRole('heading', { name: prompt, exact: true })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`/run/${runID}(?:\\?|$)`))
+  await expect(runDrawer).toBeVisible()
   await expect(chat).toBeHidden()
   await runDrawer.getByRole('button', { name: '关闭详情', exact: true }).click()
   await expect(page).toHaveURL(workURL)
@@ -230,14 +236,16 @@ test('existing Manager Run deep links and the original sidebar entry are preserv
   await expect(page).toHaveURL(new RegExp(`/#/manager/run/${run.id}$`))
   await drawer.getByRole('button', { name: '关闭详情', exact: true }).click()
   await expect(page).toHaveURL(/#\/manager$/)
-  await expect(page.getByRole('article', { name: prompt, exact: true })).toBeVisible()
+  await expect(page.getByRole('article', { name: prompt, exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '执行记录', exact: true }).click()
+  await expect(page.getByRole('main').getByRole('button', { name: new RegExp(prompt) })).toBeVisible()
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByText('总览', { exact: true }).click()
   await nav.getByText('Manager', { exact: true }).click()
   await expect(page).toHaveURL(/#\/manager$/)
-  await expect(page.getByRole('textbox', { name: 'Manager 委托' })).toHaveCount(1)
-  await expect(page.getByRole('article', { name: prompt, exact: true })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Manager 消息' })).toHaveCount(1)
+  await expect(page.getByRole('article', { name: prompt, exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: minimizeName, exact: true }).click()
   await expect(page).toHaveURL(/#\/overview$/)
   await expect(page.getByRole('dialog', { name: panelName, exact: true })).toBeHidden()

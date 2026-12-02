@@ -130,7 +130,8 @@ func (p ModelPolicy) validate() error {
 	return nil
 }
 
-func (p ModelPolicy) resolvePreset(profile, purpose, requested string) (ModelPreset, error) {
+// ResolvePreset selects an explicit preset or a compatible role default.
+func (p ModelPolicy) ResolvePreset(profile, purpose, requested string) (ModelPreset, error) {
 	selected := requested
 	if selected == "" {
 		switch purpose {
@@ -160,7 +161,8 @@ func (p ModelPolicy) resolvePreset(profile, purpose, requested string) (ModelPre
 	return ModelPreset{}, invalid("model preset is not configured")
 }
 
-func (p ModelPolicy) resolveModel(profile, model, effort string) (ModelPreset, error) {
+// ResolveModel validates an explicit native choice against the runtime and catalog.
+func (p ModelPolicy) ResolveModel(profile, model, effort string) (ModelPreset, error) {
 	if err := validateNativeModel(profile, model, effort); err != nil {
 		return ModelPreset{}, err
 	}

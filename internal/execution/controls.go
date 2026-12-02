@@ -72,7 +72,7 @@ func holdRun(ctx context.Context, db *sql.DB, id string, hold bool) (Run, error)
 		if err != nil {
 			return Run{}, err
 		}
-		if !hold && (run.Status == "unknown" || run.NeedsReview || run.Error == cancellationPending) {
+		if !hold && (run.Status == "unknown" || run.NeedsReview || run.Error == cancellationPending || chatStopRequested(run)) {
 			return Run{}, conflict("reconcile this execution before resuming it")
 		}
 		if hold && !attemptMayBeActive(run) && run.Status != "queued" && !run.NeedsReview {
@@ -125,7 +125,7 @@ func cancelRun(ctx context.Context, db *sql.DB, id string) (Run, error) {
 		switch {
 		case run.Status == "queued":
 			return cancelQueued(ctx, tx, run)
-		case !attemptMayBeActive(run) || run.Error == cancellationPending:
+		case !attemptMayBeActive(run) || run.Error == cancellationPending || chatStopRequested(run):
 			return run, nil
 		}
 
@@ -159,6 +159,12 @@ func cancelRun(ctx context.Context, db *sql.DB, id string) (Run, error) {
 	terminal, err := cfg.inspect(ctx, run)
 	if err != nil || terminal.State != "finished" {
 		return Run{}, reject(409, "cancellation_unconfirmed", "wait for the recorded execution to stop, then retry cancellation or reconcile it")
+	}
+	if chatStopRequested(run) {
+		if err := settleChatWorkStop(ctx, db, run, terminal, cfg.evidence(run)); err != nil {
+			return Run{}, err
+		}
+		return getRun(ctx, db, run.ID)
 	}
 
 	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
@@ -201,7 +207,7 @@ func cancelQueued(ctx context.Context, tx *sql.Tx, run Run) (Run, error) {
 func cancelPreferredInputs(ctx context.Context, tx *sql.Tx, id, now string) error {
 	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
 		WHERE preferred_run=? AND state IN ('queued','claimed','parked')
-		AND EXISTS (SELECT 1 FROM events e WHERE e.id=pending_events.event_id AND e.kind IN ('manual',?))`, now, id, channelInput)
+		AND EXISTS (SELECT 1 FROM events e WHERE e.id=pending_events.event_id AND e.kind IN ('manual',?,?,?))`, now, id, channelInput, chatWorkInput, chatRevisionInput)
 	return err
 }
 
@@ -247,6 +253,8 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 			status, note = "failed", "operator confirmed the execution is inactive. Result unverified"
 			if run.Error == cancellationPending {
 				status, note = "cancelled", "operator confirmed that the cancelled execution is inactive"
+			} else if chatStopRequested(run) {
+				status, note = "cancelled", "operator confirmed that the previous Work execution is inactive"
 			}
 		}
 

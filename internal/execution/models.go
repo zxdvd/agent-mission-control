@@ -190,6 +190,14 @@ func Resolve(ctx context.Context, db *sql.DB, token string) (Run, error) {
 	return r, err
 }
 
+// ContextRevoked reports whether steering explicitly withdrew this issued
+// credential. The receipt survives retries, including new attempts of the Run.
+func ContextRevoked(ctx context.Context, db *sql.DB, token string) (bool, error) {
+	var revoked bool
+	err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM run_contexts WHERE hash=? AND revoked=1)", hashToken(token)).Scan(&revoked)
+	return revoked, err
+}
+
 type rejection struct {
 	status        int
 	code, message string

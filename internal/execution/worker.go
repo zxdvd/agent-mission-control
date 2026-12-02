@@ -231,14 +231,13 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		// A manual input attached to an explicit queued Run should claim that
 		// Run, rather than whichever other instruction shares its scope.
 		preferred := live.preferredRun
-		if preferred == "" && live.kind == channelInput {
-			// A retried channel message may no longer have a preferred Run.
-			// Do not attach it to any other message's still-queued Run.
+		if preferred == "" && isDistinctInput(live.kind) {
+			// A retried isolated input must keep its own fixed capture.
 			preferred = live.id
 		}
-		matchArgs := append([]any{live.scope, preferred, preferred}, bindingArgs(d, cfg.cwd)...)
+		matchArgs := append([]any{live.scope, preferred, preferred, isDistinctInput(live.kind)}, bindingArgs(d, cfg.cwd)...)
 		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
-            WHERE scope=? AND status='queued' AND (?='' OR id=?) AND `+runBindingSQL+`
+            WHERE scope=? AND status='queued' AND (?='' OR id=?) AND (? OR NOT `+ownsChatInputSQL+`) AND `+runBindingSQL+`
             ORDER BY created_at LIMIT 1`, matchArgs...))
 		if err == nil {
 			existing := r.Dispatch
@@ -284,7 +283,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			if err != nil || !sameExecutionModel(d.model, pinned) {
 				return empty, err
 			}
-		} else {
+		} else if live.kind != chatRevisionInput {
 			model, effort := d.model.modelAndEffort()
 			sessionID, err := scanString(tx.QueryRowContext(ctx, `SELECT s.id FROM sessions s JOIN runs r ON r.session_id=s.id
                  WHERE r.scope=? AND r.project_id=? AND r.status='finished' AND r.profile=? AND s.host=? AND s.cwd=? AND s.store_ref=? AND s.native_id<>'' AND s.paused=0
@@ -329,10 +328,10 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
             AND COALESCE(NULLIF(p.cwd,''),?)=?
             AND p.model_selection=?
             AND (p.preferred_run='' OR p.preferred_run=? OR p.id=?)
-            AND (p.id=? OR (e.kind<>? AND ?<>?))
+            AND (p.id=? OR (e.kind<>? AND e.kind NOT IN `+chatInputKindsSQL+` AND ?=0))
             AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, live.kind, channelInput)
+          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, isDistinctInput(live.kind))
 		if err != nil {
 			return empty, err
 		}
@@ -422,11 +421,9 @@ func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launc
 		}
 		policy = &settings
 	}
-	script, err := cfg.prepare(ctx, r, plan.session, plan.token, policy)
-	if err != nil {
-		return failRun(ctx, db, r, "failed", "Runtime preparation failed: "+err.Error(), true)
-	}
-	// Reconcile or cancel may have taken ownership while the launch was prepared.
+	script, preparationErr := cfg.prepare(ctx, r, plan.session, plan.token, policy)
+	// Stop confirmation shares this lock with the last admission check and
+	// the HC call. No older attempt can launch after its stop was confirmed.
 	defer lockRunMutation(r.ID)()
 	latest, err := getRun(ctx, db, r.ID)
 	if err != nil {
@@ -434,7 +431,14 @@ func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launc
 	}
 	if latest.Status != "starting" || latest.ManualHold || latest.Attempt != r.Attempt {
 		_ = os.Remove(script)
+		if latest.Status == "starting" && latest.Attempt == r.Attempt && latest.SubmittedAt == "" &&
+			latest.ExecutionRef == "" && chatStopRequested(latest) {
+			return settleChatWorkStop(ctx, db, latest, terminal{}, runtimeEvidence{})
+		}
 		return nil
+	}
+	if preparationErr != nil {
+		return failRun(ctx, db, r, "failed", "Runtime preparation failed: "+preparationErr.Error(), true)
 	}
 	var currentInputs int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM run_inputs i JOIN pending_events p ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed'`, r.ID).Scan(&currentInputs); err != nil {
@@ -507,6 +511,11 @@ func checkRunning(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 			return ctx.Err()
 		}
 		if r.ManualHold {
+			if r.Error == chatStopPending {
+				if err := observeChatWorkStop(ctx, db, cfg, r); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		term, err := cfg.inspect(ctx, r)

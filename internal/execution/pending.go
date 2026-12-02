@@ -281,20 +281,9 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 				return prior, err
 			}
 		}
-		if err := normalizeDispatch(ctx, tx, &d, false); err != nil {
+		d, err = prepareDispatch(ctx, tx, request, authority, false)
+		if err != nil {
 			return Run{}, err
-		}
-		if err := resolveDispatchModel(ctx, tx, &d, authority, request.Profile); err != nil {
-			return Run{}, err
-		}
-		if err := validateSelectedProject(ctx, tx, d.ProjectID); err != nil {
-			return Run{}, err
-		}
-		if err := resolveDispatchCWD(ctx, tx, &d); err != nil {
-			return Run{}, err
-		}
-		if strings.TrimSpace(d.Prompt) == "" {
-			return Run{}, invalid("prompt is required")
 		}
 		now, id := nowStamp(), platform.ID("R")
 		scope, err := dispatchScope(ctx, tx, d, id)
@@ -310,6 +299,7 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		r, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
             WHERE (scope=? OR scope IN (SELECT old_scope FROM execution_scope_redirects WHERE scope=?))
               AND `+eligible+" AND "+runBindingSQL+`
+              AND NOT `+ownsChatInputSQL+`
             ORDER BY CASE status WHEN 'queued' THEN 1 ELSE 0 END,created_at LIMIT 1`, matchArgs...))
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -359,6 +349,32 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 	}
 	err = annotateRunStatus(ctx, db, readQueueSnapshot(ctx, db), &run)
 	return run, err
+}
+
+func prepareDispatch(ctx context.Context, tx *sql.Tx, d Dispatch, authority modelAuthority, modelChosen bool) (Dispatch, error) {
+	profile := d.Profile
+	if err := normalizeDispatch(ctx, tx, &d, false); err != nil {
+		return d, err
+	}
+	if modelChosen {
+		if err := d.modelRequest.normalize(); err != nil {
+			return d, err
+		}
+	} else {
+		if err := resolveDispatchModel(ctx, tx, &d, authority, profile); err != nil {
+			return d, err
+		}
+	}
+	if err := validateSelectedProject(ctx, tx, d.ProjectID); err != nil {
+		return d, err
+	}
+	if err := resolveDispatchCWD(ctx, tx, &d); err != nil {
+		return d, err
+	}
+	if strings.TrimSpace(d.Prompt) == "" {
+		return d, invalid("prompt is required")
+	}
+	return d, nil
 }
 
 func createRun(ctx context.Context, tx *sql.Tx, d Dispatch, id, scope, now string) (Run, error) {

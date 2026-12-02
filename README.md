@@ -165,9 +165,16 @@ Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless man
 
 For optional inbound chat messages and replies in the original conversation, see the [Feishu Manager setup](docs/feishu-manager.md).
 
-Open **Manager Chat** from the floating button on any workspace page, including when a work or artifact detail is open. You can minimize the chat or switch pages and come back to your draft in the same tab.
+Open **Manager Chat** from the floating button on any workspace page, including inside a Work or artifact detail. The floating and full-page views show the same saved conversation. You can minimize the chat or switch pages and come back to your draft in the same tab.
 
-Manager Chat defaults to DSH Headless. On a Codex-only host, select **Codex · Herdr Core** in the delegation composer. The selected runtime uses the Manager execution slot.
+Manager Chat uses your explicit model choice or a compatible role preset. With no selection, it uses DSH Headless if installed and Codex otherwise. To select a runtime yourself, open **执行选项**. The Manager can respond, clarify an ambiguous request, or accept an assignment. Open a CR detail and ask `这个 CR 怎么样？`, then follow up with `刚才那个 CR 呢？` after switching pages. The conversation keeps the chosen artifact. It reads the latest cached facts in PMC with their observation times. For a fresh provider check, refresh the artifact and wait for the result before asking again.
+
+An accepted assignment links to its Work and Run. To continue or revise an existing assignment, refer to that Work, for example `继续 W_…，先核对最新评审意见。`. A verified Work ID or known artifact link also lets you refer to older records. Ask `先暂停这个工作。` to pause a linked responsibility. If an earlier execution still needs confirmation, its status stays visible while a replacement waits. The **加载更早消息** control opens older turns, and linked receipts show current Run state and recorded checkpoints.
+
+The Web conversation sends a bounded selection of recent messages and referenced workspace facts to the configured model provider. A reply-only turn is a tool-free model call. Work and explicit Manager Runs use the normal Herdr execution scheduler.
+
+- **Codex conversation.** Install Codex so PMC can read its effective configuration through `app-server`. Configure a model and API-key access to a Responses API endpoint that accepts structured JSON output. PMC supports `OPENAI_API_KEY`, a native API-key login with file storage, or a compatible custom Responses provider with its configured bearer or `env_key` credential. The endpoint uses HTTPS, with HTTP available for loopback fixtures. A native ChatGPT or OAuth-only login requires a separate supported API-key provider for Web conversation.
+- **DSH conversation.** Use a compatible DSH Headless profile with a configured model provider. PMC verifies that the profile supports a model-only call with the headless Agent runner disabled. An unavailable or unsupported provider appears as a conversation error. Configure an available provider and retry the saved message.
 
 Create a project in **目标与项目** or use the CLI. You can set its default working directory to an absolute path on the execution host. Goals and services can still be created under the same menu. A Manager can use the same CLI commands as the person operating the workspace.
 
@@ -182,7 +189,7 @@ For a new execution, an explicit `--cwd` overrides the project's directory. A re
 
 Changing the project directory affects new dispatches and future schedule occurrences. A manual request or schedule occurrence that has already queued with a project directory keeps that directory.
 
-Manager delegations continue the existing Manager scope by default. To start a separate delegation, select **新建独立委托** or run `pmc run dispatch --manager default --independent --prompt 'Describe the new task'`. It starts with separate inputs and session history, and leaves any earlier missing checkpoint for reconciliation.
+For a separate chat assignment, select **新建独立委托** and describe the new work. For an explicit Manager Run, use `pmc run dispatch --manager default --independent --prompt 'Describe the new task'`. This command uses the Manager slot and creates a separate execution scope, leaving any earlier missing checkpoint available for reconciliation.
 
 After upgrading from `5d2489a`, the receipt for a Manager follow-up accepted on the same binding may still show the earlier run ID. Use Pending or `pmc pending list --target-kind manager --target default --json` to find the original input, and keep it queued to avoid a duplicate independent dispatch. After confirming the earlier run's terminals are inactive and checking its external results, run `pmc run reconcile RUN_ID --confirmed-inactive --retry=false`. The scheduler can then claim the original queued follow-up once when a slot is available.
 
@@ -192,17 +199,17 @@ An agent reads `pmc context` for its assigned inputs and submits `pmc checkpoint
 
 ### Model preferences and selection
 
-In **设置 → 模型设置**, use **模型使用偏好** to describe which models you have and when to use them. You can also save a preference by sending a message to Manager Chat.
+In **设置 → 模型设置**, use **模型使用偏好** to describe which models you have and when to use them. Manager Chat can discuss those preferences. Save standing guidance in Settings or through the CLI. Instructions about the model for a single task apply to that task.
 
-> 把以下内容保存为模型使用偏好：我有 ab、cd、ef。日常整理优先 ab，复杂分析优先 cd，独立审查优先 ef。请记录选择理由。
-
-Replace the example names with model IDs available to your runtime. The Manager can read the latest settings revision and save the requested preference through the CLI. Use an explicit save request to change the standing preference. Instructions about the model for a single task apply to that task. The Manager can use the standing preference for later delegations. Its own launch uses the explicit selection, a compatible role default, or the runtime default.
+Replace the example names below with model IDs available to your runtime. The Manager can use the standing preference for later delegations. Its own launch uses the explicit selection, a compatible role default, or the runtime default.
 
 ```sh
 revision=$(pmc settings models get --json | jq -er .revision)
 pmc settings models update --revision "$revision" \
   --guidance '我有 ab、cd、ef。日常整理优先 ab，复杂分析优先 cd，独立审查优先 ef。请记录选择理由。'
 ```
+
+To have an Agent apply the same settings change, request it as an explicit Work assignment in Manager Chat or dispatch `pmc run dispatch --manager default --prompt '把以下内容保存为模型使用偏好：日常整理优先 ab，独立审查优先 ef。'`. The Agent can read the latest revision and apply the change through the CLI. The task card records acceptance and progress. A saved setting can be confirmed from the recorded execution result or by reading Settings.
 
 With an empty catalog, a delegation can name a native model directly. For example, `pmc run dispatch --work WORK_ID --profile codex --model MODEL_ID --model-effort high --prompt 'Review the release'`.
 

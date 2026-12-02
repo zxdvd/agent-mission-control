@@ -1,0 +1,136 @@
+package managerchat
+
+import (
+	"database/sql"
+	"errors"
+	"math"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+
+func (s *Service) Register(router chi.Router) {
+	router.Get("/manager/chat", s.history)
+	router.Post("/manager/chat/messages", s.message)
+	router.Post("/manager/chat/messages/{id}/retry", s.retry)
+}
+
+func (s *Service) history(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	limit := 30
+	if raw := query.Get("limit"); raw != "" {
+		size, err := strconv.Atoi(raw)
+		if err != nil || size < 1 || size > 100 {
+			platform.Error(w, http.StatusBadRequest, "invalid_limit", "Chat page limit must be from 1 to 100.")
+			return
+		}
+		limit = size
+	}
+	before := int64(math.MaxInt64)
+	if cursor := query.Get("cursor"); cursor != "" {
+		sequence, err := strconv.ParseInt(cursor, 10, 64)
+		if err != nil || sequence < 1 {
+			platform.Error(w, http.StatusBadRequest, "invalid_cursor", "Chat history cursor is invalid.")
+			return
+		}
+		before = sequence
+	}
+	result, err := loadPage(r.Context(), s.db, before, limit)
+	if err != nil {
+		chatError(w, err)
+		return
+	}
+	if query.Get("include_facts") == "true" && s.config.LoadFacts != nil &&
+		(result.CurrentFocus != nil || result.CurrentWorkID != "" || result.CurrentRunID != "") {
+		result.Facts, err = s.config.LoadFacts(r.Context(), s.db, ReasoningInput{
+			CurrentFocus: result.CurrentFocus, CurrentWorkID: result.CurrentWorkID, CurrentRunID: result.CurrentRunID,
+		})
+		if err != nil {
+			result.Facts = nil
+			result.FactsError = &Failure{Code: "chat_context_unavailable", Message: "Manager could not load current workspace facts."}
+		}
+	}
+	platform.JSON(w, http.StatusOK, result)
+}
+
+func (s *Service) message(w http.ResponseWriter, r *http.Request) {
+	if s.config.Hold {
+		platform.Error(w, http.StatusServiceUnavailable, "chat_held", "Manager chat is held until the restored workspace is confirmed.")
+		return
+	}
+	var request Request
+	if !platform.Decode(w, r, &request) {
+		return
+	}
+	request.Text = strings.TrimSpace(request.Text)
+	if err := validateRequest(request); err != nil {
+		platform.Error(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	result, err := receive(r.Context(), s.db, request)
+	if err != nil {
+		chatError(w, err)
+		return
+	}
+	if result.State == "queued" {
+		s.notify()
+	}
+	platform.JSON(w, http.StatusAccepted, result)
+}
+
+func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
+	if s.config.Hold {
+		platform.Error(w, http.StatusServiceUnavailable, "chat_held", "Manager chat is held until the restored workspace is confirmed.")
+		return
+	}
+	result, err := retry(r.Context(), s.db, chi.URLParam(r, "id"))
+	if err != nil {
+		chatError(w, err)
+		return
+	}
+	if result.State == "queued" {
+		s.notify()
+	}
+	platform.JSON(w, http.StatusAccepted, result)
+}
+
+func validateRequest(request Request) error {
+	if !requestIDPattern.MatchString(request.RequestID) {
+		return errors.New("A stable request_id of at most 128 characters is required.")
+	}
+	if request.Text == "" || utf8.RuneCountInString(request.Text) > maxMessageRunes || strings.ContainsRune(request.Text, 0) {
+		return errors.New("Message text must contain 1 to 8000 characters and no null character.")
+	}
+	if request.Profile != "" && request.Profile != "codex" && request.Profile != "dsh" {
+		return errors.New("Manager profile must be codex or dsh.")
+	}
+	for _, option := range []string{request.ProjectID, request.CWD, request.ModelPreset, request.Model, request.ModelEffort, request.ModelReason, request.ModelRole} {
+		if len(option) > 4096 || strings.ContainsAny(option, "\r\n\x00") {
+			return errors.New("Invalid execution option.")
+		}
+	}
+	if request.Focus != nil && (!requestIDPattern.MatchString(request.Focus.ID) || !requestIDPattern.MatchString(request.Focus.Kind)) {
+		return errors.New("Focus requires a record kind and ID.")
+	}
+	return nil
+}
+
+func chatError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errRequestConflict):
+		platform.Error(w, http.StatusConflict, "request_conflict", err.Error())
+	case errors.Is(err, errCannotRetry):
+		platform.Error(w, http.StatusConflict, "retry_conflict", err.Error())
+	case errors.Is(err, sql.ErrNoRows):
+		platform.Error(w, http.StatusNotFound, "not_found", "Conversation message was not found.")
+	default:
+		platform.Error(w, http.StatusInternalServerError, "chat_unavailable", "Manager chat could not access the saved conversation.")
+	}
+}
