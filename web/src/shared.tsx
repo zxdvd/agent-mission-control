@@ -150,7 +150,7 @@ type LoadState<T> = {
   error: string
 }
 
-export function useData<T>(key: string, load: (signal: AbortSignal) => Promise<T>) {
+export function useData<T>(key: string, load: (signal: AbortSignal) => Promise<T>, enabled = true) {
   const { revision, authRevision } = useApp()
   const [reloads, setReloads] = useState(0)
   const [state, setState] = useState<LoadState<T>>({ key, authRevision, loading: true, error: '' })
@@ -159,6 +159,7 @@ export function useData<T>(key: string, load: (signal: AbortSignal) => Promise<T
 
   const reload = useCallback(() => setReloads((count) => count + 1), [])
   useEffect(() => {
+    if (!enabled) return
     const controller = new AbortController()
     const signal = controller.signal
     setState((previous) => ({
@@ -185,7 +186,7 @@ export function useData<T>(key: string, load: (signal: AbortSignal) => Promise<T
       }))
     })
     return () => controller.abort()
-  }, [key, revision, authRevision, reloads])
+  }, [key, revision, authRevision, reloads, enabled])
 
   if (state.key !== key || state.authRevision !== authRevision) {
     return { data: undefined, loading: true, error: '', reload }

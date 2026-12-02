@@ -47,3 +47,87 @@ button.operations-title:hover { color: var(--accent); }
 .operations-feishu-code .row { flex-wrap: wrap; }
 .operations-feishu-code code { overflow-wrap: anywhere; }
 .operations-feishu-binding { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.with-manager-launcher .page { padding-bottom: 74px; }
+.manager-launcher, .manager-float {
+  position: fixed;
+  inset-inline-end: max(14px, env(safe-area-inset-right));
+  inset-block-end: max(14px, env(safe-area-inset-bottom));
+  z-index: 19;
+  box-shadow: var(--shadow);
+}
+.manager-launcher.btn {
+  padding-inline: 13px;
+  min-height: 40px;
+  background: var(--panel);
+  color: var(--accent);
+  border-color: var(--strongline);
+}
+.manager-launcher.btn:hover { background: var(--accent-soft); }
+.drawer-chat-launcher { flex-shrink: 0; }
+.manager-float {
+  display: flex;
+  flex-direction: column;
+  width: min(435px, calc(100% - 28px));
+  height: min(565px, calc(100dvh - 52px));
+  border: 1px solid var(--strongline);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.manager-float-over-drawer { z-index: 22; }
+.manager-float-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px 8px 14px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.manager-float-header h2 { display: flex; align-items: center; gap: 7px; font-size: 15px; margin: 0; }
+.manager-float-header h2 .icon { color: var(--accent); }
+.manager-float-header > .row { flex-shrink: 0; }
+.manager-minimize-mark { width: 12px; height: 2px; border-radius: 1px; background: currentColor; }
+.manager-float-history { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 12px; }
+.manager-float-history .chat-msg { margin-block: 10px; }
+.manager-float-history .chat-bubble { padding: 8px 10px; }
+.manager-float .chat-composer {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 9px 11px 11px;
+  border-width: 1px 0 0;
+  border-radius: 0 0 12px 12px;
+  box-shadow: none;
+  background: var(--panel);
+}
+.manager-float .chat-composer textarea {
+  display: block;
+  resize: none;
+  min-height: 58px;
+  padding: 6px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--subtle);
+}
+.manager-float .chat-composer textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.manager-float-options { margin: 7px 0; }
+.manager-float-options summary { width: fit-content; cursor: pointer; font-size: 12px; }
+.manager-float-options-fields { max-height: min(195px, 27dvh); overflow: auto; margin-top: 7px; }
+.manager-float-options-fields .operations-manager-mode { margin-bottom: 4px; }
+.manager-float .inline-alert { margin: 6px 0; }
+@media (min-width: 1050px) {
+  .drawer.manager-chat-behind[aria-hidden="true"] { visibility: visible; }
+  .manager-float-over-drawer { inset-inline-end: calc(555px + max(14px, env(safe-area-inset-right))); }
+}
+@media (max-width: 600px) {
+  .manager-launcher, .manager-float {
+    inset-inline-end: max(9px, env(safe-area-inset-right));
+    inset-block-end: max(9px, env(safe-area-inset-bottom));
+  }
+  .manager-float { width: min(435px, calc(100% - 18px)); }
+  .manager-float .chat-composer textarea { font-size: 16px; }
+}
+@media (max-height: 370px) {
+  .manager-float { height: calc(100dvh - 24px); overflow: auto; }
+  .manager-float-history { min-height: 36px; }
+}

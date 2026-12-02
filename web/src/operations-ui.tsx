@@ -13,14 +13,15 @@ export function withQuery(path: string, values: Record<string, string | undefine
   return query.size ? `${path}?${query}` : path
 }
 
-export function useList<T extends ListPage = ListPage>(path: string) {
+export function useList<T extends ListPage = ListPage>(path: string, enabled = true) {
   const [pages, setPages] = useState<string[]>([''])
   const cursor = pages[pages.length - 1]
   const url = cursor ? `${path}${path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : path
-  const result = useData<T>(url, signal => api<T>(url, { signal }))
+  const result = useData<T>(url, signal => api<T>(url, { signal }), enabled)
   const next = result.data?.next_cursor
   return {
     ...result,
+    first: pages.length > 1 ? () => setPages(['']) : undefined,
     previous: pages.length > 1 ? () => setPages(pages.slice(0, -1)) : undefined,
     next: next && next !== cursor ? () => setPages([...pages, next]) : undefined,
   }

@@ -163,6 +163,8 @@ Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless man
 
 For optional inbound chat messages and replies in the original conversation, see the [Feishu Manager setup](docs/feishu-manager.md).
 
+Open **Manager Chat** from the floating button on any workspace page, including when a work or artifact detail is open. You can minimize the chat or switch pages and come back to your draft in the same tab.
+
 Manager Chat defaults to DSH Headless. On a Codex-only host, select **Codex · Herdr Core** in the delegation composer. The selected runtime uses the Manager execution slot. You can enter an absolute project directory on the server host or leave it blank to use `PMC_AGENT_CWD`.
 
 Manager delegations continue the existing Manager scope by default. To start a separate delegation, select **新建独立委托** or run `pmc run dispatch --manager default --independent --prompt 'Describe the new task'`. It starts with separate inputs and session history, and leaves any earlier missing checkpoint for reconciliation.

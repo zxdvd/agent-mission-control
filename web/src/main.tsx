@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { Overview, AttentionDetail, UpdateDetail, AttentionCreate, UpdateCreate } from './Overview'
 import { Delivery, ArtifactDetail, ArtifactCreate, VerificationDetail } from './Delivery'
 import { Work, Missions, Plans, WorkDetail, MissionDetail, PlanDetail, WorkCreate, MissionCreate, PlanCreate } from './Planning'
-import { Schedules, Activity, Settings, Manager, RunDetail, ScheduleDetail, ScheduleCreate, RunCreate } from './Operations'
+import { Schedules, Activity, Settings, Manager, ManagerSession, RunDetail, ScheduleDetail, ScheduleCreate, RunCreate } from './Operations'
 import { automaticNav, createTitles, details, isCreateKind, isDetailKind, isPage, navItems, otherNav, readRoute, routeHash, workspaceNav } from './navigation'
 import type { CreateKind, DetailKind, DetailTab, Page, Route } from './navigation'
 import { AppContext, api, authRequiredEvent, hasSessionToken, Icon, setSessionToken, useData } from './shared'
@@ -12,7 +12,7 @@ import type { Theme } from './shared'
 import { AuthPrompt, Modal, Search } from './overlays'
 import './styles.css'
 
-const pages: Record<Page, ComponentType> = {
+const pages: Record<Exclude<Page, 'manager'>, ComponentType> = {
   overview: Overview,
   delivery: Delivery,
   work: Work,
@@ -21,7 +21,6 @@ const pages: Record<Page, ComponentType> = {
   schedules: Schedules,
   activity: Activity,
   settings: Settings,
-  manager: Manager,
 }
 
 const detailComponents: Record<DetailKind, ComponentType<{ id: string }>> = {
@@ -66,7 +65,7 @@ function startTheme(): Theme {
 
 function focusableElements(panel: HTMLElement): HTMLElement[] {
   return Array.from(panel.querySelectorAll<HTMLElement>(
-    'button:not([disabled]), a[href], input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]',
+    'button:not([disabled]), a[href], input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]',
   )).filter((element) => element.tabIndex >= 0 && element.getClientRects().length > 0)
 }
 
@@ -138,15 +137,28 @@ function App() {
   const [modalPanel, setModalPanel] = useState<HTMLDivElement | null>(null)
   const [authPanel, setAuthPanel] = useState<HTMLDivElement | null>(null)
   const [menuPanel, setMenuPanel] = useState<HTMLElement | null>(null)
+  const [chatPanel, setChatPanel] = useState<HTMLElement | null>(null)
+  const [chatStarted, setChatStarted] = useState(route.page === 'manager')
+  const [chatOpen, setChatOpen] = useState(false)
+  const [chatDetailKey, setChatDetailKey] = useState('')
   const [toast, setToast] = useState<{ text: string; sequence: number }>()
   const [revision, setRevision] = useState(0)
   const [authRevision, setAuthRevision] = useState(0)
   const contentRef = useRef<HTMLDivElement>(null)
   const returnFocus = useRef<HTMLElement>(null)
+  const floatingLauncher = useRef<HTMLButtonElement>(null)
+  const drawerLauncher = useRef<HTMLButtonElement>(null)
+  const restoreLauncher = useRef(false)
+  const lastWorkspace = useRef<Route>({ page: 'overview', query: new URLSearchParams() })
+  const previousChatDetail = useRef<{ page: Page; run: string; detail: NonNullable<Route['detail']> } | null>(null)
 
+  const detailKey = route.detail ? `${route.detail.kind}:${route.detail.id}` : ''
+  const chatAllowed = route.page !== 'manager' && !authOpen && !modal && !menuOpen
+  const chatVisible = chatAllowed && chatOpen && (!detailKey || detailKey === chatDetailKey)
+  const chatOverDrawer = chatVisible && Boolean(detailKey)
   const blocked = Boolean(authOpen || modal || route.detail)
   const layered = blocked || menuOpen
-  const panel = authOpen ? authPanel : modal ? modalPanel : route.detail ? drawerPanel : menuOpen ? menuPanel : null
+  const panel = authOpen ? authPanel : modal ? modalPanel : chatOverDrawer ? chatPanel : route.detail ? drawerPanel : menuOpen ? menuPanel : null
 
   const rememberFocus = useCallback(() => {
     if (returnFocus.current === null && document.activeElement instanceof HTMLElement &&
@@ -156,8 +168,32 @@ function App() {
   }, [])
 
   const focusKey = authOpen ? 'auth' : modal ? (modal.kind === 'create' ? modal.entity : modal.kind) :
-    route.detail ? route.detail.kind + ':' + route.detail.id : 'menu'
+    chatOverDrawer ? 'manager-chat' : detailKey || 'menu'
   useOverlayFocus(panel, layered, focusKey, returnFocus)
+
+  useLayoutEffect(() => {
+    if (chatPanel && !chatOverDrawer) {
+      const target = chatPanel.querySelector<HTMLElement>('[data-autofocus]') ?? chatPanel
+      target.focus({ preventScroll: true })
+    }
+  }, [chatPanel, chatOverDrawer])
+
+  useEffect(() => {
+    if (!restoreLauncher.current || chatVisible) return
+    if (route.detail && (!drawerPanel || panel !== drawerPanel)) return
+    restoreLauncher.current = false
+    const launcher = route.detail ? drawerLauncher.current : floatingLauncher.current
+    launcher?.focus({ preventScroll: true })
+  }, [chatVisible, drawerPanel, panel, route.detail, route.page])
+
+  useEffect(() => {
+    if (route.page === 'manager') setChatStarted(true)
+    else if (!route.create) lastWorkspace.current = route
+    if (previousChatDetail.current &&
+        (route.page !== previousChatDetail.current.page || detailKey !== `run:${previousChatDetail.current.run}`)) {
+      previousChatDetail.current = null
+    }
+  }, [route, detailKey])
 
   useEffect(() => {
     const sync = () => {
@@ -232,12 +268,42 @@ function App() {
     navigateTo({ page: route.page, query: route.query, detail: { kind, id } })
   }, [navigateTo, rememberFocus, route])
 
+  const showChat = useCallback((opener: HTMLButtonElement) => {
+    opener.focus({ preventScroll: true })
+    setChatStarted(true)
+    setChatDetailKey(detailKey)
+    setChatOpen(true)
+  }, [detailKey])
+
+  const minimizeChat = useCallback(() => {
+    restoreLauncher.current = true
+    setChatOpen(false)
+    setChatDetailKey('')
+    if (route.page === 'manager') navigateTo(lastWorkspace.current, true)
+  }, [navigateTo, route.page])
+
+  const showChatRun = useCallback((id: string) => {
+    if (route.detail?.kind === 'run' && route.detail.id === id) {
+      setChatDetailKey('')
+      return
+    }
+    if (route.detail) previousChatDetail.current = { page: route.page, run: id, detail: route.detail }
+    open('run', id)
+  }, [open, route.detail, route.page])
+
   const close = useCallback(() => {
     if (authOpen) setAuthOpen(false)
     else if (ephemeralModal) setModal(undefined)
-    else if (route.create || route.detail) navigateTo({ page: route.page, query: route.query }, true)
+    else if (chatVisible) minimizeChat()
+    else if (route.create || route.detail) {
+      const previous = previousChatDetail.current
+      const detail = previous?.page === route.page && route.detail?.kind === 'run' && previous.run === route.detail.id
+        ? previous.detail : undefined
+      previousChatDetail.current = null
+      navigateTo({ page: route.page, query: route.query, detail }, true)
+    }
     else setMenuOpen(false)
-  }, [authOpen, ephemeralModal, navigateTo, route])
+  }, [authOpen, chatVisible, ephemeralModal, minimizeChat, navigateTo, route])
 
   const notify = useCallback((text: string) => {
     setToast((previous) => ({ text, sequence: (previous?.sequence ?? 0) + 1 }))
@@ -295,14 +361,14 @@ function App() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !authOpen && modal?.kind !== 'create') {
         event.preventDefault()
         showSearch()
-      } else if (event.key === 'Escape' && layered) {
+      } else if (event.key === 'Escape' && (layered || chatVisible)) {
         event.preventDefault()
         close()
       }
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
-  }, [authOpen, close, layered, modal?.kind, showSearch])
+  }, [authOpen, chatVisible, close, layered, modal?.kind, showSearch])
 
   useEffect(() => {
     const phone = window.matchMedia('(max-width: 600px)')
@@ -317,7 +383,7 @@ function App() {
     authenticate: authorize, authorize, signOut, authenticated: hasSessionToken(), revision, authRevision,
   }
 
-  const View = pages[route.page]
+  const View = route.page === 'manager' ? null : pages[route.page]
   const detail = route.detail
   const copyIDLabel = detail?.kind === 'work' ? '复制工作 ID' : detail?.kind === 'run' ? '复制 Run ID' : ''
   const DetailView = detail ? detailComponents[detail.kind] : null
@@ -333,7 +399,8 @@ function App() {
   }
 
   return <AppContext.Provider value={context}>
-    <div className="app" inert={blocked}>
+    <ManagerSession enabled={chatStarted || !View} visible={chatVisible || (!View && !layered)}>
+    <div className={`app${chatAllowed && !detail ? ' with-manager-launcher' : ''}`} inert={blocked}>
       <aside id="sidebar" className={`sidebar ${menuOpen ? 'mobile-open' : ''}`} ref={setMenuPanel}
         aria-label={menuOpen ? '主导航菜单' : undefined} aria-modal={menuOpen ? true : undefined}
         role={menuOpen ? 'dialog' : undefined} tabIndex={-1}>
@@ -343,14 +410,16 @@ function App() {
         <Topbar page={route.page} onMenu={() => { rememberFocus(); setMenuOpen(true) }}
           onSearch={showSearch} onCreate={() => open('create', defaultCreate[route.page])} />
         <div id="content" className="content" tabIndex={-1} ref={contentRef}>
-          <div className={route.page === 'overview' ? 'page overview-page' : 'page'}><View /></div>
+          <div className={route.page === 'overview' ? 'page overview-page' : 'page'}>
+            {View ? <View /> : <Manager onOpenRun={id => open('run', id)} onMinimize={minimizeChat} />}
+          </div>
         </div>
       </main>
     </div>
     {layered && <div className="overlay open" onClick={close} aria-hidden="true" />}
-    {detail && DetailView && <aside className="drawer open" role="dialog" aria-modal="true"
-      aria-label={details[detail.kind].title} aria-hidden={Boolean(modal || authOpen)}
-      inert={Boolean(modal || authOpen)} ref={setDrawerPanel} tabIndex={-1}>
+    {detail && DetailView && <aside className={`drawer open${chatOverDrawer ? ' manager-chat-behind' : ''}`} role="dialog" aria-modal="true"
+      aria-label={details[detail.kind].title} aria-hidden={Boolean(modal || authOpen || chatOverDrawer)}
+      inert={Boolean(modal || authOpen || chatOverDrawer)} ref={setDrawerPanel} tabIndex={-1}>
       <div className="drawer-top">
         <div className="row"><span className="small bold">{details[detail.kind].title}</span>
           {copyIDLabel ? <button className="link mono muted drawer-id-copy" type="button"
@@ -359,6 +428,8 @@ function App() {
             {detail.id}<Icon name="copy" size="sm" />
           </button> : <span className="mono muted">{detail.id}</span>}</div>
         <div className="row">
+          {View && <button className="iconbtn drawer-chat-launcher" type="button" aria-label="打开 Manager Chat" title="Manager Chat" aria-haspopup="dialog"
+            ref={drawerLauncher} onClick={event => showChat(event.currentTarget)}><Icon name="chat" /></button>}
           <button className="iconbtn" type="button" aria-label="复制详情链接" title="复制详情链接"
             onClick={() => void copyText(window.location.href, '已复制详情链接', '可从地址栏复制详情链接')}><Icon name="copy" size="sm" /></button>
           <button className="iconbtn" type="button" data-autofocus aria-label="关闭详情" onClick={close}><Icon name="x" /></button>
@@ -368,6 +439,12 @@ function App() {
         ? <DetailView key={detail.id} id={detail.id} />
         : <div className="drawer-main" key={detail.kind + ':' + detail.id}><DetailView id={detail.id} /></div>}
     </aside>}
+    {chatAllowed && !detail && !chatVisible && <button className="manager-launcher btn" type="button" aria-label="打开 Manager Chat"
+      aria-haspopup="dialog" ref={floatingLauncher} onClick={event => showChat(event.currentTarget)}><Icon name="chat" /> Manager Chat</button>}
+    {chatVisible && <section className={`manager-float${chatOverDrawer ? ' manager-float-over-drawer' : ''}`} role="dialog"
+      aria-labelledby="manager-float-title" aria-modal={chatOverDrawer || undefined} ref={setChatPanel} tabIndex={-1}>
+      <Manager floating onOpenRun={showChatRun} onMinimize={minimizeChat} />
+    </section>}
     {modal?.kind === 'search' && <Search panelRef={setModalPanel} hidden={authOpen} onClose={close}
       onSelect={(result) => {
         setModal(undefined)
@@ -377,6 +454,7 @@ function App() {
       hidden={authOpen} onClose={close}><Create /></Modal>}
     {authOpen && <AuthPrompt panelRef={setAuthPanel} onClose={close} onAuthenticated={applyToken} />}
     <div className={`toast ${toast ? 'open' : ''}`} role="status" aria-atomic="true">{toast?.text}</div>
+    </ManagerSession>
   </AppContext.Provider>
 }
 

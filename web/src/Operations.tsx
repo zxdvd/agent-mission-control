@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import { api, Icon, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
@@ -264,14 +264,16 @@ const queueDescriptions: Record<string, string> = {
   artifact_activity_unknown: '产物的外部活动时间尚未确认，暂不自动执行。',
 }
 
-function QueueExplanation({ reason, runID, shownMessage }: { reason: Row; runID?: string; shownMessage?: string }) {
+function QueueExplanation({ reason, runID, shownMessage, onOpenRun }: {
+  reason: Row; runID?: string; shownMessage?: string; onOpenRun?(id: string): void
+}) {
   const { open } = useApp()
   return <>
     {queueDescriptions[reason.code]}
     {reason.message && reason.message !== shownMessage ? ` ${reason.message}` : ''}
     {reason.run_id && reason.run_id !== runID &&
       <div className="operations-targets">
-        <button className="link" type="button" onClick={() => open('run', reason.run_id)}>查看阻塞执行</button>
+        <button className="link" type="button" onClick={() => onOpenRun ? onOpenRun(reason.run_id) : open('run', reason.run_id)}>查看阻塞执行</button>
         <span className="tiny muted"> · {reason.run_id}</span>
       </div>}
   </>
@@ -642,8 +644,7 @@ export function Settings() {
   </>
 }
 
-function ManagerRunCard({ run }: { run: Row }) {
-  const { open } = useApp()
+function ManagerRunCard({ run, onOpenRun }: { run: Row; onOpenRun(id: string): void }) {
   const waiting = run.status === 'queued' ? run.waiting : undefined
   const reason = queueLabels[waiting?.code]
   return <article aria-label={runTitle(run)}>
@@ -659,11 +660,11 @@ function ManagerRunCard({ run }: { run: Row }) {
         {confirmedExitNeedsCheckpoint(run) && <p className="source-note operations-error-line">进程已退出，业务结果待核对。</p>}
         {reason && <div className="operations-manager-queue">
           <Tag tone={reason[1]}>{reason[0]}</Tag>
-          <div className="source-note operations-error-line"><QueueExplanation reason={waiting} runID={run.id} /></div>
+          <div className="source-note operations-error-line"><QueueExplanation reason={waiting} runID={run.id} onOpenRun={onOpenRun} /></div>
         </div>}
         {run.error && !reason && <p className="source-note operations-error-line">{run.error}</p>}
         <div className="row operations-targets">
-          <button className="btn small" type="button" onClick={() => open('run', run.id)}>查看执行 <Icon name="chevron" size={13} /></button>
+          <button className="btn small" type="button" onClick={() => onOpenRun(run.id)}>查看执行 <Icon name="chevron" size={13} /></button>
           <time className="tiny muted" dateTime={run.created_at}>{stamp(run.created_at)}</time>
         </div>
       </div>
@@ -671,10 +672,10 @@ function ManagerRunCard({ run }: { run: Row }) {
   </article>
 }
 
-export function Manager() {
-  const { navigate, notify, refresh } = useApp()
-  const list = useList('/runs?target_kind=manager&limit=10')
-  const runtime = useData<Row>('/runtime', (signal) => api('/runtime', { signal }))
+function useManagerSession(enabled: boolean, visible: boolean) {
+  const { notify, refresh } = useApp()
+  const list = useList('/runs?target_kind=manager&limit=10', enabled)
+  const runtime = useData<Row>('/runtime', (signal) => api('/runtime', { signal }), enabled)
   const rows = list.data?.items || []
   const [draft, setDraft] = useState('')
   const [profile, setProfile] = useState<'dsh' | 'codex'>('dsh')
@@ -682,6 +683,8 @@ export function Manager() {
   const [independent, setIndependent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const [submissionRevision, setSubmissionRevision] = useState(0)
   const attempts = useRef(new Map<string, string>())
   const profileLabel = profile === 'codex' ? 'Codex' : 'DSH Headless'
   const capability = runtime.error ? undefined : profile === 'codex' ? runtime.data?.worker : runtime.data?.manager
@@ -692,7 +695,7 @@ export function Manager() {
   else if (!runtime.loading) runtimeHint = `${profileLabel} 可用性未知，提交后可查看队列状态。`
   // A durable Pending request may acquire a Run after the page has already loaded.
   const hasInFlightRun = rows.some(run => ['queued', 'starting', 'running'].includes(run.status))
-  useRunRefresh(Boolean(list.data) && (!list.previous || hasInFlightRun), list.reload)
+  useRunRefresh(Boolean(list.data) && (hasInFlightRun || (visible && !list.previous)), list.reload)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -718,7 +721,8 @@ export function Manager() {
       setIndependent(false)
       attempts.current.delete(payload)
       notify('已登记 Manager 委托')
-      list.reload()
+      list.first?.()
+      setSubmissionRevision(count => count + 1)
       refresh()
     } catch (cause) {
       setError(textError(cause))
@@ -727,45 +731,115 @@ export function Manager() {
     }
   }
 
+  return { list, runtime, rows, draft, setDraft, profile, setProfile, cwd, setCwd, independent, setIndependent,
+    busy, error, optionsOpen, setOptionsOpen, runtimeHint, capability, submit, submissionRevision }
+}
+
+const ManagerContext = createContext<ReturnType<typeof useManagerSession> | null>(null)
+
+export function ManagerSession({ enabled, visible, children }: { enabled: boolean; visible: boolean; children: ReactNode }) {
+  const session = useManagerSession(enabled, visible)
+  return <ManagerContext.Provider value={session}>{children}</ManagerContext.Provider>
+}
+
+export function Manager({ floating = false, onOpenRun, onMinimize }: {
+  floating?: boolean
+  onOpenRun(id: string): void
+  onMinimize(): void
+}) {
+  const { navigate } = useApp()
+  const session = useContext(ManagerContext)
+  if (!session) throw new Error('Manager session is missing')
+  const { list, runtime, rows, draft, setDraft, profile, setProfile, cwd, setCwd, independent, setIndependent,
+    busy, error, optionsOpen, setOptionsOpen, runtimeHint, capability, submit, submissionRevision } = session
+
+  const historyPanel = useRef<HTMLDivElement>(null)
+  const followLatest = useRef(true)
+  const lastSubmission = useRef(submissionRevision)
+  const focusComposer = floating && !busy && !window.matchMedia('(pointer: coarse)').matches
+
+  useLayoutEffect(() => {
+    if (lastSubmission.current !== submissionRevision) {
+      lastSubmission.current = submissionRevision
+      followLatest.current = true
+    }
+    const panel = historyPanel.current
+    if (panel && followLatest.current) panel.scrollTop = panel.scrollHeight
+  }, [optionsOpen, rows, submissionRevision])
+
+  const history = <div className={floating ? 'manager-float-history' : undefined} ref={floating ? historyPanel : undefined}
+    tabIndex={floating ? 0 : undefined} role={floating ? 'region' : undefined} aria-label={floating ? 'Manager 执行记录' : undefined}
+    onScroll={floating ? event => {
+      const panel = event.currentTarget
+      followLatest.current = panel.scrollHeight - panel.clientHeight - panel.scrollTop < 24
+    } : undefined}>
+      {runtime.error && <ErrorNote>{runtime.error}</ErrorNote>}
+      <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无自动 Manager 执行' : undefined} retry={list.reload} />
+      {[...rows].reverse().map(run => <ManagerRunCard key={run.id} run={run} onOpenRun={onOpenRun} />)}
+      <Pagination previous={list.previous} next={list.next} />
+  </div>
+  const options = <>
+    <div className="operations-fields operations-manager-options">
+      <label className="form-row"><span>执行 Runtime</span>
+        <select aria-label="执行 Runtime" value={profile} onChange={event => setProfile(event.target.value === 'codex' ? 'codex' : 'dsh')} disabled={busy}>
+          <option value="dsh">DSH Headless（默认）</option>
+          <option value="codex">Codex · Herdr Core</option>
+        </select>
+      </label>
+      <label className="form-row"><span>运行主机目录</span>
+        <input aria-label="运行主机目录" value={cwd} onChange={event => setCwd(event.target.value)} disabled={busy} autoComplete="off"
+          placeholder="可选，留空使用服务器设置" />
+      </label>
+    </div>
+    <div className="operations-manager-mode">
+      <label className="operations-check"><input className="check" type="checkbox" checked={independent} disabled={busy}
+        aria-describedby="manager-delegation-scope" onChange={event => setIndependent(event.target.checked)} /> 新建独立委托</label>
+      <span className="muted" id="manager-delegation-scope">{independent
+        ? '我确认这项委托与待核对的执行在操作和外部影响上彼此独立。'
+        : '按默认 Manager 的现有范围排队。'}</span>
+    </div>
+  </>
+  const composer = <form className="chat-composer" onSubmit={submit}>
+    <textarea aria-label="Manager 委托" data-autofocus={focusComposer || undefined} placeholder="描述要巡检、核对或推进的事项…"
+      value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required />
+    {floating ? <details className="manager-float-options" open={optionsOpen}
+      onToggle={event => setOptionsOpen(event.currentTarget.open)}>
+      <summary>执行选项{(profile === 'codex' || independent || cwd.trim()) && <span className="muted"> · {profileOf({ profile })}{cwd.trim() ? ' · 自定义目录' : ''}{independent ? ' · 独立委托' : ''}</span>}</summary>
+      <div className="manager-float-options-fields">{options}</div>
+    </details> : options}
+    {error && <ErrorNote>{error}</ErrorNote>}
+    <footer>
+      <span className="muted" role="status" title={capability?.reason || undefined}>{runtimeHint}</span>
+      <button className="btn primary" type="submit" disabled={busy || !draft.trim()}><Icon name="send" size={14} /> {busy ? '正在提交…' : '提交委托'}</button>
+    </footer>
+  </form>
+
+  const minimize = <button className="iconbtn" type="button" aria-label="最小化 Manager Chat" title="最小化 Manager Chat"
+    data-autofocus={(floating && !focusComposer) || undefined} onClick={onMinimize}>
+    <span className="manager-minimize-mark" aria-hidden="true" />
+  </button>
+  if (floating) return <>
+    <header className="manager-float-header">
+      <h2 id="manager-float-title"><Icon name="chat" size={18} /> Manager Chat</h2>
+      <div className="row">
+        <button className="btn small" type="button" onClick={() => navigate('manager')}>完整页面</button>
+        {minimize}
+      </div>
+    </header>
+    {history}
+    {composer}
+  </>
+
   return <>
     <PageHeader title="Manager Chat" subtitle="提交一次自然语言委托，并查看自动 Manager 的执行状态和交接。">
       <button className="btn optional" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'pending', target_kind: 'manager' }))}><Icon name="clock" size={15} /> 待执行委托</button>
       <button className="btn" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab: 'runs', target_kind: 'manager' }))}><Icon name="activity" size={15} /> 执行记录</button>
+      {minimize}
     </PageHeader>
     <div className="chat-layout">
       <div className="chat-banner"><Icon name="chat" /><span>网页委托和已配对的飞书测试对话共用 Manager 执行记录。</span></div>
-      {runtime.error && <ErrorNote>{runtime.error}</ErrorNote>}
-      <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无自动 Manager 执行' : undefined} retry={list.reload} />
-      {[...rows].reverse().map(run => <ManagerRunCard key={run.id} run={run} />)}
-      <Pagination previous={list.previous} next={list.next} />
-      <form className="chat-composer" onSubmit={submit}>
-        <textarea aria-label="Manager 委托" placeholder="描述要巡检、核对或推进的事项…"
-          value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required />
-        <div className="operations-fields operations-manager-options">
-          <label className="form-row"><span>执行 Runtime</span>
-            <select aria-label="执行 Runtime" value={profile} onChange={event => setProfile(event.target.value === 'codex' ? 'codex' : 'dsh')} disabled={busy}>
-              <option value="dsh">DSH Headless（默认）</option>
-              <option value="codex">Codex · Herdr Core</option>
-            </select>
-          </label>
-          <label className="form-row"><span>运行主机目录</span>
-            <input aria-label="运行主机目录" value={cwd} onChange={event => setCwd(event.target.value)} disabled={busy} autoComplete="off"
-              placeholder="可选，留空使用服务器设置" />
-          </label>
-        </div>
-        <div className="operations-manager-mode">
-          <label className="operations-check"><input className="check" type="checkbox" checked={independent} disabled={busy}
-            aria-describedby="manager-delegation-scope" onChange={event => setIndependent(event.target.checked)} /> 新建独立委托</label>
-          <span className="muted" id="manager-delegation-scope">{independent
-            ? '我确认这项委托与待核对的执行在操作和外部影响上彼此独立。'
-            : '按默认 Manager 的现有范围排队。'}</span>
-        </div>
-        {error && <ErrorNote>{error}</ErrorNote>}
-        <footer>
-          <span className="muted" role="status" title={capability?.reason || undefined}>{runtimeHint}</span>
-          <button className="btn primary" type="submit" disabled={busy || !draft.trim()}><Icon name="send" size={14} /> {busy ? '正在提交…' : '提交委托'}</button>
-        </footer>
-      </form>
+      {history}
+      {composer}
       <FeishuPairing profile={profile} cwd={cwd} />
     </div>
   </>
