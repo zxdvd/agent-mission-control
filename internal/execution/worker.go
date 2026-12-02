@@ -486,19 +486,24 @@ func failRun(ctx context.Context, db *sql.DB, stale Run, status, reason string, 
 		if r.Attempt != stale.Attempt || r.ManualHold || (r.Status != "starting" && r.Status != "running" && r.Status != "unknown") {
 			return struct{}{}, nil
 		}
-		if r.Status == status && r.Error == reason {
-			return struct{}{}, nil
-		}
-		slot, ended := r.slot, r.EndedAt
-		if inactive {
-			slot, ended = "", nowStamp()
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,error=?,needs_review=1,slot=?,ended_at=?,updated_at=? WHERE id=?", status, reason, slot, ended, nowStamp(), r.ID); err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, platform.Activity(ctx, tx, "run."+status, r.ID, reason)
+		return struct{}{}, recordRunFailure(ctx, tx, r, status, reason, inactive)
 	})
 	return err
+}
+
+func recordRunFailure(ctx context.Context, tx *sql.Tx, r Run, status, reason string, inactive bool) error {
+	if r.Status == status && r.Error == reason {
+		return nil
+	}
+	now := nowStamp()
+	slot, ended := r.slot, r.EndedAt
+	if inactive {
+		slot, ended = "", now
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,error=?,needs_review=1,slot=?,ended_at=?,updated_at=? WHERE id=?", status, reason, slot, ended, now, r.ID); err != nil {
+		return err
+	}
+	return platform.Activity(ctx, tx, "run."+status, r.ID, reason)
 }
 
 func checkRunning(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
@@ -528,7 +533,11 @@ func checkRunning(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 			}
 			continue
 		}
-		plan, err := observeAttempt(ctx, db, cfg, r, term, cfg.evidence(r))
+		evidence := cfg.evidence(r)
+		if term.State == "finished" && r.Profile == "codex" && r.Role == "worker" && len(r.Checkpoint) == 0 {
+			evidence.channelError = cfg.codexWorkerRolloutError(r, evidence.nativeID)
+		}
+		plan, err := observeAttempt(ctx, db, cfg, r, term, evidence)
 		if err != nil {
 			return err
 		}
@@ -592,6 +601,9 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 		inactive = true
 		if _, err := tx.ExecContext(ctx, "UPDATE runs SET execution_ref=?,submitted_at=?,started_at=?,updated_at=? WHERE id=?", t.Address, submitted, started, now, r.ID); err != nil {
 			return empty, err
+		}
+		if len(r.Checkpoint) == 0 && e.channelError != "" {
+			return empty, recordRunFailure(ctx, tx, r, "failed", e.channelError, true)
 		}
 		if t.ExitCode == nil || *t.ExitCode != 0 || !e.completed || e.failed || e.nativeID == "" {
 			errReason = "Process ended without confirmed successful Harness completion"

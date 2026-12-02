@@ -82,6 +82,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	body, exit, err := execute(ctx, call, *command, parameters, stdin)
 	if err != nil {
+		if err.channelDiagnostic != "" {
+			// The tool captures stderr in both human and JSON modes.
+			_, _ = fmt.Fprintln(stderr, err.channelDiagnostic)
+		}
 		return reportFailure(stdout, stderr, call.machine, err)
 	}
 	if exit == 3 && !call.machine {

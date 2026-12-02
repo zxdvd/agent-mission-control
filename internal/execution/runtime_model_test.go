@@ -11,6 +11,7 @@ import (
 )
 
 func TestCodexReceivesSelectedModelAndEffortOnFreshAndResumedTurns(t *testing.T) {
+	t.Setenv("PMC_CODEX_SANDBOX", "")
 	root := t.TempDir()
 	log := filepath.Join(root, "native-arguments")
 	harness := filepath.Join(root, "fixture-codex")
@@ -41,6 +42,9 @@ func TestCodexReceivesSelectedModelAndEffortOnFreshAndResumedTurns(t *testing.T)
 				t.Fatalf("run process argv fixture: %v %s", err, data)
 			}
 			args := capturedArgs(t, log)
+			if !slices.Contains(args, "--dangerously-bypass-approvals-and-sandbox") || slices.Contains(args, "--sandbox") {
+				t.Fatalf("Codex did not receive its native unattended default: %q", args[:len(args)-1])
+			}
 			requireNativeOption(t, args, "--model", "fixture-model")
 			requireNativeOption(t, args, "--config", `model_reasoning_effort="high"`)
 			if resume := slices.Contains(args, "resume") && slices.Contains(args, turn.session); resume != (index > 0) {
@@ -66,6 +70,8 @@ func TestCodexReceivesSelectedModelAndEffortOnFreshAndResumedTurns(t *testing.T)
 }
 
 func TestDSHHeadlessReceivesSelectionThroughAnAttemptLocalPatch(t *testing.T) {
+	t.Setenv("DSH_PERMISSION_MODE", "")
+	t.Setenv("PMC_DSH_PERMISSION_MODE", "")
 	root := t.TempDir()
 	log, receipt := filepath.Join(root, "native-arguments"), filepath.Join(root, "applied-patch")
 	harness := filepath.Join(root, "fixture-dsh")
@@ -112,6 +118,8 @@ exit 0
 	args := capturedArgs(t, log)
 	requireNativeOption(t, args, "--profile", "headless")
 	requireNativeOption(t, args, "--session-id", "existing-dsh-session")
+	requireNativeOption(t, args, "--permission-mode", "danger-full-access")
+	requireNativeOption(t, args, "--approval-policy", "never")
 	raw, err := os.ReadFile(receipt)
 	if err != nil {
 		t.Fatal("the DSH launch did not load a model patch")
@@ -142,6 +150,9 @@ exit 0
 	if data, err := exec.CommandContext(t.Context(), "/bin/sh", path).CombinedOutput(); err != nil {
 		t.Fatalf("native runtime fixture: %v %s", err, data)
 	}
+	args = capturedArgs(t, log)
+	requireNativeOption(t, args, "--permission-mode", "danger-full-access")
+	requireNativeOption(t, args, "--approval-policy", "never")
 	raw, err = os.ReadFile(receipt)
 	if err != nil {
 		t.Fatal(err)

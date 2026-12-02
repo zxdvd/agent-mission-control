@@ -19,10 +19,11 @@ const maxJSON = 16 << 20
 const executionHeader = "X-PMC-Execution-Context"
 
 type failure struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	exit    int
-	body    []byte
+	Code              string `json:"code"`
+	Message           string `json:"message"`
+	exit              int
+	body              []byte
+	channelDiagnostic string
 }
 
 func invalid(code, message string) *failure {
@@ -92,7 +93,9 @@ func (c client) request(ctx context.Context, method, path string, query url.Valu
 	}
 	res, err := httpClient.Do(req)
 	if err != nil {
-		return nil, failed("connection_failed", "could not reach the PMC server: "+err.Error())
+		problem := failed("connection_failed", "could not reach the PMC server: "+err.Error())
+		problem.channelDiagnostic = executionChannelDiagnostic(c.execution, path, err)
+		return nil, problem
 	}
 	defer res.Body.Close()
 

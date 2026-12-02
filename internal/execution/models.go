@@ -2,14 +2,14 @@ package execution
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/zxdvd/agent-mission-control/internal/executionchannel"
 )
 
 const Header = "X-PMC-Execution-Context"
@@ -157,8 +157,7 @@ func getSession(ctx context.Context, q queryer, id string) (Session, error) {
 }
 
 func hashToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
+	return executionchannel.ContextHash(token)
 }
 
 func lookupContext(ctx context.Context, q queryer, token string) (Run, string, error) {

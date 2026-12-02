@@ -292,8 +292,14 @@ func (c runtimeConfig) prepare(ctx context.Context, r Run, s Session, token stri
 	switch r.Profile {
 	case "codex":
 		args = []string{programs.harness, "exec"}
-		if sandbox := os.Getenv("PMC_CODEX_SANDBOX"); sandbox == "read-only" || sandbox == "workspace-write" || sandbox == "danger-full-access" {
+		switch sandbox := os.Getenv("PMC_CODEX_SANDBOX"); sandbox {
+		case "":
+			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+		case "read-only", "workspace-write", "danger-full-access":
 			args = append(args, "--sandbox", sandbox)
+		case "inherit":
+		default:
+			return "", errors.New("PMC_CODEX_SANDBOX must be read-only, workspace-write, danger-full-access, or inherit")
 		}
 		if s.NativeID != "" {
 			args = append(args, "resume")
@@ -311,6 +317,15 @@ func (c runtimeConfig) prepare(ctx context.Context, r Run, s Session, token stri
 		args = append(args, prompt)
 	case "dsh":
 		args = []string{programs.harness, "--profile", "headless"}
+		switch permission := os.Getenv("PMC_DSH_PERMISSION_MODE"); permission {
+		case "":
+			if os.Getenv("DSH_PERMISSION_MODE") == "" {
+				args = append(args, "--permission-mode", "danger-full-access", "--approval-policy", "never")
+			}
+		case "inherit":
+		default:
+			args = append(args, "--permission-mode", permission)
+		}
 		if selected := r.ModelSelection; selected != nil {
 			var err error
 			dshPatch, err = dshModelPatch(ctx, programs.harness, r.CWD, dir, selected)
@@ -381,10 +396,11 @@ func (c runtimeConfig) launch(ctx context.Context, r Run, script string) (termin
 }
 
 type runtimeEvidence struct {
-	nativeID  string
-	started   bool
-	completed bool
-	failed    bool
+	nativeID     string
+	channelError string
+	started      bool
+	completed    bool
+	failed       bool
 }
 
 func (c runtimeConfig) evidence(r Run) runtimeEvidence {

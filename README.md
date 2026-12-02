@@ -242,9 +242,20 @@ When switching a schedule from a native model to a preset, pass `--model= --mode
 - **Codex CLI.** PMC forwards `--model` and, when set, the `model_reasoning_effort` override on a fresh or resumed turn. The native CLI and provider determine whether the requested model and effort are available. The model flags were checked with Codex CLI 0.172.
 - **DSH Headless.** Explicit selection uses a per-launch model patch with the supported DeepSeek API-key profile from DSH 0.2.2-rc.5. The native default and models in the provider's configured list are selectable. If that list is absent, the built-in choices are `deepseek-flash` and `deepseek-v4-pro`. Supported effort settings are `off`, `low`, `high`, and `max`. A provider configuration with reasoning disabled accepts only `off` as an explicit effort.
 
+### Automatic execution permissions
+
+PMC starts and resumes Codex executions with the native `--dangerously-bypass-approvals-and-sandbox` flag. It starts and resumes DSH Headless executions with `--permission-mode danger-full-access --approval-policy never`. Tool commands use the permissions of the OS account running the harness. The flags apply to each execution launched by PMC.
+
+Set the server environment override for your runtime before upgrading an installation that relies on a tighter native policy.
+
+- For Codex, set `PMC_CODEX_SANDBOX=inherit` on the server to use the native sandbox and approval configuration. Set it to `read-only`, `workspace-write`, or `danger-full-access` to select the sandbox while keeping native approval configuration. An invalid value blocks execution preparation.
+- For DSH, set `PMC_DSH_PERMISSION_MODE=inherit` on the server to retain native configuration and resumed-session permissions. Set it to a native preset name to select that preset and its approval policy. With `PMC_DSH_PERMISSION_MODE` unset, a nonempty `DSH_PERMISSION_MODE` in the server environment also keeps DSH's native permission handling. Set `PMC_DSH_PERMISSION_MODE=inherit` to preserve a `DSH_PERMISSION_MODE` configured only within a DSH profile or project environment file.
+
+Use a Codex CLI that accepts the combined flag on `exec` and `exec resume`, and a DSH Headless version that supports both permission flags on fresh and resumed sessions. A future Claude Code execution profile would use its native `--dangerously-skip-permissions` flag for the equivalent unattended default.
+
 ### Codex CLI 0.166.0 on macOS
 
-Use a private `CODEX_HOME/config.toml` for the PMC Codex worker and launch the server from a clean environment with the variables that worker needs. The launcher forwards `CODEX_HOME` and supplies `PMC_SERVER` and `PMC_EXECUTION_CONTEXT` for each run. In the reported Mac setup, enabling `network_proxy` made the configured network allowlist take effect. Keep the worker's existing permission policy and restrict its destination allowlist to the approved PMC host.
+For a worker using a native network allowlist, set `PMC_CODEX_SANDBOX=inherit` and use a private `CODEX_HOME/config.toml`. Launch the server from a clean environment with the variables that worker needs. The launcher forwards `CODEX_HOME` and supplies `PMC_SERVER` and `PMC_EXECUTION_CONTEXT` for each run. In the reported Mac setup, enabling `network_proxy` made the configured destination allowlist take effect.
 
 ```toml
 [features]
