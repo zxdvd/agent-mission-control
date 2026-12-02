@@ -14,6 +14,12 @@ function decision(input) {
     case 'Prepare the internal work draft and its next step.':
       if (input.facts?.context !== '试点只有一位值班员，换班需要纸面交接。' || input.history?.length) throw new Error('Unexpected project draft material')
       return { kind: 'reply', reply: '交接草稿：记录当班未结事项、下一班负责人和接手时间。', instruction: '用一次真实换班核对这三个字段。' }
+    case '给我两条已导入的双平台测试变更链接，说明能否判断它们最近 30 天没有活动。只读。': {
+      if (!input.operation_result) return domainAction('list_artifacts', { query: { q: '双平台来源验收', limit: '10' } })
+      const { items } = input.operation_result.result
+      if (items.length !== 2 || items.some(item => item.external_updated_at || item.snapshot.discovered_updated_at)) throw new Error('Expected two imported changes with no provider date')
+      return { kind: 'reply', reply: '证据不足，以下变更缺少 SCM 活动日期。\n\n' + items.map(item => '- [' + item.title + '](' + item.uri + ')').join('\n') }
+    }
     case '你好，持久会话验收。':
       return { kind: 'reply', reply: '你好，可以继续说明你想处理什么。' }
     case '请帮我创建一个叫 LiCode 的项目。':

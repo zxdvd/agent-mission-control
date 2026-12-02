@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -308,6 +309,12 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		filterArgs = append(filterArgs, personal)
 	}
 	switch audience {
+	case "authored":
+		if delivery {
+			respond(w, 0, nil, invalid("use /artifacts to search authored history"))
+			return
+		}
+		filter += " AND (" + ownerAssignmentSQL + ")='owned'"
 	case "mine":
 		filter += " AND " + mineSQL
 	case "review":
@@ -318,8 +325,21 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		}
 	case "all", "":
 	default:
-		respond(w, 0, nil, invalid("audience must be mine, review or all"))
+		respond(w, 0, nil, invalid("audience must be mine, authored, review or all"))
 		return
+	}
+	if raw := q.Get("inactive_days"); raw != "" {
+		if delivery {
+			respond(w, 0, nil, invalid("use /artifacts to search by SCM inactivity"))
+			return
+		}
+		days, err := strconv.Atoi(raw)
+		if err != nil || days < 1 {
+			respond(w, 0, nil, invalid("inactive_days must be a positive integer"))
+			return
+		}
+		filter += " AND a.kind IN ('gitlab_mr','gerrit_change') AND (" + externalActivitySQL + ")<=julianday('now')-?"
+		filterArgs = append(filterArgs, days)
 	}
 	provider := strings.ToLower(q.Get("platform"))
 	switch provider {
@@ -554,7 +574,7 @@ func snapshotSummary(raw json.RawMessage, includeDetailState bool) json.RawMessa
 	}
 	summary := map[string]json.RawMessage{}
 	fields := []string{"revision", "base_revision", "merge", "external_labels", "draft", "discussion_coverage", "state", "number", "author",
-		"discovered_merge", "discovered_merge_updated_at", "external_created_at"}
+		"discovered_merge", "discovered_merge_updated_at", "discovered_updated_at", "scm_detail_activity_unconfirmed", "external_created_at"}
 	if includeDetailState {
 		fields = append(fields, "review", "mergeability", "ci")
 	}

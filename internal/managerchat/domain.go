@@ -183,7 +183,7 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 		pending := pendingDomainAction{Action: action, Call: resolved, Versions: versions}
 		return s.finishDomain(ctx, current, action, previewDomainReply(current, action, resolved), &pending, "")
 	}
-	return s.executeDomain(ctx, current, operation, route, body, action, "", &domainSummaryInput{Reasoning: input, Context: reasonCtx, Call: resolved})
+	return s.executeDomain(ctx, current, operation, route, body, action, "", &domainSummaryInput{Reasoning: input, Call: resolved})
 }
 
 func (s *Service) handleBrowserAction(ctx context.Context, current job, call managerops.Input) error {
@@ -301,7 +301,6 @@ func domainNeedsConfirmation(operation managerops.Operation, call managerops.Inp
 
 type domainSummaryInput struct {
 	Reasoning ReasoningInput
-	Context   context.Context
 	Call      managerops.Input
 }
 
@@ -370,8 +369,10 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 	}
 	if !mutating && len(result) > 0 && summary != nil {
 		if reasoner, ok := s.config.Reasoner.(domainResultSummarizer); ok {
-			if text, err := reasoner.summarizeDomainResult(summary.Context, summary.Reasoning, operation.Name, result); err == nil && text != "" && !containsPrivateValue(text) {
+			if text, err := reasoner.summarizeDomainResult(ctx, summary.Reasoning, summary.Call, result); err == nil && text != "" && !containsPrivateValue(text) {
 				reply = text
+			} else {
+				reply = localizedDomain(current, "The query ran, but I could not complete an evidence-based answer to your question. The requested conclusions remain unverified.", "查询已完成，但未能根据返回的证据整理出答案。你问到的条件和判断仍待核实。")
 			}
 		}
 	}

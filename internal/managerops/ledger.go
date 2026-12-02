@@ -53,7 +53,11 @@ func ledgerOperations() []Operation {
 			Body: payload(map[string]Field{"target": required(stringField), "note": stringField})},
 		{Name: "remove_work_dependency", Description: "Remove a work dependency", Method: del, Route: "/work/{id}/dependencies", Path: recordPath("work"),
 			Query: map[string]Field{"target": required(stringField)}},
-		{Name: "list_artifacts", Description: "Find registered artifacts and their current delivery facts", Method: get, Route: "/artifacts", Query: artifactFilters},
+		{Name: "list_artifacts", Description: "Search all imported artifacts, including history outside the active delivery window. For older authored MR/CR use audience=authored, merge=open and inactive_days. Use merge rather than view=open for historical records.", Method: get, Route: "/artifacts",
+			Query: merge(artifactFilters, "", map[string]Field{
+				"audience":      option("mine", "authored", "review", "all"),
+				"inactive_days": described(intField, "Minimum elapsed days since the latest known SCM activity, including discovery. Excludes unknown dates."),
+			})},
 		{Name: "list_delivery", Description: "Read delivery or assigned review queues, including hidden and stale items when requested", Method: get, Route: "/delivery", Query: artifactFilters},
 		{Name: "get_delivery_summary", Description: "Summarize outgoing delivery and assigned review queues", Method: get, Route: "/delivery/summary",
 			Query: map[string]Field{"environment": environment}},

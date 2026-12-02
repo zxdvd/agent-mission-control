@@ -126,7 +126,9 @@ case "$*" in
     ;;
   *)
     cat > "$FIXTURE_MANAGER_INPUT"
-    if [ -n "$PMC_TEST_MANAGER_DECISION" ]; then
+    if [ -n "$PMC_TEST_MANAGER_SUMMARY" ] && grep -q 'operation_result' "$FIXTURE_MANAGER_INPUT"; then
+      printf 'PMC_CONVERSATION %s\n' "$PMC_TEST_MANAGER_SUMMARY"
+    elif [ -n "$PMC_TEST_MANAGER_DECISION" ]; then
       printf 'PMC_CONVERSATION %s\n' "$PMC_TEST_MANAGER_DECISION"
     else
       printf '%s\n' 'PMC_CONVERSATION "{\"kind\":\"reply\",\"reply\":\"The known work is waiting for review.\"}"'

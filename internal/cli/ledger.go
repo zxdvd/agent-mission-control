@@ -13,7 +13,7 @@ var workFields = []option{
 }
 
 var artifactFilters = page("cursor",
-	filter("q", "Search title or URI"), filter("kind", "Artifact kind"), filter("audience", "mine, review or all"),
+	filter("q", "Search title or URI"), filter("kind", "Artifact kind"), filter("audience", "mine, review or all; artifact list also supports authored"),
 	filter("project", "SCM project"), filter("account", "SCM account"), filter("review", "Review status"),
 	filter("personal-review", "awaiting_review, re_review, reviewed, review_satisfied or unknown"),
 	filter("merge", "Merge status"), filter("deployment", "Deployment status"),
@@ -50,7 +50,7 @@ var ledgerCommands = []command{
 		options: []option{field("uri", "Artifact URI"), field("kind", "Artifact kind"), field("title", "Display title"),
 			keyedField("work", "work_id", "Work item ID"), field("relation", "Relationship to the work item")},
 		example: "pmc artifact add https://gitlab.example.org/backend/-/merge_requests/128 --work W-123"},
-	{name: "artifact list", description: "List and filter artifacts.", method: "GET", path: "/artifacts", options: artifactFilters,
+	{name: "artifact list", description: "List and filter artifacts.", method: "GET", path: "/artifacts", options: append(append([]option{}, artifactFilters...), filter("inactive-days", "Minimum days since last known SCM activity")),
 		example: "pmc artifact list --merge open --json"},
 	{name: "artifact get", description: "Show an artifact and its cached facts.", method: "GET", path: "/artifacts/{id}", args: "id",
 		options: []option{filter("environment", "Deployment environment")}},

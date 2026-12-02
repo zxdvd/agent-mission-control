@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ErrorNote, RunTag, Tag, stamp, textError } from './operations-ui'
 import { api, Icon, readQuietly, State, useApp, useData, write } from './shared'
+import { RichText } from './RichText'
 import { ManagerActionReceipt } from './ManagerActions'
 import type { BrowserAction, ManagerAction } from './ManagerActions'
 import { details } from './navigation'
@@ -458,13 +459,18 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       const isRetrying = retrying?.id === turn.id && !retrying.error
       const projectID = turn.project_id
       const reference = turn.focus
+      const artifactList = turn.action?.status === 'completed' && ['list_artifacts', 'list_delivery'].includes(turn.action.name)
+      const receipt = turn.action && <ManagerActionReceipt
+        action={confirmed.has(turn.id) ? { ...turn.action, confirmation_pending: false } : turn.action}
+        onOpenDetail={onOpenDetail} onConfirm={busy ? undefined : () => onConfirm(turn.id)} applyBrowserAction={applyBrowserAction}
+        confirming={confirmation?.id === turn.id && !confirmation.error} error={confirmation?.id === turn.id ? confirmation.error : undefined} />
       return <article key={turn.id} aria-label={turn.text} className="manager-turn">
         <div className="chat-msg user"><div className="chat-bubble operations-preserve"><span className="manager-speaker">你</span><div>{turn.text}</div></div></div>
         {turn.reply && <div className="chat-msg"><div className="avatar" aria-hidden="true">M</div>
           <div className="chat-bubble operations-preserve" aria-live={latest?.id === turn.id ? 'polite' : undefined}
             data-manager-unread-target={focus?.kind === 'clarify' || undefined} tabIndex={focus?.kind === 'clarify' ? -1 : undefined}
             data-manager-readable-notice={readable?.kind === 'clarify' || undefined}>
-            <span className="manager-speaker">{turn.work_id || projectID || turn.action ? 'Manager · 提交回执' : 'Manager'}</span><div>{turn.reply}</div>
+            <span className="manager-speaker">{turn.work_id || projectID || (turn.action && !artifactList) ? 'Manager · 提交回执' : 'Manager'}</span><RichText value={turn.reply} />
           </div>
         </div>}
         {turnNeedsReply(turn) && <p className="source-note" role="status">
@@ -485,10 +491,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
             <button className="btn small" type="button" onClick={() => onOpenDetail('mission', projectID)}>查看项目 <Icon name="chevron" size={13} /></button>
           </div>
         </section>}
-        {turn.action && <ManagerActionReceipt
-          action={confirmed.has(turn.id) ? { ...turn.action, confirmation_pending: false } : turn.action}
-          onOpenDetail={onOpenDetail} onConfirm={busy ? undefined : () => onConfirm(turn.id)} applyBrowserAction={applyBrowserAction}
-          confirming={confirmation?.id === turn.id && !confirmation.error} error={confirmation?.id === turn.id ? confirmation.error : undefined} />}
+        {artifactList ? <details><summary>查看查询回执</summary>{receipt}</details> : receipt}
         {card && (!result || card.run_id !== result.id) && <section className="panel manager-task" aria-label={card.work_title || '关联工作'}
           data-manager-unread-target={Boolean(focus?.object_id && focus.object_id === card.run_id) || undefined}
           tabIndex={focus?.object_id && focus.object_id === card.run_id ? -1 : undefined}

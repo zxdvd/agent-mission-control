@@ -554,3 +554,26 @@ test('a Manager instruction from the schedule drawer pauses that schedule', asyn
   expect(updated.ok(), await updated.text()).toBeTruthy()
   expect(await updated.json()).toMatchObject({ id: schedule.id, state: 'paused' })
 })
+
+test('an imported SCM read answers with clickable source links and discloses missing dates', async ({ page, request }) => {
+  const changes = [
+    ['双平台来源验收 MR', 'https://gitlab.corp.invalid/team/search/-/merge_requests/89'],
+    ['双平台来源验收 CR', 'https://gerrit.corp.invalid/c/team/search/+/98'],
+  ]
+  for (const [title, uri] of changes) {
+    const result = await request.post('/api/v1/artifacts', { headers, data: { title, uri } })
+    expect(result.ok()).toBeTruthy()
+  }
+  await connect(page)
+  const question = '给我两条已导入的双平台测试变更链接，说明能否判断它们最近 30 天没有活动。只读。'
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(question)
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const turn = page.getByRole('article', { name: question, exact: true })
+  await expect(turn.getByText('证据不足，以下变更缺少 SCM 活动日期。')).toBeVisible({ timeout: 15000 })
+  for (const [title, uri] of changes) {
+    await expect(turn.getByRole('link', { name: title, exact: true })).toHaveAttribute('href', uri)
+  }
+  await expect(turn.getByRole('region', { name: '操作回执' })).toBeHidden()
+  await turn.getByText('查看查询回执').click()
+  await expect(turn.getByRole('region', { name: '操作回执' })).toBeVisible()
+})

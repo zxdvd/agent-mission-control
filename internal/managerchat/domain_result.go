@@ -300,7 +300,7 @@ func domainRecordLabel(row map[string]any) string {
 
 func summarizeDomain(current job, action ActionReceipt, operation managerops.Operation, data json.RawMessage, truncated bool) string {
 	if truncated {
-		return localizedDomain(current, "PMC returned a large result. Narrow the request or open the relevant record to inspect it.", "PMC 返回的数据较多。请缩小查询范围，或打开对应记录查看。") + domainTargetList(action.Refs)
+		return localizedDomain(current, "PMC returned a large result. Narrow the request or open the relevant record to inspect it.", "查询结果超过可读取的大小，本次无法核实完整结果。可缩小查询范围或打开对应记录。") + domainTargetList(action.Refs)
 	}
 	var payload any
 	_ = json.Unmarshal(data, &payload)
@@ -333,8 +333,10 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 				}
 			}
 		}
-		if len(items) > 8 || row["next_cursor"] != nil {
+		if cursor, _ := row["next_cursor"].(string); cursor != "" {
 			intro += localizedDomain(current, "\nMore results are available. You can narrow the request or ask for the next page.", "\n还有更多结果。可缩小查询范围，或请求下一页。")
+		} else if len(items) > 8 {
+			intro += localizedDomain(current, "\nOnly the first eight records are shown here.", "\n此处仅展示本页前八条。")
 		}
 	} else if row != nil {
 		if entry := domainResultLine(row); entry != "" {
