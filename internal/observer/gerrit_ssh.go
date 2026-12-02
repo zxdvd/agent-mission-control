@@ -204,7 +204,7 @@ func readGerritSSHPage(raw []byte) (gerritSSHPage, error) {
 			MoreChanges *bool  `json:"moreChanges"`
 		}
 		if err := json.Unmarshal(line, &row); err != nil {
-			return gerritSSHPage{}, errors.New("Gerrit SSH returned invalid JSON")
+			return gerritSSHPage{}, fmt.Errorf("Gerrit SSH returned %w", errInvalidSourceJSON)
 		}
 		switch row.Type {
 		case "stats":
@@ -231,13 +231,23 @@ func readGerritSSHPage(raw []byte) (gerritSSHPage, error) {
 func (c gerritSSHChange) change() gerritChange {
 	change := gerritChange{BrowserURI: c.URL, Number: int64(c.Number), Project: c.Project, Branch: c.Branch, ChangeID: c.ID,
 		Subject: c.Subject, Status: c.Status, Owner: c.Owner, WorkInProgress: c.WorkInProgress, Mergeable: c.Mergeable}
+	if updated := c.updatedAt(); !updated.IsZero() {
+		change.Updated = updated.Format(time.RFC3339)
+	}
 	if c.CurrentPatchSet != nil {
 		change.CurrentRevision = c.CurrentPatchSet.Revision
 	}
 	return change
 }
 
-func (a *adapter) gerritSSHPages(ctx context.Context, query string) ([]gerritChange, error) {
+func (c gerritSSHChange) updatedAt() time.Time {
+	if c.Updated <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(int64(c.Updated), 0).UTC()
+}
+
+func (a *adapter) gerritSSHPages(ctx context.Context, query string, validate func(gerritChange) error) ([]gerritChange, error) {
 	query += " limit:" + strconv.Itoa(pageSize)
 	var rows []gerritChange
 	seen := make(map[int64]bool)
@@ -251,12 +261,16 @@ func (a *adapter) gerritSSHPages(ctx context.Context, query string) ([]gerritCha
 			return nil, errors.New("Gerrit SSH ended pagination before the advertised next page")
 		}
 		for _, row := range page.changes {
-			number := int64(row.Number)
+			item := row.change()
+			if err := validate(item); err != nil {
+				return nil, err
+			}
+			number := item.Number
 			if seen[number] {
 				return nil, errors.New("Gerrit SSH pagination returned a duplicate change")
 			}
 			seen[number] = true
-			rows = append(rows, row.change())
+			rows = append(rows, item)
 		}
 		if len(page.changes) == 0 || page.more != nil && !*page.more {
 			return rows, nil
@@ -342,11 +356,7 @@ func (a *adapter) fetchGerritSSH(ctx context.Context, ref reviewRef) (externalSn
 	} else {
 		fields["feedback_coverage"] = "partial"
 	}
-	var updated time.Time
-	if row.Updated > 0 {
-		updated = time.Unix(int64(row.Updated), 0).UTC()
-	}
-	return externalSnapshot{ref: authoritative, updatedAt: updated, fields: fields}, nil
+	return externalSnapshot{ref: authoritative, updatedAt: row.updatedAt(), fields: fields}, nil
 }
 
 func (a *adapter) sshReviewAssignment(ctx context.Context, number int64) (assignment, coverage string) {

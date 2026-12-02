@@ -266,11 +266,11 @@ func lookupKey(ctx context.Context, tx *sql.Tx, key string) (string, error) {
 }
 
 func RegisterArtifact(ctx context.Context, tx *sql.Tx, input ArtifactInput) (Artifact, error) {
-	a, _, err := registerArtifact(ctx, tx, input)
+	a, _, err := registerArtifact(ctx, tx, input, false)
 	return a, err
 }
 
-func registerArtifact(ctx context.Context, tx *sql.Tx, in ArtifactInput) (Artifact, bool, error) {
+func registerArtifact(ctx context.Context, tx *sql.Tx, in ArtifactInput, observeNewLink bool) (Artifact, bool, error) {
 	uri, kind, key, project, err := identity(in)
 	if err != nil {
 		return Artifact{}, false, err
@@ -321,8 +321,12 @@ func registerArtifact(ctx context.Context, tx *sql.Tx, in ArtifactInput) (Artifa
 			canonical = in.CanonicalKey
 		}
 		stamp := now()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO artifacts(id,kind,canonical_key,uri,title,project,account,discovery_reasons,observation_supported,sync_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, kind, canonical, uri, title, project, in.Account, jsonValue(reasons), isSCM(kind), status, stamp, stamp); err != nil {
+		snapshot := "{}"
+		if observeNewLink && isSCM(kind) {
+			snapshot = jsonValue(map[string]string{"refresh_requested_at": stamp})
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO artifacts(id,kind,canonical_key,uri,title,project,account,discovery_reasons,observation_supported,sync_status,snapshot_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, kind, canonical, uri, title, project, in.Account, jsonValue(reasons), isSCM(kind), status, snapshot, stamp, stamp); err != nil {
 			return Artifact{}, false, err
 		}
 		if err := platform.Activity(ctx, tx, "artifact.registered", id, title); err != nil {
@@ -408,7 +412,7 @@ func (s service) addArtifact(w http.ResponseWriter, r *http.Request) {
 	if !platform.Decode(w, r, &in) {
 		return
 	}
-	a, created, err := s.saveArtifact(r, "", in)
+	a, created, err := s.saveArtifact(r, "", in, true)
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -421,7 +425,7 @@ func (s service) updateArtifact(w http.ResponseWriter, r *http.Request) {
 	if !platform.Decode(w, r, &in) {
 		return
 	}
-	a, _, err := s.saveArtifact(r, chi.URLParam(r, "id"), in)
+	a, _, err := s.saveArtifact(r, chi.URLParam(r, "id"), in, false)
 	respond(w, http.StatusOK, a, err)
 }
 
@@ -431,7 +435,7 @@ func (s service) bulkArtifacts(w http.ResponseWriter, r *http.Request) {
 		if err := strictJSON(raw, &in); err != nil {
 			return nil, err
 		}
-		a, _, err := s.saveArtifact(r, in.ID, in)
+		a, _, err := s.saveArtifact(r, in.ID, in, false)
 		return a, err
 	})
 }
@@ -468,7 +472,7 @@ func (s service) executionWork(r *http.Request, run execution.Run) (string, erro
 	return "", nil
 }
 
-func (s service) saveArtifact(r *http.Request, id string, in artifactInput) (Artifact, bool, error) {
+func (s service) saveArtifact(r *http.Request, id string, in artifactInput, observeNewLink bool) (Artifact, bool, error) {
 	ctx := r.Context()
 	if id == "" {
 		run, err := s.executionRef(r)
@@ -491,7 +495,7 @@ func (s service) saveArtifact(r *http.Request, id string, in artifactInput) (Art
 		var err error
 		if id == "" {
 			current, created, err = registerArtifact(ctx, tx, ArtifactInput{Kind: in.Kind, URI: in.URI, Title: value(in.Title),
-				WorkID: in.WorkID, Relation: in.Relation, Project: value(in.Project), Account: value(in.Account), ExternalID: in.ExternalID, Manual: true})
+				WorkID: in.WorkID, Relation: in.Relation, Project: value(in.Project), Account: value(in.Account), ExternalID: in.ExternalID, Manual: true}, observeNewLink)
 		} else {
 			if in.URI != "" || in.Kind != "" || in.ExternalID != "" {
 				return Artifact{}, invalid("artifact identity cannot be edited")

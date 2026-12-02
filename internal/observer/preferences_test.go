@@ -27,7 +27,7 @@ func preferencesFixture(t *testing.T) (*localconfig.Store, *sql.DB) {
 			t.Setenv("PMC_"+provider+"_"+suffix, "")
 		}
 	}
-	for _, name := range []string{"PMC_GLAB_BIN", "PMC_GITLAB_EXPLICIT_ENDPOINT", "PMC_SSH_BIN", "PMC_SCM_DISCOVERY_INTERVAL", "PMC_SCM_WATCH_INTERVAL", "PMC_SCM_TERMINAL_INTERVAL"} {
+	for _, name := range []string{"PMC_GLAB_BIN", "PMC_GITLAB_EXPLICIT_ENDPOINT", "PMC_SSH_BIN", "PMC_SCM_DISCOVERY_INTERVAL", "PMC_SCM_WATCH_INTERVAL", "PMC_SCM_TERMINAL_INTERVAL", "PMC_SCM_HISTORY"} {
 		t.Setenv(name, "")
 	}
 	path := filepath.Join(t.TempDir(), "pmc.db")
@@ -123,6 +123,62 @@ func TestSCMPreferencesSaveAndDeleteRequireRestart(t *testing.T) {
 	}
 }
 
+func TestSCMActivityWindowInheritsEnvironmentAndAppliesOnRestart(t *testing.T) {
+	store, db := preferencesFixture(t)
+	h := preferencesRoutes(t, store, db)
+	var result preferencesResponse
+	read := func() {
+		t.Helper()
+		result = preferencesResponse{}
+		request(t, h, http.MethodGet, "/settings/scm", "", http.StatusOK, &result)
+	}
+	read()
+	if window, err := time.ParseDuration(result.Active.ActivityWindow); err != nil || window != 60*24*time.Hour ||
+		loadService(db).settings.history != window {
+		t.Fatalf("active preferences and Discovery should default to 60 days: %+v", result)
+	}
+
+	// Existing saved sections do not have an activity_window; retain their environment fallback.
+	t.Setenv("PMC_SCM_HISTORY", "90m")
+	if err := store.SaveSCM(&localconfig.SCM{WatchInterval: "2m"}); err != nil {
+		t.Fatal(err)
+	}
+	h = preferencesRoutes(t, store, db)
+	read()
+	if result.Saved == nil || result.Saved.ActivityWindow != "" || result.Active.ActivityWindow != "90m" ||
+		result.EnvironmentActivityWindow != "90m" || loadService(db).settings.history != 90*time.Minute {
+		t.Fatalf("legacy settings lost the sub-day fallback: %+v", result)
+	}
+
+	request(t, h, http.MethodPut, "/settings/scm", `{"activity_window":"36h"}`, http.StatusOK, nil)
+	request(t, h, http.MethodPut, "/settings/scm", `{"activity_window":"0h"}`, http.StatusBadRequest, nil)
+	request(t, h, http.MethodPut, "/settings/scm", `{"activity_window":"-1h"}`, http.StatusBadRequest, nil)
+	read()
+	if result.Saved == nil || result.Saved.ActivityWindow != "36h" || !result.RestartRequired ||
+		result.Active.ActivityWindow != "90m" || loadService(db).settings.history != 90*time.Minute {
+		t.Fatalf("saved window must take effect only after restart: %+v", result)
+	}
+
+	h = preferencesRoutes(t, store, db)
+	read()
+	if result.RestartRequired || result.Active.ActivityWindow != "36h" || result.EnvironmentActivityWindow != "90m" ||
+		loadService(db).settings.history != 36*time.Hour || platform.SCMActivityWindow() != 36*time.Hour {
+		t.Fatalf("configured window did not take effect across consumers after restart: %+v", result)
+	}
+	request(t, h, http.MethodDelete, "/settings/scm", "", http.StatusOK, nil)
+	read()
+	if !result.RestartRequired || result.Saved != nil || result.EnvironmentActivityWindow != "90m" ||
+		loadService(db).settings.history != 36*time.Hour {
+		t.Fatalf("clearing the override mutated the current process window: %+v", result)
+	}
+	t.Setenv("PMC_SCM_HISTORY", "90m") // Restore the launching environment, as a fresh process would.
+	h = preferencesRoutes(t, store, db)
+	read()
+	if result.RestartRequired || result.Active.ActivityWindow != "90m" || loadService(db).settings.history != 90*time.Minute {
+		t.Fatalf("environment window did not take effect after restart: %+v", result)
+	}
+}
+
 func TestSCMPreferencesProtectsLegacyURLAndTestsEachSourceIndependently(t *testing.T) {
 	store, db := preferencesFixture(t)
 	t.Setenv("PMC_GITLAB_URL", "https://legacy:secret-from-url@legacy.example.test/?token=secret-query")
@@ -205,7 +261,9 @@ func TestSCMIntervalChangesRescheduleSuccessfulChecksAndPreserveRetry(t *testing
 	oldNext := timestamp(stamp.Add(time.Hour))
 	checked := timestamp(stamp)
 	nexts := map[string]string{}
-	discoveryKey := "gitlab:https://example.test:scope::glab"
+	t.Setenv("PMC_GITLAB_TRANSPORT", "glab")
+	svc := loadService(db)
+	discoveryKey := svc.sources[0].key(svc.settings.history)
 	if _, err := db.Exec(`INSERT INTO observer_discovery (source_key,cursor,checked_at,last_success_at,next_attempt_at) VALUES (?,?,?,?,?)`,
 		discoveryKey, "cursor-kept", checked, checked, oldNext); err != nil {
 		t.Fatal(err)

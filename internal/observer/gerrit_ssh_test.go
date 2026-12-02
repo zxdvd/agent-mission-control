@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ done
 case "$last" in 'gerrit query --format=JSON --start '*) ;; *) exit 24 ;; esac
 mode=$(cat @MODE@)
 change() {
-  printf '%s\n' "{\"number\":\"$1\",\"project\":\"tools/review\",\"owner\":{\"username\":\"$2\"},\"status\":\"NEW\",\"url\":\"https://unrelated.invalid/c/999\"}"
+  printf '%s\n' "{\"number\":\"$1\",\"lastUpdated\":@UPDATED@,\"project\":\"tools/review\",\"owner\":{\"username\":\"$2\"},\"status\":\"NEW\",\"url\":\"https://unrelated.invalid/c/999\"}"
 }
 stats() { printf '%s\n' "{\"type\":\"stats\",\"rowCount\":$1,\"moreChanges\":$2}"; }
 case "$last" in
@@ -53,10 +54,10 @@ case "$last" in
       removed) participants=',"allReviewers":[{"username":"alice"}],"url":"https://review.example.test/review/c/999"' ;;
       *) participants=',"allReviewers":[{"username":"alice"}],"url":"https://unexpected.invalid/c/17"' ;;
     esac
-    printf '%s\n' "{\"number\":17,\"project\":\"tools/review\",\"branch\":\"main\",\"status\":\"NEW\",\"lastUpdated\":1800000000,\"wip\":false,\"subject\":\"SSH fixture\",\"owner\":{\"username\":\"alice\"},\"currentPatchSet\":{\"number\":3,\"revision\":\"head\",\"parents\":[\"parent\"],\"approvals\":[{\"type\":\"Code-Review\",\"value\":\"-1\",\"by\":{\"username\":\"bob\"}}]},\"comments\":[{\"timestamp\":1800000000,\"reviewer\":{\"username\":\"bob\"},\"message\":\"Please fix\"}],\"submitRecords\":[{\"status\":\"NOT_READY\"}]$participants}"
+    printf '%s\n' "{\"number\":17,\"project\":\"tools/review\",\"branch\":\"main\",\"status\":\"NEW\",\"lastUpdated\":@UPDATED@,\"wip\":false,\"subject\":\"SSH fixture\",\"owner\":{\"username\":\"alice\"},\"currentPatchSet\":{\"number\":3,\"revision\":\"head\",\"parents\":[\"parent\"],\"approvals\":[{\"type\":\"Code-Review\",\"value\":\"-1\",\"by\":{\"username\":\"bob\"}}]},\"comments\":[{\"timestamp\":1800000000,\"reviewer\":{\"username\":\"bob\"},\"message\":\"Please fix\"}],\"submitRecords\":[{\"status\":\"NOT_READY\"}]$participants}"
     stats 1 false ;;
   *'change:18 limit:2'*)
-    printf '%s\n' '{"number":18,"project":"tools/review","owner":{"username":"alice"},"status":"NEW","mergeable":true,"currentPatchSet":{"number":1,"revision":"fresh-eligible"},"submitRecords":[{"status":"OK"}]}'
+    printf '%s\n' '{"number":18,"lastUpdated":@UPDATED@,"project":"tools/review","owner":{"username":"alice"},"status":"NEW","mergeable":true,"currentPatchSet":{"number":1,"revision":"fresh-eligible"},"submitRecords":[{"status":"OK"}]}'
     stats 1 false ;;
   *'change:19 limit:2'*) change 19 bob; stats 1 false ;;
   *'--start 0 --all-reviewers '*"owner:"*'status:open'*) change 17 alice; stats 1 true ;;
@@ -68,6 +69,7 @@ case "$last" in
   *) exit 25 ;;
 esac
 `
+	script = strings.ReplaceAll(script, "@UPDATED@", strconv.FormatInt(time.Now().Unix(), 10))
 	if err := os.WriteFile(program, []byte(strings.ReplaceAll(script, "@MODE@", sshQuote(mode))), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -178,12 +180,14 @@ func TestGerritSSHTransportAndAliasRequireTheirOwnDiscoveryCoverage(t *testing.T
 			t.Fatalf("coverage=%q error=%v want %q", got, err, want)
 		}
 	}
-	const httpKey = "gerrit:https://review.example.test/review:alice:tools/review"
+	svc := loadService(db)
+	httpKey := svc.sources[1].key(svc.settings.history)
 	confirm(httpKey)
 	need("confirmed")
 	t.Setenv("PMC_GERRIT_TRANSPORT", "ssh")
 	need("initial")
-	confirm(httpKey + ":ssh:office-review")
+	svc = loadService(db)
+	confirm(svc.sources[1].key(svc.settings.history))
 	need("confirmed")
 	t.Setenv("PMC_GERRIT_SSH_ALIAS", "backup-review")
 	need("initial")

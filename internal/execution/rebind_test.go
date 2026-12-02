@@ -3,6 +3,7 @@ package execution_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/execution"
@@ -28,6 +29,7 @@ func TestDueArtifactScheduleKeepsItsRequestWhenPrimaryWorkChanges(t *testing.T) 
 		request(t, r, http.MethodPatch, "/artifacts/"+artifact, `{"management_mode":"managed","primary_followup_kind":"work","primary_followup_ref":"`+work+`"}`, "", 200)
 	}
 	manage(a)
+	setSCMDetail(t, db, artifact, time.Now(), `{"merge":"open","revision":"head"}`)
 	schedule := request(t, r, http.MethodPost, "/schedules", `{"target_kind":"artifact","target":"`+artifact+`","prompt":"Follow up on this review","at":"2020-01-01T00:00:00Z"}`, "", 201)
 	stop := startWorker(t, db)
 	defer stop()

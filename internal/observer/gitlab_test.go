@@ -10,6 +10,7 @@ import (
 )
 
 func TestGitLabDiscoversPaginatedOwnedAndReviewerRoles(t *testing.T) {
+	updated := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v4/projects/team%2Frepo/merge_requests" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL)
@@ -24,11 +25,11 @@ func TestGitLabDiscoversPaginatedOwnedAndReviewerRoles(t *testing.T) {
 		switch {
 		case q.Get("author_username") == "alice" && q.Get("page") == "1":
 			w.Header().Set("X-Next-Page", "2")
-			fmt.Fprint(w, `[{"project_id":8,"iid":1,"state":"opened","title":"Owned","web_url":"https://gitlab.example/team/repo/-/merge_requests/1"}]`)
+			fmt.Fprintf(w, `[{"updated_at":%q,"project_id":8,"iid":1,"state":"opened","title":"Owned","web_url":"https://gitlab.example/team/repo/-/merge_requests/1"}]`, updated)
 		case q.Get("author_username") == "alice" && q.Get("page") == "2":
-			fmt.Fprint(w, `[{"project_id":8,"iid":2,"state":"opened","title":"Both","web_url":"https://gitlab.example/team/repo/-/merge_requests/2"}]`)
+			fmt.Fprintf(w, `[{"updated_at":%q,"project_id":8,"iid":2,"state":"opened","title":"Both","web_url":"https://gitlab.example/team/repo/-/merge_requests/2"}]`, updated)
 		case q.Get("reviewer_username") == "alice":
-			fmt.Fprint(w, `[{"project_id":8,"iid":2,"state":"opened","title":"Both","web_url":"https://gitlab.example/team/repo/-/merge_requests/2"}]`)
+			fmt.Fprintf(w, `[{"updated_at":%q,"project_id":8,"iid":2,"state":"opened","title":"Both","web_url":"https://gitlab.example/team/repo/-/merge_requests/2"}]`, updated)
 		default:
 			t.Errorf("unexpected filters %s", r.URL)
 			w.WriteHeader(http.StatusBadRequest)

@@ -54,16 +54,20 @@ type source struct {
 	configError      string
 }
 
-func (s source) key() string {
-	key := s.provider + ":" + s.adapter.instance() + ":" + s.adapter.user + ":" + strings.Join(s.adapter.projects, ",")
+// Discovery cursors and zero-count evidence only cover the window used to query the source.
+func (s source) key(window time.Duration) string {
+	return s.windowKeyPrefix() + window.String()
+}
+
+func (s source) windowKeyPrefix() string {
+	key := "bounded:" + s.provider + ":" + s.adapter.instance() + ":" + s.adapter.user + ":" + strings.Join(s.adapter.projects, ",")
 	switch s.adapter.transport {
 	case "glab":
-		return key + ":glab"
+		key += ":glab"
 	case "ssh":
-		return key + ":ssh:" + s.adapter.sshAlias
-	default:
-		return key
+		key += ":ssh:" + s.adapter.sshAlias
 	}
+	return key + "|window="
 }
 
 type service struct {
@@ -80,7 +84,7 @@ func loadService(db *sql.DB) service {
 			watchInterval:     envDuration("PMC_SCM_WATCH_INTERVAL", 5*time.Minute),
 			terminalInterval:  envDuration("PMC_SCM_TERMINAL_INTERVAL", time.Hour),
 			discoveryInterval: envDuration("PMC_SCM_DISCOVERY_INTERVAL", 15*time.Minute),
-			history:           envDuration("PMC_SCM_HISTORY", 7*24*time.Hour),
+			history:           platform.SCMActivityWindow(),
 			overlap:           envDuration("PMC_SCM_OVERLAP", 2*time.Minute),
 		},
 	}
@@ -222,7 +226,7 @@ func (s service) discoveryState(ctx context.Context, src source) (discoveryState
 	var state discoveryState
 	err := s.db.QueryRowContext(ctx, `
 		SELECT cursor, checked_at, queued_at, last_success_at, last_error, failures, next_attempt_at
-		FROM observer_discovery WHERE source_key = ?`, src.key()).Scan(
+		FROM observer_discovery WHERE source_key = ?`, src.key(s.settings.history)).Scan(
 		&state.cursor, &state.checkedAt, &state.queuedAt, &state.lastSuccessAt, &state.lastError, &state.failures, &state.nextAttemptAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -267,7 +271,7 @@ func (s service) discover(ctx context.Context, src source, state discoveryState)
 			ON CONFLICT(source_key) DO UPDATE SET checked_at = excluded.checked_at,
 			  last_error = excluded.last_error, failures = excluded.failures, next_attempt_at = excluded.next_attempt_at
 			WHERE observer_discovery.checked_at <= ? AND observer_discovery.queued_at <= ?`,
-			src.key(), timestamp(checked), fetchErr.Error(), state.failures+1,
+			src.key(s.settings.history), timestamp(checked), fetchErr.Error(), state.failures+1,
 			timestamp(checked.Add(afterRetry(s.settings.discoveryInterval, state.failures+1, fetchErr))),
 			timestamp(started), timestamp(started),
 		)
@@ -286,7 +290,7 @@ func (s service) discover(ctx context.Context, src source, state discoveryState)
 		  queued_at = CASE WHEN observer_discovery.queued_at <= excluded.cursor THEN '' ELSE observer_discovery.queued_at END,
 		  next_attempt_at = CASE WHEN observer_discovery.queued_at <= excluded.cursor THEN excluded.next_attempt_at ELSE '' END
 		WHERE observer_discovery.checked_at <= excluded.cursor`,
-		src.key(), timestamp(started), timestamp(checked), timestamp(checked),
+		src.key(s.settings.history), timestamp(started), timestamp(checked), timestamp(checked),
 		timestamp(checked.Add(s.settings.discoveryInterval)),
 	)
 	return err
@@ -315,7 +319,26 @@ func (s service) registerDiscovered(ctx context.Context, src source, item review
 			return err
 		}
 	}
-	if !record.Hidden && item.open && isTerminal(record.Snapshot) {
+	if item.updatedAt.IsZero() {
+		return tx.Commit()
+	}
+	proof := timestamp(item.updatedAt)
+	evidence, err := tx.ExecContext(ctx, `
+		UPDATE artifacts SET snapshot_json = json_set(snapshot_json, '$.discovered_updated_at', ?)
+		WHERE id = ? AND COALESCE(json_extract(snapshot_json, '$.discovered_updated_at'), '') < ?`,
+		proof, record.ID, proof,
+	)
+	if err != nil {
+		return err
+	}
+	advanced, err := evidence.RowsAffected()
+	if err != nil {
+		return err
+	}
+	detailTime, _ := time.Parse(time.RFC3339Nano, record.ExternalUpdatedAt)
+	cutoff := started.Add(-s.settings.history)
+	if advanced != 0 && !record.Hidden && !item.updatedAt.Before(detailTime) &&
+		(detailTime.Before(cutoff) || item.open && isTerminal(record.Snapshot)) {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO observer_refresh (artifact_id, queued_at) VALUES (?, ?)
 			ON CONFLICT(artifact_id) DO UPDATE SET queued_at = excluded.queued_at, next_attempt_at = ''
@@ -348,14 +371,21 @@ type watchTask struct {
 	failures int
 }
 
+const watchRequestAt = "COALESCE(json_extract(a.snapshot_json, '$.refresh_requested_at'), '')"
+
+var watchEligibility = `a.observation_supported = 1 AND a.hidden = 0
+	AND (` + watchRequestAt + ` <> '' OR
+	     (` + platform.SCMExternalActivitySQL("a") + ` >= julianday(?) AND COALESCE(r.next_attempt_at, '') <= ?))`
+
 func (s service) runWatch(ctx context.Context) error {
+	now := time.Now()
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT a.id, a.kind, a.uri, a.canonical_key, COALESCE(r.failures, 0)
 		FROM artifacts a LEFT JOIN observer_refresh r ON r.artifact_id = a.id
-		WHERE a.observation_supported = 1 AND a.hidden = 0
-		  AND COALESCE(r.next_attempt_at, '') <= ?
-		ORDER BY (COALESCE(r.queued_at, '') <> '') DESC, COALESCE(r.queued_at, ''), a.checked_at, a.id`,
-		timestamp(time.Now()),
+		WHERE `+watchEligibility+`
+		ORDER BY (`+watchRequestAt+` <> '') DESC, `+watchRequestAt+`,
+		         (COALESCE(r.queued_at, '') <> '') DESC, COALESCE(r.queued_at, ''), a.checked_at, a.id`,
+		timestamp(now.Add(-s.settings.history)), timestamp(now),
 	)
 	if err != nil {
 		return err
@@ -410,12 +440,25 @@ func (s service) artifactSource(kind, uri, key string) (source, reviewRef, bool)
 func (s service) watch(ctx context.Context, task watchTask) error {
 	ctx = platform.WithActor(ctx, "observer:"+task.src.provider)
 	started := time.Now()
+	var due bool
+	// Earlier requests in the batch can be slow or merge duplicate identities.
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM artifacts a LEFT JOIN observer_refresh r ON r.artifact_id = a.id
+		WHERE a.id = ? AND `+watchEligibility+`
+	)`, task.id, timestamp(started.Add(-s.settings.history)), timestamp(started)).Scan(&due); err != nil || !due {
+		return err
+	}
 	snapshot, fetchErr := task.src.adapter.fetch(ctx, task.ref)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	checked := time.Now()
 	observation := ledger.Observation{ObservedAt: timestamp(started), CheckedAt: timestamp(checked), Status: "synced", Repoint: repointRefresh}
+	if fetchErr == nil && (snapshot.updatedAt.IsZero() || snapshot.updatedAt.After(checked.Add(time.Second))) {
+		fetchErr = errors.New("provider did not confirm a valid external update time")
+		observation.UnconfirmedActivity = true
+	}
+	observation.UnconfirmedActivity = observation.UnconfirmedActivity || errors.Is(fetchErr, errInvalidSourceJSON)
 	if fetchErr == nil {
 		var err error
 		observation.Snapshot, err = json.Marshal(snapshot.fields)
@@ -428,6 +471,7 @@ func (s service) watch(ctx context.Context, task watchTask) error {
 		observation.Project = snapshot.ref.project
 		observation.Account = task.src.adapter.user
 		observation.ExternalUpdatedAt = timeValue(snapshot.updatedAt)
+		observation.SuppressContinuation = snapshot.updatedAt.Before(started.Add(-s.settings.history))
 	} else {
 		observation.Status = "error"
 		observation.Error = fetchErr.Error()
@@ -444,6 +488,18 @@ func (s service) watch(ctx context.Context, task watchTask) error {
 		}
 		return err
 	}
+	consumed, err := tx.ExecContext(ctx, `
+		UPDATE artifacts SET snapshot_json = json_remove(snapshot_json, '$.refresh_requested_at')
+		WHERE id = ? AND json_extract(snapshot_json, '$.refresh_requested_at') <= ?`,
+		record.ID, timestamp(started),
+	)
+	if err != nil {
+		return err
+	}
+	removed, err := consumed.RowsAffected()
+	if err != nil {
+		return err
+	}
 	failures := 0
 	delay := s.settings.watchInterval
 	if isTerminal(record.Snapshot) {
@@ -456,10 +512,10 @@ func (s service) watch(ctx context.Context, task watchTask) error {
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO observer_refresh (artifact_id, failures, next_attempt_at) VALUES (?, ?, ?)
 		ON CONFLICT(artifact_id) DO UPDATE SET
-		  queued_at = CASE WHEN ? = 0 THEN '' ELSE observer_refresh.queued_at END,
+		  queued_at = CASE WHEN ? = 0 OR ? <> 0 THEN '' ELSE observer_refresh.queued_at END,
 		  failures = excluded.failures, next_attempt_at = excluded.next_attempt_at
 		WHERE observer_refresh.queued_at <= ?`,
-		record.ID, failures, timestamp(checked.Add(delay)), failures, timestamp(started),
+		record.ID, failures, timestamp(checked.Add(delay)), failures, removed, timestamp(started),
 	)
 	if err != nil {
 		return err

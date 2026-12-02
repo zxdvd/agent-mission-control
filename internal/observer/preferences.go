@@ -26,19 +26,21 @@ var gitlabLogin = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,255}$`)
 // Preferences separates the settings saved for the next restart from the
 // immutable configuration used by this server's running observers.
 type Preferences struct {
-	store   *localconfig.Store
-	db      *sql.DB
-	startup *localconfig.SCM
-	active  localconfig.SCM
+	store                     *localconfig.Store
+	db                        *sql.DB
+	startup                   *localconfig.SCM
+	active                    localconfig.SCM
+	environmentActivityWindow string
 }
 
 type preferencesResponse struct {
-	Active          localconfig.SCM  `json:"active"`
-	Saved           *localconfig.SCM `json:"saved"`
-	RestartRequired bool             `json:"restart_required"`
-	ActiveMode      string           `json:"active_mode"`
-	SavedMode       string           `json:"saved_mode"`
-	Sources         []SourceStatus   `json:"sources"`
+	Active                    localconfig.SCM  `json:"active"`
+	Saved                     *localconfig.SCM `json:"saved"`
+	RestartRequired           bool             `json:"restart_required"`
+	ActiveMode                string           `json:"active_mode"`
+	SavedMode                 string           `json:"saved_mode"`
+	Sources                   []SourceStatus   `json:"sources"`
+	EnvironmentActivityWindow string           `json:"environment_activity_window"`
 }
 
 type connectionTestResult struct {
@@ -61,6 +63,7 @@ func NewPreferences(store *localconfig.Store) (*Preferences, error) {
 		return nil, err
 	}
 	active := environmentSCM()
+	environmentActivityWindow := active.ActivityWindow
 	if saved != nil {
 		normalized, err := normalizeSCM(*saved)
 		if err != nil {
@@ -76,10 +79,13 @@ func NewPreferences(store *localconfig.Store) (*Preferences, error) {
 		if normalized.TerminalInterval != "" {
 			active.TerminalInterval = normalized.TerminalInterval
 		}
+		if normalized.ActivityWindow != "" {
+			active.ActivityWindow = normalized.ActivityWindow
+		}
 		active.GitLab = normalized.GitLab
 		active.Gerrit = normalized.Gerrit
 	}
-	return &Preferences{store: store, startup: saved, active: active}, nil
+	return &Preferences{store: store, startup: saved, active: active, environmentActivityWindow: environmentActivityWindow}, nil
 }
 
 func environmentSCM() localconfig.SCM {
@@ -88,6 +94,7 @@ func environmentSCM() localconfig.SCM {
 		DiscoveryInterval: environmentInterval("PMC_SCM_DISCOVERY_INTERVAL", "15m"),
 		WatchInterval:     environmentInterval("PMC_SCM_WATCH_INTERVAL", "5m"),
 		TerminalInterval:  environmentInterval("PMC_SCM_TERMINAL_INTERVAL", "1h"),
+		ActivityWindow:    environmentInterval("PMC_SCM_HISTORY", platform.DefaultSCMActivityWindow.String()),
 	}
 }
 
@@ -127,6 +134,7 @@ func normalizeSCM(settings localconfig.SCM) (localconfig.SCM, error) {
 		{"discovery_interval", &settings.DiscoveryInterval},
 		{"watch_interval", &settings.WatchInterval},
 		{"terminal_interval", &settings.TerminalInterval},
+		{"activity_window", &settings.ActivityWindow},
 	} {
 		*interval.value = strings.TrimSpace(*interval.value)
 		if *interval.value != "" {
@@ -199,6 +207,7 @@ func (p *Preferences) Apply(ctx context.Context, db *sql.DB) error {
 			"PMC_SCM_DISCOVERY_INTERVAL": p.active.DiscoveryInterval,
 			"PMC_SCM_WATCH_INTERVAL":     p.active.WatchInterval,
 			"PMC_SCM_TERMINAL_INTERVAL":  p.active.TerminalInterval,
+			"PMC_SCM_HISTORY":            p.active.ActivityWindow,
 		} {
 			if err := os.Setenv(key, value); err != nil {
 				return err
@@ -292,6 +301,7 @@ func (p *Preferences) respond(w http.ResponseWriter, r *http.Request, saved *loc
 	}
 	result := preferencesResponse{
 		Active: p.active, Saved: saved, ActiveMode: "environment", SavedMode: "environment", Sources: statuses,
+		EnvironmentActivityWindow: p.environmentActivityWindow,
 	}
 	if p.startup != nil {
 		result.ActiveMode = "saved"

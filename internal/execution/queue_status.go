@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 )
 
 type QueueStatus struct {
@@ -132,9 +133,26 @@ func annotatePending(ctx context.Context, db *sql.DB, items []Pending) error {
 	for i := range items {
 		p := &items[i]
 		switch p.State {
+		case "expired":
+			p.Waiting = &QueueStatus{Code: "artifact_outside_window"}
 		case "parked":
 			p.Waiting = &QueueStatus{Code: "reconcile"}
 		case "queued":
+			var reason string
+			var err error
+			now := time.Now()
+			if p.ArtifactID != "" {
+				reason, err = scmObservationWait(ctx, db, p.EventID, now)
+			} else if p.ScheduleID != "" && p.TargetKind == "artifact" {
+				reason, err = scmArtifactWait(ctx, db, p.Target, now)
+			}
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				p.Waiting = &QueueStatus{Code: reason}
+				continue
+			}
 			waiting, err := s.waiting(ctx, db, p.dispatch, p.scope, p.ArtifactID, "")
 			if err != nil {
 				return err

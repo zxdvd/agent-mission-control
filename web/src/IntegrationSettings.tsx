@@ -118,10 +118,13 @@ type SCMSource = { enabled: boolean; url: string; user: string; projects: string
 type SCMConfig = {
   gitlab: SCMSource; gerrit: SCMSource;
   discovery_interval: string; watch_interval: string; terminal_interval: string;
+  activity_window?: string;
 }
+type SCMDraft = SCMConfig & { windowDays: string }
 type SCMSettingsResponse = {
   active: SCMConfig; saved: SCMConfig | null; active_mode: 'environment' | 'saved'; saved_mode: 'environment' | 'saved'; restart_required: boolean;
   sources?: { provider: string; configured: boolean; transport?: string }[];
+  environment_activity_window?: string;
 }
 type SCMTest = { sources: { provider: 'gitlab' | 'gerrit'; transport: string; status: 'ok' | 'error' | 'disabled'; instance?: string; message?: string; account_mismatch?: boolean }[] }
 
@@ -129,9 +132,33 @@ const scmNames = { gitlab: 'GitLab', gerrit: 'Gerrit' }
 const scmIntervals = [
   ['discovery_interval', '发现间隔', '15m'], ['watch_interval', '观察间隔', '5m'], ['terminal_interval', '终态观察间隔', '1h'],
 ] as const
+const daySeconds = 86_400
+const secondsPerUnit: Record<string, number> = { ns: 1e-9, us: 1e-6, 'µs': 1e-6, 'μs': 1e-6, ms: 0.001, s: 1, m: 60, h: 3600 }
+const durationDays = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 20 })
 
-function scmSummary(config: SCMConfig | null, sources?: SCMSettingsResponse['sources']) {
-  if (!config) return '服务器环境变量'
+function activityWindowDays(duration?: string) {
+  let seconds = 0
+  for (const [, number, unit] of (duration ?? '').matchAll(/(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)/g)) {
+    seconds += Number(number) * secondsPerUnit[unit]
+  }
+  return seconds ? durationDays.format(Number((seconds / daySeconds).toPrecision(12))) : ''
+}
+
+function durationFromDays(days: string) {
+  const value = days.trim()
+  if (value.length > 64 || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return ''
+  const [whole, fraction = ''] = value.split('.')
+  const nanosecondsPerDay = BigInt(daySeconds) * 1_000_000_000n
+  const nanoseconds = BigInt(whole || '0') * nanosecondsPerDay + BigInt(fraction || '0') * nanosecondsPerDay / 10n ** BigInt(fraction.length)
+  if (nanoseconds === 0n || nanoseconds > 9_223_372_036_854_775_807n) return ''
+  const nanosecondsPerHour = nanosecondsPerDay / 24n
+  if (nanoseconds % nanosecondsPerHour === 0n) return `${nanoseconds / nanosecondsPerHour}h`
+  return `${nanoseconds}ns`
+}
+
+function scmSummary(config: SCMConfig | null, inheritedDays: string, sources?: SCMSettingsResponse['sources']) {
+  const window = <li>外部活动范围 {activityWindowDays(config?.activity_window) || inheritedDays} 天</li>
+  if (!config) return <ul className="integration-facts">{window}</ul>
   const transportNames: Record<string, string> = { glab: 'glab', ssh: 'SSH', http: 'HTTP' }
   return <ul className="integration-facts">
     {(['gitlab', 'gerrit'] as const).map(provider => {
@@ -143,33 +170,54 @@ function scmSummary(config: SCMConfig | null, sources?: SCMSettingsResponse['sou
         : '停用'}</li>
     })}
     <li>{scmIntervals.map(([key, label]) => `${label} ${config[key] || '沿用服务器设置'}`).join(' · ')}</li>
+    {window}
   </ul>
 }
 
-function scmDraft(config: SCMConfig): SCMConfig {
+function scmDraft(config: SCMConfig, savedWindow?: string): SCMDraft {
   const source = (value: SCMSource): SCMSource => ({ enabled: value.enabled, url: value.url ?? '', user: value.user ?? '', projects: value.projects ?? '' })
   return {
     gitlab: source(config.gitlab), gerrit: { ...source(config.gerrit), ssh_alias: config.gerrit.ssh_alias ?? '' },
     discovery_interval: config.discovery_interval ?? '', watch_interval: config.watch_interval ?? '', terminal_interval: config.terminal_interval ?? '',
+    activity_window: savedWindow,
+    windowDays: activityWindowDays(savedWindow),
   }
+}
+
+function scmPayload(draft: SCMDraft, allowInvalidWindow = false): SCMConfig | undefined {
+  const { windowDays, activity_window, ...config } = draft
+  const activityWindow = activity_window || durationFromDays(windowDays)
+  if (!activityWindow && windowDays.trim() && !allowInvalidWindow) return undefined
+  return activityWindow ? { ...config, activity_window: activityWindow } : config
 }
 
 export function SCMSettings() {
   const heading = useId()
-  const editor = useIntegrationConfig<SCMSettingsResponse, SCMConfig, SCMTest>('/settings/scm', ' SCM ')
+  const editor = useIntegrationConfig<SCMSettingsResponse, SCMDraft, SCMTest>('/settings/scm', ' SCM ')
   const { config, draft, busy } = editor
+  const inheritedDays = activityWindowDays(config?.environment_activity_window) || '60'
+  const windowField = useRef<HTMLInputElement>(null)
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (draft) void editor.commit('PUT', draft)
+    if (!draft) return
+    const payload = scmPayload(draft)
+    if (!payload) {
+      editor.showError('请输入大于 0 的天数，或留空沿用服务器设置。')
+      windowField.current?.focus()
+      return
+    }
+    void editor.commit('PUT', payload)
   }
   return <section className="panel integration-settings" aria-labelledby={heading}>
     <div className="panel-head"><h3 id={heading}>SCM 配置</h3><Icon name="git" /></div>
     <div className="panel-row integration-body">
       <State loading={editor.current.loading && !config} error={editor.current.error} retry={editor.current.reload} />
-      {config && <ConfigSummary active={<>{config.active_mode === 'saved' ? '网页配置' : '服务器环境变量'}{scmSummary(config.active, config.sources ?? [])}</>}
-        saved={config.saved_mode === 'saved' ? <>网页配置{scmSummary(config.saved)}</> : '服务器环境变量'} restart={config.restart_required} />}
+      {config && <ConfigSummary active={<>{config.active_mode === 'saved' ? '网页配置' : '服务器环境变量'}{scmSummary(config.active, inheritedDays, config.sources ?? [])}</>}
+        saved={<>{config.saved_mode === 'saved' ? '网页配置' : '服务器环境变量'}{scmSummary(config.saved, inheritedDays)}</>}
+        restart={config.restart_required} />}
       {config && !draft && <div className="row integration-actions">
-        <button type="button" className="btn" ref={editor.editButton} disabled={Boolean(busy)} onClick={() => editor.edit(scmDraft(config.saved ?? config.active))}>编辑 SCM 配置</button>
+        <button type="button" className="btn" ref={editor.editButton} disabled={Boolean(busy)}
+          onClick={() => editor.edit(scmDraft(config.saved ?? config.active, config.saved?.activity_window))}>编辑 SCM 配置</button>
         {config.saved_mode === 'saved' && <ResetAction label=" SCM " confirm={editor.confirm} busy={busy} setConfirm={editor.setConfirm}
           details="移除网页保存的 SCM 配置，重启后按服务器环境变量设置。" reset={() => void editor.commit('DELETE')} />}
       </div>}
@@ -191,13 +239,15 @@ export function SCMSettings() {
           })}
         </div>
         <fieldset className="integration-fields integration-intervals" disabled={busy === 'save'}>
-          <legend>后台检查间隔</legend>
+          <legend>后台观察范围与间隔</legend>
+          <ConfigField name="外部活动范围（天）"><input ref={windowField} inputMode="decimal" value={draft.windowDays} placeholder={inheritedDays}
+            onChange={event => editor.edit({ ...draft, windowDays: event.target.value, activity_window: undefined })} /></ConfigField>
           {scmIntervals.map(([key, label, placeholder]) => <ConfigField name={label} key={key}>
             <input value={draft[key]} placeholder={placeholder} onChange={event => editor.edit({ ...draft, [key]: event.target.value })} />
           </ConfigField>)}
-          <p className="source-note">例如 30s、5m 或 1h。留空沿用服务器环境变量或默认值。</p>
+          <p className="source-note">活动范围按来源记录的最后活动时间计算，可输入小数天。间隔可填写 30s、5m 或 1h。留空沿用服务器环境变量或默认值。</p>
         </fieldset>
-        <ConfigActions label=" SCM " testLabel="测试 SCM 连接" busy={busy} onTest={() => void editor.test(draft)} onCancel={() => editor.edit(undefined)} />
+        <ConfigActions label=" SCM " testLabel="测试 SCM 连接" busy={busy} onTest={() => void editor.test(scmPayload(draft, true))} onCancel={() => editor.edit(undefined)} />
       </form>}
       {editor.tested && <ul aria-label="SCM 连接测试结果" className="integration-test" aria-live="polite">
         {editor.tested.sources.map(source => <li key={source.provider}>

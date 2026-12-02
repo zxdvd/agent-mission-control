@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 )
@@ -35,19 +36,19 @@ case "$8" in
   projects/team%2Frepo/merge_requests\?*)
     case "$8" in
       *author_username=alice*page=1\&*state=opened*)
-        ok "X-Next-Page: 2" '[{"project_id":9,"iid":4,"state":"opened","web_url":"https://gitlab.example.test/team/repo/-/merge_requests/4"}]' ;;
+        ok "X-Next-Page: 2" '[{"updated_at":"@UPDATE@","project_id":9,"iid":4,"state":"opened","web_url":"https://gitlab.example.test/team/repo/-/merge_requests/4"}]' ;;
       *author_username=alice*page=2\&*state=opened*)
         [ "$mode" != broken-list ] || failure 502
-        ok '' '[{"project_id":9,"iid":5,"state":"opened","web_url":"https://gitlab.example.test/team/repo/-/merge_requests/5"}]' ;;
+        ok '' '[{"updated_at":"@UPDATE@","project_id":9,"iid":5,"state":"opened","web_url":"https://gitlab.example.test/team/repo/-/merge_requests/5"}]' ;;
       *reviewer_username=alice*state=opened*)
-        ok '' '[{"project_id":9,"iid":5,"state":"opened","web_url":"https://gitlab.example.test/team/repo/-/merge_requests/5"}]' ;;
+        ok '' '[{"updated_at":"@UPDATE@","project_id":9,"iid":5,"state":"opened","web_url":"https://gitlab.example.test/team/repo/-/merge_requests/5"}]' ;;
       *state=merged*) ok '' '[]' ;;
       *) exit 23 ;;
     esac ;;
   projects/9/merge_requests/4|projects/9/merge_requests/5)
     iid=${8##*/}
     [ "$mode" != broken-watch ] || failure 503
-    ok '' "{\"project_id\":9,\"iid\":$iid,\"state\":\"opened\",\"sha\":\"head-cli\",\"title\":\"CLI review\",\"draft\":false,\"detailed_merge_status\":\"mergeable\",\"reviewers\":[{\"id\":7,\"username\":\"alice\"}]}" ;;
+    ok '' "{\"updated_at\":\"@UPDATE@\",\"project_id\":9,\"iid\":$iid,\"state\":\"opened\",\"sha\":\"head-cli\",\"title\":\"CLI review\",\"draft\":false,\"detailed_merge_status\":\"mergeable\",\"reviewers\":[{\"id\":7,\"username\":\"alice\"}]}" ;;
   projects/9/merge_requests/4/discussions\?*|projects/9/merge_requests/5/discussions\?*)
     ok '' '[]' ;;
   projects/9/merge_requests/4/approvals|projects/9/merge_requests/5/approvals)
@@ -55,6 +56,7 @@ case "$8" in
   *) exit 24 ;;
 esac
 `
+	script = strings.ReplaceAll(script, "@UPDATE@", time.Now().UTC().Format(time.RFC3339Nano))
 	script = strings.ReplaceAll(script, "@MODE@", "'"+strings.ReplaceAll(mode, "'", "'\\''")+"'")
 	if err := os.WriteFile(executable, []byte(script), 0700); err != nil {
 		t.Fatal(err)

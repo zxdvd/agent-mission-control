@@ -232,7 +232,10 @@ func stringPointer(s string) *string { return &s }
 func tickSchedules(ctx context.Context, db *sql.DB, now time.Time) error {
 	_, err := record(ctx, db, func(tx *sql.Tx) (struct{}, error) {
 		due, err := scanList(ctx, tx, "SELECT "+scheduleColumns+
-			` FROM schedules s WHERE s.state='active' AND s.next_due_at<>'' AND s.next_due_at<=? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.handoff_schedule=s.id AND (r.status IN ('starting','running','unknown') OR r.needs_review)) ORDER BY s.next_due_at LIMIT 50`, scanSchedule, stamp(now))
+			` FROM schedules s WHERE s.state='active' AND s.next_due_at<>'' AND s.next_due_at<=?
+			AND NOT (s.target_kind='artifact' AND `+blockedSCMArtifactSQL("s.target")+`)
+			AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.handoff_schedule=s.id AND (r.status IN ('starting','running','unknown') OR r.needs_review))
+			ORDER BY s.next_due_at LIMIT 50`, scanSchedule, stamp(now), platform.SCMActivityCutoff(now))
 		if err != nil {
 			return struct{}{}, err
 		}

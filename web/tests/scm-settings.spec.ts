@@ -30,6 +30,7 @@ test('Settings tests SCM draft without saving, stages both sources, and can rest
     gitlab: { enabled: false, url: '', user: '', projects: '' },
     gerrit: { enabled: true, url: 'https://current-gerrit.fixture.invalid', user: 'local-user', projects: '', ssh_alias: 'current-review' },
     discovery_interval: '15m', watch_interval: '5m', terminal_interval: '1h',
+    activity_window: '90m',
   }
   let saved: typeof active | null = null
   const mutations: { method: string; body?: Record<string, unknown> }[] = []
@@ -43,7 +44,7 @@ test('Settings tests SCM draft without saving, stages both sources, and can rest
       mutations.push({ method })
       saved = null
     }
-    return route.fulfill({ json: { active, saved, restart_required: Boolean(saved), active_mode: 'environment', saved_mode: saved ? 'saved' : 'environment', sources: [] } })
+    return route.fulfill({ json: { active, saved, restart_required: Boolean(saved), active_mode: 'environment', saved_mode: saved ? 'saved' : 'environment', sources: [], environment_activity_window: '90m' } })
   })
   let tested: unknown
   await page.route('**/api/v1/settings/scm/test', route => {
@@ -60,7 +61,10 @@ test('Settings tests SCM draft without saving, stages both sources, and can rest
 
   const scm = page.getByRole('region', { name: 'SCM 配置' })
   const edit = scm.getByRole('button', { name: '编辑 SCM 配置' })
+  await expect(scm.getByText('外部活动范围 0.0625 天', { exact: true })).toBeVisible()
   await edit.click()
+  await expect(scm.getByLabel('外部活动范围（天）')).toHaveAttribute('placeholder', '0.0625')
+  await expect(scm.getByLabel('外部活动范围（天）')).toHaveValue('')
   await scm.getByLabel('启用 GitLab').check()
   await scm.getByLabel('GitLab URL').fill('https://gitlab.fixture.invalid')
   await scm.getByLabel('GitLab 账号').fill('local-user')
@@ -96,7 +100,7 @@ test('Settings tests SCM draft without saving, stages both sources, and can rest
   expect(mutations.at(-1)).toEqual({ method: 'DELETE' })
 })
 
-test('Settings stages draft intervals through the real SCM API and leaves the running cadence intact', async ({ page, request }) => {
+test('Settings stages draft intervals and an activity window through the real SCM API', async ({ page, request }) => {
   const endpoint = '/api/v1/settings/scm'
   const headers = { Authorization: 'Bearer browser-test-token' }
   const initialResponse = await request.get(endpoint, { headers })
@@ -112,22 +116,36 @@ test('Settings stages draft intervals through the real SCM API and leaves the ru
     const scm = page.getByRole('region', { name: 'SCM 配置' })
     const edit = scm.getByRole('button', { name: '编辑 SCM 配置' })
     const cadence = scm.getByLabel('发现间隔', { exact: true })
+    const window = scm.getByLabel('外部活动范围（天）', { exact: true })
+    await expect(scm.getByText('外部活动范围 60 天', { exact: true })).toBeVisible()
     await edit.click()
     await expect(cadence).toHaveValue(initial.active.discovery_interval)
+    await expect(window).toHaveAttribute('placeholder', '60')
+    await expect(window).toHaveValue('')
     await cadence.fill('19m')
+    await window.fill('7')
     await scm.getByRole('button', { name: '取消 SCM 编辑' }).click()
     expect((await (await request.get(endpoint, { headers })).json()).saved).toBeNull()
 
     await edit.click()
     await expect(cadence).toHaveValue(initial.active.discovery_interval)
     await cadence.fill('17m')
+    await expect(window).toHaveValue('')
+    await window.fill('0')
+    await scm.getByRole('button', { name: '保存 SCM 配置' }).click()
+    await expect(scm.getByText(/请输入大于 0 的天数/)).toBeVisible()
+    expect((await (await request.get(endpoint, { headers })).json()).saved).toBeNull()
+    await window.fill('1.5')
     await scm.getByRole('button', { name: '保存 SCM 配置' }).click()
     await expect(scm.getByText('待重启生效', { exact: true })).toBeVisible()
     await expect(scm.getByText(/发现间隔 17m/)).toBeVisible()
+    await expect(scm.getByText('外部活动范围 60 天', { exact: true })).toBeVisible()
+    await expect(scm.getByText('外部活动范围 1.5 天', { exact: true })).toBeVisible()
     const persisted = await (await request.get(endpoint, { headers })).json()
-    expect(persisted).toMatchObject({ saved: { discovery_interval: '17m' }, active: initial.active, restart_required: true })
+    expect(persisted).toMatchObject({ saved: { discovery_interval: '17m', activity_window: '36h' }, active: initial.active, restart_required: true })
     await edit.click()
     await expect(cadence).toHaveValue('17m')
+    await expect(window).toHaveValue('1.5')
   } finally {
     const cleanup = await request.delete(endpoint, { headers })
     expect(cleanup.ok(), await cleanup.text()).toBeTruthy()

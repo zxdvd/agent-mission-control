@@ -29,6 +29,7 @@ type SCM struct {
 	DiscoveryInterval string `json:"discovery_interval"`
 	WatchInterval     string `json:"watch_interval"`
 	TerminalInterval  string `json:"terminal_interval"`
+	ActivityWindow    string `json:"activity_window,omitempty"`
 }
 
 type Source struct {

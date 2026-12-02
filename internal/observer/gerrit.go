@@ -28,7 +28,6 @@ type gerritChange struct {
 	Status          string         `json:"status"`
 	Owner           *gerritAccount `json:"owner"`
 	Updated         string         `json:"updated"`
-	Submitted       string         `json:"submitted"`
 	CurrentRevision string         `json:"current_revision"`
 	Revisions       map[string]struct {
 		Number int `json:"_number"`
@@ -98,6 +97,7 @@ func (a *adapter) gerritRef(change gerritChange) (reviewRef, error) {
 	return reviewRef{
 		key: fmt.Sprintf("gerrit:%s/%d", a.instance(), change.Number), uri: uri,
 		title: change.Subject, project: change.Project, number: change.Number, open: change.Status == "NEW" || change.Status == "DRAFT",
+		updatedAt: gerritTime(change.Updated).UTC(),
 	}, nil
 }
 
@@ -142,8 +142,7 @@ func (a *adapter) changesEndpoint() string {
 	return "/changes/"
 }
 
-func (a *adapter) discoverGerrit(ctx context.Context, after, started time.Time, history time.Duration) ([]reviewRef, error) {
-	cutoff := started.Add(-history)
+func (a *adapter) discoverGerrit(ctx context.Context, cutoff time.Time) ([]reviewRef, error) {
 	projectTerms := make([]string, 0, len(a.projects))
 	for _, project := range a.projects {
 		projectTerms = append(projectTerms, "project:"+strconv.Quote(project))
@@ -158,14 +157,10 @@ func (a *adapter) discoverGerrit(ctx context.Context, after, started time.Time, 
 			if len(projectTerms) > 0 {
 				query = append(query, "("+strings.Join(projectTerms, " OR ")+")")
 			}
-			since := after
-			if since.IsZero() && state == "merged" {
-				since = cutoff
-			}
-			if !since.IsZero() {
-				query = append(query, "after:"+strconv.Quote(since.UTC().Format("2006-01-02 15:04:05 -0700")))
-			}
-			rows, err := a.gerritPages(ctx, strings.Join(query, " "))
+			query = append(query, "after:"+strconv.Quote(cutoff.Truncate(time.Second).Format("2006-01-02 15:04:05 -0700")))
+			rows, err := a.gerritPages(ctx, strings.Join(query, " "), func(change gerritChange) error {
+				return validateDiscoveredTime(gerritTime(change.Updated), cutoff)
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -174,8 +169,9 @@ func (a *adapter) discoverGerrit(ctx context.Context, after, started time.Time, 
 					gerritAssignment(a.user, []gerritAccount{*change.Owner}) == "not_assigned" {
 					continue
 				}
-				submitted := gerritTime(change.Submitted)
-				if after.IsZero() && state == "merged" && !submitted.IsZero() && submitted.Before(cutoff) {
+				// The wire filter is rounded down to whole seconds. Admit only
+				// changes whose reported update falls inside the exact window.
+				if gerritTime(change.Updated).Before(cutoff) {
 					continue
 				}
 				item, err := a.gerritRef(change)
@@ -189,9 +185,9 @@ func (a *adapter) discoverGerrit(ctx context.Context, after, started time.Time, 
 	return items, nil
 }
 
-func (a *adapter) gerritPages(ctx context.Context, query string) ([]gerritChange, error) {
+func (a *adapter) gerritPages(ctx context.Context, query string, validate func(gerritChange) error) ([]gerritChange, error) {
 	if a.transport == "ssh" {
-		return a.gerritSSHPages(ctx, query)
+		return a.gerritSSHPages(ctx, query, validate)
 	}
 	var rows []gerritChange
 	seen := make(map[int64]bool)
@@ -206,6 +202,9 @@ func (a *adapter) gerritPages(ctx context.Context, query string) ([]gerritChange
 			return nil, errors.New("Gerrit ended pagination before the advertised next page")
 		}
 		for _, item := range current {
+			if err := validate(item); err != nil {
+				return nil, err
+			}
 			if seen[item.Number] {
 				return nil, errors.New("Gerrit pagination returned a duplicate change")
 			}

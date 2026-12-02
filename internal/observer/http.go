@@ -155,7 +155,7 @@ func (s service) refreshDiscovery(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO observer_discovery (source_key, queued_at) VALUES (?, ?)
 			ON CONFLICT(source_key) DO UPDATE SET queued_at = excluded.queued_at, next_attempt_at = ''`,
-			src.key(), at,
+			src.key(s.settings.history), at,
 		); err != nil {
 			platform.Error(w, http.StatusInternalServerError, "internal_error", "could not queue discovery")
 			return
@@ -197,9 +197,8 @@ func (s service) refreshArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.db.ExecContext(ctx, `
-		INSERT INTO observer_refresh (artifact_id, queued_at)
-		SELECT id, ? FROM artifacts WHERE id = ? AND hidden = 0
-		ON CONFLICT(artifact_id) DO UPDATE SET queued_at = excluded.queued_at, next_attempt_at = ''`,
+		UPDATE artifacts SET snapshot_json = json_set(snapshot_json, '$.refresh_requested_at', ?)
+		WHERE id = ? AND hidden = 0`,
 		timestamp(time.Now()), record.ID,
 	)
 	if err != nil {

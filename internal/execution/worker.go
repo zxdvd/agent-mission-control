@@ -87,6 +87,9 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	if err := retireInactiveWorkSchedules(ctx, db); err != nil {
 		return err
 	}
+	if err := expireSCMObservations(ctx, db, "", time.Now()); err != nil {
+		return err
+	}
 	if err := checkRunning(ctx, db, cfg); err != nil {
 		return err
 	}
@@ -96,12 +99,15 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	if cfg.disabled {
 		return nil
 	}
+	cutoff := platform.SCMActivityCutoff(time.Now())
 	candidates, err := scanList(ctx, db, "SELECT "+queueColumns+pendingJoin+`
         WHERE p.state='queued' AND p.updated_at<=?
+        AND NOT (p.schedule_id<>'' AND p.target_kind='artifact' AND `+blockedSCMArtifactSQL("p.target")+`)
+        AND NOT `+blockedSCMObservationSQL()+`
         AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
         AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope=p.scope OR EXISTS (SELECT 1 FROM execution_scope_redirects x WHERE x.old_scope=r.scope AND x.scope=p.scope) OR (p.session_id<>'' AND r.session_id=p.session_id) OR `+activeArtifactRun+` OR `+managerFamilyBlock("p.target_kind", "p.target", "p.scope")+`) AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
         AND NOT EXISTS (SELECT 1 FROM pending_events prior JOIN events older ON older.id=prior.event_id JOIN run_inputs i ON i.pending_id=prior.id JOIN runs r ON r.id=i.run_id WHERE (prior.event_id=p.event_id OR (e.artifact_id<>'' AND older.artifact_id=e.artifact_id)) AND prior.state='revoked' AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-        ORDER BY p.urgent DESC,p.created_at,p.id LIMIT 500`, scanQueued, nowStamp())
+        ORDER BY p.urgent DESC,p.created_at,p.id LIMIT 500`, scanQueued, nowStamp(), cutoff, cutoff, cutoff)
 	if err != nil {
 		return err
 	}
@@ -162,8 +168,19 @@ func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
 		if err != nil || count != 1 {
 			return false, err
 		}
+		if p.TargetKind == "artifact" {
+			wait, err := scmArtifactWait(ctx, tx, p.Target, time.Now())
+			if err != nil || wait != "" {
+				return false, err
+			}
+		}
 	}
 	if p.artifact != "" {
+		cutoff := platform.SCMActivityCutoff(time.Now())
+		var blocked bool
+		if err := tx.QueryRowContext(ctx, `SELECT `+blockedSCMObservationSQL()+` FROM events e WHERE e.id=?`, cutoff, cutoff, p.event).Scan(&blocked); err != nil || blocked {
+			return false, err
+		}
 		d, err := currentBinding(ctx, tx, p.artifact)
 		return err == nil && d.TargetKind == p.TargetKind && d.Target == p.Target && d.Profile == p.Profile, err
 	}

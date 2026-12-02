@@ -34,6 +34,7 @@ func testObserverService(t *testing.T) (http.Handler, *sql.DB, func()) {
 		return Coverage(ctx, db, provider)
 	}))
 	Register(r, db)
+	execution.Register(r, db)
 	return r, db, func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := Start(ctx, db)
@@ -77,6 +78,7 @@ func awaitArtifact(t *testing.T, h http.Handler, id, status, merge string) ledge
 }
 
 func TestWatchRetainsLastConfirmationThroughFailureAndSeesReopen(t *testing.T) {
+	updated := time.Now().Add(-time.Hour)
 	var phase atomic.Int32
 	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -90,7 +92,7 @@ func TestWatchRetainsLastConfirmationThroughFailureAndSeesReopen(t *testing.T) {
 			if current >= 2 {
 				state = "opened"
 			}
-			fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":%q,"title":"Review","sha":"c123","updated_at":"2026-12-01T15:00:0%dZ"}`, state, current)
+			fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":%q,"title":"Review","sha":"c123","updated_at":%q}`, state, timestamp(updated.Add(time.Duration(current)*time.Second)))
 		case r.URL.Path == "/api/v4/projects/8/merge_requests/2/discussions":
 			if current == 1 {
 				if r.URL.Query().Get("page") == "1" {
@@ -184,6 +186,7 @@ func TestPublicReadOnlyRefresh(t *testing.T) {
 }
 
 func TestDiscoveryKeepsCursorAndDoesNotRegisterPartialPages(t *testing.T) {
+	updated := time.Now().UTC().Format(time.RFC3339Nano)
 	var broken atomic.Bool
 	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -196,21 +199,21 @@ func TestDiscoveryKeepsCursorAndDoesNotRegisterPartialPages(t *testing.T) {
 			fmt.Fprintln(w, ")]}'")
 			switch {
 			case strings.Contains(query, `owner:"alice" status:open`) && broken.Load() && start == "0":
-				fmt.Fprint(w, `[{"_number":99,"project":"review","subject":"Partial discovery","status":"NEW","_more_changes":true}]`)
+				fmt.Fprintf(w, `[{"updated":%q,"_number":99,"project":"review","subject":"Partial discovery","status":"NEW","_more_changes":true}]`, updated)
 			case strings.Contains(query, `owner:"alice" status:open`) && broken.Load() && start == "1":
 				// A server can advertise another page and then return a successful empty response.
 				fmt.Fprint(w, "[]")
 			case strings.Contains(query, `owner:"alice" status:open`):
-				fmt.Fprint(w, `[{"_number":3,"project":"review","subject":"My change","status":"NEW"}]`)
+				fmt.Fprintf(w, `[{"updated":%q,"_number":3,"project":"review","subject":"My change","status":"NEW"}]`, updated)
 			case strings.Contains(query, `reviewer:"alice" status:open`):
-				fmt.Fprint(w, `[{"_number":4,"project":"review","subject":"Review assigned to me","status":"NEW"}]`)
+				fmt.Fprintf(w, `[{"updated":%q,"_number":4,"project":"review","subject":"Review assigned to me","status":"NEW"}]`, updated)
 			default:
 				fmt.Fprint(w, "[]")
 			}
 		case "/changes/3/detail", "/changes/4/detail":
 			number := strings.Split(r.URL.Path, "/")[2]
 			fmt.Fprintln(w, ")]}'")
-			fmt.Fprintf(w, `{"_number":%s,"project":"review","subject":"Change %s","status":"NEW"}`, number, number)
+			fmt.Fprintf(w, `{"updated":%q,"_number":%s,"project":"review","subject":"Change %s","status":"NEW"}`, updated, number, number)
 		case "/changes/3/comments", "/changes/4/comments":
 			fmt.Fprintln(w, ")]}'")
 			fmt.Fprint(w, "{}")
@@ -283,7 +286,7 @@ func TestDiscoveryPreservesQueuedRefreshAcrossIdentityMerge(t *testing.T) {
 	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v4/projects/8/merge_requests/2":
-			fmt.Fprint(w, `{"project_id":8,"iid":2,"state":"merged","sha":"c123"}`)
+			fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"merged","sha":"c123","updated_at":%q}`, timestamp(time.Now().Add(-time.Minute)))
 		case "/api/v4/projects/8/merge_requests/2/discussions":
 			fmt.Fprint(w, "[]")
 		case "/api/v4/projects/8/merge_requests/2/approvals":

@@ -15,6 +15,7 @@ func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	query := deliveryContextSQL + `, facts AS (
 		SELECT ` + mineSQL + ` AS mine, ` + unknownOwnershipSQL + ` AS owner_unknown, a.hidden, a.observation_supported,
+			` + currentDeliverySQL + ` AS current_delivery,
 			` + reviewQueueSQL + ` AS reviewer, ` + reviewQueueIncompleteSQL + ` AS review_incomplete,
 			` + freshnessSQL + ` AS freshness, ` + mergeStateSQL + ` AS merge_state,
 			` + reviewStateSQL + ` AS review_state, ` + mergeabilityStateSQL + ` AS mergeability,
@@ -22,8 +23,9 @@ func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 		FROM artifacts a
 	), scoped AS (
 		SELECT scope, CASE scope WHEN 'hidden' THEN hidden WHEN 'all' THEN NOT hidden
-			WHEN 'mine' THEN NOT hidden AND mine ELSE NOT hidden AND reviewer END AS included,
-			f.*, (freshness='fresh' AND merge_state='open') AS fresh_open
+			WHEN 'mine' THEN NOT hidden AND current_delivery AND mine ELSE NOT hidden AND current_delivery AND reviewer END AS included,
+			f.*, (current_delivery OR scope='hidden') AS current_view,
+			((current_delivery OR scope='hidden') AND freshness='fresh' AND merge_state='open') AS fresh_open
 		FROM (SELECT 'mine' AS scope UNION ALL SELECT 'review' UNION ALL SELECT 'all' UNION ALL SELECT 'hidden') AS scopes LEFT JOIN facts f ON true
 	)
 	SELECT scope,
@@ -33,12 +35,12 @@ func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 		count(*) FILTER (WHERE included AND fresh_open AND review_state='pending'),
 		count(*) FILTER (WHERE included AND fresh_open AND review_state='feedback'),
 		count(*) FILTER (WHERE included AND mine AND fresh_open AND mergeability='eligible'),
-		count(*) FILTER (WHERE included AND freshness='fresh' AND merge_state='merged' AND deployment='unconfirmed'),
-		count(*) FILTER (WHERE included AND freshness IN ('stale','initial')),
-		count(*) FILTER (WHERE included AND freshness='fresh' AND merge_state='merged'),
-		count(*) FILTER (WHERE included AND observation_supported AND (merge_state='unknown' OR review_state='unknown')),
+		count(*) FILTER (WHERE included AND current_view AND freshness='fresh' AND merge_state='merged' AND deployment='unconfirmed'),
+		count(*) FILTER (WHERE included AND current_view AND freshness IN ('stale','initial')),
+		count(*) FILTER (WHERE included AND current_view AND freshness='fresh' AND merge_state='merged'),
+		count(*) FILTER (WHERE included AND current_view AND observation_supported AND (merge_state='unknown' OR review_state='unknown')),
 		count(*) FILTER (WHERE included AND deployment='rolled_back'),
-		count(*) FILTER (WHERE observation_supported AND (
+		count(*) FILTER (WHERE current_delivery AND observation_supported AND (
 			(scope='review' AND NOT hidden AND review_incomplete) OR
 			(scope='mine' AND NOT hidden AND owner_unknown) OR
 			(scope<>'review' AND included AND
@@ -132,7 +134,7 @@ func (s service) navigationCounts(w http.ResponseWriter, r *http.Request) {
 			(SELECT count(*) FROM work_items WHERE status='open'),
 			count(*) FILTER (WHERE `+mineSQL+` AND (`+freshnessSQL+`)='fresh' AND (`+mergeStateSQL+`)='open'),
 			count(*) FILTER (WHERE `+unknownOwnershipSQL+` OR (`+mergeStateSQL+`)='unknown' OR (`+freshnessSQL+`)<>'fresh')
-		FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1 AND (`+mineSQL+` OR `+unknownOwnershipSQL+`)`,
+		FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1 AND `+currentDeliverySQL+` AND (`+mineSQL+` OR `+unknownOwnershipSQL+`)`,
 		deliveryContext()...).Scan(&counts.Attentions, &counts.Work, &freshOpen, &incomplete)
 	if err != nil {
 		respond(w, 0, nil, err)

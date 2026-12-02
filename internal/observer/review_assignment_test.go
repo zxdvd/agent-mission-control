@@ -14,6 +14,7 @@ import (
 )
 
 func TestGitLabDeliveryTracksReviewerRemovalAndReassignment(t *testing.T) {
+	updated := time.Now().UTC().Format(time.RFC3339Nano)
 	var phase atomic.Int32
 	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		current := phase.Load()
@@ -22,7 +23,7 @@ func TestGitLabDeliveryTracksReviewerRemovalAndReassignment(t *testing.T) {
 		case "/api/v4/projects/team/backend/merge_requests":
 			q := r.URL.Query()
 			if q.Get("reviewer_username") == "tester" && q.Get("state") == "opened" && (current == 0 || current == 4) {
-				fmt.Fprintf(w, `[{"project_id":9,"iid":17,"title":"Peer change","web_url":%q,"state":"opened"}]`, uri)
+				fmt.Fprintf(w, `[{"updated_at":%q,"project_id":9,"iid":17,"title":"Peer change","web_url":%q,"state":"opened"}]`, updated, uri)
 			} else {
 				fmt.Fprint(w, "[]")
 			}
@@ -40,7 +41,7 @@ func TestGitLabDeliveryTracksReviewerRemovalAndReassignment(t *testing.T) {
 			case 5:
 				reviewers = `,"reviewers":[{"id":8,"username":"other"}]`
 			}
-			fmt.Fprintf(w, `{"project_id":9,"iid":17,"title":"Peer change","web_url":%q,"state":"opened","sha":"abc"%s}`, uri, reviewers)
+			fmt.Fprintf(w, `{"updated_at":%q,"project_id":9,"iid":17,"title":"Peer change","web_url":%q,"state":"opened","sha":"abc"%s}`, updated, uri, reviewers)
 		case "/api/v4/projects/9/merge_requests/17/discussions":
 			fmt.Fprint(w, "[]")
 		case "/api/v4/projects/9/merge_requests/17/approvals":

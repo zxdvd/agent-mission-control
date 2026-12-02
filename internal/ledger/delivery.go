@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 type artifactDelivery struct {
@@ -70,12 +71,23 @@ const mergeStateSQL = `coalesce(nullif(json_extract(a.snapshot_json,'$.merge'),'
 const reviewStateSQL = `coalesce(nullif(json_extract(a.snapshot_json,'$.review'),''),'unknown')`
 const mergeabilityStateSQL = `coalesce(nullif(json_extract(a.snapshot_json,'$.mergeability'),''),'unknown')`
 
-const deliveryContextSQL = `WITH freshness_limit(open_before, terminal_before) AS (VALUES(?,?)),
+const deliveryContextSQL = `WITH freshness_limit(open_before, terminal_before, activity_before) AS (VALUES(?,?,?)),
 	reviewer_account(gitlab, gerrit) AS (VALUES(?,?)) `
-const freshnessSQL = `CASE
+const scmArtifactSQL = `a.kind IN ('gitlab_mr','gerrit_change')`
+
+var externalActivitySQL = platform.SCMExternalActivitySQL("a")
+var detailActivitySQL = platform.SCMLocalDetailActivitySQL("a")
+
+// A known old provider timestamp moves an SCM row out of current delivery.
+// A missing timestamp is insufficient to rule out in-scope work.
+var currentDeliverySQL = `(NOT (` + scmArtifactSQL + `) OR COALESCE((` + externalActivitySQL +
+	`) >= julianday((SELECT activity_before FROM freshness_limit)),1))`
+
+var freshnessSQL = `CASE
 	WHEN a.observation_supported=0 THEN 'unsupported'
 	WHEN a.sync_status='error' THEN 'stale'
 	WHEN a.sync_status<>'synced' OR a.observed_at='' THEN 'initial'
+	WHEN (` + scmArtifactSQL + `) AND ((` + detailActivitySQL + `) IS NULL OR (` + externalActivitySQL + `) > (` + detailActivitySQL + `)) THEN 'stale'
 	WHEN a.observed_at < (SELECT CASE WHEN ` + mergeStateSQL + ` IN ('merged','closed','abandoned') THEN terminal_before ELSE open_before END FROM freshness_limit) THEN 'stale'
 	ELSE 'fresh' END`
 
@@ -109,15 +121,16 @@ const reviewAssignmentSQL = `CASE WHEN coalesce(json_extract(a.snapshot_json,'$.
 		WHEN 'assigned' THEN 'assigned' WHEN 'not_assigned' THEN 'not_assigned' ELSE 'unknown' END
 	ELSE 'unknown' END`
 const reviewQueueSQL = `((` + reviewAssignmentSQL + `)='assigned' AND (` + mergeStateSQL + `)='open')`
-const reviewQueueIncompleteSQL = `(((` + reviewAssignmentSQL + `)='assigned' OR ` + historicalReviewSQL + `)
+
+var reviewQueueIncompleteSQL = `(((` + reviewAssignmentSQL + `)='assigned' OR ` + historicalReviewSQL + `)
 	AND ((` + freshnessSQL + `)<>'fresh' OR (` + mergeStateSQL + `)='unknown' OR
 	((` + mergeStateSQL + `)='open' AND ((` + reviewAssignmentSQL + `)='unknown' OR
 	((` + reviewAssignmentSQL + `)='assigned' AND (` + reviewStateSQL + `)='unknown')))))`
 
-const readySQL = `(` + mineSQL + ` AND (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='eligible')`
-const deployViewSQL = `(` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='merged'`
+var readySQL = `(` + mineSQL + ` AND (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='eligible')`
+var deployViewSQL = `(` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='merged'`
 
-const deploymentColumns = reviewStateSQL + `,` + reviewAssignmentSQL + `,` + mineSQL + `,` + mergeStateSQL + `,` + mergeabilityStateSQL + `,` + freshnessSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
+var deploymentColumns = reviewStateSQL + `,` + reviewAssignmentSQL + `,` + mineSQL + `,` + mergeStateSQL + `,` + mergeabilityStateSQL + `,` + freshnessSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
 	EXISTS(SELECT 1 FROM verification_targets t JOIN verifications v ON v.id=t.verification_id
 	WHERE t.target_kind='artifact' AND t.target_id=a.id AND v.kind='deployment' AND v.environment=? AND v.verdict='confirmed'),
 	COALESCE((SELECT v.id` + deploymentEffectiveSQL + `),''), COALESCE((SELECT v.observed_at` + deploymentEffectiveSQL + `),'')`
@@ -132,6 +145,7 @@ func deliveryContext() []any {
 	at := time.Now()
 	return []any{
 		timestamp(at.Add(-3 * watch)), timestamp(at.Add(-3 * terminal)),
+		platform.SCMActivityCutoff(at),
 		strings.TrimSpace(os.Getenv("PMC_GITLAB_USER")), strings.TrimSpace(os.Getenv("PMC_GERRIT_USER")),
 	}
 }
@@ -161,6 +175,7 @@ func (s service) coverage(ctx context.Context, provider, view string, emptyOnFir
 	}
 	if result.State == "confirmed" {
 		query := deliveryContextSQL + `SELECT EXISTS(SELECT 1 FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1
+			AND ` + currentDeliverySQL + `
 			AND (` + unknownOwnershipSQL + ` OR (` + mineSQL + ` AND ((` + freshnessSQL + `)<>'fresh'
 				OR (` + mergeStateSQL + `)='unknown' OR ((` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='unknown'))))`
 		args := deliveryContext()
@@ -188,7 +203,7 @@ func (s service) reviewCoverage(ctx context.Context, provider string, emptyOnFir
 		return result, nil
 	}
 	query := deliveryContextSQL + `SELECT EXISTS(SELECT 1 FROM artifacts a
-		WHERE a.hidden=0 AND a.observation_supported=1 AND ` + reviewQueueIncompleteSQL
+		WHERE a.hidden=0 AND a.observation_supported=1 AND ` + currentDeliverySQL + ` AND ` + reviewQueueIncompleteSQL
 	switch provider {
 	case "gitlab":
 		query += ` AND a.kind='gitlab_mr'`
@@ -245,6 +260,7 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	environment := env(q)
+	delivery := strings.HasSuffix(r.URL.Path, "/delivery")
 	filter := " FROM artifacts a WHERE 1=1"
 	var filterArgs []any
 	if hidden := q.Get("hidden"); hidden != "any" {
@@ -252,7 +268,7 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		filterArgs = append(filterArgs, hidden == "true")
 	}
 	audience := q.Get("audience")
-	if audience == "" && strings.HasSuffix(r.URL.Path, "/delivery") {
+	if audience == "" && delivery {
 		audience = "mine"
 	}
 	switch audience {
@@ -280,6 +296,11 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := q.Get("view")
+	currentView := view != "" && view != "all" && view != "rollback"
+	currentAudience := delivery && (audience == "mine" || audience == "review")
+	if q.Get("hidden") != "true" && (currentView || currentAudience) {
+		filter += " AND " + currentDeliverySQL
+	}
 	switch view {
 	case "", "all":
 	case "ready":
@@ -462,7 +483,7 @@ func (s service) listArtifacts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if strings.HasSuffix(r.URL.Path, "/delivery") || view == "ready" {
+	if delivery || view == "ready" {
 		var coverage deliveryCoverage
 		var err error
 		empty := len(result.Items) == 0 && p.id == ""

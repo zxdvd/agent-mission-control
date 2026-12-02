@@ -21,6 +21,18 @@ func reconcileIntervals(ctx context.Context, svc service) error {
 		return err
 	}
 	defer tx.Rollback()
+	// A changed window needs a fresh bounded scan, including when returning to
+	// a previously used window. Only discard superseded discovery cursors for
+	// the same source identity. Artifact history and current retries are independent.
+	for _, src := range svc.sources {
+		if src.adapter == nil {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM observer_discovery
+			WHERE instr(source_key,?)=1 AND source_key<>?`, src.windowKeyPrefix(), src.key(svc.settings.history)); err != nil {
+			return err
+		}
+	}
 	if err := reschedule(ctx, tx, scheduledDiscovery,
 		"UPDATE observer_discovery SET next_attempt_at=? WHERE source_key=?",
 		svc.settings.discoveryInterval, svc.settings.discoveryInterval); err != nil {

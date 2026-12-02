@@ -22,6 +22,7 @@ import (
 // These execution tests exercise manager scopes and only need the scheduler's work status lookup.
 const workFixtureMigration = `-- +goose Up
 CREATE TABLE work_items (id TEXT PRIMARY KEY, status TEXT NOT NULL);
+CREATE TABLE artifacts (id TEXT PRIMARY KEY, kind TEXT NOT NULL, external_updated_at TEXT NOT NULL DEFAULT '', snapshot_json TEXT NOT NULL DEFAULT '{}');
 `
 
 func request(t *testing.T, r http.Handler, method, path, body, token string, status int) map[string]any {

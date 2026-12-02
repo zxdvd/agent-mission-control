@@ -25,6 +25,8 @@ type Observation struct {
 	ObservedAt, CheckedAt, ExternalUpdatedAt, Status, Error string
 	DiscoveryReasons                                        []string
 	Snapshot                                                json.RawMessage
+	SuppressContinuation                                    bool
+	UnconfirmedActivity                                     bool
 }
 
 // Observe updates cached facts and their continuation inputs in the caller's transaction.
@@ -55,6 +57,12 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 	if o.Status == "error" {
 		if err := setSyncError(ctx, tx, current, o.ObservedAt, o.CheckedAt, o.Error); err != nil {
 			return Artifact{}, err
+		}
+		if o.UnconfirmedActivity {
+			if _, err := tx.ExecContext(ctx, `UPDATE artifacts SET snapshot_json=json_set(snapshot_json,'$.scm_detail_activity_unconfirmed',json('true'))
+				WHERE id=? AND observation_started_at=?`, current.ID, o.ObservedAt); err != nil {
+				return Artifact{}, err
+			}
 		}
 		return getArtifact(ctx, tx, current.ID)
 	}
@@ -99,6 +107,9 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 		return Artifact{}, err
 	}
 	after := mergeSnapshot(before, incoming)
+	if o.ExternalUpdatedAt != "" && !changedAfter(current.observationStartedAt, o.ObservedAt) {
+		delete(after, "scm_detail_activity_unconfirmed")
+	}
 	uri, project := current.URI, current.Project
 	if o.URI != "" {
 		normalizedURI, _, alias, _, err := identity(ArtifactInput{Kind: current.Kind, URI: o.URI})
@@ -129,11 +140,14 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 	if external == "" {
 		external = current.ExternalUpdatedAt
 	}
+	if err := execution.ExpireSCMObservations(ctx, tx, current.ID); err != nil {
+		return Artifact{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE artifacts SET uri=?,title=?,project=?,account=?,discovery_reasons=?,snapshot_json=?,observed_at=?,checked_at=?,observation_started_at=?,sync_status=?,last_error=?,external_updated_at=? WHERE id=?`,
 		uri, title, project, account, jsonValue(unionLabels(current.DiscoveryReasons, o.DiscoveryReasons)), jsonValue(after), o.ObservedAt, checked, started, status, lastError, external, current.ID); err != nil {
 		return Artifact{}, err
 	}
-	if err := recordChanges(ctx, tx, current.ID, o.ObservedAt, before, after); err != nil {
+	if err := recordChanges(ctx, tx, current.ID, o.ObservedAt, before, after, o.SuppressContinuation); err != nil {
 		return Artifact{}, err
 	}
 	return getArtifact(ctx, tx, current.ID)
@@ -190,7 +204,7 @@ func mergeSnapshot(before, incoming map[string]any) map[string]any {
 	return after
 }
 
-func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, before, after map[string]any) error {
+func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, before, after map[string]any, suppressContinuation bool) error {
 	if reflect.DeepEqual(before, after) {
 		return nil
 	}
@@ -198,7 +212,7 @@ func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, befor
 		payload := json.RawMessage(jsonValue(map[string]any{"key": key, "previous": previous, "current": current}))
 		digest := sha256.Sum256(append([]byte(observedAt), payload...))
 		source := fmt.Sprintf("observer:%s:%s:%x", id, kind, digest)
-		if err := execution.Observe(ctx, tx, source, "artifact."+kind, id, payload, actionable); err != nil {
+		if err := execution.Observe(ctx, tx, source, "artifact."+kind, id, payload, actionable && !suppressContinuation); err != nil {
 			return err
 		}
 		return platform.Activity(ctx, tx, "artifact."+kind, id, "Observed "+strings.ReplaceAll(kind, "_", " "))
@@ -342,12 +356,16 @@ func mergeArtifacts(ctx context.Context, tx *sql.Tx, fromID, intoID string, repo
 	if changedAfter(from.observationStartedAt, into.observationStartedAt) {
 		health = from
 	}
+	snapshot, err := mergeSnapshotMetadata(facts, health, from, into)
+	if err != nil {
+		return err
+	}
 	title := into.Title
 	if title == into.URI && from.Title != from.URI {
 		title = from.Title
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE artifacts SET title=?,management_mode=?,primary_followup_kind=?,primary_followup_ref=?,runtime_binding=?,hidden=?,snapshot_json=?,project=?,account=?,observed_at=?,checked_at=?,observation_started_at=?,sync_status=?,last_error=?,external_updated_at=?,discovery_reasons=?,revision=?,updated_at=? WHERE id=?`,
-		title, mode, targetKind, target, runtime, from.Hidden || into.Hidden, string(facts.Snapshot), facts.Project, facts.Account,
+		title, mode, targetKind, target, runtime, from.Hidden || into.Hidden, snapshot, facts.Project, facts.Account,
 		facts.ObservedAt, health.CheckedAt, health.observationStartedAt, health.SyncStatus, health.LastError, facts.ExternalUpdatedAt,
 		jsonValue(unionLabels(from.DiscoveryReasons, into.DiscoveryReasons)), max(from.Revision, into.Revision)+1, now(), into.ID); err != nil {
 		return err
@@ -387,6 +405,35 @@ func mergeArtifacts(ctx context.Context, tx *sql.Tx, fromID, intoID string, repo
 		return err
 	}
 	return platform.Activity(ctx, tx, "artifact.merged", into.ID, "Consolidated duplicate artifact "+from.ID)
+}
+
+// List evidence and queued requests can advance independently of detail facts.
+func mergeSnapshotMetadata(facts, health, from, into Artifact) (string, error) {
+	selected, err := readSnapshot(facts.Snapshot)
+	if err != nil {
+		return "", err
+	}
+	other := from
+	if facts.ID == from.ID {
+		other = into
+	}
+	alternate, err := readSnapshot(other.Snapshot)
+	if err != nil {
+		return "", err
+	}
+	for _, field := range []string{"discovered_updated_at", "refresh_requested_at"} {
+		if candidate := snapshotString(alternate, field); changedAfter(candidate, snapshotString(selected, field)) {
+			selected[field] = candidate
+		}
+	}
+	if health.ID != facts.ID {
+		const activityUnconfirmed = "scm_detail_activity_unconfirmed"
+		delete(selected, activityUnconfirmed)
+		if value, ok := alternate[activityUnconfirmed]; ok {
+			selected[activityUnconfirmed] = value
+		}
+	}
+	return jsonValue(selected), nil
 }
 
 func newerFacts(candidate, current Artifact) bool {

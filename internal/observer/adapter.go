@@ -39,6 +39,7 @@ type reviewRef struct {
 	number    int64
 	open      bool
 	projectID int64
+	updatedAt time.Time
 	reasons   []string
 }
 
@@ -151,10 +152,33 @@ func (a *adapter) node(path string) string {
 }
 
 func (a *adapter) discover(ctx context.Context, after, started time.Time, history time.Duration) ([]reviewRef, error) {
-	if a.provider == "gitlab" {
-		return a.discoverGitLab(ctx, after, started, history)
+	if history <= 0 || started.IsZero() || after.After(started) {
+		return nil, errors.New("invalid Discovery time window")
 	}
-	return a.discoverGerrit(ctx, after, started, history)
+	cutoff := started.Add(-history)
+	if after.After(cutoff) {
+		cutoff = after
+	}
+	if a.provider == "gitlab" {
+		return a.discoverGitLab(ctx, cutoff.UTC())
+	}
+	return a.discoverGerrit(ctx, cutoff.UTC())
+}
+
+// Check the provider's issued cutoff separately from the exact local boundary.
+// Both APIs accept a seconds-precision date filter. Returning an older row
+// indicates an unreliable scan (for example, an unsupported query operator).
+func validateDiscoveredTime(updated, cutoff time.Time) error {
+	switch {
+	case updated.IsZero():
+		return errors.New("Discovery response lacks a valid update timestamp")
+	case updated.Before(cutoff.Truncate(time.Second)):
+		return errors.New("Discovery response contains an update older than the requested filter")
+	case updated.After(time.Now().Add(time.Second)):
+		return errors.New("Discovery response contains an update timestamp ahead of the receiving clock")
+	default:
+		return nil
+	}
 }
 
 func (a *adapter) fetch(ctx context.Context, ref reviewRef) (externalSnapshot, error) {
@@ -317,9 +341,11 @@ func (a *adapter) get(ctx context.Context, endpoint string, q url.Values, out an
 	return res.Header, decodeSourceJSON(body, out)
 }
 
+var errInvalidSourceJSON = errors.New("invalid JSON")
+
 func decodeSourceJSON(body []byte, out any) error {
 	if err := json.Unmarshal(body, out); err != nil || strings.TrimSpace(string(body)) == "null" {
-		return errors.New("source returned an invalid JSON response")
+		return fmt.Errorf("source returned an %w response", errInvalidSourceJSON)
 	}
 	return nil
 }
@@ -341,6 +367,10 @@ func optionalEndpoint(err error) bool {
 
 func mergeReason(items []reviewRef, positions map[string]int, item reviewRef, reason string) []reviewRef {
 	if position, found := positions[item.key]; found {
+		if item.updatedAt.After(items[position].updatedAt) {
+			item.reasons = items[position].reasons
+			items[position] = item
+		}
 		for _, previous := range items[position].reasons {
 			if previous == reason {
 				return items

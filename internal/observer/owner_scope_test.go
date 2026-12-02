@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 )
@@ -16,6 +17,7 @@ func TestOwnershipScopeChangesWithoutRemovingDiscoveryHistory(t *testing.T) {
 	for _, provider := range []string{"gitlab", "gerrit"} {
 		t.Run(provider, func(t *testing.T) {
 			ctx := context.Background()
+			updated := time.Now().UTC().Format(time.RFC3339Nano)
 			var ownerVisible atomic.Bool
 			ownerVisible.Store(true)
 			scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -24,7 +26,7 @@ func TestOwnershipScopeChangesWithoutRemovingDiscoveryHistory(t *testing.T) {
 					case "/api/v4/merge_requests":
 						q := r.URL.Query()
 						if q.Get("author_username") == "alice" && q.Get("state") == "opened" {
-							fmt.Fprintf(w, `[{"project_id":8,"iid":17,"title":"Original owner","state":"opened","web_url":"http://%s/team/repo/-/merge_requests/17"}]`, r.Host)
+							fmt.Fprintf(w, `[{"updated_at":%q,"project_id":8,"iid":17,"title":"Original owner","state":"opened","web_url":"http://%s/team/repo/-/merge_requests/17"}]`, updated, r.Host)
 						} else {
 							fmt.Fprint(w, "[]")
 						}
@@ -33,7 +35,7 @@ func TestOwnershipScopeChangesWithoutRemovingDiscoveryHistory(t *testing.T) {
 						if ownerVisible.Load() {
 							owner = `,"author":{"id":7,"username":"alice"}`
 						}
-						fmt.Fprintf(w, `{"project_id":8,"iid":17,"state":"opened","sha":"head","draft":false,"detailed_merge_status":"mergeable"%s}`, owner)
+						fmt.Fprintf(w, `{"project_id":8,"iid":17,"state":"opened","sha":"head","draft":false,"detailed_merge_status":"mergeable","updated_at":%q%s}`, updated, owner)
 					case "/api/v4/projects/8/merge_requests/17/discussions":
 						fmt.Fprint(w, "[]")
 					case "/api/v4/projects/8/merge_requests/17/approvals":
@@ -47,7 +49,7 @@ func TestOwnershipScopeChangesWithoutRemovingDiscoveryHistory(t *testing.T) {
 				switch r.URL.Path {
 				case "/changes/":
 					if strings.Contains(r.URL.Query().Get("q"), `owner:"alice@example.org" status:open`) {
-						fmt.Fprint(w, `[{"_number":17,"project":"team/repo","subject":"Original owner","status":"NEW"}]`)
+						fmt.Fprintf(w, `[{"updated":%q,"_number":17,"project":"team/repo","subject":"Original owner","status":"NEW"}]`, updated)
 					} else {
 						fmt.Fprint(w, "[]")
 					}
@@ -56,7 +58,7 @@ func TestOwnershipScopeChangesWithoutRemovingDiscoveryHistory(t *testing.T) {
 					if ownerVisible.Load() {
 						owner = `,"owner":{"_account_id":7,"username":"alice","email":"alice@example.org"}`
 					}
-					fmt.Fprintf(w, `{"_number":17,"project":"team/repo","status":"NEW","current_revision":"head","submittable":true,"mergeable":true%s}`, owner)
+					fmt.Fprintf(w, `{"_number":17,"project":"team/repo","status":"NEW","current_revision":"head","submittable":true,"mergeable":true,"updated":%q%s}`, updated, owner)
 				case "/changes/17/comments":
 					fmt.Fprint(w, "{}")
 				default:
@@ -95,13 +97,8 @@ func TestOwnershipScopeChangesWithoutRemovingDiscoveryHistory(t *testing.T) {
 			watch := func() {
 				t.Helper()
 				s := loadService(db)
-				var artifact ledger.Artifact
-				request(t, h, http.MethodGet, "/artifacts/"+id, "", http.StatusOK, &artifact)
-				source, ref, ok := s.artifactSource(artifact.Kind, artifact.URI, artifact.CanonicalKey)
-				if !ok {
-					t.Fatal("artifact could not be refreshed")
-				}
-				if err := s.watch(ctx, watchTask{id: id, src: source, ref: ref}); err != nil {
+				request(t, h, http.MethodPost, "/artifacts/"+id+"/refresh", "", http.StatusAccepted, nil)
+				if err := s.runWatch(ctx); err != nil {
 					t.Fatal(err)
 				}
 				awaitArtifact(t, h, id, "synced", "open")

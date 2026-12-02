@@ -208,6 +208,13 @@ func delivery(t *testing.T, app http.Handler, id, environment string) map[string
 
 func observe(t *testing.T, db *sql.DB, id string, o ledger.Observation) {
 	t.Helper()
+	// The synthetic provider includes an update timestamp in successful details.
+	if o.Status != "error" && o.ExternalUpdatedAt == "" {
+		o.ExternalUpdatedAt = o.ObservedAt
+		if o.ExternalUpdatedAt == "" {
+			o.ExternalUpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+	}
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -290,14 +297,16 @@ func TestTakingOverTrackedArtifactDoesNotReplayResolvedFeedback(t *testing.T) {
 	app, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
 	defer db.Close()
 	id := createMR(t, app, 45, "")
-	observe(t, db, id, ledger.Observation{ObservedAt: "2026-12-01T12:00:00Z", Snapshot: json.RawMessage(`{"merge":"open","revision":"head","feedback":[{"key":"note:42","kind":"comment","body":"Please add a test"}]}`)})
-	observe(t, db, id, ledger.Observation{ObservedAt: "2026-12-01T12:00:01Z", Snapshot: json.RawMessage(`{"merge":"open","revision":"head","feedback":[]}`)})
+	providerTime := time.Now().Add(-time.Minute)
+	stamp := func(delta time.Duration) string { return providerTime.Add(delta).Format(time.RFC3339Nano) }
+	observe(t, db, id, ledger.Observation{ObservedAt: stamp(0 * time.Second), ExternalUpdatedAt: stamp(0 * time.Second), Snapshot: json.RawMessage(`{"merge":"open","revision":"head","feedback":[{"key":"note:42","kind":"comment","body":"Please add a test"}]}`)})
+	observe(t, db, id, ledger.Observation{ObservedAt: stamp(1 * time.Second), ExternalUpdatedAt: stamp(1 * time.Second), Snapshot: json.RawMessage(`{"merge":"open","revision":"head","feedback":[]}`)})
 	request(t, app, http.MethodPatch, "/artifacts/"+id, `{"management_mode":"managed","primary_followup_ref":"self"}`, http.StatusOK)
 	pending := request(t, app, http.MethodGet, "/pending?target="+id, "", http.StatusOK)
 	if len(pending["items"].([]any)) != 0 {
 		t.Fatalf("taking over replayed a resolved note: %v", pending)
 	}
-	observe(t, db, id, ledger.Observation{ObservedAt: "2026-12-01T12:00:02Z", Snapshot: json.RawMessage(`{"merge":"open","revision":"head","feedback":[{"key":"note:43","kind":"comment","body":"Please fix the new regression"}]}`)})
+	observe(t, db, id, ledger.Observation{ObservedAt: stamp(2 * time.Second), ExternalUpdatedAt: stamp(2 * time.Second), Snapshot: json.RawMessage(`{"merge":"open","revision":"head","feedback":[{"key":"note:43","kind":"comment","body":"Please fix the new regression"}]}`)})
 	pending = request(t, app, http.MethodGet, "/pending?target="+id, "", http.StatusOK)
 	if items := pending["items"].([]any); len(items) != 1 || items[0].(map[string]any)["kind"] != "artifact.feedback" {
 		t.Fatalf("a fresh note did not become pending: %v", pending)

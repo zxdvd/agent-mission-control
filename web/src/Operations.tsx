@@ -46,8 +46,10 @@ function useOperationAction(reload: () => void) {
   return { act, busy, error }
 }
 
-const blockedWorkStates: Record<string, string> = {
+const blockedTargetStates: Record<string, string> = {
   paused: '目标已暂停', done: '目标已完成', cancelled: '目标已取消',
+  outside_activity_window: '超出 SCM 活动范围',
+  activity_unconfirmed: '尚未确认 SCM 活动',
 }
 
 function scheduleDispatchStatus(schedule: Row, blocked?: string) {
@@ -72,7 +74,7 @@ export function Schedules() {
       <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !schedules.length ? '暂无定时安排' : undefined} retry={list.reload} />
       {schedules.map(schedule => {
         const active = schedule.state === 'active'
-        const blocked = blockedWorkStates[schedule.target_status]
+        const blocked = blockedTargetStates[schedule.target_status]
         const canToggle = active || (schedule.state === 'paused' && schedule.next_due_at && !blocked)
         const detail = () => open('schedule', schedule.id)
         const path = `/schedules/${encodeURIComponent(schedule.id)}/${active ? 'pause' : 'resume'}`
@@ -106,7 +108,7 @@ export function ScheduleDetail({ id }: { id: string }) {
   const schedule = record.data
   if (!schedule) return <State loading={record.loading} error={record.error} retry={record.reload} />
   const active = schedule.state === 'active'
-  const blocked = blockedWorkStates[schedule.target_status]
+  const blocked = blockedTargetStates[schedule.target_status]
   const canResume = schedule.state === 'paused' && Boolean(schedule.next_due_at) && !blocked
   const latest = schedule.latest_run
   return <>
@@ -246,6 +248,8 @@ const queueLabels: Record<string, [string, string]> = {
   reconcile: ['待核对', 'amber'],
   manual_hold: ['手动接管', 'amber'],
   inactive_target: ['责任已暂停或结项', ''],
+  artifact_outside_window: ['超出 SCM 活动范围', ''],
+  artifact_activity_unknown: ['尚未确认 SCM 活动', 'amber'],
 }
 
 const queueDescriptions: Record<string, string> = {
@@ -255,6 +259,8 @@ const queueDescriptions: Record<string, string> = {
   reconcile: '核对原生进程及外部结果后再处理保留的输入。',
   manual_hold: '自动处理处于暂停状态。',
   inactive_target: '当前责任状态不允许自动派发。',
+  artifact_outside_window: '产物最近一次外部活动已超出当前范围，暂不自动执行。',
+  artifact_activity_unknown: '产物的外部活动时间尚未确认，暂不自动执行。',
 }
 
 function QueueExplanation({ reason, runID, shownMessage }: { reason: Row; runID?: string; shownMessage?: string }) {

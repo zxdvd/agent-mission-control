@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
@@ -90,9 +91,18 @@ func appendFact(ctx context.Context, tx *sql.Tx, sourceKey, eventKind, artifactI
 	if !json.Valid(payload) {
 		return invalid("event payload is not valid JSON")
 	}
-	now := nowStamp()
+	currentTime := time.Now()
+	now := stamp(currentTime)
+	var expired bool
+	if artifactID != "" && actionable {
+		var err error
+		payload, expired, err = observedSCMActivity(ctx, tx, artifactID, payload, currentTime)
+		if err != nil {
+			return err
+		}
+	}
 	id, created, err := insertEvent(ctx, tx, sourceKey, eventKind, artifactID, string(payload), actionable, now)
-	if err != nil || !created || !actionable {
+	if err != nil || !created || !actionable || expired {
 		return err
 	}
 	d := Dispatch{TargetKind: targetKind, Target: target, Role: "manager", Prompt: "Review the newly queued PMC input and continue the assigned work as appropriate."}
@@ -155,7 +165,10 @@ func Rebind(ctx context.Context, tx *sql.Tx, artifactID string) error {
 	if d.Target == "" {
 		return nil
 	}
-	ids, err := scanList(ctx, tx, `SELECT e.id FROM events e WHERE e.artifact_id=? AND e.actionable AND NOT e.retired AND NOT EXISTS (SELECT 1 FROM pending_events p WHERE p.event_id=e.id AND p.state='handled') ORDER BY e.observed_at,e.id`, scanString, artifactID)
+	cutoff := platform.SCMActivityCutoff(time.Now())
+	ids, err := scanList(ctx, tx, `SELECT e.id FROM events e WHERE e.artifact_id=? AND e.actionable AND NOT e.retired
+		AND NOT EXISTS (SELECT 1 FROM pending_events p WHERE p.event_id=e.id AND p.state IN ('handled','expired'))
+		AND NOT `+blockedSCMObservationSQL()+` ORDER BY e.observed_at,e.id`, scanString, artifactID, cutoff, cutoff)
 	if err != nil {
 		return err
 	}

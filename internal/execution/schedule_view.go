@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 type scheduleRun struct {
@@ -13,21 +16,29 @@ type scheduleRun struct {
 }
 
 func annotateScheduleTargets(ctx context.Context, db *sql.DB, schedules []Schedule) error {
-	var targets []string
+	var works, artifacts []string
 	for _, schedule := range schedules {
-		if schedule.TargetKind == "work" {
-			targets = append(targets, schedule.Target)
+		switch schedule.TargetKind {
+		case "work":
+			works = append(works, schedule.Target)
+		case "artifact":
+			artifacts = append(artifacts, schedule.Target)
 		}
 	}
-	if len(targets) == 0 {
+	if len(works) == 0 && len(artifacts) == 0 {
 		return nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id,status FROM work_items WHERE id IN (SELECT value FROM json_each(?))`, marshal(targets))
+	rows, err := db.QueryContext(ctx, `SELECT id,status FROM work_items WHERE id IN (SELECT value FROM json_each(?))
+		UNION ALL SELECT source.id, CASE `+scmArtifactWaitSQL("source")+`
+		  WHEN 'artifact_outside_window' THEN 'outside_activity_window'
+		  WHEN 'artifact_activity_unknown' THEN 'activity_unconfirmed'
+		  ELSE '' END
+		FROM artifacts source WHERE source.id IN (SELECT value FROM json_each(?)) AND `+scmSourceKinds, marshal(works), platform.SCMActivityCutoff(time.Now()), marshal(artifacts))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	states := make(map[string]string, len(targets))
+	states := make(map[string]string, len(works)+len(artifacts))
 	for rows.Next() {
 		var id, status string
 		if err := rows.Scan(&id, &status); err != nil {
@@ -39,7 +50,7 @@ func annotateScheduleTargets(ctx context.Context, db *sql.DB, schedules []Schedu
 		return err
 	}
 	for i := range schedules {
-		if schedules[i].TargetKind == "work" {
+		if schedules[i].TargetKind == "work" || schedules[i].TargetKind == "artifact" {
 			schedules[i].TargetStatus = states[schedules[i].Target]
 		}
 	}

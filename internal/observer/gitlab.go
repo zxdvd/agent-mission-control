@@ -28,7 +28,6 @@ type gitlabMR struct {
 	State                       string           `json:"state"`
 	SHA                         string           `json:"sha"`
 	UpdatedAt                   time.Time        `json:"updated_at"`
-	MergedAt                    time.Time        `json:"merged_at"`
 	Author                      *gitlabAccount   `json:"author"`
 	Reviewers                   *[]gitlabAccount `json:"reviewers"`
 	Labels                      *[]string        `json:"labels"`
@@ -58,15 +57,15 @@ func (a *adapter) gitlabRef(mr gitlabMR) (reviewRef, error) {
 	return reviewRef{
 		key: fmt.Sprintf("gitlab:%s/%d!%d", a.instance(), mr.ProjectID, mr.IID),
 		uri: uri, title: mr.Title, project: parsed.project, number: mr.IID, projectID: mr.ProjectID, open: mr.State == "opened" || mr.State == "reopened",
+		updatedAt: mr.UpdatedAt.UTC(),
 	}, nil
 }
 
-func (a *adapter) discoverGitLab(ctx context.Context, after, started time.Time, history time.Duration) ([]reviewRef, error) {
+func (a *adapter) discoverGitLab(ctx context.Context, cutoff time.Time) ([]reviewRef, error) {
 	projects := a.projects
 	if len(projects) == 0 {
 		projects = []string{""}
 	}
-	cutoff := started.Add(-history)
 	var items []reviewRef
 	positions := make(map[string]int)
 	for _, project := range projects {
@@ -78,31 +77,33 @@ func (a *adapter) discoverGitLab(ctx context.Context, after, started time.Time, 
 			{"author_username", "owned"}, {"reviewer_username", "review_requested"},
 		} {
 			for _, state := range []string{"opened", "merged"} {
-				q := url.Values{"scope": {"all"}, "state": {state}, "order_by": {"updated_at"}, "sort": {"asc"}, match.filter: {a.user}}
-				since := after
-				if since.IsZero() && state == "merged" {
-					since = cutoff
+				q := url.Values{
+					"scope": {"all"}, "state": {state}, "order_by": {"updated_at"}, "sort": {"asc"},
+					"updated_after": {cutoff.Truncate(time.Second).Format(time.RFC3339)}, match.filter: {a.user},
 				}
-				if !since.IsZero() {
-					q.Set("updated_after", since.UTC().Format(time.RFC3339))
-				}
-				rows, err := gitlabPages[gitlabMR](ctx, a, endpoint, q)
+				seen := make(map[[2]int64]bool)
+				rows, err := gitlabPages(ctx, a, endpoint, q, func(mr gitlabMR) error {
+					if err := validateDiscoveredTime(mr.UpdatedAt, cutoff); err != nil {
+						return err
+					}
+					key := [2]int64{mr.ProjectID, mr.IID}
+					if seen[key] {
+						return errors.New("GitLab pagination returned a duplicate merge request")
+					}
+					seen[key] = true
+					return nil
+				})
 				if err != nil {
 					return nil, err
 				}
-				seen := make(map[string]bool)
 				for _, mr := range rows {
-					if after.IsZero() && state == "merged" && !mr.MergedAt.IsZero() && mr.MergedAt.Before(cutoff) {
+					if mr.UpdatedAt.Before(cutoff) {
 						continue
 					}
 					item, err := a.gitlabRef(mr)
 					if err != nil {
 						return nil, err
 					}
-					if seen[item.key] {
-						return nil, errors.New("GitLab pagination returned a duplicate merge request")
-					}
-					seen[item.key] = true
 					items = mergeReason(items, positions, item, match.reason)
 				}
 			}
@@ -111,7 +112,7 @@ func (a *adapter) discoverGitLab(ctx context.Context, after, started time.Time, 
 	return items, nil
 }
 
-func gitlabPages[T any](ctx context.Context, a *adapter, endpoint string, q url.Values) ([]T, error) {
+func gitlabPages[T any](ctx context.Context, a *adapter, endpoint string, q url.Values, validate func(T) error) ([]T, error) {
 	rows := make([]T, 0)
 	advertisedPage := false
 	q.Set("per_page", strconv.Itoa(pageSize))
@@ -124,6 +125,13 @@ func gitlabPages[T any](ctx context.Context, a *adapter, endpoint string, q url.
 		}
 		if advertisedPage && len(current) == 0 {
 			return nil, errors.New("GitLab ended pagination before the advertised next page")
+		}
+		if validate != nil {
+			for _, item := range current {
+				if err := validate(item); err != nil {
+					return nil, err
+				}
+			}
 		}
 		rows = append(rows, current...)
 		next, err := gitlabNextPage(header, page, len(current))
@@ -210,7 +218,7 @@ func (a *adapter) fetchGitLab(ctx context.Context, ref reviewRef) (externalSnaps
 	}
 	endpoint = fmt.Sprintf("/api/v4/projects/%d/merge_requests/%d", mr.ProjectID, mr.IID)
 	discussionCoverage := "complete"
-	discussions, discussionErr := gitlabPages[gitlabDiscussion](ctx, a, endpoint+"/discussions", url.Values{})
+	discussions, discussionErr := gitlabPages[gitlabDiscussion](ctx, a, endpoint+"/discussions", url.Values{}, nil)
 	if discussionErr != nil {
 		var status *httpStatusError
 		if a.transport == "glab" || a.token != "" || len(discussions) > 0 || !errors.As(discussionErr, &status) || status.status != http.StatusUnauthorized {
