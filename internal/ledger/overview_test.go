@@ -167,3 +167,37 @@ func TestReadyCoverageIgnoresUnavailableExternalReviewStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyOwnershipUsesIdentifiedOwnerAndKeepsOpaqueRowsUncertain(t *testing.T) {
+	t.Setenv("PMC_GITLAB_USER", "alice")
+	t.Setenv("PMC_GERRIT_USER", "alice")
+	_, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	ledger.Register(app, db, ledger.WithSCMCoverage(func(context.Context, string) (string, error) {
+		return "confirmed", nil
+	}))
+	for _, tc := range []struct {
+		uri, snapshot string
+	}{
+		{"https://gitlab.example.org/t/r/-/merge_requests/1", `{"revision":"head","merge":"open","mergeability":"eligible","author":{"username":"Alice"}}`},
+		{"https://gerrit.example.org/c/t/r/+/2", `{"revision":"head","merge":"open","mergeability":"eligible","owner":{"username":"Alice"}}`},
+		{"https://gerrit.example.org/c/t/r/+/3", `{"revision":"head","merge":"open","mergeability":"eligible","owner":{"name":"Unidentified Reviewer"}}`},
+	} {
+		row := request(t, app, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q}`, tc.uri), http.StatusCreated)
+		observe(t, db, row["id"].(string), ledger.Observation{
+			Account: "alice", DiscoveryReasons: []string{"owned"}, Snapshot: json.RawMessage(tc.snapshot),
+		})
+	}
+	items := request(t, app, http.MethodGet, "/delivery?view=ready", "", http.StatusOK)["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("recorded usernames should verify two legacy owners: %v", items)
+	}
+	t.Setenv("PMC_GITLAB_USER", "bob")
+	t.Setenv("PMC_GERRIT_USER", "bob")
+	queue := request(t, app, http.MethodGet, "/delivery?view=ready", "", http.StatusOK)
+	if len(queue["items"].([]any)) != 0 || queue["coverage"].(map[string]any)["state"] != "partial" ||
+		queue["coverage"].(map[string]any)["confirmed_zero"] == true {
+		t.Fatalf("historical actors leaked into the new account or opaque ownership confirmed zero: %v", queue)
+	}
+}

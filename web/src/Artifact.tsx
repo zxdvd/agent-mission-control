@@ -135,7 +135,7 @@ export function ArtifactDetail({ id }: { id: string }) {
     : !a.observation_supported ? '无自动 Observer · 需显式安排' : '已绑定跟进目标 · 等待事件或接续安排'
   const reasons = a.discovery_reasons
   const discovery = [
-    reasons.includes('owned') ? '我的交付' : '',
+    a.delivery.mine ? '我的交付' : reasons.includes('owned') ? '曾列入我的交付范围' : '',
     reasons.includes('review_requested') ? '曾列入我的评审范围' : '',
     reasons.includes('manual') ? '手工登记' : reasons.length ? '自动发现' : '',
   ].filter(Boolean).join(' · ')

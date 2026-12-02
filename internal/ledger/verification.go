@@ -573,6 +573,8 @@ func subjectMatchesArtifact(a Artifact, subjectURI, revision string) bool {
 		if match != nil {
 			repository = "/" + match[1]
 		}
+	} else if strings.HasPrefix(artifactURL.Fragment, "/c/") {
+		repository = strings.TrimRight(artifactURL.Path, "/") + "/" + a.Project
 	} else if i := strings.Index(artifactURL.Path, "/c/"); i >= 0 {
 		repository = artifactURL.Path[:i] + "/" + a.Project
 	}

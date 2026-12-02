@@ -19,12 +19,15 @@ const (
 )
 
 type sourceConfig struct {
-	provider string
-	rawURL   string
-	user     string
-	token    string
-	projects []string
-	botUsers []string
+	provider   string
+	transport  string
+	executable string
+	sshAlias   string
+	rawURL     string
+	user       string
+	token      string
+	projects   []string
+	botUsers   []string
 }
 
 type reviewRef struct {
@@ -46,8 +49,9 @@ type externalSnapshot struct {
 
 type adapter struct {
 	sourceConfig
-	base   *url.URL
-	client *http.Client
+	base           *url.URL
+	client         *http.Client
+	glabExecutable string
 }
 
 func newAdapter(cfg sourceConfig) (*adapter, error) {
@@ -65,7 +69,25 @@ func newAdapter(cfg sourceConfig) (*adapter, error) {
 	}
 	base.Path = strings.TrimRight(base.Path, "/")
 	base.RawPath = strings.TrimRight(base.RawPath, "/")
+	if cfg.transport == "" {
+		cfg.transport = "http"
+	}
 	a := &adapter{sourceConfig: cfg, base: base}
+	switch cfg.transport {
+	case "glab":
+		if cfg.provider != "gitlab" {
+			return nil, errors.New("glab transport is supported only for GitLab")
+		}
+		return a, a.initGlab()
+	case "ssh":
+		if cfg.provider != "gerrit" {
+			return nil, errors.New("ssh transport is supported only for Gerrit")
+		}
+		return a, a.initGerritSSH()
+	case "http":
+	default:
+		return nil, errors.New("unsupported SCM transport")
+	}
 	a.client = &http.Client{
 		Timeout: 25 * time.Second,
 		CheckRedirect: func(req *http.Request, previous []*http.Request) error {
@@ -205,6 +227,18 @@ func reviewerAssignment[T any](account string, reviewers []T, identifier func(T)
 	return "not_assigned"
 }
 
+func setOwnership(fields map[string]any, account, assignment string) {
+	fields["owner_assignment_account"] = account
+	switch assignment {
+	case "assigned":
+		fields["owner_assignment"] = "owned"
+	case "not_assigned":
+		fields["owner_assignment"] = "not_owned"
+	default:
+		fields["owner_assignment"] = "unknown"
+	}
+}
+
 func (a *adapter) ignoreActor(account string) bool {
 	if account == "" {
 		return false
@@ -230,6 +264,9 @@ func (e *httpStatusError) Error() string {
 }
 
 func (a *adapter) get(ctx context.Context, endpoint string, q url.Values, out any) (http.Header, error) {
+	if a.transport == "glab" {
+		return a.getGlab(ctx, endpoint, q, out)
+	}
 	u := a.node(endpoint)
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -261,18 +298,21 @@ func (a *adapter) get(ctx context.Context, endpoint string, q url.Values, out an
 	if res.StatusCode != http.StatusOK {
 		return nil, &httpStatusError{res.StatusCode, retryAfter(res.Header.Get("Retry-After"))}
 	}
-	const byteLimit = 24 * 1024 * 1024
-	body, err := io.ReadAll(io.LimitReader(res.Body, byteLimit+1))
-	if err != nil || len(body) > byteLimit {
+	body, err := io.ReadAll(io.LimitReader(res.Body, sourceResponseLimit+1))
+	if err != nil || len(body) > sourceResponseLimit {
 		return nil, errors.New("source response is unreadable or too large")
 	}
 	if a.provider == "gerrit" {
 		body = []byte(strings.TrimPrefix(string(body), ")]}'\n"))
 	}
+	return res.Header, decodeSourceJSON(body, out)
+}
+
+func decodeSourceJSON(body []byte, out any) error {
 	if err := json.Unmarshal(body, out); err != nil || strings.TrimSpace(string(body)) == "null" {
-		return nil, errors.New("source returned an invalid JSON response")
+		return errors.New("source returned an invalid JSON response")
 	}
-	return res.Header, nil
+	return nil
 }
 
 func retryAfter(raw string) time.Duration {

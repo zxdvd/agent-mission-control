@@ -17,6 +17,7 @@ type artifactDelivery struct {
 	Freshness        string `json:"freshness"`
 	Review           string `json:"review"`
 	ReviewAssignment string `json:"review_assignment"`
+	Mine             bool   `json:"mine"`
 	Merge            string `json:"merge"`
 	Verification     string `json:"verification"`
 	Deployment       string `json:"deployment"`
@@ -78,15 +79,32 @@ const freshnessSQL = `CASE
 	WHEN a.observed_at < (SELECT CASE WHEN ` + mergeStateSQL + ` IN ('merged','closed','abandoned') THEN terminal_before ELSE open_before END FROM freshness_limit) THEN 'stale'
 	ELSE 'fresh' END`
 
-const mineSQL = `(EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='owned')
-	OR (EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='manual')
-	AND NOT EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='review_requested')))`
-
+const historicalOwnedSQL = `EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='owned')`
 const historicalReviewSQL = `EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='review_requested')`
+const configuredAccountSQL = `CASE a.kind WHEN 'gitlab_mr' THEN (SELECT gitlab FROM reviewer_account)
+	WHEN 'gerrit_change' THEN (SELECT gerrit FROM reviewer_account) ELSE '' END`
+const legacyOwnerSQL = `CASE a.kind
+	WHEN 'gitlab_mr' THEN json_extract(a.snapshot_json,'$.author.username')
+	WHEN 'gerrit_change' THEN json_extract(a.snapshot_json,'$.owner.username') END`
+const watchOwnerSQL = `CASE
+	WHEN lower(json_extract(a.snapshot_json,'$.owner_assignment_account'))=lower(` + configuredAccountSQL + `)
+		THEN COALESCE(json_extract(a.snapshot_json,'$.owner_assignment'),'unknown')
+	WHEN json_type(a.snapshot_json,'$.owner_assignment') IS NULL AND coalesce(` + legacyOwnerSQL + `,'')<>''
+		THEN CASE WHEN lower(` + legacyOwnerSQL + `)=lower(` + configuredAccountSQL + `) THEN 'owned' ELSE 'not_owned' END
+	ELSE 'unknown' END`
+const ownerAssignmentSQL = `CASE
+	WHEN (` + configuredAccountSQL + `)='' THEN 'unknown'
+	WHEN (` + watchOwnerSQL + `) IN ('owned','not_owned') THEN (` + watchOwnerSQL + `)
+	WHEN lower(json_extract(a.snapshot_json,'$.discovered_owner_account'))=lower(` + configuredAccountSQL + `) THEN 'owned'
+	ELSE 'unknown' END`
+const unknownOwnershipSQL = `(` + historicalOwnedSQL + ` AND (` + ownerAssignmentSQL + `)='unknown')`
+const mineSQL = `((` + ownerAssignmentSQL + `)='owned'
+	OR (EXISTS(SELECT 1 FROM json_each(a.discovery_reasons) WHERE value='manual')
+		AND NOT ` + historicalOwnedSQL + ` AND NOT ` + historicalReviewSQL + `
+		AND (` + ownerAssignmentSQL + `)<>'not_owned'))`
+
 const reviewAssignmentSQL = `CASE WHEN coalesce(json_extract(a.snapshot_json,'$.review_assignment_account'),'')<>''
-	AND lower(json_extract(a.snapshot_json,'$.review_assignment_account'))=lower(
-		CASE a.kind WHEN 'gitlab_mr' THEN (SELECT gitlab FROM reviewer_account)
-			WHEN 'gerrit_change' THEN (SELECT gerrit FROM reviewer_account) ELSE '' END)
+	AND lower(json_extract(a.snapshot_json,'$.review_assignment_account'))=lower(` + configuredAccountSQL + `)
 	THEN CASE json_extract(a.snapshot_json,'$.review_assignment')
 		WHEN 'assigned' THEN 'assigned' WHEN 'not_assigned' THEN 'not_assigned' ELSE 'unknown' END
 	ELSE 'unknown' END`
@@ -99,13 +117,13 @@ const reviewQueueIncompleteSQL = `(((` + reviewAssignmentSQL + `)='assigned' OR 
 const readySQL = `(` + mineSQL + ` AND (` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='eligible')`
 const deployViewSQL = `(` + freshnessSQL + `)='fresh' AND (` + mergeStateSQL + `)='merged'`
 
-const deploymentColumns = reviewStateSQL + `,` + reviewAssignmentSQL + `,` + mergeStateSQL + `,` + mergeabilityStateSQL + `,` + freshnessSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
+const deploymentColumns = reviewStateSQL + `,` + reviewAssignmentSQL + `,` + mineSQL + `,` + mergeStateSQL + `,` + mergeabilityStateSQL + `,` + freshnessSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
 	EXISTS(SELECT 1 FROM verification_targets t JOIN verifications v ON v.id=t.verification_id
 	WHERE t.target_kind='artifact' AND t.target_id=a.id AND v.kind='deployment' AND v.environment=? AND v.verdict='confirmed'),
 	COALESCE((SELECT v.id` + deploymentEffectiveSQL + `),''), COALESCE((SELECT v.observed_at` + deploymentEffectiveSQL + `),'')`
 
 func (d *artifactDelivery) destinations() []any {
-	return []any{&d.Review, &d.ReviewAssignment, &d.Merge, &d.Mergeability, &d.Freshness, &d.Verification, &d.Deployment, &d.EverDeployed, &d.DeploymentID, &d.DeploymentAt}
+	return []any{&d.Review, &d.ReviewAssignment, &d.Mine, &d.Merge, &d.Mergeability, &d.Freshness, &d.Verification, &d.Deployment, &d.EverDeployed, &d.DeploymentID, &d.DeploymentAt}
 }
 
 func deliveryContext() []any {
@@ -143,8 +161,8 @@ func (s service) coverage(ctx context.Context, provider, view string, emptyOnFir
 	}
 	if result.State == "confirmed" {
 		query := deliveryContextSQL + `SELECT EXISTS(SELECT 1 FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1
-			AND ` + mineSQL + ` AND ((` + freshnessSQL + `)<>'fresh' OR (` + mergeStateSQL + `)='unknown'
-			OR ((` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='unknown'))`
+			AND (` + unknownOwnershipSQL + ` OR (` + mineSQL + ` AND ((` + freshnessSQL + `)<>'fresh'
+				OR (` + mergeStateSQL + `)='unknown' OR ((` + mergeStateSQL + `)='open' AND (` + mergeabilityStateSQL + `)='unknown'))))`
 		args := deliveryContext()
 		switch provider {
 		case "gitlab":

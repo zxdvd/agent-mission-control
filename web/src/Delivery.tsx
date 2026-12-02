@@ -294,7 +294,7 @@ function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Ar
   const uri = externalURL(a.uri)
   const managed = a.management_mode === 'managed'
   const issue = ['initial', 'stale'].includes(a.delivery.freshness)
-  const needsReview = a.delivery.review_assignment === 'assigned' && a.delivery.merge === 'open' && !a.discovery_reasons.includes('owned')
+  const needsReview = a.delivery.review_assignment === 'assigned' && a.delivery.merge === 'open' && !a.delivery.mine
   return <tr className={`${issue ? 'sync-alert' : ''} ${!a.observation_supported ? 'no-deploy' : ''}`} tabIndex={0} onClick={onOpen}
     onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); onOpen() } }}>
     <td className="select-col"><input type="checkbox" className="check select-artifact" aria-label={`选择 ${ref}`} checked={selected} onClick={event => event.stopPropagation()} onChange={onSelect} /></td>

@@ -213,7 +213,7 @@ func (a *adapter) fetchGitLab(ctx context.Context, ref reviewRef) (externalSnaps
 	discussions, discussionErr := gitlabPages[gitlabDiscussion](ctx, a, endpoint+"/discussions", url.Values{})
 	if discussionErr != nil {
 		var status *httpStatusError
-		if a.token != "" || len(discussions) > 0 || !errors.As(discussionErr, &status) || status.status != http.StatusUnauthorized {
+		if a.transport == "glab" || a.token != "" || len(discussions) > 0 || !errors.As(discussionErr, &status) || status.status != http.StatusUnauthorized {
 			return externalSnapshot{}, fmt.Errorf("GitLab discussions: %w", discussionErr)
 		}
 		discussionCoverage = "authentication_required"
@@ -258,8 +258,13 @@ func (a *adapter) fetchGitLab(ctx context.Context, ref reviewRef) (externalSnaps
 			fields["ci"] = map[string]any{"id": mr.Pipeline.ID, "revision": head, "status": mr.Pipeline.Status, "url": mr.Pipeline.URL}
 		}
 	}
+	setOwnership(fields, a.user, "unknown")
 	if mr.Author != nil {
 		fields["author"] = mr.Author
+		assignment := reviewerAssignment(a.user, []gitlabAccount{*mr.Author}, func(author gitlabAccount) string {
+			return author.Username
+		})
+		setOwnership(fields, a.user, assignment)
 	}
 	if mr.Labels != nil {
 		labels := *mr.Labels
@@ -280,6 +285,7 @@ func (a *adapter) fetchGitLab(ctx context.Context, ref reviewRef) (externalSnaps
 	if mr.BlockingDiscussionsResolved != nil {
 		fields["blocking_discussions_resolved"] = *mr.BlockingDiscussionsResolved
 	}
+	fields["review"] = "unknown"
 	fields["review_assignment"] = "unknown"
 	fields["review_assignment_account"] = a.user
 	if mr.Reviewers != nil {

@@ -14,6 +14,7 @@ import (
 
 // SourceStatus describes cached Discovery health without exposing credentials.
 type SourceStatus struct {
+	Transport        string `json:"transport,omitempty"`
 	Provider         string `json:"provider"`
 	Instance         string `json:"instance,omitempty"`
 	Configured       bool   `json:"configured"`
@@ -80,7 +81,7 @@ func Coverage(ctx context.Context, db *sql.DB, provider string) (string, error) 
 func (s service) status(ctx context.Context) ([]SourceStatus, error) {
 	statuses := make([]SourceStatus, 0, len(s.sources))
 	for _, src := range s.sources {
-		status := SourceStatus{Provider: src.provider, Status: "not_configured"}
+		status := SourceStatus{Provider: src.provider, Transport: src.transport, Status: "not_configured"}
 		if src.configError != "" {
 			status.Status = "misconfigured"
 			status.LastError = src.configError

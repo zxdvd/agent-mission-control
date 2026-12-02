@@ -126,6 +126,9 @@ func TestGitLabDeliveryTracksReviewerRemovalAndReassignment(t *testing.T) {
 		if artifact.CheckedAt <= checked || artifact.SyncStatus != next.status {
 			t.Fatalf("phase %d did not update observation: %+v", next.phase, artifact)
 		}
+		if next.phase == 2 && artifact.Delivery.Review != "unknown" {
+			t.Fatalf("omitted reviewers reused a prior general review status: %+v", artifact.Delivery)
+		}
 		request(t, h, http.MethodPost, "/discovery/refresh?provider=gitlab", "", http.StatusAccepted, nil)
 		awaitDiscovery(t, h, "gitlab", "synced")
 		assertQueue(next.all, next.open, next.coverage, next.zero)

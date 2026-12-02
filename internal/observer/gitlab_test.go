@@ -48,3 +48,40 @@ func TestGitLabDiscoversPaginatedOwnedAndReviewerRoles(t *testing.T) {
 		t.Fatalf("want two unique reviews and combined reasons on !2, got %+v", items)
 	}
 }
+
+func TestGitLabReviewUsesCurrentEvidenceWhenReviewersAreMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name, approval, discussions, want string
+	}{
+		{"no evidence", `{"approved":false}`, `[]`, "unknown"},
+		{"independent approval", `{"approved":true}`, `[]`, "approved"},
+		{"independent feedback", `{"approved":false}`, `[{"id":"thread","notes":[{"id":7,"body":"Please adjust this","author":{"id":8,"username":"reviewer"}}]}]`, "feedback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v4/projects/9/merge_requests/3":
+					fmt.Fprint(w, `{"project_id":9,"iid":3,"state":"opened"}`)
+				case "/api/v4/projects/9/merge_requests/3/discussions":
+					fmt.Fprint(w, tc.discussions)
+				case "/api/v4/projects/9/merge_requests/3/approvals":
+					fmt.Fprint(w, tc.approval)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			a, err := newAdapter(sourceConfig{provider: "gitlab", rawURL: server.URL, user: "owner"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := a.fetch(context.Background(), reviewRef{number: 3, projectID: 9})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.fields["review"] != tc.want || got.fields["review_assignment"] != "unknown" {
+				t.Fatalf("review=%v, assignment=%v; want review=%s, assignment unknown", got.fields["review"], got.fields["review_assignment"], tc.want)
+			}
+		})
+	}
+}

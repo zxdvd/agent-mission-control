@@ -125,6 +125,8 @@ After Chromium is installed, `make check-web` rebuilds both parts and runs the b
 
 ## Observe a source-control instance
 
+To use an existing local GitLab CLI login or Gerrit SSH configuration, see the [personal MR and CR setup](docs/local-scm.md).
+
 Set `PMC_GITLAB_URL` or `PMC_GERRIT_URL` to the instance URL before starting the server. An instance URL enables watching registered review links on that host. Provide `PMC_GITLAB_USER` or `PMC_GERRIT_USER` to enable discovery for the configured account. Limit discovery with the corresponding comma-separated `PMC_GITLAB_PROJECTS` or `PMC_GERRIT_PROJECTS`.
 
 Use a read-only account credential in `PMC_GITLAB_TOKEN` or `PMC_GERRIT_TOKEN` where required. For Gerrit, supply the account name with its HTTP credential. Some public GitLab instances allow anonymous MR reads while restricting discussions. Inspect the returned snapshot's coverage and last successful observation time.

@@ -156,7 +156,7 @@ func artifactID(ctx context.Context, db queryer, id string) (string, error) {
 }
 
 var gitLabPath = regexp.MustCompile(`^/(.+?)/(?:-/)?merge_requests/([0-9]+)(?:/(?:diffs|commits|pipelines|changes))?/?$`)
-var gerritPath = regexp.MustCompile(`^/c/(?:(.+)/\+/)?([0-9]+)(?:/[0-9]+)?(?:/.*)?$`)
+var gerritPath = regexp.MustCompile(`^((?:/[^/]+)*?)/c/(?:(.+?)/\+/)?([0-9]+)(?:/[0-9]+)?(?:/.*)?$`)
 
 func identity(in ArtifactInput) (uri, kind, key, project string, err error) {
 	u, parseErr := url.Parse(strings.TrimSpace(in.URI))
@@ -183,8 +183,16 @@ func identity(in ArtifactInput) (uri, kind, key, project string, err error) {
 	if u.Scheme == "http" || u.Scheme == "https" {
 		gitLabMatch := gitLabPath.FindStringSubmatch(u.Path)
 		gerritMatch := gerritPath.FindStringSubmatch(u.Path)
-		if gerritMatch == nil && (u.Path == "" || u.Path == "/") {
-			gerritMatch = gerritPath.FindStringSubmatch(u.Fragment)
+		var gerritPrefix string
+		classic := false
+		if gerritMatch == nil && strings.HasPrefix(u.Fragment, "/c/") {
+			fragment, _, _ := strings.Cut(u.Fragment, "?")
+			fragment, _, _ = strings.Cut(fragment, "#")
+			if match := gerritPath.FindStringSubmatch(fragment); match != nil && match[1] == "" {
+				gerritMatch, classic = match, true
+				u.Fragment, u.RawFragment = fragment, ""
+				gerritPrefix = strings.TrimRight(u.Path, "/")
+			}
 		}
 		var inferred, number, pathProject string
 		switch {
@@ -192,10 +200,9 @@ func identity(in ArtifactInput) (uri, kind, key, project string, err error) {
 			inferred, pathProject, number = "gitlab_mr", gitLabMatch[1], gitLabMatch[2]
 			u.Path = "/" + pathProject + "/-/merge_requests/" + normalizeNumber(number)
 		case gerritMatch != nil:
-			inferred, pathProject, number = "gerrit_change", gerritMatch[1], gerritMatch[2]
-			u.Path = "/c/" + normalizeNumber(number)
-			if pathProject != "" {
-				u.Path = "/c/" + pathProject + "/+/" + normalizeNumber(number)
+			inferred, pathProject, number = "gerrit_change", gerritMatch[2], gerritMatch[3]
+			if !classic {
+				gerritPrefix = gerritMatch[1]
 			}
 		}
 		if inferred != "" {
@@ -209,10 +216,15 @@ func identity(in ArtifactInput) (uri, kind, key, project string, err error) {
 			if project == "" {
 				project = pathProject
 			}
-			u.RawPath, u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", "", false
+			u.RawQuery, u.ForceQuery = "", false
+			if !classic {
+				u.Fragment, u.RawFragment = "", ""
+			}
 			if kind == "gerrit_change" {
-				key = "pending:" + kind + ":" + u.Scheme + "://" + u.Host + "/" + normalizeNumber(number)
+				instancePath := (&url.URL{Path: gerritPrefix}).EscapedPath()
+				key = "pending:" + kind + ":" + u.Scheme + "://" + u.Host + instancePath + "/" + normalizeNumber(number)
 			} else {
+				u.RawPath = ""
 				key = "pending:" + kind + ":" + u.String()
 			}
 		}

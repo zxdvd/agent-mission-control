@@ -19,6 +19,7 @@ type gerritAccount struct {
 }
 
 type gerritChange struct {
+	BrowserURI      string         `json:"-"`
 	Number          int64          `json:"_number"`
 	Project         string         `json:"project"`
 	Branch          string         `json:"branch"`
@@ -90,10 +91,48 @@ func (a *adapter) gerritRef(change gerritChange) (reviewRef, error) {
 		}
 		path = "/c/" + strings.Join(segments, "/") + "/+/" + strconv.FormatInt(change.Number, 10)
 	}
+	uri := a.node(path)
+	if original := a.gerritSourceLink(change.BrowserURI, change.Number, change.Project); original != "" {
+		uri = original
+	}
 	return reviewRef{
-		key: fmt.Sprintf("gerrit:%s/%d", a.instance(), change.Number), uri: a.node(path),
-		title: change.Subject, project: change.Project, number: change.Number, open: change.Status == "NEW",
+		key: fmt.Sprintf("gerrit:%s/%d", a.instance(), change.Number), uri: uri,
+		title: change.Subject, project: change.Project, number: change.Number, open: change.Status == "NEW" || change.Status == "DRAFT",
 	}, nil
+}
+
+func (a *adapter) gerritSourceLink(raw string, number int64, project string) string {
+	u, err := url.Parse(raw)
+	if err != nil || !a.sameOrigin(u) {
+		return ""
+	}
+	classic := strings.HasPrefix(u.Fragment, "/c/")
+	if !classic && !strings.HasPrefix(u.Path, a.base.Path+"/c/") {
+		return ""
+	}
+	u.RawQuery, u.ForceQuery, u.RawFragment = "", false, ""
+	if classic {
+		u.Fragment, _, _ = strings.Cut(u.Fragment, "?")
+		u.Fragment, _, _ = strings.Cut(u.Fragment, "#")
+	} else {
+		u.Fragment = ""
+	}
+	for _, value := range []string{u.Path, u.Fragment} {
+		if strings.ContainsAny(value, "\\\r\n\x00") {
+			return ""
+		}
+		for _, segment := range strings.Split(value, "/") {
+			if segment == "." || segment == ".." {
+				return ""
+			}
+		}
+	}
+	uri := u.String()
+	ref, ok := a.refFromURL(uri)
+	if !ok || ref.number != number || ref.project != "" && project != "" && ref.project != project {
+		return ""
+	}
+	return uri
 }
 
 func (a *adapter) changesEndpoint() string {
@@ -131,6 +170,10 @@ func (a *adapter) discoverGerrit(ctx context.Context, after, started time.Time, 
 				return nil, err
 			}
 			for _, change := range rows {
+				if a.transport == "ssh" && match.reason == "owned" && change.Owner != nil &&
+					gerritAssignment(a.user, []gerritAccount{*change.Owner}) == "not_assigned" {
+					continue
+				}
 				submitted := gerritTime(change.Submitted)
 				if after.IsZero() && state == "merged" && !submitted.IsZero() && submitted.Before(cutoff) {
 					continue
@@ -147,6 +190,9 @@ func (a *adapter) discoverGerrit(ctx context.Context, after, started time.Time, 
 }
 
 func (a *adapter) gerritPages(ctx context.Context, query string) ([]gerritChange, error) {
+	if a.transport == "ssh" {
+		return a.gerritSSHPages(ctx, query)
+	}
 	var rows []gerritChange
 	seen := make(map[int64]bool)
 	q := url.Values{"q": {query}, "n": {strconv.Itoa(pageSize)}}
@@ -182,6 +228,9 @@ func gerritTime(raw string) time.Time {
 }
 
 func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnapshot, error) {
+	if a.transport == "ssh" {
+		return a.fetchGerritSSH(ctx, ref)
+	}
 	endpoint := a.changesEndpoint() + strconv.FormatInt(ref.number, 10)
 	var change gerritChange
 	options := url.Values{"o": {"CURRENT_REVISION", "CURRENT_COMMIT", "DETAILED_LABELS", "DETAILED_ACCOUNTS", "MESSAGES", "SUBMITTABLE"}}
@@ -224,9 +273,7 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	if change.ChangeID != "" {
 		fields["change_id"] = change.ChangeID
 	}
-	if change.Owner != nil {
-		fields["owner"] = change.Owner
-	}
+	a.setGerritOwner(fields, change.Owner)
 	// Gerrit omits work_in_progress when false.
 	draft := change.WorkInProgress != nil && *change.WorkInProgress
 	fields["draft"] = draft
@@ -307,6 +354,15 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	sort.Slice(feedback, func(i, j int) bool { return feedback[i]["key"].(string) < feedback[j]["key"].(string) })
 	fields["feedback"] = feedback
 	return externalSnapshot{ref: authoritative, updatedAt: gerritTime(change.Updated), fields: fields}, nil
+}
+
+func (a *adapter) setGerritOwner(fields map[string]any, owner *gerritAccount) {
+	if owner == nil {
+		setOwnership(fields, a.user, "unknown")
+		return
+	}
+	fields["owner"] = *owner
+	setOwnership(fields, a.user, gerritAssignment(a.user, []gerritAccount{*owner}))
 }
 
 func gerritAssignment(account string, reviewers []gerritAccount) string {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +47,7 @@ type settings struct {
 }
 
 type source struct {
+	transport        string
 	provider         string
 	adapter          *adapter
 	discoveryEnabled bool
@@ -53,7 +55,15 @@ type source struct {
 }
 
 func (s source) key() string {
-	return s.provider + ":" + s.adapter.instance() + ":" + s.adapter.user + ":" + strings.Join(s.adapter.projects, ",")
+	key := s.provider + ":" + s.adapter.instance() + ":" + s.adapter.user + ":" + strings.Join(s.adapter.projects, ",")
+	switch s.adapter.transport {
+	case "glab":
+		return key + ":glab"
+	case "ssh":
+		return key + ":ssh:" + s.adapter.sshAlias
+	default:
+		return key
+	}
 }
 
 type service struct {
@@ -94,17 +104,33 @@ func envList(name string) []string {
 }
 
 func loadSource(provider string) source {
-	s := source{provider: provider}
 	prefix := "PMC_" + strings.ToUpper(provider) + "_"
+	transport := strings.ToLower(strings.TrimSpace(os.Getenv(prefix + "TRANSPORT")))
+	s := source{provider: provider, transport: transport}
 	base := strings.TrimSpace(os.Getenv(prefix + "URL"))
 	if base == "" {
+		if transport != "" && transport != "http" {
+			s.configError = "source URL is required for the selected transport"
+		}
 		return s
 	}
+	if transport == "" {
+		transport = "http"
+	}
+	s.transport = transport
 	account := strings.TrimSpace(os.Getenv(prefix + "USER"))
-	a, err := newAdapter(sourceConfig{
-		provider: provider, rawURL: base, user: account, token: os.Getenv(prefix + "TOKEN"),
-		projects: envList(prefix + "PROJECTS"), botUsers: envList(prefix + "BOT_USERS"),
-	})
+	cfg := sourceConfig{provider: provider, rawURL: base, user: account, transport: transport,
+		projects: envList(prefix + "PROJECTS"), botUsers: envList(prefix + "BOT_USERS")}
+	switch transport {
+	case "http":
+		cfg.token = os.Getenv(prefix + "TOKEN")
+	case "glab":
+		cfg.executable = strings.TrimSpace(os.Getenv("PMC_GLAB_BIN"))
+	case "ssh":
+		cfg.executable = strings.TrimSpace(os.Getenv("PMC_SSH_BIN"))
+		cfg.sshAlias = strings.TrimSpace(os.Getenv(prefix + "SSH_ALIAS"))
+	}
+	a, err := newAdapter(cfg)
 	if err != nil {
 		s.configError = err.Error()
 		return s
@@ -274,6 +300,15 @@ func (s service) registerDiscovered(ctx context.Context, src source, item review
 	})
 	if err != nil {
 		return err
+	}
+	if slices.Contains(item.reasons, "owned") {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE artifacts SET snapshot_json=json_set(snapshot_json,'$.discovered_owner_account',?)
+			WHERE id=? AND coalesce(json_extract(snapshot_json,'$.discovered_owner_account'),'')<>?`,
+			src.adapter.user, record.ID, src.adapter.user,
+		); err != nil {
+			return err
+		}
 	}
 	if !record.Hidden && item.open && isTerminal(record.Snapshot) {
 		if _, err := tx.ExecContext(ctx, `

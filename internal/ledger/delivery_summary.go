@@ -14,7 +14,7 @@ type deliveryScopeSummary struct {
 func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	query := deliveryContextSQL + `, facts AS (
-		SELECT ` + mineSQL + ` AS mine, a.hidden, a.observation_supported,
+		SELECT ` + mineSQL + ` AS mine, ` + unknownOwnershipSQL + ` AS owner_unknown, a.hidden, a.observation_supported,
 			` + reviewQueueSQL + ` AS reviewer, ` + reviewQueueIncompleteSQL + ` AS review_incomplete,
 			` + freshnessSQL + ` AS freshness, ` + mergeStateSQL + ` AS merge_state,
 			` + reviewStateSQL + ` AS review_state, ` + mergeabilityStateSQL + ` AS mergeability,
@@ -40,6 +40,7 @@ func (s service) deliverySummary(w http.ResponseWriter, r *http.Request) {
 		count(*) FILTER (WHERE included AND deployment='rolled_back'),
 		count(*) FILTER (WHERE observation_supported AND (
 			(scope='review' AND NOT hidden AND review_incomplete) OR
+			(scope='mine' AND NOT hidden AND owner_unknown) OR
 			(scope<>'review' AND included AND
 				(freshness<>'fresh' OR merge_state='unknown' OR (merge_state='open' AND
 					(review_state='unknown' OR (mine AND mergeability='unknown')))))))
@@ -129,9 +130,9 @@ func (s service) navigationCounts(w http.ResponseWriter, r *http.Request) {
 	err := s.db.QueryRowContext(ctx, deliveryContextSQL+`
 		SELECT (SELECT count(*) FROM attentions WHERE state='open'),
 			(SELECT count(*) FROM work_items WHERE status='open'),
-			count(*) FILTER (WHERE (`+freshnessSQL+`)='fresh' AND (`+mergeStateSQL+`)='open'),
-			count(*) FILTER (WHERE (`+mergeStateSQL+`)='unknown' OR (`+freshnessSQL+`)<>'fresh')
-		FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1 AND `+mineSQL,
+			count(*) FILTER (WHERE `+mineSQL+` AND (`+freshnessSQL+`)='fresh' AND (`+mergeStateSQL+`)='open'),
+			count(*) FILTER (WHERE `+unknownOwnershipSQL+` OR (`+mergeStateSQL+`)='unknown' OR (`+freshnessSQL+`)<>'fresh')
+		FROM artifacts a WHERE a.hidden=0 AND a.observation_supported=1 AND (`+mineSQL+` OR `+unknownOwnershipSQL+`)`,
 		deliveryContext()...).Scan(&counts.Attentions, &counts.Work, &freshOpen, &incomplete)
 	if err != nil {
 		respond(w, 0, nil, err)

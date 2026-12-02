@@ -329,6 +329,7 @@ function ScmTag({ source }: { source: Row }) {
 }
 
 function sourceName(provider: string) { return provider === 'gitlab' ? 'GitLab' : provider === 'gerrit' ? 'Gerrit' : provider }
+const scmTransports: Record<string, string> = { glab: 'glab', ssh: 'SSH', http: 'HTTP' }
 
 function Diagnostics({ target, targetKind }: { target: string; targetKind: string }) {
   const { navigate, open } = useApp()
@@ -598,8 +599,10 @@ export function Settings() {
         {doctor?.scm_error && <div className="panel-row"><ErrorNote>{doctor.scm_error}</ErrorNote></div>}
         {['gitlab', 'gerrit'].map(provider => {
           const binding = doctor?.scm?.find(source => source.provider === provider)
+          const transport = binding?.configured ? scmTransports[binding.transport] : undefined
+          const instance = binding?.instance ? [binding.instance, transport].filter(Boolean).join(' · ') : ''
           return <SettingsRow key={provider} label={`${sourceName(provider)} Discovery / Watch`}
-            desc={binding?.instance || (provider === 'gitlab' ? '自动发现 · 缓存状态' : 'Change / Patchset / Review')}>
+            desc={instance || (provider === 'gitlab' ? '自动发现 · 缓存状态' : 'Change / Patchset / Review')}>
             {binding ? <ScmTag source={binding} /> : <Tag>未知</Tag>}
           </SettingsRow>
         })}
