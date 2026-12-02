@@ -459,7 +459,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       const isRetrying = retrying?.id === turn.id && !retrying.error
       const projectID = turn.project_id
       const reference = turn.focus
-      const artifactList = turn.action?.status === 'completed' && ['list_artifacts', 'list_delivery'].includes(turn.action.name)
+      const queryReceipt = turn.action?.status === 'completed' && ['list_artifacts', 'list_delivery', 'get_overview'].includes(turn.action.name)
       const receipt = turn.action && <ManagerActionReceipt
         action={confirmed.has(turn.id) ? { ...turn.action, confirmation_pending: false } : turn.action}
         onOpenDetail={onOpenDetail} onConfirm={busy ? undefined : () => onConfirm(turn.id)} applyBrowserAction={applyBrowserAction}
@@ -470,7 +470,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
           <div className="chat-bubble operations-preserve" aria-live={latest?.id === turn.id ? 'polite' : undefined}
             data-manager-unread-target={focus?.kind === 'clarify' || undefined} tabIndex={focus?.kind === 'clarify' ? -1 : undefined}
             data-manager-readable-notice={readable?.kind === 'clarify' || undefined}>
-            <span className="manager-speaker">{turn.work_id || projectID || (turn.action && !artifactList) ? 'Manager · 提交回执' : 'Manager'}</span><RichText value={turn.reply} />
+            <span className="manager-speaker">{turn.work_id || projectID || (turn.action && !queryReceipt) ? 'Manager · 提交回执' : 'Manager'}</span><RichText value={turn.reply} />
           </div>
         </div>}
         {turnNeedsReply(turn) && <p className="source-note" role="status">
@@ -491,7 +491,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
             <button className="btn small" type="button" onClick={() => onOpenDetail('mission', projectID)}>查看项目 <Icon name="chevron" size={13} /></button>
           </div>
         </section>}
-        {artifactList ? <details><summary>查看查询回执</summary>{receipt}</details> : receipt}
+        {queryReceipt ? <details><summary>查看查询回执</summary>{receipt}</details> : receipt}
         {card && (!result || card.run_id !== result.id) && <section className="panel manager-task" aria-label={card.work_title || '关联工作'}
           data-manager-unread-target={Boolean(focus?.object_id && focus.object_id === card.run_id) || undefined}
           tabIndex={focus?.object_id && focus.object_id === card.run_id ? -1 : undefined}

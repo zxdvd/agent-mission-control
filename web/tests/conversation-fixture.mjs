@@ -20,6 +20,13 @@ function decision(input) {
       if (items.length !== 2 || items.some(item => item.external_updated_at || item.snapshot.discovered_updated_at)) throw new Error('Expected two imported changes with no provider date')
       return { kind: 'reply', reply: '证据不足，以下变更缺少 SCM 活动日期。\n\n' + items.map(item => '- [' + item.title + '](' + item.uri + ')').join('\n') }
     }
+    case '给我接手快照，只列一条待我决定的切换窗口和链接。': {
+      if (!input.operation_result) return domainAction('get_overview', {})
+      const { attentions, personal_reviews } = input.operation_result.result
+      const entry = attentions.find(row => row.title === '何时切换验收窗口？')
+      if (!entry || !personal_reviews?.coverage) throw new Error('Missing handoff evidence')
+      return { kind: 'reply', reply: '[' + entry.title + '](#/overview/attention/' + entry.id + ')' }
+    }
     case '你好，持久会话验收。':
       return { kind: 'reply', reply: '你好，可以继续说明你想处理什么。' }
     case '请帮我创建一个叫 LiCode 的项目。':

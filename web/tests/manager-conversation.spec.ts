@@ -577,3 +577,24 @@ test('an imported SCM read answers with clickable source links and discloses mis
   await turn.getByText('查看查询回执').click()
   await expect(turn.getByRole('region', { name: '操作回执' })).toBeVisible()
 })
+
+test('a personal handoff links directly to the open decision in its read-only answer', async ({ page, request }) => {
+  const create = await request.post('/api/v1/missions', { headers, data: { kind: 'project', title: '接手快照验收' } })
+  expect(create.ok()).toBeTruthy()
+  const project = await create.json()
+  const title = '何时切换验收窗口？'
+  const response = await request.post('/api/v1/attentions', { headers,
+    data: { target_type: 'mission', target_id: project.id, question: title } })
+  expect(response.ok()).toBeTruthy()
+  const attention = await response.json()
+  await connect(page)
+  const question = '给我接手快照，只列一条待我决定的切换窗口和链接。'
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(question)
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const turn = page.getByRole('article', { name: question, exact: true })
+  const link = turn.getByRole('link', { name: title, exact: true })
+  await expect(link).toHaveAttribute('href', '#/overview/attention/' + attention.id, { timeout: 15000 })
+  await expect(turn.getByRole('region', { name: '操作回执' })).toBeHidden()
+  await link.click()
+  await expect(page.getByRole('dialog', { name: '关注事项详情' })).toContainText(title)
+})

@@ -369,6 +369,9 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 	}
 	if !mutating && len(result) > 0 && summary != nil {
 		if reasoner, ok := s.config.Reasoner.(domainResultSummarizer); ok {
+			if operation.Name == "get_overview" {
+				result = s.withOverviewReviews(workCtx, result)
+			}
 			if text, err := reasoner.summarizeDomainResult(ctx, summary.Reasoning, summary.Call, result); err == nil && text != "" && !containsPrivateValue(text) {
 				reply = text
 			} else {

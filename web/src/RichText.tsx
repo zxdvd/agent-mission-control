@@ -15,6 +15,7 @@ function InlineText({ value }: { value: string }) {
     if (token.startsWith('`') && token.endsWith('`') && token.length > 2) return <code key={index}>{token.slice(1, -1)}</code>
     if (token.startsWith('**') && token.endsWith('**') && token.length > 4) return <strong key={index}>{token.slice(2, -2)}</strong>
     const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token)
+    if (link?.[2].startsWith('#/')) return <a key={index} className="link" href={link[2]}>{link[1]}</a>
     const href = link && safeExternal(link[2])
     if (href) return <a key={index} className="link" href={href} target="_blank" rel="noreferrer">{link[1]}</a>
     return <Fragment key={index}>{token}</Fragment>

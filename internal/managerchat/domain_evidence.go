@@ -8,11 +8,12 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
 )
 
+const maxReadEvidence = 48 << 10
+
 // domainReadEvidence receives the already-redacted API result. Keep full small
 // responses. For bulky pages, send whole records that fit and disclose omissions.
 func domainReadEvidence(call managerops.Input, result json.RawMessage) (json.RawMessage, error) {
-	const limit = 48 << 10
-	if len(result) > limit {
+	if len(result) > maxReadEvidence {
 		var page struct {
 			Items    []json.RawMessage `json:"items"`
 			Next     string            `json:"next_cursor"`
@@ -22,7 +23,7 @@ func domainReadEvidence(call managerops.Input, result json.RawMessage) (json.Raw
 			return nil, errors.New("operation result exceeds summary limit")
 		}
 		rows := make([]json.RawMessage, 0, len(page.Items))
-		remaining := limit - len(page.Coverage) - 256
+		remaining := maxReadEvidence - len(page.Coverage) - 256
 		for _, row := range page.Items {
 			if call.Name == "list_artifacts" || call.Name == "list_delivery" {
 				row = compactArtifactEvidence(row)
@@ -41,7 +42,7 @@ func domainReadEvidence(call managerops.Input, result json.RawMessage) (json.Raw
 			More     bool              `json:"has_next_page"`
 			Coverage json.RawMessage   `json:"coverage,omitempty"`
 		}{rows, len(page.Items), len(page.Items) - len(rows), page.Next != "", page.Coverage})
-		if err != nil || len(result) > limit || len(rows) == 0 && len(page.Items) > 0 {
+		if err != nil || len(result) > maxReadEvidence || len(rows) == 0 && len(page.Items) > 0 {
 			return nil, errors.New("operation records exceed summary limit")
 		}
 	}
