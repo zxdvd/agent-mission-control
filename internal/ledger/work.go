@@ -138,8 +138,14 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 		args = append(args, operational)
 	}
 	if term := q.Get("q"); term != "" {
-		query += " AND EXISTS(SELECT 1 FROM work_items w WHERE w.id=work_items.id AND instr(lower(" + platform.WorkSearchTextSQL + "),lower(?))>0)"
-		args = append(args, term)
+		match := "instr(lower(" + platform.WorkSearchTextSQL + "),lower(?))>0"
+		if reference := platform.WorkIdentifierQuery(term); reference != "" {
+			match = "(w.id=? COLLATE NOCASE OR " + platform.WorkIdentifierMatchSQL("?") + ")"
+			args = append(args, strings.TrimSpace(term), reference)
+		} else {
+			args = append(args, term)
+		}
+		query += " AND EXISTS(SELECT 1 FROM work_items w WHERE w.id=work_items.id AND " + match + ")"
 	}
 	if q.Get("unarranged") == "true" {
 		query += ` AND status='open' AND continuation_md=''

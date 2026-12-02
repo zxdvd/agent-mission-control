@@ -39,7 +39,9 @@ func search(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		return
 	}
 	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(term) + "%"
-	rows, err := db.QueryContext(r.Context(), searchQuery, sql.Named("kind", kind), sql.Named("lastKind", lastKind), sql.Named("lastID", lastID), sql.Named("pattern", pattern), sql.Named("term", term), sql.Named("lim", limit+1))
+	rows, err := db.QueryContext(r.Context(), searchQuery, sql.Named("kind", kind), sql.Named("lastKind", lastKind),
+		sql.Named("lastID", lastID), sql.Named("pattern", pattern), sql.Named("term", term),
+		sql.Named("reference", WorkIdentifierQuery(term)), sql.Named("lim", limit+1))
 	if err != nil {
 		slog.ErrorContext(r.Context(), "search objects", "error", err)
 		Error(w, http.StatusInternalServerError, "search_unavailable", "could not search objects")
@@ -71,7 +73,7 @@ func search(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 // WorkSearchTextSQL includes the saved handoff and notes that commonly carry external ticket IDs.
 const WorkSearchTextSQL = `w.title || ' ' || w.outcome || ' ' || w.context_md || ' ' || w.continuation_md || ' ' || w.acceptance_md || ' ' || w.health_reason || ' ' || w.phase || ' ' || w.id || ' ' || coalesce((SELECT group_concat(note,' ') FROM artifact_links WHERE work_id=w.id),'') || ' ' || coalesce((SELECT group_concat(summary,' ') FROM updates WHERE target_type='work' AND target_id=w.id),'') || ' ' || coalesce((SELECT title FROM missions WHERE id=w.mission_id),'')`
 
-const searchQuery = `WITH objects(kind, id, title, status, summary, time) AS (
+var searchQuery = `WITH objects(kind, id, title, status, summary, time) AS (
   SELECT 'mission', id, title, status, objective, updated_at FROM missions
   UNION ALL SELECT 'plan', id, title, status, summary_md, updated_at FROM plans
   UNION ALL SELECT 'work', id, title, status, outcome, updated_at FROM work_items
@@ -90,6 +92,12 @@ const searchQuery = `WITH objects(kind, id, title, status, summary, time) AS (
 SELECT kind, id, COALESCE(substr(title, 1, 240), ''), COALESCE(status, ''),
   COALESCE(substr(summary, 1, 240), ''), COALESCE(time, '')
 FROM ranked WHERE (:lastKind='' OR (priority,kind,id)>(coalesce((SELECT priority FROM ranked WHERE kind=:lastKind AND id=:lastID),5),:lastKind,:lastID))
-  AND (id LIKE :pattern ESCAPE '\' OR title LIKE :pattern ESCAPE '\' OR summary LIKE :pattern ESCAPE '\'
-    OR (kind='work' AND EXISTS(SELECT 1 FROM work_items w WHERE w.id=ranked.id AND (` + WorkSearchTextSQL + `) LIKE :pattern ESCAPE '\')))
+  AND (
+    id=:term COLLATE NOCASE
+    OR ((kind<>'work' OR :reference='') AND (id LIKE :pattern ESCAPE '\' OR title LIKE :pattern ESCAPE '\' OR summary LIKE :pattern ESCAPE '\'))
+    OR (kind='work' AND EXISTS(SELECT 1 FROM work_items w WHERE w.id=ranked.id AND (
+      (:reference='' AND (` + WorkSearchTextSQL + `) LIKE :pattern ESCAPE '\')
+      OR (:reference<>'' AND ` + WorkIdentifierMatchSQL(":reference") + `)
+    )))
+  )
 ORDER BY priority,kind,id LIMIT :lim`

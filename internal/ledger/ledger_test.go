@@ -56,7 +56,8 @@ func appAt(t *testing.T, path string) (http.Handler, func()) {
 
 func openApp(t *testing.T, path string) (http.Handler, *sql.DB) {
 	t.Helper()
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
+	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration,
+		platform.WorkIdentifierMigration)
 	if err != nil {
 		t.Fatal(err)
 	}
