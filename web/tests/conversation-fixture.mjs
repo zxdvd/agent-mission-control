@@ -25,6 +25,16 @@ function decision(input) {
       return domainAction('ui.open_secure_form', { path: { form: 'feishu-settings' } })
     case '打开待执行工作。':
       return domainAction('ui.navigate', { path: { page: 'work' }, query: { status: 'open', operational: 'queued' } })
+    case '打开总览里指派给我的开放评审。':
+      return domainAction('ui.navigate', { path: { page: 'overview' }, query: { homeScope: 'review', homeDelivery: 'open' } })
+    case '打开进行中的执行。':
+      return domainAction('ui.navigate', { path: { page: 'activity' }, query: { runs: 'in-progress' } })
+    case '打开待核对的执行。':
+      return domainAction('ui.navigate', { path: { page: 'activity' }, query: { runs: 'reconcile' } })
+    case '查看全部未结算输入。':
+      return domainAction('ui.navigate', { path: { page: 'activity' }, query: { inputs: 'all' } })
+    case '打开第二页本周已承诺条目。':
+      return domainAction('ui.navigate', { path: { page: 'overview' }, query: { homeFocusOffset: '3' } })
     case '请复制剪贴板验收事项的详情链接。':
       return domainAction('ui.copy_reference', { path: { kind: 'work', id: '剪贴板验收事项' }, query: { format: 'link' } })
     case '请取消执行回执导航验收。':

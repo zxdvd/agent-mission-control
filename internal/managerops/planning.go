@@ -7,6 +7,7 @@ func overviewOperations() []Operation {
 		{Name: "get_overview", Description: "Read the current workspace overview", Method: get, Route: "/overview", Query: map[string]Field{"limit": page["limit"]}},
 		{Name: "get_work_desk", Description: "Read operational work queues and attention counts", Method: get, Route: "/overview/desk", Query: map[string]Field{
 			"state": operationalState, "limit": page["limit"], "offset": intField,
+			"focus_offset": described(intField, "Offset into committed entries in active weekly plans"),
 		}},
 		{Name: "get_navigation_counts", Description: "Read open items and other workspace navigation counts", Method: get, Route: "/navigation/counts"},
 		{Name: "search", Description: "Search PMC records by name, title, ID, or summary", Method: get, Route: "/search", Query: merge(page, "q", map[string]Field{

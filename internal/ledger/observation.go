@@ -452,7 +452,11 @@ func mergeSnapshotMetadata(facts, health, from, into Artifact) (string, error) {
 		}
 	}
 	state, at := discoveryLifecycle(alternate)
-	mergeDiscoveryLifecycle(selected, state, at)
+	if mergeDiscoveryLifecycle(selected, state, at) {
+		if since := discoveryLifecycleSince(alternate, at); since.Before(discoveryLifecycleSince(selected, at)) {
+			selected["discovered_merge_since"] = timestamp(since)
+		}
+	}
 	created, _ := time.Parse(time.RFC3339Nano, snapshotString(alternate, "external_created_at"))
 	retainProviderCreation(selected, created)
 	if health.ID != facts.ID {

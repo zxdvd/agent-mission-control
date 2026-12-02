@@ -20,25 +20,24 @@ func Register(router chi.Router, db *sql.DB) {
 	id := func(r *http.Request) string { return chi.URLParam(r, "id") }
 	router.Get("/runs", func(w http.ResponseWriter, r *http.Request) {
 		values := r.URL.Query()
-		query, args := addListFilters("SELECT "+runColumns+" FROM runs WHERE 1=1", nil, values,
+		filter, args := addListFilters(" FROM runs WHERE 1=1", nil, values,
 			listFilter{"target_kind", "target_kind"}, listFilter{"target", "target"}, listFilter{"status", "status"})
-		if flag := values.Get("active"); flag != "" {
+		for _, option := range []struct{ name, predicate string }{
+			{"active", "status IN ('starting','running','unknown','queued') OR needs_review"},
+			{"in_progress", platform.RunInProgressSQL},
+			{"reconcile", platform.RunReconcileSQL},
+		} {
+			flag := values.Get(option.name)
+			if flag == "" {
+				continue
+			}
 			value, err := strconv.ParseBool(flag)
 			if err != nil {
-				reply[any](w, 0, nil, invalid("active must be a boolean"))
+				reply[any](w, 0, nil, invalid(option.name+" must be a boolean"))
 				return
 			}
-			query += " AND (status IN ('starting','running','unknown','queued') OR needs_review)=?"
+			filter += " AND (" + option.predicate + ")=?"
 			args = append(args, value)
-		}
-		if flag := values.Get("reconcile"); flag != "" {
-			value, err := strconv.ParseBool(flag)
-			if err != nil {
-				reply[any](w, 0, nil, invalid("reconcile must be a boolean"))
-				return
-			}
-			query += " AND (needs_review OR status='unknown' OR (manual_hold AND error=?))=?"
-			args = append(args, cancellationPending, value)
 		}
 		page, err := readListPage(values)
 		if err != nil {
@@ -46,7 +45,7 @@ func Register(router chi.Router, db *sql.DB) {
 			return
 		}
 		ctx := r.Context()
-		list, err := selectListPage(ctx, db, query, args, pageOrder{"created_at", "id", true}, page, scanRun,
+		list, err := selectCountedListPage(ctx, db, runColumns, filter, args, pageOrder{"created_at", "id", true}, page, scanRun,
 			func(run Run) (string, string) { return run.CreatedAt, run.ID })
 		if err == nil {
 			snapshot := readQueueSnapshot(ctx, db)
@@ -90,7 +89,11 @@ func Register(router chi.Router, db *sql.DB) {
 		platform.JSON(w, 200, map[string]any{"items": out})
 	})
 	router.Get("/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		run, err := readRunStatus(r.Context(), db, id(r))
+		ctx := r.Context()
+		run, err := readRunStatus(ctx, db, id(r))
+		if err == nil && hasMissingCheckpoint(run) {
+			run.HistoricalReview, err = reviewHistoricalRun(ctx, db, run)
+		}
 		reply(w, 200, run, err)
 	})
 	router.Post("/runs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
@@ -198,14 +201,14 @@ func Register(router chi.Router, db *sql.DB) {
 	})
 	router.Get("/pending", func(w http.ResponseWriter, r *http.Request) {
 		values := r.URL.Query()
-		query, args := addListFilters("SELECT "+pendingColumns+pendingJoin+" WHERE 1=1", nil, values,
+		filter, args := addListFilters(pendingJoin+" WHERE 1=1", nil, values,
 			listFilter{"target", "p.target"}, listFilter{"target_kind", "p.target_kind"}, listFilter{"scope", "p.scope"})
 		switch state := values.Get("state"); state {
 		case "all":
 		case "":
-			query += " AND p.state IN ('queued','claimed','parked')"
+			filter += " AND p.state IN ('queued','claimed','parked')"
 		default:
-			query += " AND p.state=?"
+			filter += " AND p.state=?"
 			args = append(args, state)
 		}
 		page, err := readListPage(values)
@@ -213,7 +216,7 @@ func Register(router chi.Router, db *sql.DB) {
 			reply[any](w, 0, nil, err)
 			return
 		}
-		result, err := selectListPage(r.Context(), db, query, args, pendingOrder, page, scanPending, pendingKey)
+		result, err := selectCountedListPage(r.Context(), db, pendingColumns, filter, args, pendingOrder, page, scanPending, pendingKey)
 		if err == nil {
 			err = annotatePending(r.Context(), db, result.Items)
 		}
@@ -279,6 +282,15 @@ func scopedContext(ctx context.Context, q queryer, kind, id, scope string, limit
 		}
 		result["work"] = map[string]string{"id": workID, "title": title, "status": status, "outcome": objective, "acceptance_md": criteria, "context_md": contextMD, "continuation_md": continuation}
 		result["continuation_md"] = continuation
+		if status == "open" {
+			step, err := platform.ReadWorkNextStep(ctx, q, workID, continuation)
+			if err != nil {
+				return nil, err
+			}
+			if step != nil {
+				result["next_step"] = step
+			}
+		}
 	case kind == "mission":
 		var title, status, objective string
 		err := q.QueryRowContext(ctx, "SELECT title,status,objective FROM missions WHERE id=?", id).Scan(&title, &status, &objective)
@@ -315,7 +327,10 @@ func scopedContext(ctx context.Context, q queryer, kind, id, scope string, limit
 	if clause != "" {
 		artifacts, err := scanList(ctx, q, `SELECT a.id,substr(a.title,1,240),a.uri,
             json_object('revision',json_extract(a.snapshot_json,'$.revision'), 'base_revision',json_extract(a.snapshot_json,'$.base_revision'),
-                        'merge',json_extract(a.snapshot_json,'$.merge'), 'review',json_extract(a.snapshot_json,'$.review'), 'ci',json_extract(a.snapshot_json,'$.ci')),
+                        'merge',`+platform.SCMEffectiveMergeSQL("a")+`, 'merge_source',`+platform.SCMEffectiveMergeSourceSQL("a")+`,
+                        'merge_evidence_at',CASE `+platform.SCMEffectiveMergeSourceSQL("a")+` WHEN 'discovery' THEN json_extract(a.snapshot_json,'$.discovered_merge_updated_at')
+                            WHEN 'detail' THEN coalesce(nullif(a.external_updated_at,''),nullif(a.observed_at,'')) END,
+                        'review',json_extract(a.snapshot_json,'$.review'), 'ci',json_extract(a.snapshot_json,'$.ci')),
             a.observed_at,a.checked_at,a.sync_status,substr(a.last_error,1,240) FROM artifacts a WHERE (`+clause+`) ORDER BY a.updated_at DESC,a.id ASC LIMIT ?`, func(s scanner) (map[string]any, error) {
 			var id, title, uri, snapshot, observed, checked, status, lastError string
 			err := s.Scan(&id, &title, &uri, &snapshot, &observed, &checked, &status, &lastError)

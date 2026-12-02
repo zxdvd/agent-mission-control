@@ -12,6 +12,7 @@ type deskResume struct {
 	Continuation string          `json:"continuation"`
 	Reason       string          `json:"reason"`
 	Evidence     *resumeEvidence `json:"evidence,omitempty"`
+	NextStep     *WorkNextStep   `json:"next_step,omitempty"`
 }
 
 type resumeEvidence struct {
@@ -112,7 +113,19 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 		}
 		items = append(items, row)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].NextStep, err = ReadWorkNextStep(ctx, tx, items[i].ID, items[i].Continuation)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return items, nil
 }
 
 func resumeChangeValue(fact, value string) string {

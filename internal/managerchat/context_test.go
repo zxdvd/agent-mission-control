@@ -158,3 +158,71 @@ func TestConversationFactsUsePersistedWorkCheckpointAndExactReferences(t *testin
 		t.Fatalf("fresh business state and last recorded result should both remain available: %s, %v", refreshed, err)
 	}
 }
+
+func TestConversationFactsDistinguishCurrentNextStepFromAnEarlierHandoff(t *testing.T) {
+	db := conversationFactsDB(t)
+	ctx := t.Context()
+	artifact := conversationArtifact(t, db, "https://review.example.invalid/c/team/project/+/135")
+	const workID, handoff = "W_delivery", "Wait for the linked change to merge"
+	now := time.Now().UTC()
+	savedAt := now.Add(-time.Hour).Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(ctx, `INSERT INTO work_items(id,title,status,continuation_md,created_at,updated_at)
+		VALUES(?,'Finish the delivery','open',?,?,?)`, workID, handoff, savedAt, savedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO artifact_links(work_id,artifact_id,relation) VALUES(?,?,'produces')`, workID, artifact.ID); err != nil {
+		t.Fatal(err)
+	}
+	input := ReasoningInput{Message: Request{Text: "下一步是什么？"}, CurrentFocus: &Reference{Kind: "artifact", ID: artifact.ID}}
+	read := func() json.RawMessage {
+		t.Helper()
+		raw, err := LoadFacts(ctx, db, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	before := read()
+	if !strings.Contains(string(before), `"continuation_md":"`+handoff+`"`) || strings.Contains(string(before), `"next_step"`) {
+		t.Fatalf("the saved handoff is current before newer lifecycle evidence: %s", before)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ledger.MergeDiscoveryEvidence(ctx, tx, artifact.ID, ledger.DiscoveryEvidence{Merge: "merged", UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	after := read()
+	var facts struct {
+		Work []struct {
+			ID                     string
+			Continuation           string                 `json:"continuation_md"`
+			HistoricalContinuation string                 `json:"historical_continuation_md"`
+			NextStep               *platform.WorkNextStep `json:"next_step"`
+		}
+	}
+	if err := json.Unmarshal(after, &facts); err != nil {
+		t.Fatal(err)
+	}
+	if len(facts.Work) != 1 || facts.Work[0].ID != workID {
+		t.Fatalf("facts lost the Work linked to the focused artifact: %s", after)
+	}
+	work := facts.Work[0]
+	if work.Continuation != "" || work.HistoricalContinuation != handoff || work.NextStep == nil ||
+		work.NextStep.Kind != "merged" || work.NextStep.ArtifactID != artifact.ID || work.NextStep.Source != "discovery" {
+		t.Fatalf("the new merge evidence should supersede the old handoff in current facts: %s", after)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE work_items SET status='done' WHERE id=?`, workID); err != nil {
+		t.Fatal(err)
+	}
+	completed := read()
+	if strings.Contains(string(completed), `"next_step"`) || !strings.Contains(string(completed), handoff) {
+		t.Fatalf("completed Work should retain its recorded handoff without a current next step: %s", completed)
+	}
+}

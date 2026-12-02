@@ -179,6 +179,161 @@ func TestOverviewDeskResumesManualWorkFromRecordedEvidence(t *testing.T) {
 	}
 }
 
+func TestOverviewDeskReconcilesSavedMergeHandoffWithLinkedLifecycle(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+
+	const handoff = "MR !407 待人工评审合并"
+	work := request(t, app, http.MethodPost, "/work", fmt.Sprintf(
+		`{"title":"Ship the release","continuation_md":%q}`, handoff), http.StatusCreated)["id"].(string)
+	change := createMR(t, app, 407, work)
+	readHandoff := func() map[string]any {
+		t.Helper()
+		desk := request(t, app, http.MethodGet, "/overview/desk", "", http.StatusOK)
+		resume := desk["resume"].([]any)
+		if len(resume) != 1 || resume[0].(map[string]any)["id"] != work {
+			t.Fatalf("expected the release work on the desk: %v", resume)
+		}
+		return resume[0].(map[string]any)
+	}
+	at := time.Now().UTC()
+	observe(t, db, change, ledger.Observation{ObservedAt: at.Format(time.RFC3339Nano),
+		Snapshot: json.RawMessage(`{"merge":"open","review":"pending"}`)})
+	if row := readHandoff(); row["continuation"] != handoff || row["next_step"] != nil {
+		t.Fatalf("the recorded review is still relevant while the MR is open: %v", row)
+	}
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := ledger.MergeDiscoveryEvidence(context.Background(), tx, change, ledger.DiscoveryEvidence{
+		Merge: "merged", UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	observe(t, db, change, ledger.Observation{
+		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), ExternalUpdatedAt: at.Format(time.RFC3339Nano),
+		Snapshot: json.RawMessage(`{"merge":"open","review":"pending"}`),
+	})
+	request(t, app, http.MethodPatch, "/work/"+work, `{"title":"Ship the release safely"}`, http.StatusOK)
+	row := readHandoff()
+	next, ok := row["next_step"].(map[string]any)
+	if !ok || next["kind"] != "merged" || next["artifact_id"] != change || next["source"] != "discovery" || next["recorded_at"] == "" {
+		t.Fatalf("the next step should follow authoritative linked lifecycle evidence: %v", row)
+	}
+	detail := request(t, app, http.MethodGet, "/work/"+work, "", http.StatusOK)
+	if detail["continuation_md"] != handoff || detail["status"] != "open" {
+		t.Fatalf("the saved handoff and business status must be retained: %v", detail)
+	}
+	if detail["next_step"].(map[string]any)["artifact_id"] != change || detail["delivery"].(map[string]any)["merged"] != float64(1) {
+		t.Fatalf("the same evidence should govern Work detail and its delivery count: %v", detail)
+	}
+	items := request(t, app, http.MethodGet, "/work?status=open", "", http.StatusOK)["items"].([]any)
+	if items[0].(map[string]any)["next_step"].(map[string]any)["artifact_id"] != change {
+		t.Fatalf("the work list should expose the same current step: %v", items)
+	}
+	worker := request(t, app, http.MethodGet, "/context?work_id="+work, "", http.StatusOK)
+	workerStep, ok := worker["next_step"].(map[string]any)
+	linked := worker["artifacts"].([]any)[0].(map[string]any)["snapshot"].(map[string]any)
+	if !ok || workerStep["artifact_id"] != change || worker["continuation_md"] != handoff || linked["merge"] != "merged" || linked["merge_source"] != "discovery" {
+		t.Fatalf("Worker context should preserve the saved instructions alongside the updated evidence: %v", worker)
+	}
+}
+
+func TestOverviewDeskKeepsNewerHandoffAfterUnchangedLifecycleRefresh(t *testing.T) {
+	for _, initialSource := range []string{"discovery", "detail"} {
+		t.Run(initialSource, func(t *testing.T) {
+			testOverviewNewerHandoff(t, initialSource)
+		})
+	}
+}
+
+func testOverviewNewerHandoff(t *testing.T, initialSource string) {
+	t.Helper()
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	work := request(t, app, http.MethodPost, "/work", `{"title":"Ship the update","continuation_md":"Wait for review"}`, http.StatusCreated)["id"].(string)
+	change := createMR(t, app, 409, work)
+	listed := func(state string) {
+		t.Helper()
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := ledger.MergeDiscoveryEvidence(context.Background(), tx, change, ledger.DiscoveryEvidence{Merge: state, UpdatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if initialSource == "detail" {
+		observe(t, db, change, ledger.Observation{Snapshot: json.RawMessage(`{"merge":"merged"}`)})
+	} else {
+		listed("merged")
+	}
+	const later = "Check the canary's latency"
+	request(t, app, http.MethodPatch, "/work/"+work, fmt.Sprintf(`{"continuation_md":%q}`, later), http.StatusOK)
+	listed("merged")
+	desk := request(t, app, http.MethodGet, "/overview/desk", "", http.StatusOK)
+	row := desk["resume"].([]any)[0].(map[string]any)
+	if row["continuation"] != later || row["next_step"] != nil {
+		t.Fatalf("unchanged Discovery lifecycle replaced an intentional post-merge handoff: %v", row)
+	}
+	observe(t, db, change, ledger.Observation{
+		Snapshot: json.RawMessage(`{"merge":"merged","review":"approved"}`),
+	})
+	desk = request(t, app, http.MethodGet, "/overview/desk", "", http.StatusOK)
+	row = desk["resume"].([]any)[0].(map[string]any)
+	if row["continuation"] != later || row["next_step"] != nil {
+		t.Fatalf("unchanged provider lifecycle replaced an intentional post-merge handoff: %v", row)
+	}
+}
+
+func TestOverviewDeskScopesPartialMergeEvidenceToWorkOutputs(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	work := request(t, app, http.MethodPost, "/work", `{"title":"Release a set of changes","continuation_md":"Continue review"}`, http.StatusCreated)["id"].(string)
+	reference := request(t, app, http.MethodPost, "/artifacts", fmt.Sprintf(
+		`{"uri":"https://gerrit.example.org/c/team/docs/+/410","work_id":%q,"relation":"reference"}`, work), http.StatusCreated)["id"].(string)
+	hidden := createMR(t, app, 411, work)
+	request(t, app, http.MethodPatch, "/artifacts/"+hidden, `{"hidden":true}`, http.StatusOK)
+	merged := createMR(t, app, 412, work)
+	open := createMR(t, app, 413, work)
+	createMR(t, app, 414, work)
+	observe(t, db, reference, ledger.Observation{Snapshot: json.RawMessage(`{"merge":"merged"}`)})
+	observe(t, db, hidden, ledger.Observation{Snapshot: json.RawMessage(`{"merge":"merged"}`)})
+	readRow := func() map[string]any {
+		t.Helper()
+		desk := request(t, app, http.MethodGet, "/overview/desk", "", http.StatusOK)
+		return desk["resume"].([]any)[0].(map[string]any)
+	}
+	if row := readRow(); row["next_step"] != nil || row["continuation"] != "Continue review" {
+		t.Fatalf("reference-only or hidden evidence displaced the saved handoff: %v", row)
+	}
+	observe(t, db, merged, ledger.Observation{Snapshot: json.RawMessage(`{"merge":"merged"}`)})
+	observe(t, db, open, ledger.Observation{Snapshot: json.RawMessage(`{"merge":"open"}`)})
+	row := readRow()
+	step, ok := row["next_step"].(map[string]any)
+	if !ok || step["artifact_id"] != merged || step["source"] != "detail" || step["merged"] != float64(1) || step["open"] != float64(1) || step["unknown"] != float64(1) || step["closed"] != float64(0) {
+		t.Fatalf("each observed and unknown linked status should remain distinct: %v", row)
+	}
+}
+
 func TestOverviewDeskShowsLinkedChangeAndDistinguishesUpdatesDuringWaiting(t *testing.T) {
 	app := chi.NewRouter()
 	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))

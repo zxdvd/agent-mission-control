@@ -164,6 +164,55 @@ test('Manager applies a fresh typed filter in this tab and leaves saved browser 
   await expect(page.getByRole('button', { name: '待执行', exact: true })).toHaveAttribute('aria-pressed', 'true')
 })
 
+test('Manager opens the requested Overview, run and input views', async ({ page, request }) => {
+  const day = new Date().toISOString().slice(0, 10)
+  const plan = await request.post('/api/v1/plans', { headers, data: {
+    title: 'Manager 导航验收周计划', scope: 'week', period_start: day, period_end: day,
+  } })
+  expect(plan.ok(), await plan.text()).toBeTruthy()
+  const { id, revision } = await plan.json()
+  await connect(page)
+  const navigate = async (message: string, destination: string, filters: Record<string, string>) => {
+    await page.goto('/#/manager')
+    await page.getByRole('textbox', { name: 'Manager 消息' }).fill(message)
+    await page.getByRole('button', { name: '发送消息', exact: true }).click()
+    await expect(page).toHaveURL(new RegExp(`#/${destination}\\?`), { timeout: 10_000 })
+    expect(Object.fromEntries(new URLSearchParams(new URL(page.url()).hash.split('?')[1]))).toEqual(filters)
+  }
+
+  try {
+    await navigate('打开总览里指派给我的开放评审。', 'overview', { homeScope: 'review', homeDelivery: 'open' })
+    const delivery = page.getByRole('tabpanel', { name: '代码交付' })
+    await expect(delivery.getByRole('button', { name: /^进行中/ })).toHaveAttribute('aria-pressed', 'true')
+
+    await navigate('打开进行中的执行。', 'activity', { tab: 'runs', runs: 'in-progress' })
+    await expect(page.getByRole('heading', { name: '执行中（含启动中）' })).toBeVisible()
+    await navigate('打开待核对的执行。', 'activity', { tab: 'runs', runs: 'reconcile' })
+    await expect(page.getByRole('heading', { name: '待核对的执行' })).toBeVisible()
+
+    await navigate('查看全部未结算输入。', 'activity', { tab: 'pending', inputs: 'all' })
+    await expect(page.getByRole('heading', { name: '未结算执行输入' })).toBeVisible()
+    await page.getByRole('button', { name: '仅查看待执行输入' }).click()
+    await expect(page.getByRole('heading', { name: '待执行输入' })).toBeVisible()
+
+    for (let index = 1; index <= 4; index++) {
+      const entry = await request.post(`/api/v1/plans/${id}/entries`, { headers, data: {
+        title: `Manager 导航验收周条目 ${index}`, status: 'committed', focus_order: -1000 + index,
+      } })
+      expect(entry.ok(), await entry.text()).toBeTruthy()
+    }
+    await navigate('打开第二页本周已承诺条目。', 'overview', { homeFocusOffset: '3' })
+    const focus = page.getByRole('region', { name: '本周已承诺条目' })
+    await expect(focus.getByText('Manager 导航验收周条目 4', { exact: true })).toBeVisible()
+    await expect(focus.getByText('Manager 导航验收周条目 1', { exact: true })).toHaveCount(0)
+  } finally {
+    const later = await request.get(`/api/v1/plans/${id}`, { headers })
+    const current = later.ok() ? await later.json() : { revision }
+    const archived = await request.patch(`/api/v1/plans/${id}`, { headers, data: { status: 'archived', expected_revision: current.revision } })
+    expect(archived.ok(), await archived.text()).toBeTruthy()
+  }
+})
+
 test('Manager offers a canonical workspace link without writing to the clipboard before a click', async ({ page, context, request }) => {
   const response = await request.post('/api/v1/work', { headers, data: { title: '剪贴板验收事项' } })
   expect(response.ok(), await response.text()).toBeTruthy()

@@ -106,6 +106,49 @@ test('lists out-of-sync artifacts in Activity Diagnostics with real detail links
   await expect(detail.getByRole('heading', { name: title })).toBeVisible()
 })
 
+test('Activity Diagnostics shows list coverage alongside an individual MR detail failure', async ({ page, request }) => {
+  const title = '列表可见的 MR'
+  const response = await request.post('/api/v1/artifacts', { headers, data: {
+    uri: 'https://fixture.invalid/team/project/-/merge_requests/804', title,
+  } })
+  expect(response.ok(), await response.text()).toBeTruthy()
+  const artifact = await response.json()
+  const listCheckedAt = '2026-12-02T12:02:00Z'
+  const detailCheckedAt = '2026-12-02T12:03:00Z'
+  const detailError = 'GitLab detail API returned HTTP 403'
+  await page.route('**/api/v1/doctor', async route => {
+    const actual = await route.fetch()
+    const doctor = await actual.json()
+    await route.fulfill({ response: actual, json: { ...doctor, scm: [{
+      provider: 'gitlab', instance: 'https://fixture.invalid', configured: true, discovery_enabled: true,
+      status: 'synced', discovery_coverage: 'confirmed', checked_at: listCheckedAt, last_success_at: listCheckedAt,
+    }] } })
+  })
+  await page.route(url => url.pathname === '/api/v1/delivery' && url.searchParams.get('view') === 'sync', route =>
+    route.fulfill({ json: { items: [{
+      ...artifact, checked_at: detailCheckedAt, last_error: detailError,
+      delivery: { freshness: 'stale', merge: 'open', merge_source: 'discovery' },
+    }], coverage: { state: 'confirmed', scope: 'configured_discovery', confirmed_zero: false } } }))
+
+  await connect(page, 'activity?tab=diagnostics')
+  const sources = page.getByRole('region', { name: '来源列表检查' })
+  await expect(sources.getByText('GitLab', { exact: true })).toBeVisible()
+  await expect(sources.getByText('列表检查成功', { exact: true })).toBeVisible()
+  await expect(sources.getByText('近期列表覆盖已确认', { exact: true })).toBeVisible()
+  await expect(sources.locator(`time[datetime="${listCheckedAt}"]`)).toBeVisible()
+
+  const details = page.getByRole('region', { name: '产物详情待核对' })
+  const issue = details.getByRole('button', { name: new RegExp(`!804 · ${title}`) })
+  await expect(issue).toContainText('team/project')
+  await expect(issue).toContainText('同步失败')
+  await expect(issue).toContainText(detailError)
+  await expect(issue.locator(`time[datetime="${detailCheckedAt}"]`)).toBeVisible()
+  await issue.click()
+  const detail = page.getByRole('dialog', { name: '产物详情' })
+  await expect(detail.getByRole('heading', { name: title })).toBeVisible()
+  await expect(detail.getByRole('button', { name: '刷新缓存' })).toBeVisible()
+})
+
 test('Activity Diagnostics offers one settings action on desktop and mobile', async ({ page }) => {
   await connect(page, 'activity?tab=diagnostics')
   const main = page.getByRole('main')

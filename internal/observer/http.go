@@ -14,18 +14,19 @@ import (
 
 // SourceStatus describes cached Discovery health without exposing credentials.
 type SourceStatus struct {
-	Transport        string `json:"transport,omitempty"`
-	Provider         string `json:"provider"`
-	Instance         string `json:"instance,omitempty"`
-	Configured       bool   `json:"configured"`
-	DiscoveryEnabled bool   `json:"discovery_enabled"`
-	Status           string `json:"status"`
-	RefreshQueued    bool   `json:"refresh_queued"`
-	Cursor           string `json:"cursor,omitempty"`
-	CheckedAt        string `json:"checked_at,omitempty"`
-	LastSuccessAt    string `json:"last_success_at,omitempty"`
-	LastError        string `json:"last_error,omitempty"`
-	NextAttemptAt    string `json:"next_attempt_at,omitempty"`
+	Transport         string `json:"transport,omitempty"`
+	Provider          string `json:"provider"`
+	Instance          string `json:"instance,omitempty"`
+	Configured        bool   `json:"configured"`
+	DiscoveryEnabled  bool   `json:"discovery_enabled"`
+	DiscoveryCoverage string `json:"discovery_coverage"`
+	Status            string `json:"status"`
+	RefreshQueued     bool   `json:"refresh_queued"`
+	Cursor            string `json:"cursor,omitempty"`
+	CheckedAt         string `json:"checked_at,omitempty"`
+	LastSuccessAt     string `json:"last_success_at,omitempty"`
+	LastError         string `json:"last_error,omitempty"`
+	NextAttemptAt     string `json:"next_attempt_at,omitempty"`
 }
 
 func Status(ctx context.Context, db *sql.DB) ([]SourceStatus, error) {
@@ -40,31 +41,22 @@ func Coverage(ctx context.Context, db *sql.DB, provider string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	now := time.Now()
-	grace := max(time.Second, min(30*time.Second, s.settings.discoveryInterval/10))
 	var configured, initial, confirmed int
 	for _, status := range statuses {
 		if provider != "" && status.Provider != provider {
 			continue
 		}
-		if status.Status == "misconfigured" || status.Status == "error" {
+		switch status.DiscoveryCoverage {
+		case "error":
 			return "error", nil
-		}
-		if !status.Configured {
+		case "unconfigured":
 			continue
-		}
-		configured++
-		if !status.DiscoveryEnabled {
-			continue
-		}
-		if status.LastSuccessAt == "" {
+		case "initial":
 			initial++
-			continue
-		}
-		at, err := time.Parse(time.RFC3339Nano, status.LastSuccessAt)
-		if err == nil && !at.After(now.Add(grace)) && now.Before(at.Add(s.settings.discoveryInterval+grace)) {
+		case "confirmed":
 			confirmed++
 		}
+		configured++
 	}
 	switch {
 	case configured == 0:
@@ -78,8 +70,28 @@ func Coverage(ctx context.Context, db *sql.DB, provider string) (string, error) 
 	}
 }
 
+func discoveryCoverage(status SourceStatus, now time.Time, interval time.Duration) string {
+	switch {
+	case status.Status == "misconfigured" || status.Status == "error":
+		return "error"
+	case !status.Configured:
+		return "unconfigured"
+	case !status.DiscoveryEnabled:
+		return "partial"
+	case status.LastSuccessAt == "":
+		return "initial"
+	}
+	grace := max(time.Second, min(30*time.Second, interval/10))
+	at, err := time.Parse(time.RFC3339Nano, status.LastSuccessAt)
+	if err == nil && !at.After(now.Add(grace)) && now.Before(at.Add(interval+grace)) {
+		return "confirmed"
+	}
+	return "partial"
+}
+
 func (s service) status(ctx context.Context) ([]SourceStatus, error) {
 	statuses := make([]SourceStatus, 0, len(s.sources))
+	now := time.Now()
 	for _, src := range s.sources {
 		status := SourceStatus{Provider: src.provider, Transport: src.transport, Status: "not_configured"}
 		if src.configError != "" {
@@ -112,6 +124,7 @@ func (s service) status(ctx context.Context) ([]SourceStatus, error) {
 				status.Status = "disabled"
 			}
 		}
+		status.DiscoveryCoverage = discoveryCoverage(status, now, s.settings.discoveryInterval)
 		statuses = append(statuses, status)
 	}
 	return statuses, nil

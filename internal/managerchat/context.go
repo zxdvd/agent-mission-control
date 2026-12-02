@@ -222,18 +222,20 @@ type artifactFact struct {
 }
 
 type workFact struct {
-	ID                string       `json:"id"`
-	Title             string       `json:"title"`
-	Status            string       `json:"status"`
-	Outcome           string       `json:"outcome,omitempty"`
-	Continuation      string       `json:"continuation_md,omitempty"`
-	MissionID         string       `json:"mission_id,omitempty"`
-	Operational       string       `json:"operational,omitempty"`
-	OperationalReason string       `json:"operational_reason,omitempty"`
-	NextDueAt         string       `json:"next_due_at,omitempty"`
-	UpdatedAt         string       `json:"updated_at"`
-	ArtifactIDs       []string     `json:"linked_artifact_ids,omitempty"`
-	RecentUpdates     []updateFact `json:"recent_updates,omitempty"`
+	ID                     string                 `json:"id"`
+	Title                  string                 `json:"title"`
+	Status                 string                 `json:"status"`
+	Outcome                string                 `json:"outcome,omitempty"`
+	Continuation           string                 `json:"continuation_md,omitempty"`
+	HistoricalContinuation string                 `json:"historical_continuation_md,omitempty"`
+	NextStep               *platform.WorkNextStep `json:"next_step,omitempty"`
+	MissionID              string                 `json:"mission_id,omitempty"`
+	Operational            string                 `json:"operational,omitempty"`
+	OperationalReason      string                 `json:"operational_reason,omitempty"`
+	NextDueAt              string                 `json:"next_due_at,omitempty"`
+	UpdatedAt              string                 `json:"updated_at"`
+	ArtifactIDs            []string               `json:"linked_artifact_ids,omitempty"`
+	RecentUpdates          []updateFact           `json:"recent_updates,omitempty"`
 }
 
 type updateFact struct {
@@ -474,11 +476,21 @@ func readArtifactFact(ctx context.Context, q factQueries, id string) (artifactFa
 func readWorkFact(ctx context.Context, q factQueries, id string) (workFact, error) {
 	var f workFact
 	err := q.QueryRowContext(ctx, platform.WorkOperationalSQL+`SELECT w.id,substr(w.title,1,240),w.status,substr(w.outcome,1,900),
-		substr(w.continuation_md,1,900),coalesce(w.mission_id,''),c.state,c.reason,c.next_due_at,w.updated_at
+		w.continuation_md,coalesce(w.mission_id,''),c.state,c.reason,c.next_due_at,w.updated_at
 		FROM work_items w JOIN categorized c ON c.id=w.id WHERE w.id=?`, id).Scan(&f.ID, &f.Title, &f.Status, &f.Outcome,
 		&f.Continuation, &f.MissionID, &f.Operational, &f.OperationalReason, &f.NextDueAt, &f.UpdatedAt)
 	if err != nil {
 		return f, err
+	}
+	if f.Status == "open" {
+		f.NextStep, err = platform.ReadWorkNextStep(ctx, q, id, f.Continuation)
+		if err != nil {
+			return f, err
+		}
+	}
+	f.Continuation = boundedText(f.Continuation, 900)
+	if f.NextStep != nil {
+		f.HistoricalContinuation, f.Continuation = f.Continuation, ""
 	}
 	f.ArtifactIDs, err = factIDs(ctx, q, `SELECT a.id FROM artifacts a WHERE a.hidden=0 AND
 		((a.primary_followup_kind='work' AND a.primary_followup_ref=?) OR

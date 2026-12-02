@@ -36,7 +36,7 @@ test('switching Delivery scope clears previous filters and selection while prese
   await page.route(/\/api\/v1\/delivery\?/, route => {
     const params = new URL(route.request().url()).searchParams
     const review = params.get('audience') === 'review'
-    const blockedByMineFilters = params.get('view') !== 'all' || ['q', 'project', 'platform', 'cursor'].some(key => params.has(key))
+    const blockedByMineFilters = params.get('view') !== 'open' || ['q', 'project', 'platform', 'cursor'].some(key => params.has(key))
     const items = review ? blockedByMineFilters ? [] : [shared, assigned] : [shared]
     return route.fulfill({ json: { items, next_cursor: '', coverage } })
   })
@@ -47,12 +47,12 @@ test('switching Delivery scope clears previous filters and selection while prese
   const selection = sharedRow.getByRole('checkbox')
   await selection.check()
   await expect(main.getByText('已选 1 项可见产物')).toBeVisible()
-  await main.getByRole('button', { name: /^待我评审/ }).click()
+  await main.getByRole('button', { name: /^指派给我评审/ }).click()
 
   await expect(main.getByText(assigned.title, { exact: true })).toBeVisible()
   await expect(selection).not.toBeChecked()
   await expect(main.getByLabel('搜索产物')).toHaveValue('')
-  await expect(main.getByRole('button', { name: /^全部 / })).toHaveAttribute('aria-pressed', 'true')
+  await expect(main.getByRole('button', { name: /^进行中/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(page).toHaveURL(/#\/delivery\?audience=review&sort=observed&compact=1$/)
 })
 
@@ -164,7 +164,7 @@ test.describe('current Delivery and creation time', () => {
 
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.goto('/#/overview?homeScope=mine&homeDelivery=all')
-    await main.getByRole('button', { name: '打开 Delivery' }).click()
+    await main.getByRole('button', { name: '打开代码交付' }).click()
     await expect(page).toHaveURL(/audience=mine&view=all/)
     await expect(mergedRow).toBeVisible()
     await currentRow.getByText(current.title, { exact: true }).click()
@@ -267,9 +267,9 @@ test('open Delivery observes source sync, a failed refresh and recovery without 
   await connect(page)
   const main = page.getByRole('main')
   const ready = main.getByRole('button', { name: /^待合并/ })
-  const refresh = main.getByRole('button', { name: /^(刷新缓存|重试同步)$/ })
+  const refresh = main.getByRole('button', { name: /^(刷新缓存|重试列表检查)$/ })
   await ready.click()
-  await expect(main.getByText('正在首次同步，数量尚未确认')).toBeVisible()
+  await expect(main.getByText('等待首次列表检查，数量尚未确认')).toBeVisible()
   await expect(ready).not.toContainText('0')
 
   transition('confirmed')
@@ -277,30 +277,30 @@ test('open Delivery observes source sync, a failed refresh and recovery without 
   await expect(main.getByText('0 个产物')).toBeVisible()
   await expect(refresh).toHaveText('刷新缓存')
   await refresh.click()
-  await expect(main.getByText('正在刷新 SCM 缓存，数量待核对')).toBeVisible()
+  await expect(main.getByText('正在检查 SCM 列表，数量待核对')).toBeVisible()
   await expect(refresh).toBeDisabled()
   await expect(ready).not.toContainText('0')
 
   transition('error')
-  await expect(main.getByText('SCM 同步失败，保留缓存产物')).toBeVisible({ timeout: 8000 })
+  await expect(main.getByText('SCM 列表状态异常，保留缓存产物')).toBeVisible({ timeout: 8000 })
   await expect(ready).not.toContainText('0')
   await expect(main.getByText('当前数量未知')).toBeVisible()
   await expect(refresh).toHaveCount(1)
-  await expect(refresh).toHaveText('重试同步')
+  await expect(refresh).toHaveText('重试列表检查')
   await refresh.click()
-  await expect(main.getByText('正在刷新 SCM 缓存，数量待核对')).toBeVisible()
+  await expect(main.getByText('正在检查 SCM 列表，数量待核对')).toBeVisible()
 
   await page.clock.fastForward(15_000)
-  await expect(main.getByText('SCM 同步尚未完成，数量待核对')).toBeVisible()
+  await expect(main.getByText('SCM 列表检查尚未完成，数量待核对')).toBeVisible()
   await expect(refresh).toHaveCount(1)
-  await expect(refresh).toHaveText('重试同步')
+  await expect(refresh).toHaveText('重试列表检查')
   await refresh.click()
-  await expect(main.getByText('正在刷新 SCM 缓存，数量待核对')).toBeVisible()
+  await expect(main.getByText('正在检查 SCM 列表，数量待核对')).toBeVisible()
 
   transition('confirmed')
   await expect(ready).toContainText('0', { timeout: 8000 })
   await expect(main.getByText('0 个产物')).toBeVisible()
-  await expect(main.getByText('SCM 同步失败，保留缓存产物')).toBeHidden()
+  await expect(main.getByText('SCM 列表状态异常，保留缓存产物')).toBeHidden()
   await expect(refresh).toHaveText('刷新缓存')
   await expect(refresh).toBeEnabled()
 
@@ -333,9 +333,9 @@ test('uses merge readiness coverage independently of incomplete review coverage'
   await expect(main.getByRole('button', { name: /^未请求 Review/ })).not.toContainText('0')
 
   await page.goto('/#/overview?homeScope=mine&homeDelivery=ready')
-  const overviewReady = main.getByRole('button', { name: /待我合并/ })
+  const overviewReady = main.getByRole('button', { name: /可合并的我的交付/ })
   await expect(overviewReady).toContainText('0')
-  await expect(main.getByRole('button', { name: /待我评审/ })).toContainText('未知')
+  await expect(main.getByRole('button', { name: /指派给我评审/ })).toContainText('未知')
   await expect(main.getByRole('tabpanel', { name: '代码交付' }).getByText('没有符合当前筛选的产物')).toBeVisible()
 })
 
@@ -362,13 +362,13 @@ test('labels incomplete Delivery counts as cached and exposes the active Overvie
   await connect(page)
   await page.goto('/#/overview')
   const main = page.getByRole('main')
-  const review = main.getByRole('button', { name: /待我评审/ })
+  const review = main.getByRole('button', { name: /指派给我评审/ })
   await review.click()
   const overviewList = main.getByRole('tabpanel', { name: '代码交付' })
   await expect(overviewList.getByText('显示 8 项缓存产物 · 总数待核对')).toBeVisible()
   await expect(review).toHaveAttribute('aria-pressed', 'true')
-  await expect(main.getByRole('button', { name: /待我合并/ })).toHaveAttribute('aria-pressed', 'false')
-  await main.getByRole('button', { name: '打开 Delivery' }).click()
+  await expect(main.getByRole('button', { name: /可合并的我的交付/ })).toHaveAttribute('aria-pressed', 'false')
+  await main.getByRole('button', { name: '打开代码交付' }).click()
   await expect(main.getByText('9 项缓存产物 · 总数待核对', { exact: true })).toBeVisible()
 
   coverage = { state: 'confirmed', confirmed_zero: false }

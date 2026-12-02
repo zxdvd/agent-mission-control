@@ -87,6 +87,7 @@ test('explicit Run details retain their blocker and distinguish an unstarted exe
     prompt: '先前委托 A', status: 'failed', needs_review: true,
     ended_at: '2026-12-01T09:01:00Z', created_at: '2026-12-01T09:00:00Z',
     error: 'Harness completed without a checkpoint', waiting: { code: 'reconcile', run_id: 'R_manager_fixture_a' },
+    historical_review: { projects_created: [] },
   }
   const waiting = {
     id: 'R_manager_fixture_b', role: 'manager', target_kind: 'manager', target: 'default', profile: 'dsh',
@@ -96,6 +97,7 @@ test('explicit Run details retain their blocker and distinguish an unstarted exe
   const launchFailure = {
     ...blocker, id: 'R_manager_fixture_launch_failure', prompt: '尚未启动的委托',
     error: 'Runtime preparation failed: working directory is not available on this host',
+    historical_review: undefined,
   }
   for (const run of [blocker, waiting, launchFailure]) {
     await page.route('**/api/v1/runs/' + run.id, route => route.fulfill({ json: run }))
@@ -104,10 +106,48 @@ test('explicit Run details retain their blocker and distinguish an unstarted exe
   const drawer = page.getByRole('dialog', { name: '执行详情' })
   await drawer.getByRole('button', { name: '查看阻塞执行' }).click()
   await expect(drawer.getByRole('heading', { name: blocker.prompt })).toBeVisible()
-  await expect(drawer.getByText('进程已退出，业务结果待核对。')).toBeVisible()
+  await expect(drawer.getByText('进程已退出，PMC 没有收到 Checkpoint。')).toBeVisible()
+  await expect(drawer.getByText(/未收到 Checkpoint 的具体原因未知/)).toBeVisible()
+  await expect(drawer.getByRole('heading', { name: '当前项目', exact: true })).toHaveCount(0)
   await page.goto('/#/activity/run/' + launchFailure.id)
   await expect(drawer.getByText(launchFailure.error)).toBeVisible()
-  await expect(drawer.getByText('进程已退出，业务结果待核对。')).toHaveCount(0)
+  await expect(drawer.getByText('进程已退出，PMC 没有收到 Checkpoint。')).toHaveCount(0)
+})
+
+test('checks an existing project separately and cancels mistakenly delegated Work', async ({ page, request }) => {
+  const title = '创建 LegacyReview 项目'
+  const createdWork = await request.post('/api/v1/work', { headers, data: { title } })
+  expect(createdWork.status(), await createdWork.text()).toBe(201)
+  const existingProject = await request.post('/api/v1/missions', { headers, data: { kind: 'project', title: 'LegacyReview' } })
+  expect(existingProject.status(), await existingProject.text()).toBe(201)
+  const work = await createdWork.json()
+  const run = {
+    id: 'R_historical_fixture', role: 'worker', target_kind: 'work', target: work.id, profile: 'codex',
+    prompt: title, status: 'failed', needs_review: true,
+    ended_at: '2026-12-01T09:01:00Z', created_at: '2026-12-01T09:00:00Z',
+    error: 'Harness completed without a checkpoint',
+    historical_review: { projects_created: [], cause: { attempt: 2, command: 'checkpoint', endpoint: '127.0.0.1:8080',
+      reason: 'operation not permitted', source: 'codex_rollout' } },
+  }
+  await page.route('**/api/v1/runs/' + run.id, route => route.fulfill({ json: run }))
+  await connect(page, 'activity/run/' + run.id)
+  const drawer = page.getByRole('dialog', { name: '执行详情' })
+  await expect(drawer.getByText(/未能连接 127.0.0.1:8080，系统拒绝网络操作/)).toBeVisible()
+  await expect(drawer.getByText('PMC 没有可归于本轮的项目创建记录。')).toBeVisible()
+  await expect(drawer.getByRole('heading', { name: '当前项目', exact: true })).toBeVisible()
+  await expect(drawer.getByRole('button', { name: 'LegacyReview', exact: true })).toBeVisible()
+  await drawer.getByRole('button', { name: '核对执行', exact: true }).click()
+  await expect(drawer.getByRole('button', { name: '登记核对' })).toBeDisabled()
+  await expect(drawer.getByLabel('将未处理的输入重新入队')).not.toBeChecked()
+  await drawer.getByRole('button', { name: '取消', exact: true }).click()
+  await drawer.getByRole('button', { name: '打开关联工作' }).click()
+  const workDrawer = page.getByRole('dialog', { name: '工作详情' })
+  await workDrawer.getByLabel('业务状态').selectOption('cancelled')
+  const workEndpoint = '/api/v1/work/' + work.id
+  await expect.poll(async () => (await (await request.get(workEndpoint, { headers })).json()).status).toBe('cancelled')
+  const desk = await request.get('/api/v1/overview/desk', { headers })
+  expect(desk.ok(), await desk.text()).toBeTruthy()
+  expect((await desk.json()).items.some((item: { id: string }) => item.id === work.id)).toBeFalsy()
 })
 
 test('persists concurrency settings and rejects a stale editor', async ({ page, context, request }) => {

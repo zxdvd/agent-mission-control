@@ -16,7 +16,8 @@ func executionOperations() []Operation {
 	})
 	return []Operation{
 		{Name: "list_runs", Description: "List queued, active, past or reconciliation-needed runs", Method: get, Route: "/runs",
-			Query: merge(merge(page, "status", targetFilters), "", map[string]Field{"active": boolField, "reconcile": boolField})},
+			Query: merge(merge(page, "status", targetFilters), "", map[string]Field{"active": boolField, "reconcile": boolField,
+				"in_progress": described(boolField, "Limit runs to starting and running")})},
 		{Name: "get_run", Description: "Read execution status, checkpoint and queue diagnostics", Method: get, Route: "/runs/{id}", Path: recordPath("run")},
 		{Name: "create_run", Description: "Queue a PMC run for a user-requested task using the prompt as work instructions", Method: post, Route: "/runs", Body: payload(run)},
 		{Name: "batch_create_runs", Description: "Queue multiple PMC runs", Method: post, Route: "/runs/bulk",
@@ -38,7 +39,7 @@ func executionOperations() []Operation {
 		{Name: "list_sessions", Description: "List registered execution sessions by runtime and host", Method: get, Route: "/sessions", Query: merge(page, "host harness profile", nil)},
 		{Name: "get_session", Description: "Read the PMC details of a registered session", Method: get, Route: "/sessions/{id}", Path: recordPath("session")},
 		{Name: "list_events", Description: "List events observed by PMC", Method: get, Route: "/events", Query: merge(page, "kind", targetFilters)},
-		{Name: "list_pending", Description: "List pending execution requests and why they are waiting", Method: get, Route: "/pending", Query: merge(page, "state scope", targetFilters)},
+		{Name: "list_pending", Description: "List pending execution inputs and why they are waiting", Method: get, Route: "/pending", Query: merge(page, "state scope", targetFilters)},
 		{Name: "get_continuation_context", Description: "Read continuation context for a work item or mission", Method: get, Route: "/context",
 			Query: map[string]Field{"work_id": reference("work"), "mission_id": reference("mission"), "limit": page["limit"]}},
 		{Name: "get_runtime", Description: "Read runtime readiness and queue configuration", Method: get, Route: "/runtime"},

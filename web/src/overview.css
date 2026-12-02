@@ -10,6 +10,10 @@
 }
 .overview-load { display: flex; align-items: center; gap: 8px; }
 .human-delivery .overview-load, .ops-strip .overview-load { padding: 0; }
+.home-section-heading { display: flex; align-items: center; gap: 8px; }
+.home-section-heading button.n:hover { color: var(--accent); }
+.overview-page .home-decisions { margin-bottom: 0; }
+.overview-page .human-delivery { margin-bottom: 14px; }
 .overview-record-form, .overview-decision-fields { display: grid; gap: 10px; }
 .overview-record-form .form-row, .overview-decision-fields .form-row { margin-bottom: 0; }
 .overview-target-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

@@ -4,12 +4,20 @@ import type { Page } from './delivery-ui'
 
 export type DiscoverySource = {
   provider: string
+  instance?: string
+  transport?: string
   configured: boolean
   discovery_enabled: boolean
+  discovery_coverage?: string
   status: string
   checked_at?: string
   last_success_at?: string
+  last_error?: string
   refresh_queued?: boolean
+}
+
+export function discoveryProviderName(provider: string) {
+  return provider === 'gitlab' ? 'GitLab' : provider === 'gerrit' ? 'Gerrit' : provider
 }
 
 export function useDiscoveryStatus(onChange: () => void, expedited = false) {
@@ -20,7 +28,7 @@ export function useDiscoveryStatus(onChange: () => void, expedited = false) {
   notifyChange.current = onChange
   const previous = useRef('')
   const fingerprint = status.data || status.error ? JSON.stringify([status.error, status.data?.items.map(source => [
-    source.provider, source.configured, source.discovery_enabled, source.status,
+    source.provider, source.configured, source.discovery_enabled, source.status, source.discovery_coverage,
     source.checked_at, source.last_success_at, source.refresh_queued,
   ])]) : ''
 

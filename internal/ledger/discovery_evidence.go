@@ -51,6 +51,14 @@ func discoveryLifecycle(snapshot map[string]any) (string, time.Time) {
 	return state, at
 }
 
+func discoveryLifecycleSince(snapshot map[string]any, updated time.Time) time.Time {
+	since, _ := time.Parse(time.RFC3339Nano, snapshotString(snapshot, "discovered_merge_since"))
+	if since.IsZero() || since.After(updated) {
+		return updated
+	}
+	return since
+}
+
 func mergeDiscoveryLifecycle(snapshot map[string]any, state string, at time.Time) bool {
 	if !knownLifecycle(state) || at.IsZero() {
 		return false
@@ -59,8 +67,13 @@ func mergeDiscoveryLifecycle(snapshot map[string]any, state string, at time.Time
 	if !at.After(existingAt) && !(at.Equal(existingAt) && existingState == "open" && state != "open") {
 		return false
 	}
+	since := at
+	if state == existingState {
+		since = discoveryLifecycleSince(snapshot, existingAt)
+	}
 	snapshot["discovered_merge"] = state
 	snapshot["discovered_merge_updated_at"] = timestamp(at)
+	snapshot["discovered_merge_since"] = timestamp(since)
 	return true
 }
 

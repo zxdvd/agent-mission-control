@@ -210,7 +210,7 @@ export function AttentionDetail({ id }: { id: string }) {
     })
   }
   return <>
-    <div className="eyebrow">需要你参与</div>
+    <div className="eyebrow">问题与决定</div>
     <h1>{row.question}</h1>
     <div className="tags"><span className={'tag ' + color}>{state}</span></div>
     {row.context && <p className="desc overview-long-text">{row.context}</p>}

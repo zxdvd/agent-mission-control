@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Activity as DrawerActivity, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComponentType, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Overview, AttentionDetail, UpdateDetail, AttentionCreate, UpdateCreate } from './Overview'
@@ -7,7 +7,7 @@ import { Work, Missions, Plans, WorkDetail, MissionDetail, PlanDetail, WorkCreat
 import { Schedules, Activity, Settings, Manager, ManagerLauncher, ManagerSession, RunDetail, ScheduleDetail, ScheduleCreate, RunCreate } from './Operations'
 import type { ManagerDetailKind } from './ManagerConversation'
 import { automaticNav, createTitles, details, getPageCreateAction, isCreateKind, isDetailKind, isPage, navItems, otherNav, readRoute, routeHash, workspaceNav } from './navigation'
-import type { CreateAction, CreateKind, DetailKind, DetailTab, Page, Route } from './navigation'
+import type { CreateAction, CreateKind, Detail, DetailKind, DetailTab, Page, Route } from './navigation'
 import { authRequiredEvent, connectWebSession, disconnectWebSession, getWebSession, subscribeWebSession } from './api'
 import { AppContext, api, CreateActionButton, Icon, useData } from './shared'
 import type { Theme } from './shared'
@@ -49,6 +49,22 @@ const createComponents: Record<CreateKind, ComponentType> = {
 }
 
 type OpenModal = { kind: 'search'; text: string } | { kind: 'create'; entity: CreateKind }
+type DrawerParent = { detail: Detail; title: string }
+type AppRoute = Route & {
+  // An empty array means this drawer was opened from a list in this tab.
+  drawerParents?: DrawerParent[]
+  managerFromDrawer?: boolean
+}
+
+function readAppRoute(): AppRoute {
+  const route = readRoute()
+  const state = window.history.state
+  return {
+    ...route,
+    drawerParents: route.detail && Array.isArray(state?.drawerParents) ? state.drawerParents : undefined,
+    managerFromDrawer: route.page === 'manager' && state?.managerFromDrawer === true,
+  }
+}
 
 function startTheme(): Theme {
   try {
@@ -124,7 +140,7 @@ function useOverlayFocus(active: HTMLElement | null, enabled: boolean, focusKey:
 }
 
 function App() {
-  const [route, setRoute] = useState(readRoute)
+  const [route, setRoute] = useState(readAppRoute)
   const [theme, setTheme] = useState(startTheme)
   const [ephemeralModal, setModal] = useState<OpenModal>()
   const modal = ephemeralModal ?? (route.create ? { kind: 'create' as const, entity: route.create } : undefined)
@@ -150,7 +166,7 @@ function App() {
   const drawerLauncher = useRef<HTMLButtonElement>(null)
   const restoreLauncher = useRef(false)
   const lastWorkspace = useRef<Route>({ page: 'overview', query: new URLSearchParams() })
-  const previousChatDetail = useRef<{ page: Page; target: string; detail: NonNullable<Route['detail']> } | null>(null)
+  const goingBack = useRef(false)
 
   const detailKey = route.detail ? `${route.detail.kind}:${route.detail.id}` : ''
   const chatAllowed = route.page !== 'manager' && !authOpen && !modal && !menuOpen
@@ -188,16 +204,17 @@ function App() {
 
   useEffect(() => {
     if (route.page === 'manager') setChatStarted(true)
-    else if (!route.create) lastWorkspace.current = route
-    if (previousChatDetail.current &&
-        (route.page !== previousChatDetail.current.page || detailKey !== previousChatDetail.current.target)) {
-      previousChatDetail.current = null
+    else if (!route.create) {
+      lastWorkspace.current = { page: route.page, query: route.query, detail: route.detail }
     }
-  }, [route, detailKey])
+  }, [route])
 
   useEffect(() => {
     const sync = () => {
-      setRoute(readRoute())
+      const next = readAppRoute()
+      goingBack.current = false
+      if (next.detail || next.create) rememberFocus()
+      setRoute(next)
       setModal(undefined)
       setMenuOpen(false)
     }
@@ -207,7 +224,7 @@ function App() {
       window.removeEventListener('popstate', sync)
       window.removeEventListener('hashchange', sync)
     }
-  }, [])
+  }, [rememberFocus])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -228,11 +245,12 @@ function App() {
     if (contentRef.current) contentRef.current.scrollTop = 0
   }, [route.page])
 
-  const navigateTo = useCallback((next: Route, replace = false) => {
+  const navigateTo = useCallback((next: AppRoute, replace = false) => {
     const hash = routeHash(next)
     if (hash !== window.location.hash) {
-      if (replace) window.history.replaceState(null, '', hash)
-      else window.history.pushState(null, '', hash)
+      const state = { drawerParents: next.drawerParents, managerFromDrawer: next.managerFromDrawer }
+      if (replace) window.history.replaceState(state, '', hash)
+      else window.history.pushState(state, '', hash)
     }
     setRoute(next)
     setMenuOpen(false)
@@ -240,8 +258,18 @@ function App() {
 
   const navigate = useCallback((page: string, query = new URLSearchParams()) => {
     setModal(undefined)
-    navigateTo({ page: isPage(page) ? page : 'overview', query: new URLSearchParams(query) })
-  }, [navigateTo])
+    navigateTo({
+      page: isPage(page) ? page : 'overview',
+      query: new URLSearchParams(query),
+      managerFromDrawer: page === 'manager' && route.page !== 'manager' && Boolean(route.detail),
+    })
+  }, [navigateTo, route.detail, route.page])
+
+  const goBack = useCallback(() => {
+    if (goingBack.current) return
+    goingBack.current = true
+    window.history.back()
+  }, [])
 
   const replaceQuery = useCallback((query: URLSearchParams) => {
     navigateTo({ ...route, query: new URLSearchParams(query) }, true)
@@ -265,8 +293,18 @@ function App() {
     if (!isDetailKind(kind) || !id) return
     rememberFocus()
     setModal(undefined)
-    navigateTo({ page: route.page, query: route.query, detail: { kind, id, tab } })
-  }, [navigateTo, rememberFocus, route])
+    if (detailKey === `${kind}:${id}`) {
+      if (tab) setDetailTab(tab)
+      return
+    }
+    // History state belongs to this tab's navigation. Copied detail URLs remain standalone links.
+    const drawerParents = route.create ? undefined : [...(route.drawerParents ?? [])]
+    if (route.detail && drawerParents) {
+      const title = drawerPanel?.querySelector('h1')?.textContent?.trim() || details[route.detail.kind].label
+      drawerParents.push({ detail: route.detail, title })
+    }
+    navigateTo({ page: route.page, query: route.query, detail: { kind, id, tab }, drawerParents })
+  }, [detailKey, drawerPanel, navigateTo, rememberFocus, route, setDetailTab])
 
   const showChat = useCallback((opener: HTMLButtonElement) => {
     opener.focus({ preventScroll: true })
@@ -280,8 +318,11 @@ function App() {
     restoreLauncher.current = true
     setChatOpen(false)
     setChatDetailKey('')
-    if (route.page === 'manager') navigateTo(lastWorkspace.current, true)
-  }, [navigateTo, route.page])
+    if (route.page === 'manager') {
+      if (route.managerFromDrawer) goBack()
+      else navigateTo(lastWorkspace.current, true)
+    }
+  }, [goBack, navigateTo, route.managerFromDrawer, route.page])
 
   const showChatDetail = useCallback((kind: ManagerDetailKind, id: string, tab?: DetailTab) => {
     const target = `${kind}:${id}`
@@ -290,9 +331,8 @@ function App() {
       if (tab) setDetailTab(tab)
       return
     }
-    if (route.detail) previousChatDetail.current = { page: route.page, target, detail: route.detail }
     open(kind, id, tab)
-  }, [detailKey, open, route.detail, route.page, setDetailTab])
+  }, [detailKey, open, setDetailTab])
 
   const close = useCallback(() => {
     if (authOpen) {
@@ -300,15 +340,10 @@ function App() {
     }
     else if (ephemeralModal) setModal(undefined)
     else if (chatVisible) minimizeChat()
-    else if (route.create || route.detail) {
-      const previous = previousChatDetail.current
-      const detail = previous?.page === route.page && detailKey === previous.target
-        ? previous.detail : undefined
-      previousChatDetail.current = null
-      navigateTo({ page: route.page, query: route.query, detail }, true)
-    }
+    else if (route.drawerParents) goBack()
+    else if (route.create || route.detail) navigateTo({ page: route.page, query: route.query }, true)
     else setMenuOpen(false)
-  }, [authOpen, chatVisible, connecting, detailKey, ephemeralModal, minimizeChat, navigateTo, route])
+  }, [authOpen, chatVisible, connecting, ephemeralModal, goBack, minimizeChat, navigateTo, route])
 
   const notify = useCallback((text: string) => {
     setToast((previous) => ({ text, sequence: (previous?.sequence ?? 0) + 1 }))
@@ -408,8 +443,6 @@ function App() {
 
   const View = route.page === 'manager' ? null : pages[route.page]
   const detail = route.detail
-  const copyIDLabel = detail?.kind === 'work' ? '复制工作 ID' : detail?.kind === 'run' ? '复制 Run ID' : ''
-  const DetailView = detail ? detailComponents[detail.kind] : null
   const Create = modal?.kind === 'create' ? createComponents[modal.entity] : null
 
   async function copyText(value: string, copied: string, unavailable: string) {
@@ -440,27 +473,38 @@ function App() {
       </main>
     </div>
     {layered && <div className="overlay open" onClick={close} aria-hidden="true" />}
-    {detail && DetailView && <aside className={`drawer open${chatOverDrawer ? ' manager-chat-behind' : ''}`} role="dialog" aria-modal="true"
-      aria-label={details[detail.kind].title} aria-hidden={Boolean(modal || authOpen || chatOverDrawer)}
-      inert={Boolean(modal || authOpen || chatOverDrawer)} ref={setDrawerPanel} tabIndex={-1}>
-      <div className="drawer-top">
-        <div className="row"><span className="small bold">{details[detail.kind].title}</span>
-          {copyIDLabel ? <button className="link mono muted drawer-id-copy" type="button"
-            aria-label={`${copyIDLabel} ${detail.id}`} title={copyIDLabel}
-            onClick={() => void copyText(detail.id, `已${copyIDLabel}`, '可从详情标题手工复制 ID')}>
-            {detail.id}<Icon name="copy" size="sm" />
-          </button> : <span className="mono muted">{detail.id}</span>}</div>
-        <div className="row">
-          {View && <ManagerLauncher drawer buttonRef={drawerLauncher} onOpen={showChat} />}
-          <button className="iconbtn" type="button" aria-label="复制详情链接" title="复制详情链接"
-            onClick={() => void copyText(window.location.href, '已复制详情链接', '可从地址栏复制详情链接')}><Icon name="copy" size="sm" /></button>
-          <button className="iconbtn" type="button" data-autofocus aria-label="关闭详情" onClick={close}><Icon name="x" /></button>
-        </div>
-      </div>
-      {detail.kind === 'artifact'
-        ? <DetailView key={detail.id} id={detail.id} />
-        : <div className="drawer-main" key={detail.kind + ':' + detail.id}><DetailView id={detail.id} /></div>}
-    </aside>}
+    {detail && [...(route.drawerParents ?? []), { detail }].map(({ detail }, index, stack) => {
+      const active = index === stack.length - 1
+      const parentTitle = route.drawerParents?.[index - 1]?.title
+      const DetailView = detailComponents[detail.kind]
+      const copyIDLabel = detail.kind === 'work' ? '复制工作 ID' : detail.kind === 'run' ? '复制 Run ID' : ''
+      const covered = Boolean(modal || authOpen || chatOverDrawer)
+      return <DrawerActivity key={`${index}:${detail.kind}:${detail.id}`} mode={active ? 'visible' : 'hidden'}>
+        <AppContext.Provider value={{ ...context, detailTab: detail.tab ?? 'overview' }}>
+          <aside className={`drawer open${chatOverDrawer ? ' manager-chat-behind' : ''}`} role="dialog" aria-modal="true"
+            aria-label={details[detail.kind].title} aria-hidden={covered} inert={covered} ref={active ? setDrawerPanel : undefined} tabIndex={-1}>
+            <div className="drawer-top">
+              <div className="row"><span className="small bold">{details[detail.kind].title}</span>
+                {copyIDLabel ? <button className="link mono muted drawer-id-copy" type="button"
+                  aria-label={`${copyIDLabel} ${detail.id}`} title={copyIDLabel}
+                  onClick={() => void copyText(detail.id, `已${copyIDLabel}`, '可从详情标题手工复制 ID')}>
+                  {detail.id}<Icon name="copy" size="sm" />
+                </button> : <span className="mono muted">{detail.id}</span>}</div>
+              <div className="row">
+                {View && <ManagerLauncher drawer buttonRef={active ? drawerLauncher : null} onOpen={showChat} />}
+                <button className="iconbtn" type="button" aria-label="复制详情链接" title="复制详情链接"
+                  onClick={() => void copyText(window.location.href, '已复制详情链接', '可从地址栏复制详情链接')}><Icon name="copy" size="sm" /></button>
+                <button className="iconbtn" type="button" data-autofocus aria-label="关闭详情" onClick={close}><Icon name="x" /></button>
+              </div>
+            </div>
+            {parentTitle && <button className="link drawer-return" type="button" title={`返回 ${parentTitle}`} onClick={close}>
+              <Icon name="arrow" size="sm" />返回 <span className="truncate">{parentTitle}</span>
+            </button>}
+            {detail.kind === 'artifact' ? <DetailView id={detail.id} /> : <div className="drawer-main"><DetailView id={detail.id} /></div>}
+          </aside>
+        </AppContext.Provider>
+      </DrawerActivity>
+    })}
     {chatAllowed && !detail && !chatVisible && <ManagerLauncher buttonRef={floatingLauncher} onOpen={showChat} />}
     {chatVisible && <section className={`manager-float${chatOverDrawer ? ' manager-float-over-drawer' : ''}`} role="dialog"
       aria-labelledby="manager-float-title" aria-modal={chatOverDrawer || undefined} ref={setChatPanel} tabIndex={-1}>
@@ -490,16 +534,16 @@ type NavigationCounts = {
 
 function Sidebar({ page, navigate, onSearch, theme, toggleTheme }: {
   page: Page
-  navigate(page: string): void
+  navigate(page: string, query?: URLSearchParams): void
   onSearch(): void
   theme: Theme
   toggleTheme(): void
 }) {
   const { data: counts } = useData('navigation-counts', (signal) => api<NavigationCounts>('/navigation/counts', { signal }))
   const badges = {
-    overview: { count: counts?.attentions, description: '待处理决定', partial: false },
+    overview: { count: counts?.attentions, description: '待回答问题', partial: false },
     work: { count: counts?.work, description: '开放工作', partial: false },
-    delivery: { count: counts?.delivery, description: '我的开放产物（已同步）', partial: counts?.delivery_coverage !== 'confirmed' },
+    delivery: { count: counts?.delivery, description: '我的开放产物', partial: counts?.delivery_coverage !== 'confirmed' },
   }
 
   function button(item: typeof navItems[number]): ReactNode {
@@ -509,7 +553,7 @@ function Sidebar({ page, navigate, onSearch, theme, toggleTheme }: {
     const count = badge?.count == null ? '—' : `${badge.count}${badge.partial ? '+' : ''}`
     return <button key={item.page} type="button" className={`nav-item ${page === item.page ? 'active' : ''}`}
       aria-current={page === item.page ? 'page' : undefined} aria-label={item.title}
-      aria-description={hint} title={item.title} onClick={() => navigate(item.page)}>
+      aria-description={hint} title={item.title} onClick={() => navigate(item.page, item.page === 'work' ? new URLSearchParams({ status: 'open' }) : undefined)}>
       <Icon name={item.icon} /><span className="nav-label">{item.title}</span>
       {badge && <span className="count" title={hint} aria-hidden="true">{count}</span>}
     </button>

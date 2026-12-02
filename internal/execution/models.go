@@ -47,6 +47,7 @@ type Run struct {
 	ExecutionHost            string          `json:"execution_host,omitempty"`
 	Attempt                  int             `json:"attempt"`
 	Checkpoint               json.RawMessage `json:"checkpoint,omitempty"`
+	HistoricalReview         *RunReview      `json:"historical_review,omitempty"`
 	HandoffSchedule          string          `json:"handoff_schedule_id,omitempty"`
 	HandoffPending           string          `json:"handoff_pending_id,omitempty"`
 	NeedsReview              bool            `json:"needs_review"`

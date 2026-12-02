@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
 import { artifactRef, coverageFor, DeliveryLabel, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
 import type { Artifact, Coverage, DeliveryScope, Option, Page } from './delivery-ui'
-import { useDiscoveryStatus } from './delivery-sources'
+import { discoveryProviderName, useDiscoveryStatus } from './delivery-sources'
 import './delivery.css'
 
 export { ArtifactCreate, ArtifactDetail, VerificationDetail } from './Artifact'
@@ -12,7 +12,7 @@ type PendingDiscovery = DiscoveryRequest & { timedOut: boolean }
 type DeliveryList = Page<Artifact> & { coverage?: Coverage }
 type BatchResult = { items: { index: number; ok: boolean; error?: { message: string } }[] }
 
-const scopes: Option[] = [['mine', '我的交付'], ['review', '待我评审'], ['all', '全部纳管'], ['hidden', '已隐藏']]
+const scopes: Option[] = [['mine', '我的交付'], ['review', '指派给我评审'], ['all', '全部纳管'], ['hidden', '已隐藏']]
 const quickViews: Option[] = [['open', '进行中'], ['all', '全部'], ['ready', '待合并'], ['unrequested', '未请求 Review'], ['feedback', '有意见'], ['unconfirmed', '部署未确认']]
 const extraViews: Option[] = [['pending', '评审中'], ['merged', '已合并'], ['unknown', '状态未知'], ['sync', '同步待核对'], ['rollback', '已知回滚']]
 const sorts: Option[] = [['attention', '按关注顺序'], ['observed', '最近确认'], ['repo', '仓库'], ['title', '标题']]
@@ -28,16 +28,28 @@ const filterFields: [string, string, Option[]][] = [
 const filterKeys = ['project', 'q', ...filterFields.map(([field]) => field)]
 const clearedFilters = Object.fromEntries([...filterKeys, 'view'].map(key => [key, '']))
 
+const mergeStatesByView = new Map([
+  ['open', ['open']], ['ready', ['open']], ['unrequested', ['open']], ['feedback', ['open']], ['pending', ['open']],
+  ['merged', ['merged']], ['unconfirmed', ['merged']], ['unknown', ['open', 'unknown']],
+])
+
+function viewAllowsMerge(view: string, merge: string) {
+  if (!merge || merge === 'all') return true
+  return mergeStatesByView.get(view)?.includes(merge) ?? true
+}
+
 function withScope(params: URLSearchParams, scope: string) {
   params.set('audience', scope === 'hidden' ? 'all' : scope)
   if (scope === 'hidden') params.set('hidden', 'true')
   return params
 }
 
-function viewCount(summary: DeliveryScope | undefined, view: string, local: boolean) {
+function viewCount(summary: DeliveryScope | undefined, view: string, local: boolean, requireConfirmedZero: boolean) {
   if (!summary || summary.counts[view] === undefined) return '—'
   const count = summary.counts[view]
-  if (local || ['all', 'sync', 'unknown', 'rollback'].includes(view) || coverageFor(summary, view).state === 'confirmed') return String(count)
+  const coverage = coverageFor(summary, view)
+  if (local || ['all', 'sync', 'unknown', 'rollback'].includes(view) ||
+    (coverage.state === 'confirmed' && (count > 0 || !requireConfirmedZero || coverage.confirmed_zero))) return String(count)
   return count > 0 ? `≥${count}` : '—'
 }
 
@@ -57,8 +69,12 @@ async function repositories(scope: string, signal: AbortSignal) {
 export function Delivery() {
   const { query, navigate, open, refresh, notify, replaceQuery } = useApp()
   const scope = query.get('scope') || (query.get('hidden') === 'true' ? 'hidden' : query.get('audience')) || 'mine'
-  const defaultView = scope === 'mine' ? 'open' : 'all'
-  const view = query.get('view') || defaultView
+  const defaultView = scope === 'mine' || scope === 'review' ? 'open' : 'all'
+  const merge = query.get('merge') || ''
+  const selectedView = query.get('view') || ''
+  const mergeView = merge === 'open' || merge === 'merged' ? merge : ''
+  const fallbackView = mergeView || (viewAllowsMerge(defaultView, merge) ? defaultView : 'all')
+  const view = selectedView && viewAllowsMerge(selectedView, merge) ? selectedView : fallbackView
   const sort = query.get('sort') || 'attention'
   const environment = query.get('environment') || 'production'
   const [advanced, setAdvanced] = useState(false)
@@ -79,6 +95,15 @@ export function Delivery() {
       else next.delete(key)
     }
     if (next.toString() !== query.toString()) navigate('delivery', next)
+  }
+
+  function changeView(nextView: string) {
+    const view = nextView || defaultView
+    change(viewAllowsMerge(view, merge) ? { view } : { view, merge: '' })
+  }
+
+  function changeMerge(nextMerge: string) {
+    change(viewAllowsMerge(selectedView, nextMerge) ? { merge: nextMerge } : { view: '', merge: nextMerge })
   }
 
   useEffect(() => { setSearch(searchQuery) }, [searchQuery])
@@ -134,10 +159,10 @@ export function Delivery() {
   const active = fields.filter(([field]) => Boolean(query.get(field)))
   const scopeSummary = summary.data?.[scope]
   const coverage = list.data?.coverage?.state
-  const readyUnknown = view === 'ready' && !list.data?.coverage?.confirmed_zero && coverage !== 'confirmed'
+  const requiresConfirmedZero = view === 'ready' || (scope === 'review' && view === 'open')
+  const unknownEmpty = requiresConfirmedZero && !query.has('cursor') && !list.data?.coverage?.confirmed_zero
   const provider = query.get('platform')
   const scms = (sourceItems ?? []).filter(source => !provider || source.provider === provider)
-  const lastSuccess = scms.map(source => source.last_success_at).filter(Boolean).sort().at(-1)
   const availability = provider === 'other' || scope === 'hidden' ? undefined
     : pendingDiscovery && (!provider || pendingDiscovery.providers.includes(provider)) ? pendingDiscovery.timedOut ? 'timeout' : 'refreshing'
     : coverage === 'unconfigured' ? 'unconfigured'
@@ -146,14 +171,15 @@ export function Delivery() {
     : coverage === 'partial' && (!records.length || !scms.some(source => source.discovery_enabled)) ? 'partial'
     : undefined
   const countUnconfirmed = scope !== 'hidden' && provider !== 'other' && (coverage !== 'confirmed' || Boolean(availability))
-  const noCount = Boolean(list.error) || !list.data || (!records.length && (readyUnknown || countUnconfirmed))
-  const cachedCount = `${records.length} 项缓存产物 · 总数待核对`
+  const noCount = Boolean(list.error) || !list.data || (!records.length && (unknownEmpty || countUnconfirmed))
+  const pageCount = query.has('cursor') || Boolean(list.data?.next_cursor) ? '本页 ' : ''
+  const cachedCount = `${pageCount}${records.length} 项缓存产物 · 总数待核对`
   const refreshLocked = saving || Boolean(pendingDiscovery && !pendingDiscovery.timedOut)
   const retryDiscovery = availability === 'error' || availability === 'timeout'
 
-  function visibleCount(rollup: DeliveryScope | undefined, key: string, local = false) {
+  function visibleCount(rollup: DeliveryScope | undefined, key: string, local = false, review = scope === 'review') {
     if (availability && !local && rollup?.counts[key] === 0) return '—'
-    return viewCount(rollup, key, local)
+    return viewCount(rollup, key, local, key === 'ready' || (key === 'open' && review))
   }
 
   function toggleDensity() {
@@ -214,7 +240,7 @@ export function Delivery() {
       const receipt = await write<DiscoveryRequest>('POST', `/discovery/refresh${suffix}`)
       setPendingDiscovery({ ...receipt, timedOut: false })
       sources.reload()
-      notify('已提交缓存刷新，等待同步')
+      notify('列表检查已排队')
     } catch (error) {
       setFlashedErrors([errorText(error)])
       sources.reload()
@@ -223,7 +249,8 @@ export function Delivery() {
   }
 
   const filtered = Boolean(active.length || searchQuery || (view !== 'all' && view !== defaultView))
-  const empty = availability ? '暂无可显示的缓存产物' : view === 'ready' && readyUnknown ? '可合并数量未确认，等待 SCM 同步'
+  const hasFacetFilter = Boolean(active.length || searchQuery)
+  const empty = availability ? '暂无可显示的缓存产物' : unknownEmpty ? '数量未确认，等待 SCM 同步'
     : filtered ? '未找到匹配产物' : view === 'open' ? '暂无进行中的产物' : '暂无产物'
 
   return <>
@@ -231,19 +258,19 @@ export function Delivery() {
       {scopes.filter(([key]) => key !== 'hidden' || scope === 'hidden' || Boolean(summary.data?.hidden?.counts.all)).map(([key, label]) =>
         <button key={key} className={`scope-option ${scope === key ? 'active' : ''}`} aria-pressed={scope === key}
           onClick={() => changeScope(key)}>
-          {label}<span className="scope-count">{visibleCount(summary.data?.[key], 'all', key === 'hidden')}</span>
+          {label}<span className="scope-count">{viewCount(summary.data?.[key], key === 'mine' || key === 'review' ? 'open' : 'all', key === 'hidden', key === 'review')}</span>
         </button>)}
       <div className="scope-end row tiny muted">
-        {Boolean(scopeSummary?.counts.sync) && <button className="scope-sync" onClick={() => change({ view: 'sync' })}><Icon name="alert" size="sm" /> {scopeSummary?.counts.sync} 条同步待核对</button>}
+        {Boolean(scopeSummary?.counts.sync) && <button className="scope-sync" onClick={() => changeView('sync')}><Icon name="alert" size="sm" /> {hasFacetFilter ? '同步待核对' : `${scopeSummary?.counts.sync} 条同步待核对`}</button>}
         <span>{environment} · 缓存</span>
       </div>
     </div>
     <div className="status-filterbar">
       {quickViews.map(([key, label]) => <button key={key} className={`status-filter ${view === key ? 'active' : ''}`} aria-pressed={view === key}
-        onClick={() => change({ view: key })}>{label} <span>{visibleCount(scopeSummary, key, scope === 'hidden')}</span></button>)}
+        onClick={() => changeView(key)}>{label} {!hasFacetFilter && <span>{visibleCount(scopeSummary, key, scope === 'hidden')}</span>}</button>)}
       <select className="details-field extra-views" aria-label="更多快捷视图" value={extraViews.some(([key]) => key === view) ? view : ''}
-        onChange={event => change({ view: event.target.value })}>
-        <Options values={[[ '', '更多视图' ], ...extraViews.map(([key, label]) => [key, `${label} ${visibleCount(scopeSummary, key, scope === 'hidden')}`] as const)]} />
+        onChange={event => changeView(event.target.value)}>
+        <Options values={[[ '', '更多视图' ], ...extraViews.map(([key, label]) => [key, hasFacetFilter ? label : `${label} ${visibleCount(scopeSummary, key, scope === 'hidden')}`] as const)]} />
       </select>
     </div>
     <div className="toolbar delivery-toolbar">
@@ -251,13 +278,13 @@ export function Delivery() {
       <button className={`btn ${advanced ? 'selected' : ''}`} aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}><Icon name="filter" size="sm" />筛选{active.length ? ` · ${active.length}` : ''}</button>
       <div className="field sort-field"><select aria-label="排序" value={sort} onChange={event => change({ sort: event.target.value })}><Options values={sorts} /></select></div>
       <span className="grow" />
-      <span className="tiny muted result-count" role="status">{noCount ? '数量未确认' : countUnconfirmed ? cachedCount : `${records.length}${list.data?.next_cursor ? '+' : ''} 个产物`}</span>
+      <span className="tiny muted result-count" role="status">{noCount ? '数量未确认' : countUnconfirmed ? cachedCount : `${pageCount}${records.length} 个产物`}</span>
       <button className="btn density-btn" onClick={toggleDensity}><Icon name="list" size="sm" />{compact ? '舒适' : '紧凑'}</button>
       {!retryDiscovery && <button className="btn small" onClick={refreshCache} disabled={refreshLocked}><Icon name="refresh" size="sm" />刷新缓存</button>}
     </div>
     {advanced ? <div className="advanced-filters">
       {fields.map(([key, label, options]) => <label key={key}><span>{label}</span><select className="details-field" aria-label={`${label}筛选`} value={query.get(key) || ''}
-        onChange={event => change({ [key]: event.target.value })}><Options values={options} /></select></label>)}
+        onChange={event => key === 'merge' ? changeMerge(event.target.value) : change({ [key]: event.target.value })}><Options values={options} /></select></label>)}
       <div className="advanced-actions"><button className="btn small ghost" onClick={clearFilters}>清除条件</button></div>
       <State error={repoOptions.error} retry={repoOptions.reload} />
     </div> : active.length > 0 && <div className="active-filters">
@@ -269,15 +296,17 @@ export function Delivery() {
       <Icon name={['initial', 'refreshing', 'timeout'].includes(availability) ? 'clock' : 'alert'} size="sm" />
       <div className="grow">
         <div>{{
-          unconfigured: '尚未配置 SCM', initial: '正在首次同步，数量尚未确认', partial: 'SCM 覆盖范围未确认',
-          error: 'SCM 同步失败，保留缓存产物', refreshing: '正在刷新 SCM 缓存，数量待核对',
-          timeout: 'SCM 同步尚未完成，数量待核对',
+          unconfigured: '尚未配置 SCM', initial: '等待首次列表检查，数量尚未确认', partial: '交付范围未确认',
+          error: 'SCM 列表状态异常，保留缓存产物', refreshing: '正在检查 SCM 列表，数量待核对',
+          timeout: 'SCM 列表检查尚未完成，数量待核对',
         }[availability]}</div>
-        {lastSuccess && <div className="tiny muted">最近成功同步 {formatDate(lastSuccess)}</div>}
+        {scms.map(source => source.last_success_at && <div className="tiny muted" key={source.provider}>
+          {discoveryProviderName(source.provider)} 最近成功检查列表 · <time dateTime={source.last_success_at}>{formatDate(source.last_success_at)}</time>
+        </div>)}
         {availability === 'unconfigured' && <div className="tiny muted">可手工登记产物，或运行 <code>{'pmc artifact add <URL>'}</code></div>}
       </div>
       {availability === 'unconfigured' && <button className="btn small" onClick={() => navigate('settings')}>前往设置</button>}
-      {retryDiscovery && <button className="btn small" disabled={refreshLocked} onClick={refreshCache}>重试同步</button>}
+      {retryDiscovery && <button className="btn small" disabled={refreshLocked} onClick={refreshCache}>重试列表检查</button>}
     </div>}
     {view === 'sync' && <div className="inline-alert"><Icon name="alert" size="sm" /><span>保留上次成功快照。未知和陈旧状态不计入已确认的可操作数量。</span></div>}
     {flashedErrors.length > 0 && <State error={flashedErrors.join('；')} />}
@@ -318,7 +347,7 @@ function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Ar
   const uri = externalURL(a.uri)
   const managed = a.management_mode === 'managed'
   const issue = ['initial', 'stale'].includes(a.delivery.freshness)
-  const needsReview = a.delivery.review_assignment === 'assigned' && a.delivery.merge === 'open' && !a.delivery.mine
+  const assignedReview = a.delivery.review_assignment === 'assigned' && a.delivery.merge === 'open'
   const createdAt = a.snapshot?.external_created_at
   const knownCreationTime = createdAt && Number.isFinite(Date.parse(createdAt))
   return <tr className={`${issue ? 'sync-alert' : ''} ${!a.observation_supported ? 'no-deploy' : ''}`} tabIndex={0} onClick={onOpen}
@@ -326,7 +355,7 @@ function ArtifactRow({ artifact: a, selected, onSelect, onOpen }: { artifact: Ar
     <td className="select-col"><input type="checkbox" className="check select-artifact" aria-label={`选择 ${ref}`} checked={selected} onClick={event => event.stopPropagation()} onChange={onSelect} /></td>
     <td className="title-cell"><div className="row">
       <div className="platform-icon" title={platformName(a)}><Icon name={a.observation_supported ? 'git' : 'file'} /></div>
-      <div className="grow"><strong>{a.title}</strong><div className="sub"><span className="mono">{ref}</span>{a.project && <><span>·</span><span className="truncate">{a.project}</span></>}{needsReview && <span className="scope-sub">{a.delivery.freshness === 'stale' ? '上次待我评审' : '待我评审'}</span>}</div></div>
+      <div className="grow"><strong>{a.title}</strong><div className="sub"><span className="mono">{ref}</span>{a.project && <><span>·</span><span className="truncate">{a.project}</span></>}{assignedReview && <span className="scope-sub">{a.delivery.freshness === 'stale' ? '上次确认指派给我' : '指派给我评审'}</span>}</div></div>
       {uri && <a className="external-link" href={uri} target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()} aria-label={`打开 ${ref} 外部链接`}><Icon name="external" size="sm" /></a>}
     </div></td>
     <td className="delivery-created" aria-label={knownCreationTime ? undefined : '创建时间未知'}>

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode, Ref } from 'react'
-import { api, Icon, PageHeader, State, useApp, useData, write } from './shared'
+import { api, Icon, listAll, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
 import {
   ErrorNote, Facts, Pagination, ProjectSelect, RunTag, ScheduleTag, Section, Tag, TargetLink, firstLine,
@@ -19,8 +19,10 @@ import { useBrowserAction } from './ManagerActions'
 import type { BrowserAction } from './ManagerActions'
 import { modelDispatchFields, modelDraftFrom, ModelOptions, useModelSettings } from './model-options'
 import type { ModelProfile } from './model-options'
-import { artifactRef, Freshness } from './delivery-ui'
-import type { Artifact, Coverage } from './delivery-ui'
+import { artifactRef, Freshness, platformName } from './delivery-ui'
+import type { Artifact } from './delivery-ui'
+import { discoveryProviderName } from './delivery-sources'
+import type { DiscoverySource } from './delivery-sources'
 import './operations.css'
 
 export { RunCreate, ScheduleCreate } from './ExecutionForms'
@@ -186,6 +188,7 @@ const activityLabels: Record<string, string> = {
   'run.starting': '已认领执行', 'run.unknown': '执行状态未知', 'run.failed': '执行异常',
   'run.reconciled': '执行已核对', 'schedule.due': '计划时间已到', 'schedule.created': '新建安排',
   'schedule.updated': '安排已更新', 'work.created': '创建工作', 'work.updated': '更新工作',
+  'work.continuation_saved': '保存工作交接',
   'plan.updated': '更新计划', 'plan.entry.updated': '调整计划条目',
 }
 
@@ -232,11 +235,29 @@ function RunRows({ runs }: { runs: Row[] }) {
   })}</>
 }
 
-function RunsList({ target, targetKind }: { target: string; targetKind: string }) {
-  const runs = useList(withQuery('/runs', { limit: '35', target, target_kind: targetKind }))
+function PageCount({ page, total }: { page: number; total?: number }) {
+  return <span className="tiny muted">本页 {page}{total !== undefined && ` / ${total}`} 项</span>
+}
+
+function RunsList({ target, targetKind, filter, clearFilter }: {
+  target: string; targetKind: string; filter: string; clearFilter(): void
+}) {
+  const inProgress = filter === 'in-progress'
+  const reconcile = filter === 'reconcile'
+  const runs = useList(withQuery('/runs', {
+    limit: '35', target, target_kind: targetKind,
+    in_progress: inProgress ? 'true' : '', reconcile: reconcile ? 'true' : '',
+  }))
+  useRunRefresh(Boolean(filter), runs.reload)
+  const rows = runs.data?.items ?? []
+  const title = inProgress ? '执行中（含启动中）' : reconcile ? '待核对的执行' : '全部执行记录'
   return <div className="panel">
-    <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.loading && !runs.data?.items.length ? '暂无执行记录' : undefined} retry={runs.reload} />
-    <RunRows runs={runs.data?.items || []} />
+    <div className="panel-head"><h3>{title}</h3>
+      {runs.data && !runs.error && <PageCount page={rows.length} total={runs.data.total_count} />}
+      {filter && <button className="link" type="button" onClick={clearFilter}>查看全部执行记录</button>}
+    </div>
+    <State loading={runs.loading && !runs.data} error={runs.error} empty={!runs.loading && !rows.length ? '暂无匹配的执行记录' : undefined} retry={runs.reload} />
+    <RunRows runs={rows} />
     <Pagination previous={runs.previous} next={runs.next} />
   </div>
 }
@@ -282,26 +303,25 @@ function QueueExplanation({ reason, runID, shownMessage }: {
   </>
 }
 
-function confirmedExitNeedsCheckpoint(run: Row) {
-  const missingCheckpoint = 'Harness completed without a checkpoint'
-  const reason = typeof run.error === 'string' ? run.error : ''
-  return run.status === 'failed' && Boolean(run.ended_at && run.needs_review && !run.checkpoint) &&
-    (reason === missingCheckpoint || reason.startsWith(missingCheckpoint + '; reminder unavailable:'))
-}
-
 function pendingTitle(entry: Row) {
   const payload = entry.payload || {}
   return firstLine(payload.instruction || payload.prompt || payload.summary,
     activityLabels[entry.kind] || ({ 'schedule.due': '定时接续', manual: '手动派发', 'run.continuation': '本轮交接安排' } as Record<string, string>)[entry.kind] || entry.kind)
 }
 
-function PendingList({ target, targetKind }: { target: string; targetKind: string }) {
+function PendingList({ target, targetKind, allInputs, toggleInputFilter }: {
+  target: string; targetKind: string; allInputs: boolean; toggleInputFilter(): void
+}) {
   const { open } = useApp()
-  const list = useList(withQuery('/pending', { limit: '35', target, target_kind: targetKind }))
-  const rows = list.data?.items || []
+  const list = useList(withQuery('/pending', { limit: '35', target, target_kind: targetKind, state: allInputs ? '' : 'queued' }))
+  useRunRefresh(true, list.reload)
+  const rows = list.data?.items ?? []
   return <div className="panel">
-    <div className="panel-head"><h3>已保留的待执行请求</h3><span className="tiny muted">本页 {rows.length} 项</span></div>
-    <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无待执行请求' : undefined} retry={list.reload} />
+    <div className="panel-head"><h3>{allInputs ? '未结算执行输入' : '待执行输入'}</h3>
+      {list.data && !list.error && <PageCount page={rows.length} total={list.data.total_count} />}
+      <button className="link" type="button" onClick={toggleInputFilter}>{allInputs ? '仅查看待执行输入' : '查看全部未结算输入'}</button>
+    </div>
+    <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无输入' : undefined} retry={list.reload} />
     {rows.map(entry => {
       const reason = entry.waiting
       const [label, tone] = queueLabels[reason?.code] || pendingLabels[entry.state] || [entry.state, '']
@@ -326,29 +346,43 @@ function PendingList({ target, targetKind }: { target: string; targetKind: strin
 
 type Doctor = {
   status: string; version: string; database?: { status: string; sqlite_version?: string };
-  scm?: Row[]; scm_error?: string; restore_pending?: boolean; runtime?: Row;
+  scm?: DiscoverySource[]; scm_error?: string; restore_pending?: boolean; runtime?: Row;
 }
 
 const sourceStates: Record<string, [string, string]> = {
   not_configured: ['尚未配置', ''], misconfigured: ['配置异常', 'amber'],
-  synced: ['已同步', 'green'], queued: ['等待同步', 'blue'],
-  error: ['同步失败', 'amber'], pending_initial_sync: ['等待首次同步', 'blue'],
-  watch_only: ['仅观察', ''], disabled: ['仅观察', ''],
+  queued: ['列表检查已排队', 'blue'], error: ['列表检查失败', 'amber'],
+  pending_initial_sync: ['等待首次列表检查', 'blue'],
+  watch_only: ['仅观察产物', ''], disabled: ['仅观察产物', ''],
 }
 
-function ScmTag({ source }: { source: Row }) {
-  const [label, tone] = sourceStates[source.status] || (source.configured ? [source.status || '状态未知', 'amber'] : ['尚未配置', ''])
+function ScmTag({ source }: { source: DiscoverySource }) {
+  const [label, tone] = source.status === 'synced'
+    ? !source.discovery_enabled ? sourceStates.watch_only
+      : source.discovery_coverage === 'confirmed' ? ['列表检查成功', 'green'] : ['列表覆盖待核对', 'amber']
+    : sourceStates[source.status] || (source.configured ? ['列表状态未知', 'amber'] : sourceStates.not_configured)
   return <Tag tone={tone}>{label}</Tag>
 }
 
-function sourceName(provider: string) { return provider === 'gitlab' ? 'GitLab' : provider === 'gerrit' ? 'Gerrit' : provider }
 const scmTransports: Record<string, string> = { glab: 'glab', ssh: 'SSH', http: 'HTTP' }
+
+function ScmSourceFacts({ source }: { source: DiscoverySource }) {
+  const transport = source.transport && scmTransports[source.transport]
+  const instance = [source.instance, transport].filter(Boolean).join(' · ')
+  return <>
+    {instance && <div className="tiny muted operations-error-line">{instance}</div>}
+    {source.discovery_coverage === 'confirmed' && <div className="tiny muted">近期列表覆盖已确认</div>}
+    {source.checked_at && source.checked_at !== source.last_success_at && <div className="tiny muted">最近列表检查 · <time dateTime={source.checked_at}>{stamp(source.checked_at)}</time></div>}
+    {source.last_success_at && <div className="tiny muted">最近成功检查列表 · <time dateTime={source.last_success_at}>{stamp(source.last_success_at)}</time></div>}
+    {source.last_error && <div className="source-note operations-error-line">{source.last_error}</div>}
+  </>
+}
 
 function Diagnostics({ target, targetKind }: { target: string; targetKind: string }) {
   const { navigate, open } = useApp()
   const runs = useList(withQuery('/runs', { limit: '30', reconcile: 'true', target, target_kind: targetKind }))
   const system = useData<Doctor>('/doctor', signal => api<Doctor>('/doctor', { signal }))
-  const artifacts = useList<{ items: Artifact[]; next_cursor?: string; coverage?: Coverage }>('/delivery?audience=all&view=sync&limit=20')
+  const artifacts = useList<{ items: Artifact[]; next_cursor?: string }>('/delivery?audience=all&view=sync&limit=20')
   const issues = artifacts.data?.items || []
   return <div className="stack operations-panels">
     <div className="panel">
@@ -359,32 +393,38 @@ function Diagnostics({ target, targetKind }: { target: string; targetKind: strin
       <RunRows runs={runs.data?.items || []} />
       <Pagination previous={runs.previous} next={runs.next} />
     </div>
-    <div className="panel">
-      <div className="panel-head"><h3>外部数据同步</h3><button className="link" type="button" onClick={() => navigate('delivery', new URLSearchParams({ view: 'sync' }))}>查看代码交付 <Icon name="chevron" size={13} /></button></div>
+    <section className="panel" aria-labelledby="diagnostic-discovery-title">
+      <div className="panel-head"><h3 id="diagnostic-discovery-title">来源列表检查</h3></div>
       <State loading={system.loading && !system.data} error={system.error || system.data?.scm_error} retry={system.reload} />
+      {system.data?.scm?.some(source => source.discovery_enabled) && <div className="panel-row tiny muted">范围由配置中的账号、项目和活动窗口决定。</div>}
       {(system.data?.scm || []).map(source => <div className="panel-row row" key={source.provider}>
         <Icon name="git" size={15} />
-        <div className="grow operations-min"><div className="bold small">{sourceName(source.provider)}</div>
-          {source.last_success_at && <div className="tiny muted">最近成功同步 · {stamp(source.last_success_at)}</div>}
-          {source.last_error && <div className="source-note operations-error-line">{source.last_error}</div>}
+        <div className="grow operations-min"><div className="bold small">{discoveryProviderName(source.provider)}</div>
+          <ScmSourceFacts source={source} />
         </div>
         <ScmTag source={source} />
       </div>)}
-      <div className="panel-head"><h3>产物同步待核对</h3></div>
+    </section>
+    <section className="panel" aria-labelledby="diagnostic-details-title">
+      <div className="panel-head"><h3 id="diagnostic-details-title">产物详情待核对</h3>
+        <button className="link" type="button" onClick={() => navigate('delivery', new URLSearchParams({ audience: 'all', view: 'sync' }))}>查看代码交付 <Icon name="chevron" size={13} /></button>
+      </div>
+      {issues.length > 0 && <div className="panel-row tiny muted">当前活动范围内的可见产物。打开详情可刷新该项缓存。</div>}
       <State loading={artifacts.loading && !artifacts.data} error={artifacts.error} retry={artifacts.reload}
-        empty={artifacts.data && !issues.length ? artifacts.data.coverage?.state === 'confirmed'
-          ? '暂无已知同步异常' : '同步异常数量待确认' : undefined} />
+        empty={artifacts.data && !issues.length ? artifacts.previous ? '本页暂无待核对的产物' : '当前活动范围内暂无已登记产物需要核对详情' : undefined} />
       {issues.map(artifact => <button className="panel-row row clickable operations-row" key={artifact.id} type="button"
         onClick={() => open('artifact', artifact.id)}>
         <Icon name="alert" size={15} />
         <div className="grow operations-min"><div className="bold small operations-title">{artifactRef(artifact)} · {artifact.title}</div>
+          <div className="tiny muted">{[platformName(artifact), artifact.project].filter(Boolean).join(' · ')}</div>
+          {artifact.checked_at && <div className="tiny muted">最近详情检查 · <time dateTime={artifact.checked_at}>{stamp(artifact.checked_at)}</time></div>}
           {artifact.last_error && <div className="source-note operations-error-line">{artifact.last_error}</div>}
         </div>
         <Freshness artifact={artifact} />
         <Icon name="chevron" size={14} />
       </button>)}
       <Pagination previous={artifacts.previous} next={artifacts.next} />
-    </div>
+    </section>
     {system.data?.runtime && <div className="panel">
       <div className="panel-head"><h3>运行环境</h3></div>
       <SettingsRow label="Work Agent · Codex" desc={system.data.runtime.worker?.reason}><RuntimeTag runtime={system.data.runtime.worker} /></SettingsRow>
@@ -402,12 +442,27 @@ export function Activity() {
   const requestedKind = query.get('kind') || ''
   const kind = requestedKind && !requestedKind.includes('.') && requested === 'updates' ? `update.${requestedKind}` : requestedKind
   const category = query.get('category') === 'planning' && tab === 'operations' ? 'planning' : tab
-  const executionFilterKey = JSON.stringify([target, targetKind])
+  const runFilter = tab === 'runs' && ['in-progress', 'reconcile'].includes(query.get('runs') ?? '') ? query.get('runs')! : ''
+  const allInputs = tab === 'pending' && query.get('inputs') === 'all'
+  const executionFilterKey = JSON.stringify([target, targetKind, runFilter, allInputs])
   function selectTab(value: string) {
     const params = new URLSearchParams({ tab: value })
     if (target) params.set('target', target)
     if (targetKind && executionTabs.includes(value)) params.set('target_kind', targetKind)
     navigate('activity', params)
+  }
+  function setExecutionFilter(filter: string, value?: string) {
+    const next = new URLSearchParams(query)
+    if (value) next.set(filter, value)
+    else next.delete(filter)
+    navigate('activity', next)
+  }
+  function clearTargetFilter() {
+    const next = new URLSearchParams(query)
+    next.delete('target')
+    next.delete('object_id')
+    next.delete('target_kind')
+    navigate('activity', next)
   }
   return <>
     <PageHeader title="动态与执行" subtitle="重要业务变化和共享事实；运行记录按需查看，不占据日常注意力。">
@@ -418,9 +473,11 @@ export function Activity() {
         aria-current={value === tab ? 'page' : undefined} onClick={() => selectTab(value)}>{label}</button>)}
     </nav>
     {(target || targetKind) && <div className="toolbar"><Tag>{target || (targetKind === 'manager' ? 'Manager' : targetKind)}</Tag>
-      <button className="link" type="button" onClick={() => navigate('activity', new URLSearchParams({ tab }))}>清除关联筛选</button></div>}
-    {tab === 'runs' ? <RunsList key={executionFilterKey} target={target} targetKind={targetKind} />
-      : tab === 'pending' ? <PendingList key={executionFilterKey} target={target} targetKind={targetKind} />
+      <button className="link" type="button" onClick={clearTargetFilter}>清除关联筛选</button></div>}
+    {tab === 'runs' ? <RunsList key={executionFilterKey} target={target} targetKind={targetKind} filter={runFilter}
+      clearFilter={() => setExecutionFilter('runs')} />
+      : tab === 'pending' ? <PendingList key={executionFilterKey} target={target} targetKind={targetKind} allInputs={allInputs}
+        toggleInputFilter={() => setExecutionFilter('inputs', allInputs ? undefined : 'all')} />
       : tab === 'diagnostics' ? <Diagnostics key={executionFilterKey} target={target} targetKind={targetKind} />
       : <ActivityFeed key={JSON.stringify([category, target, kind])} category={category} target={target} filter={kind} />}
   </>
@@ -429,7 +486,7 @@ export function Activity() {
 function useRunRefresh(active: boolean, reload: () => void) {
   useEffect(() => {
     if (!active) return
-    const timer = window.setInterval(reload, 5000)
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') reload() }, 5000)
     return () => window.clearInterval(timer)
   }, [active, reload])
 }
@@ -437,6 +494,73 @@ function useRunRefresh(active: boolean, reload: () => void) {
 const modelSelectionSources: Record<string, string> = {
   explicit: '本次指定', explicit_model: '本次指定', role_default: '角色默认预设',
   inherited_lock: '继承委托的模型锁定', pinned_session: '沿用固定会话',
+}
+
+type HistoricalRunReview = {
+  projects_created: { id: string; title: string; recorded_at: string }[]
+  cause?: { attempt: number; command: string; endpoint: string; reason: string; source: string }
+}
+
+const historicalChannelReasons: Record<string, string> = {
+  'operation not permitted': '系统拒绝网络操作',
+  'permission denied': '没有网络操作权限',
+  'connection refused': '连接被拒绝',
+  'network is unreachable': '网络不可达',
+  'no route to host': '没有到主机的路由',
+  'connection timed out': '连接超时',
+  'i/o timeout': '连接超时',
+}
+
+function projectSearchHint(prompt: string | undefined) {
+  return prompt?.trim().match(/^(?:(?:请(?:帮我)?|帮我)\s*)?(?:创建|新建)\s*(?:一个\s*(?:叫(?:做)?\s*)?)?[「“"']?([^「」“”"'\n，,。；;？！!?]{1,80}?)[」”"']?\s*的?\s*项目(?:吧)?[。！!]?$/)?.[1]?.trim()
+}
+
+function HistoricalRunFacts({ review, run }: { review: HistoricalRunReview; run: Row }) {
+  const { open, navigate } = useApp()
+  const cause = review.cause
+  const projectName = projectSearchHint(run.prompt)
+  const projectPath = withQuery('/missions', { kind: 'project', q: projectName })
+  const current = useData(projectPath, signal => listAll(projectPath, signal), Boolean(projectName))
+  const matches = current.data?.filter(project => project.title.trim().toLowerCase() === projectName?.toLowerCase())
+  const attributable = new Set(review.projects_created.map(project => project.id))
+  return <>
+    <Section title="执行失败原因"><div className="note">
+      <p>进程已退出，PMC 没有收到 Checkpoint。</p>
+      {cause ? <><p>第 {cause.attempt} 次尝试中的 <code>pmc {cause.command}</code> 未能连接 {cause.endpoint}，{historicalChannelReasons[cause.reason] ?? cause.reason}。</p>
+        {cause.command === 'context' && <p>现存记录不足以确定 Checkpoint 的提交情况。</p>}
+        <p className="source-note">来源 · Codex 原生会话中的命令结果</p></> :
+        <p>未收到 Checkpoint 的具体原因未知。现存记录不足以确定命令是否失败或交接为何遗漏。</p>}
+    </div></Section>
+    <Section title="业务结果"><div className="note">
+      <p>{run.needs_review ? '本轮缺少交接，业务结果待核对。' : '本轮缺少交接，业务结果仍未确认。'}</p>
+      {review.projects_created.length ? <>
+        <p>PMC 记录了本轮创建、目前为项目的条目。</p>
+        {review.projects_created.map(project => <div className="operations-targets" key={project.id}>
+          <button className="link" type="button" onClick={() => open('mission', project.id)}>{project.title || project.id}</button>
+          <span className="source-note">创建记录 · {stamp(project.recorded_at)}</span>
+        </div>)}
+      </> : projectName && <p>PMC 没有可归于本轮的项目创建记录。</p>}
+    </div></Section>
+    {(projectName || review.projects_created.length > 0) && <Section title="当前项目"><div className="note">
+      {projectName && <>
+        <State loading={current.loading && !current.data} error={current.error} retry={current.reload} />
+        {!current.error && matches?.length === 0 && <p>当前项目清单没有名为「{projectName}」的项目。</p>}
+        {!current.error && Boolean(matches?.length) && <>
+          <p>当前项目清单有同名项目。创建归属请查阅上方的创建记录。</p>
+          {matches?.map(project => <div key={project.id}>
+            {attributable.has(project.id) ? project.title :
+              <button className="link" type="button" onClick={() => open('mission', project.id)}>{project.title}</button>}
+            <span className="source-note"> · {project.id}</span>
+          </div>)}
+        </>}
+      </>}
+      <button className="link" type="button" onClick={() => navigate('missions', new URLSearchParams({ kind: 'project', ...(projectName ? { q: projectName } : {}) }))}>查看项目清单</button>
+    </div></Section>}
+    {run.target_kind === 'work' && <Section title="关联工作"><div className="note">
+      <p>如果这项工作是误派发的，请在工作详情将业务状态改为「已取消」。</p>
+      <button className="link" type="button" onClick={() => open('work', run.target)}>打开关联工作</button>
+    </div></Section>}
+  </>
 }
 
 export function RunDetail({ id }: { id: string }) {
@@ -463,6 +587,7 @@ export function RunDetail({ id }: { id: string }) {
   const instruction = run.checkpoint
   const waiting = run.waiting
   const waitLabel = queueLabels[waiting?.code]?.[0]
+  const historical: HistoricalRunReview | undefined = run.historical_review
   const visibleRunError = run.status === 'queued' && waitLabel ? undefined : run.error
   const modelFacts: [string, ReactNode][] = [
     ['已解析模型', model?.model ? <>{model.preset_id ? `${model.preset_id} · ` : ''}<code>{model.model}</code>{model.effort ? ` · ${model.effort}` : ''}{model.locked ? ' · 已锁定' : ''}</> : '沿用 Runtime 默认配置'],
@@ -487,14 +612,14 @@ export function RunDetail({ id }: { id: string }) {
     <div className="row operations-targets"><RunTag run={run} showStatus /></div>
     {run.prompt && <p className="desc operations-preserve">{run.prompt}</p>}
     {runRecord.error && <ErrorNote>{runRecord.error}</ErrorNote>}
-    {confirmedExitNeedsCheckpoint(run) && <p className="source-note operations-error-line">进程已退出，业务结果待核对。</p>}
-    {visibleRunError && <ErrorNote>{visibleRunError}</ErrorNote>}
+    {historical && <HistoricalRunFacts review={historical} run={run} />}
+    {visibleRunError && (!historical || visibleRunError.includes('reminder unavailable:')) && <ErrorNote>{visibleRunError}</ErrorNote>}
     {error && <ErrorNote>{error}</ErrorNote>}
-    {waitLabel && <Section title={waitLabel}><div className="note">
+    {waitLabel && !historical && <Section title={waitLabel}><div className="note">
       <QueueExplanation reason={waiting} runID={run.id} shownMessage={visibleRunError} />
     </div></Section>}
     <Facts entries={[
-      ['Run', <code>{run.id}</code>], ['关联责任', <TargetLink row={run} />], ['执行载体', run.execution_ref || undefined],
+      ['Run', <code>{run.id}</code>], ['关联责任', historical && run.target_kind === 'work' ? undefined : <TargetLink row={run} />], ['执行载体', run.execution_ref || undefined],
       ...modelFacts,
       ['原生会话', session?.native_id ? <code>{session.native_id}</code> : sessionID ? '尚未获取原生 Session ID' : undefined],
       ['请求时间', stamp(run.requested_at || run.created_at)], ['提交时间', stamp(run.submitted_at)],
@@ -524,9 +649,10 @@ export function RunDetail({ id }: { id: string }) {
       <div className="note"><p>确认进程实际已结束，并对照外部结果检查未处理的输入。</p>
         <label className="operations-check"><input className="check" type="checkbox" checked={inactive} onChange={event => setInactive(event.target.checked)} /> 我已确认原执行不再运行</label>
         <label className="operations-check"><input className="check" type="checkbox" checked={retry} onChange={event => setRetry(event.target.checked)} /> 将未处理的输入重新入队</label>
+        {historical && <p className="source-note">默认保留输入供查阅。仅在确认仍需执行时勾选重新入队。</p>}
       </div>
       <div className="modal-actions">
-        <button className="btn" type="button" onClick={() => setControl('')}>取消</button>
+        <button className="btn" type="button" onClick={() => { setControl(''); setInactive(false); setRetry(false) }}>取消</button>
         <button className="btn primary" type="button" disabled={!inactive || Boolean(busy)} onClick={async () => {
           if (await act(`${path}/reconcile`, '已登记核对结果', { confirmed_inactive: inactive, retry })) {
             setControl(''); setInactive(false); setRetry(false)
@@ -627,10 +753,8 @@ export function Settings() {
         {doctor?.scm_error && <div className="panel-row"><ErrorNote>{doctor.scm_error}</ErrorNote></div>}
         {['gitlab', 'gerrit'].map(provider => {
           const binding = doctor?.scm?.find(source => source.provider === provider)
-          const transport = binding?.configured ? scmTransports[binding.transport] : undefined
-          const instance = binding?.instance ? [binding.instance, transport].filter(Boolean).join(' · ') : ''
-          return <SettingsRow key={provider} label={`${sourceName(provider)} Discovery / Watch`}
-            desc={instance || (provider === 'gitlab' ? '自动发现 · 缓存状态' : 'Change / Patchset / Review')}>
+          return <SettingsRow key={provider} label={`${discoveryProviderName(provider)} 列表检查`}
+            desc={binding && <ScmSourceFacts source={binding} />}>
             {binding ? <ScmTag source={binding} /> : <Tag>未知</Tag>}
           </SettingsRow>
         })}

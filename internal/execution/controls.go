@@ -8,7 +8,7 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-const cancellationPending = "cancellation requested. Verify that the execution stopped"
+const cancellationPending = platform.CancellationPendingError
 
 // Launch and explicit controls share this per-run lock across their external calls.
 // SQLite transactions remain short, and unrelated executions can proceed concurrently.

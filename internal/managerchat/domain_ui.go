@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -39,7 +40,7 @@ var browserCursor = regexp.MustCompile(`^[A-Za-z0-9_=.:-]{1,768}$`)
 var browserPageFilters = map[string]map[string][]string{
 	"overview": {
 		"homeWork": {"all", "running", "waiting", "queued", "reconcile", "other"}, "homeScope": {"mine", "review"},
-		"homeDelivery": {"all", "unrequested", "pending", "feedback", "ready", "unconfirmed", "sync"},
+		"homeDelivery": {"open", "all", "unrequested", "pending", "feedback", "ready", "unconfirmed", "sync"}, "homeFocusOffset": nil,
 	},
 	"delivery": {
 		"scope": {"mine", "review", "all", "hidden"}, "view": {"open", "all", "ready", "unrequested", "feedback", "unconfirmed", "pending", "merged", "unknown", "sync", "rollback"},
@@ -55,7 +56,8 @@ var browserPageFilters = map[string]map[string][]string{
 	"missions": {"kind": {"goal", "project", "service"}, "status": {"open", "active", "paused", "done", "cancelled"}, "q": nil, "cursor": nil},
 	"plans":    {"period": {"week", "month", "half", "history"}, "cursor": nil},
 	"activity": {
-		"tab":    {"all", "results", "external", "operations", "runs", "pending", "diagnostics"},
+		"tab":  {"all", "results", "external", "operations", "runs", "pending", "diagnostics"},
+		"runs": {"in-progress", "reconcile"}, "inputs": {"all"},
 		"target": nil, "target_kind": {"manager", "work", "artifact", "mission"}, "kind": nil, "category": {"planning"},
 	},
 	"settings": {"panel": {"scm", "feishu", "models", "concurrency", "runtime", "appearance", "environment"}},
@@ -93,7 +95,7 @@ func browserOperations() []managerops.Operation {
 	}
 	return []managerops.Operation{
 		{Name: "ui.navigate", BrowserOnly: true, Path: map[string]managerops.Field{"page": requiredEnum(browserPages)}, Query: query,
-			Description: "Open a Web page and optionally apply its supported list filters, view, sort or cursor. Use only filters belonging to that page. Omit cursor to return to the first page; never invent cursors."},
+			Description: "Open a Web page and optionally apply its supported list filters, view, sort or cursor. Use only filters belonging to that page. Omit cursor to return to the first page and never invent cursors. Overview's weekly focus starts at homeFocusOffset=0 and advances by three. Activity's pending tab shows waiting inputs by default and all unsettled inputs with inputs=all."},
 		{Name: "ui.search", BrowserOnly: true, Query: map[string]managerops.Field{"q": {Type: "string"}}, Description: "Open the Web global search with an optional search term."},
 		{Name: "ui.theme", BrowserOnly: true, Path: map[string]managerops.Field{"theme": requiredEnum(browserThemes)}, Description: "Set the Web browser's visual theme."},
 		{Name: "ui.refresh", BrowserOnly: true, Description: "Refresh displayed PMC data in the current tab without changing records."},
@@ -141,6 +143,11 @@ func prepareBrowserAction(ctx context.Context, q factQueries, call managerops.In
 		}
 		switch page {
 		case "overview":
+			if offset := query["homeFocusOffset"]; offset != "" {
+				if _, err := strconv.ParseUint(offset, 10, 53); err != nil {
+					return invalid()
+				}
+			}
 			if query["homeWork"] != "" && (query["homeScope"] != "" || query["homeDelivery"] != "") {
 				return invalid()
 			}
@@ -162,10 +169,19 @@ func prepareBrowserAction(ctx context.Context, q factQueries, call managerops.In
 				query["mission_id"] = mission.ID
 			}
 		case "activity":
-			if query["category"] == "planning" && query["tab"] == "" {
-				query["tab"] = "operations"
+			if query["tab"] == "" {
+				switch {
+				case query["runs"] != "":
+					query["tab"] = "runs"
+				case query["inputs"] != "":
+					query["tab"] = "pending"
+				case query["category"] == "planning":
+					query["tab"] = "operations"
+				}
 			}
 			if query["category"] != "" && query["tab"] != "operations" ||
+				query["runs"] != "" && query["tab"] != "runs" ||
+				query["inputs"] != "" && query["tab"] != "pending" ||
 				query["target_kind"] != "" && !slices.Contains([]string{"runs", "pending", "diagnostics"}, query["tab"]) {
 				return invalid()
 			}

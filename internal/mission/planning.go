@@ -213,10 +213,7 @@ func (s store) listPlans(w http.ResponseWriter, r *http.Request) {
 	search := []string{"title", "summary_md", "expected_outcomes"}
 	query := r.URL.Query()
 	if window := query.Get("window"); oneOf(window, "week", "month", "half") {
-		const upcoming = `status<>'archived' AND period_end>=date('now') AND (
-			CASE WHEN scope IN ('week','month','half') THEN scope
-			WHEN julianday(period_end)-julianday(period_start)<7 THEN 'week'
-			WHEN julianday(period_end)-julianday(period_start)<31 THEN 'month' ELSE 'half' END)=?`
+		const upcoming = `status<>'archived' AND period_end>=date('now') AND (` + platform.PlanWindowSQL + `)=?`
 		s.list(w, r, "plans", filters, search, upcoming, window)
 		return
 	}

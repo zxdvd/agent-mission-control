@@ -5,6 +5,8 @@ import type { Row } from './shared'
 import { DeliveryLabel, Freshness } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
 import { RunTag, runTitle, scheduleTitle, useList } from './operations-ui'
+import { retainedInputLabel, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
+import type { WorkNextStep } from './work-continuation'
 import './planning.css'
 
 type Page = { items: Row[]; next_cursor?: string }
@@ -26,6 +28,7 @@ const operations: Choices = {
   waiting: { title: '等待', icon: 'clock' },
   other: { title: '待安排', icon: 'circle' },
 }
+const operationalStatuses: Choices = { ...operations, parked: { ...operations.waiting, title: retainedInputLabel } }
 const missionKinds: Choices = {
   goal: { title: '长期目标', icon: 'target' },
   project: { title: '项目', icon: 'box' },
@@ -75,6 +78,9 @@ function list(path: string, signal: AbortSignal) { return api<Page>(path, { sign
 function StateTag({ value, options }: { value: string; options: Choices }) {
   const item = options[value] ?? { title: value || '未知' }
   return <span className={`tag ${item.color ?? ''}`}>{item.title}</span>
+}
+function WorkOperationalTag({ work }: { work: Row }) {
+  return <StateTag value={work.operational_reason === 'parked' ? 'parked' : work.operational} options={operationalStatuses} />
 }
 function TargetLink({ kind, id, children }: { kind: string; id: string; children?: ReactNode }) {
   const app = useApp()
@@ -151,7 +157,7 @@ export function Work() {
         {missions.data?.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
       </select>
       <span className="grow" />
-      {loadingWork.data && !error && <span className="tiny muted">{items.length} 项工作</span>}
+      {loadingWork.data && !error && <span className="tiny muted">{cursor || loadingWork.data.next_cursor ? '本页 ' : ''}{items.length} 项工作</span>}
     </div>
     <div className="panel worklist">
       <State error={error} loading={loading && items.length === 0} empty={!items.length && '暂无匹配的工作'} retry={loadingWork.reload} />
@@ -159,21 +165,26 @@ export function Work() {
         const rows = items.filter(work => work.status === group)
         return rows.length ? <Fragment key={group}>
           <div className="group-label"><Icon name={item.icon} size="sm" />{item.title}<span className="faint num">{rows.length}</span></div>
-          {rows.map(work => <button type="button" className="work-row planning-button-row" key={work.id} onClick={() => open('work', work.id)}>
-            <span className={`status-icon ${item.color ?? ''}`}><Icon name={item.icon} /></span>
-            <span className="grow planning-row-primary">
-              <span className="work-name">{work.title}</span>
-              <span className="meta"><span className="mono">{work.id}</span>
-                {work.delivery?.total > 0 && <span><Icon name="git" size="sm" /> {work.delivery.merged}/{work.delivery.total} 已合并 · {work.delivery.deployed}/{work.delivery.total} 确认部署</span>}
-                <span title={displayDate(work.updated_at, true)}>{relative(work.updated_at)}</span>
+          {rows.map(work => {
+            const next = work.next_step ? workNextStepText(work.next_step)
+              : work.continuation_md || work.phase || (work.next_due_at && displayDate(work.next_due_at, true)) ||
+                (work.operational_reason === 'parked' && '等待后续安排')
+            return <button type="button" className="work-row planning-button-row" key={work.id} onClick={() => open('work', work.id)}>
+              <span className={`status-icon ${item.color ?? ''}`}><Icon name={item.icon} /></span>
+              <span className="grow planning-row-primary">
+                <span className="work-name">{work.title}</span>
+                <span className="meta"><span className="mono">{work.id}</span>
+                  {work.delivery?.total > 0 && <span><Icon name="git" size="sm" /> {work.delivery.merged}/{work.delivery.total} 已合并 · {work.delivery.deployed}/{work.delivery.total} 确认部署</span>}
+                  <span title={displayDate(work.updated_at, true)}>{relative(work.updated_at)}</span>
+                </span>
               </span>
-            </span>
-            <span className="small muted truncate work-mission">{work.mission_id ? missionTitles.get(work.mission_id) ?? work.mission_id : '未归属'}</span>
-            <span className="small muted truncate work-next" title={work.continuation_md || work.operational_reason}>{work.continuation_md || work.phase || (work.next_due_at && displayDate(work.next_due_at, true)) || '—'}</span>
-            <span className="tags">{work.status === 'open' && work.operational
-              ? <StateTag value={work.operational} options={operations} />
-              : <StateTag value={work.status} options={workStates} />}</span>
-          </button>)}
+              <span className="small muted truncate work-mission">{work.mission_id ? missionTitles.get(work.mission_id) ?? work.mission_id : '未归属'}</span>
+              <span className="small muted truncate work-next" title={next || work.operational_reason}>{next || '—'}</span>
+              <span className="tags">{work.status === 'open' && work.operational
+                ? <WorkOperationalTag work={work} />
+                : <StateTag value={work.status} options={workStates} />}</span>
+            </button>
+          })}
         </Fragment> : null
       })}
       <Pages cursor={cursor} next={loadingWork.data?.next_cursor} choose={value => choose({ cursor: value }, true)} />
@@ -709,11 +720,11 @@ function WorkProgress({ work, onCancel }: { work: Row; onCancel(): void }) {
   </form>
 }
 
-function ContinuationLinks({ path, kind, label, icon, title }: { path: string; kind: string; label: string; icon: string; title(row: Row): ReactNode }) {
+function ContinuationLinks({ path, kind, label, icon, title, exclude }: { path: string; kind: string; label: string; icon: string; title(row: Row): ReactNode; exclude?: string }) {
   const records = useList(path)
   if (records.error) return <button className="link" type="button" onClick={records.reload}>重试读取{label}</button>
   return <>
-    {records.data?.items.map(row => <TargetLink key={row.id} kind={kind} id={row.id}>
+    {records.data?.items.filter(row => row.id !== exclude).map(row => <TargetLink key={row.id} kind={kind} id={row.id}>
       <span className="row"><Icon size="sm" name={icon} />{title(row)}</span>
     </TargetLink>)}
     {records.previous && <button className="link" type="button" onClick={records.previous}>上一组{label}</button>}
@@ -721,7 +732,7 @@ function ContinuationLinks({ path, kind, label, icon, title }: { path: string; k
   </>
 }
 
-function WorkContinuationLinks({ work }: { work: Row }) {
+function WorkContinuationLinks({ work, evidenceArtifactID }: { work: Row; evidenceArtifactID?: string }) {
   const target = { target_kind: 'work', target: work.id, limit: '4' }
   return <div className="continuation-links">
     {work.status === 'open' && <>
@@ -729,7 +740,7 @@ function WorkContinuationLinks({ work }: { work: Row }) {
         title={run => <>{runTitle(run)} <RunTag run={run} /></>} />
       <ContinuationLinks path={endpoint('/schedules', { ...target, state: 'active' })} kind="schedule" label="安排" icon="clock" title={scheduleTitle} />
       <ContinuationLinks path={endpoint('/artifacts', { primary_followup_work_id: work.id, management_mode: 'managed', limit: '4' })}
-        kind="artifact" label="事件接续" icon="git" title={artifact => `${artifact.title || artifact.id} · 事件接续`} />
+        kind="artifact" label="事件接续" icon="git" exclude={evidenceArtifactID} title={artifact => `${artifact.title || artifact.id} · 事件接续`} />
     </>}
     <ContinuationLinks path={endpoint('/attentions', { target_type: 'work', target_id: work.id, state: 'open', limit: '4' })}
       kind="attention" label="待决定事项" icon="alert" title={attention => `待决定 · ${attention.question}`} />
@@ -747,6 +758,7 @@ export function WorkDetail({ id }: DetailProps) {
   const mutation = useMutation()
   const work = data.data
   if (!work) return <State loading={data.loading} error={data.error} retry={data.reload} />
+  const step: WorkNextStep | undefined = work.next_step
   return <div className="planning-detail">
     <State error={data.error} retry={data.reload} />
     <div className="eyebrow">{mission.data?.title ?? (missionID ? missionID : '未归属')}</div>
@@ -758,8 +770,12 @@ export function WorkDetail({ id }: DetailProps) {
         reload={() => { setEdit(false); data.reload() }}><WorkFields work={work} /></RecordForm>
     </Section> : <>
       <Section title="实际接续安排">
-        <div className="continuation-box"><div className="row"><Icon name="link" size="sm" /><span className="grow">{work.continuation_md ? '已记录接续' : '暂无接续摘要'}</span>{work.operational && <StateTag value={work.operational} options={operations} />}<button type="button" className="link" onClick={() => setEdit(true)}>编辑接续</button></div>
-          <WorkContinuationLinks work={work} />
+        <div className="continuation-box"><div className="row"><Icon name="link" size="sm" /><span className="grow">{step ? workNextStepText(step) : work.continuation_md ? '已记录接续' : '暂无接续摘要'}</span>{work.operational && <WorkOperationalTag work={work} />}<button type="button" className="link" onClick={() => setEdit(true)}>编辑接续</button></div>
+          <WorkContinuationLinks work={work} evidenceArtifactID={step?.artifact_id} />
+          {step && <>
+            <div className="small muted"><TargetLink kind="artifact" id={step.artifact_id}>{step.artifact_title}</TargetLink> · {workLifecycleLabels[step.kind]} · {workLifecycleSources[step.source]} · {displayDate(step.recorded_at, true)}</div>
+            <div className="tiny muted">较早的接续记录 · {displayDate(step.handoff_at, true)}</div>
+          </>}
           {work.continuation_md && <RichText value={work.continuation_md} />}
           {work.next_due_at && <div className="tiny muted">下次安排 · {displayDate(work.next_due_at, true)}</div>}
         </div>
@@ -793,7 +809,7 @@ export function WorkDetail({ id }: DetailProps) {
         <WorkArtifacts work={work} allowEdit />
         <WorkDependencies work={work} />
         <LinkedRows path={endpoint('/schedules', { target_kind: 'work', target: work.id, state: 'active' })} label="未来安排" kind="schedule" icon="clock" title={schedule => schedule.prompt || displayDate(schedule.next_due_at, true)} />
-        <LinkedRows path={endpoint('/attentions', { target_type: 'work', target_id: work.id, state: 'open' })} label="需要你参与" kind="attention" icon="alert" title={attention => attention.question} />
+        <LinkedRows path={endpoint('/attentions', { target_type: 'work', target_id: work.id, state: 'open' })} label="待回答问题" kind="attention" icon="alert" title={attention => attention.question} />
       </>}
     </>}
     {work.id !== id && <button type="button" className="link" onClick={() => open('work', work.id)}>打开完整 ID 的详情</button>}

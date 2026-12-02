@@ -177,6 +177,17 @@
   text-align: left;
 }
 
+.drawer-return {
+  align-self: flex-start;
+  max-width: calc(100% - 32px);
+  min-height: 28px;
+  margin: 4px 16px 0;
+}
+
+.drawer-return .ic {
+  transform: rotate(180deg);
+}
+
 .modal .request-state {
   margin-block: 0.75rem;
 }

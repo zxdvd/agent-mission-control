@@ -110,6 +110,23 @@ func TestGitLabDiscoveryPersistsOnlyExplicitDatedLifecycleWithoutDetail(t *testi
 	if blockedReads.Load() < 4 {
 		t.Fatal("fixture did not block all Watch details")
 	}
+	var status struct {
+		Items []struct {
+			Provider          string `json:"provider"`
+			DiscoveryCoverage string `json:"discovery_coverage"`
+			LastSuccessAt     string `json:"last_success_at"`
+		}
+	}
+	request(t, handler, http.MethodGet, "/discovery", "", http.StatusOK, &status)
+	var coverage, checked string
+	for _, source := range status.Items {
+		if source.Provider == "gitlab" {
+			coverage, checked = source.DiscoveryCoverage, source.LastSuccessAt
+		}
+	}
+	if coverage != "confirmed" || checked != initial.LastSuccessAt {
+		t.Fatalf("want confirmed GitLab list coverage at %s after detail failures, got %q at %q", initial.LastSuccessAt, coverage, checked)
+	}
 
 	refreshing.Store(true)
 	request(t, handler, http.MethodPost, "/discovery/refresh?provider=gitlab", "", http.StatusAccepted, nil)

@@ -146,10 +146,12 @@ The CLI can list ongoing changes, confirmed merge candidates or the assigned rev
 ```sh
 ./bin/pmc delivery --audience mine --view open --json
 ./bin/pmc delivery --audience mine --view ready --json
-./bin/pmc delivery --audience review --merge open --json
+./bin/pmc delivery --audience review --view open --json
 ```
 
 Delivery returns `items` and `coverage`. Use `coverage.confirmed_zero` for the empty ready-to-merge view. A source that is unconfigured, still syncing, or inaccessible can return an empty list while the actual count is unknown.
+
+In diagnostics, each provider reports the coverage of its last list check. An individual change can still have an older detail snapshot. Open the affected MR or CR to see the last detail error and request a refresh for that change.
 
 ## Backup and restore
 
@@ -204,6 +206,8 @@ For a new execution, an explicit `--cwd` overrides the project's directory. A re
 Changing the project directory affects new dispatches and future schedule occurrences. A manual request or schedule occurrence that has already queued with a project directory keeps that directory.
 
 For a separate chat assignment, select **新建独立委托** and describe the new work. For an explicit Manager Run, use `pmc run dispatch --manager default --independent --prompt 'Describe the new task'`. This command uses the Manager slot and creates a separate execution scope, leaving any earlier missing checkpoint available for reconciliation.
+
+For an older Run that ended without a checkpoint, open its execution detail or use `pmc run get RUN_ID --json`. On the original host, PMC can recover a recorded connection error if the matching Codex session log is still available. The `historical_review` field lists any project creation attributed to that Run. To retire a mistaken dispatch, cancel the associated Work and reconcile the Run after confirming it is inactive. Leave retry off to preserve the original input without scheduling it again.
 
 After upgrading from `5d2489a`, the receipt for a Manager follow-up accepted on the same binding may still show the earlier run ID. Use Pending or `pmc pending list --target-kind manager --target default --json` to find the original input, and keep it queued to avoid a duplicate independent dispatch. After confirming the earlier run's terminals are inactive and checking its external results, run `pmc run reconcile RUN_ID --confirmed-inactive --retry=false`. The scheduler can then claim the original queued follow-up once when a slot is available.
 

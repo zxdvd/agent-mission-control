@@ -40,6 +40,8 @@ type Work struct {
 	Delivery          workDelivery   `json:"delivery"`
 	Artifacts         []artifactLink `json:"artifacts,omitempty"`
 	Dependencies      []dependency   `json:"dependencies,omitempty"`
+
+	NextStep *platform.WorkNextStep `json:"next_step,omitempty"`
 }
 
 type workDelivery struct {
@@ -149,7 +151,13 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 		args = append(args, p.time, p.id)
 	}
 	query += " ORDER BY created_at DESC,id DESC LIMIT ?"
-	rows, err := s.db.QueryContext(ctx, query, append(args, p.limit+1)...)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		respond(w, 0, nil, err)
+		return
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, query, append(args, p.limit+1)...)
 	if err != nil {
 		respond(w, 0, nil, err)
 		return
@@ -171,41 +179,66 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 	}
 	result := paginate(items, p, func(w Work) (string, string) { return w.CreatedAt, w.ID })
 	for i := range result.Items {
-		if err := summarizeWork(ctx, s.db, &result.Items[i], env(q)); err != nil {
+		if err := summarizeWork(ctx, tx, &result.Items[i], env(q)); err != nil {
+			respond(w, 0, nil, err)
+			return
+		}
+		if err := readWorkNextStep(ctx, tx, &result.Items[i]); err != nil {
 			respond(w, 0, nil, err)
 			return
 		}
 	}
-	respond(w, http.StatusOK, result, nil)
+	respond(w, http.StatusOK, result, tx.Commit())
 }
 
 func (s service) workDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	item, err := getWork(ctx, s.db, chi.URLParam(r, "id"))
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		respond(w, 0, nil, err)
+		return
+	}
+	defer tx.Rollback()
+	item, err := getWork(ctx, tx, chi.URLParam(r, "id"))
 	if err == nil {
-		err = s.db.QueryRowContext(ctx, platform.WorkOperationalSQL+
+		err = tx.QueryRowContext(ctx, platform.WorkOperationalSQL+
 			"SELECT state, reason, next_due_at FROM categorized WHERE id=?", item.ID).
 			Scan(&item.Operational, &item.OperationalReason, &item.NextDueAt)
 	}
 	if err == nil {
-		err = summarizeWork(ctx, s.db, &item, env(r.URL.Query()))
+		err = summarizeWork(ctx, tx, &item, env(r.URL.Query()))
 	}
 	if err == nil {
-		item.Artifacts, err = readLinks(ctx, s.db, item.ID, "")
+		item.Artifacts, err = readLinks(ctx, tx, item.ID, "")
 	}
 	if err == nil {
-		item.Dependencies, err = readDependencies(ctx, s.db, item.ID)
+		err = readWorkNextStep(ctx, tx, &item)
+	}
+	if err == nil {
+		item.Dependencies, err = readDependencies(ctx, tx, item.ID)
+	}
+	if err == nil {
+		err = tx.Commit()
 	}
 	respond(w, http.StatusOK, item, err)
 }
 
 func summarizeWork(ctx context.Context, db queryer, item *Work, environment string) error {
 	item.Delivery.Environment = environment
-	return db.QueryRowContext(ctx, `SELECT count(*), COALESCE(sum(json_extract(a.snapshot_json,'$.merge')='merged'),0),
+	return db.QueryRowContext(ctx, `SELECT count(*), COALESCE(sum((`+mergeStateSQL+`)='merged'),0),
 		COALESCE(sum((`+deploymentStateSQL+`)='confirmed'),0)
 		FROM artifact_links l JOIN artifacts a ON l.artifact_id=a.id
 		WHERE l.work_id=? AND l.relation='produces' AND a.kind IN ('gitlab_mr','gerrit_change','commit','code')`, environment, item.ID).
 		Scan(&item.Delivery.Total, &item.Delivery.Merged, &item.Delivery.Deployed)
+}
+
+func readWorkNextStep(ctx context.Context, db queryer, item *Work) error {
+	if item.Status != "open" {
+		return nil
+	}
+	var err error
+	item.NextStep, err = platform.ReadWorkNextStep(ctx, db, item.ID, item.Continuation)
+	return err
 }
 
 func (s service) createWork(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +317,11 @@ func saveWorkInTx(ctx context.Context, tx *sql.Tx, id string, in workInput) (Wor
 	}
 	if err != nil {
 		return Work{}, err
+	}
+	if before.Continuation != after.Continuation {
+		if err := platform.Activity(ctx, tx, platform.WorkHandoffSaved, after.ID, "Saved Work handoff"); err != nil {
+			return Work{}, err
+		}
 	}
 	if creating || after.Revision != before.Revision {
 		kind := "work.updated"

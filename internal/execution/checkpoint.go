@@ -126,7 +126,11 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 			return Run{}, err
 		}
 		if strings.HasPrefix(r.scope, "work:") {
-			if _, err := tx.ExecContext(ctx, "UPDATE work_items SET continuation_md=?,revision=revision+1,updated_at=? WHERE id=?", followup, nowText, strings.TrimPrefix(r.scope, "work:")); err != nil {
+			workID := strings.TrimPrefix(r.scope, "work:")
+			if _, err := tx.ExecContext(ctx, "UPDATE work_items SET continuation_md=?,revision=revision+1,updated_at=? WHERE id=?", followup, nowText, workID); err != nil {
+				return Run{}, err
+			}
+			if err := platform.Activity(ctx, tx, platform.WorkHandoffSaved, workID, "Saved Work handoff"); err != nil {
 				return Run{}, err
 			}
 		}

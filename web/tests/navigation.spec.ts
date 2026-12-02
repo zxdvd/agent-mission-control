@@ -30,6 +30,11 @@ test('sidebar counts open records and marks unavailable SCM coverage as unknown'
   await expect(nav.getByRole('button', { name: '总览', exact: true }).getByText(String(before.attentions + 1), { exact: true })).toBeVisible()
   await expect(nav.getByRole('button', { name: '工作事项', exact: true }).getByText(String(before.work + 1), { exact: true })).toBeVisible()
   await expect(nav.getByRole('button', { name: '代码交付', exact: true }).getByText('—', { exact: true })).toBeVisible()
+  await nav.getByRole('button', { name: '工作事项', exact: true }).click()
+  await expect(page.getByRole('button', { name: /侧栏计入的工作/ })).toBeVisible()
+  await expect(page.getByText('侧栏未计入的工作')).toHaveCount(0)
+  await page.getByRole('main').getByRole('button', { name: '全部', exact: true }).click()
+  await expect(page.getByRole('button', { name: /侧栏未计入的工作/ })).toBeVisible()
 })
 
 test('a preview-format delivery link restores its scope, filter and drawer tab', async ({ page, request }) => {
@@ -47,7 +52,7 @@ test('a preview-format delivery link restores its scope, filter and drawer tab',
     scope: 'review', view: 'feedback', project: 'stale', verification: 'historical', review: 'approved',
     platform: 'gitlab', sort: 'observed', compact: '1',
   })
-  await expect(page.getByRole('button', { name: '待我评审', exact: false }).first()).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: '指派给我评审', exact: false }).first()).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('a preview merged-review link adds a historical merge filter unless one was supplied', async ({ page }) => {
@@ -103,4 +108,92 @@ test('Escape restores focus through a search overlay and a directly linked drawe
   await page.keyboard.press('Escape')
   await expect(drawer).toBeHidden()
   await expect(page.locator('#content')).toBeFocused()
+})
+
+test('closing related work returns to its project and restores the originating row', async ({ page, request }) => {
+  const background = Array.from({ length: 45 }, (_, index) => `项目背景第 ${index + 1} 段`).join('\n\n')
+  const project = await record(request, 'missions', { title: '关联工作导航项目', kind: 'project', context_md: background })
+  const first = await record(request, 'work', { title: '关联工作的第一项', mission_id: project.id })
+  const second = await record(request, 'work', { title: '关联工作的第二项', mission_id: project.id })
+  const query = new URLSearchParams({ kind: 'project', q: project.title })
+  const list = `/#/missions?${query}`
+  await page.goto(list)
+  await connect(page)
+
+  const projectRow = page.getByRole('main').getByRole('button', { name: new RegExp(project.title) })
+  await projectRow.focus()
+  await page.keyboard.press('Enter')
+  const projectDrawer = page.getByRole('dialog', { name: '目标与项目详情' })
+  await expect(projectDrawer.getByRole('heading', { name: project.title })).toBeVisible()
+  const projectURL = page.url()
+  const firstRow = projectDrawer.getByRole('button', { name: new RegExp(first.title) })
+  const secondRow = projectDrawer.getByRole('button', { name: new RegExp(second.title) })
+  const workDrawer = page.getByRole('dialog', { name: '工作详情' })
+
+  await firstRow.focus()
+  await expect(firstRow).toBeInViewport()
+  await page.keyboard.press('Enter')
+  await expect(workDrawer.getByRole('heading', { name: first.title })).toBeVisible()
+  await workDrawer.getByRole('button', { name: '关闭详情' }).click()
+  await expect(page).toHaveURL(projectURL)
+  await expect(firstRow).toBeFocused()
+  await expect(firstRow).toBeInViewport()
+
+  await secondRow.focus()
+  await page.keyboard.press('Enter')
+  await expect(workDrawer.getByRole('heading', { name: second.title })).toBeVisible()
+  await expect(workDrawer.getByRole('button', { name: `返回 ${project.title}` })).toBeVisible()
+  const linkedProject = workDrawer.getByRole('button', { name: project.title, exact: true })
+  await linkedProject.click()
+  await projectDrawer.getByRole('button', { name: `返回 ${second.title}` }).click()
+  await expect(linkedProject).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(secondRow).toBeFocused()
+
+  await page.goForward()
+  await expect(workDrawer.getByRole('heading', { name: second.title })).toBeVisible()
+  await page.goBack()
+  await expect(secondRow).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page).toHaveURL(list)
+  await expect(projectRow).toBeFocused()
+  await expect(page.getByRole('searchbox', { name: '搜索目标与项目' })).toHaveValue(project.title)
+  await expect(page.getByRole('combobox', { name: '筛选目标类型' })).toHaveValue('project')
+})
+
+test('a reloaded nested detail keeps its return history and a standalone link closes to its list', async ({ page, context, request }) => {
+  const project = await record(request, 'missions', { title: '刷新后返回的项目', kind: 'project' })
+  const work = await record(request, 'work', { title: '刷新后可返回的工作', mission_id: project.id })
+  const list = '/#/missions?kind=project'
+  const projectLink = `/#/missions/mission/${project.id}?kind=project`
+  await page.goto(projectLink)
+  await connect(page)
+
+  const projectDrawer = page.getByRole('dialog', { name: '目标与项目详情' })
+  await projectDrawer.getByRole('button', { name: new RegExp(work.title) }).click()
+  const workDrawer = page.getByRole('dialog', { name: '工作详情' })
+  await workDrawer.getByRole('button', { name: '产物与证据' }).click()
+  await expect(page).toHaveURL(/detailTab=verification/)
+  const standaloneLink = page.url()
+
+  await page.reload()
+  await expect(workDrawer.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-pressed', 'true')
+  await workDrawer.getByRole('button', { name: '打开 Manager Chat' }).click()
+  const chat = page.getByRole('dialog', { name: 'Manager Chat' })
+  await chat.getByRole('button', { name: '完整页面' }).click()
+  await expect(page).toHaveURL('/#/manager')
+  await page.getByRole('button', { name: '最小化 Manager Chat' }).click()
+  await expect(workDrawer.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-pressed', 'true')
+  await workDrawer.getByRole('button', { name: `返回 ${project.title}` }).click()
+  await expect(page).toHaveURL(projectLink)
+  await expect(projectDrawer.getByRole('heading', { name: project.title })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page).toHaveURL(list)
+
+  const standalone = await context.newPage()
+  await standalone.goto(standaloneLink)
+  const standaloneDrawer = standalone.getByRole('dialog', { name: '工作详情' })
+  await expect(standaloneDrawer.getByRole('heading', { name: work.title })).toBeVisible()
+  await standaloneDrawer.getByRole('button', { name: '关闭详情' }).click()
+  await expect(standalone).toHaveURL(list)
 })

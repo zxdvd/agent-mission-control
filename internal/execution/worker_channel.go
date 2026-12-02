@@ -20,60 +20,16 @@ var codexThreadID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 // Codex can return a sandbox-denied tool result to the model without emitting
 // a command item to exec --json. Its own thread file still records that result.
 func (c runtimeConfig) codexWorkerRolloutError(r Run, threadID string) string {
-	if r.contextHash == "" || !codexThreadID.MatchString(threadID) {
+	if r.contextHash == "" {
 		return ""
-	}
-	root, err := os.OpenRoot(filepath.Join(c.store("codex"), "sessions"))
-	if err != nil {
-		return ""
-	}
-	defer root.Close()
-	paths, err := fs.Glob(root.FS(), "*/*/*/rollout-*-"+threadID+".jsonl")
-	if err != nil || len(paths) != 1 {
-		return ""
-	}
-	info, err := root.Stat(paths[0])
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	file, err := root.Open(paths[0])
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-
-	const recentBytes = 8 << 20
-	var offset int64
-	if info.Size() > recentBytes {
-		offset = info.Size() - recentBytes
-		if _, err := file.Seek(offset, io.SeekStart); err != nil {
-			return ""
-		}
-	}
-	scan := bufio.NewScanner(io.LimitReader(file, recentBytes))
-	scan.Buffer(make([]byte, 64<<10), recentBytes)
-	if offset != 0 {
-		scan.Scan() // Discard the potentially partial first record.
 	}
 	shellCalls := map[string]bool{}
 	var cause string
-	for scan.Scan() {
-		var event struct {
-			Type    string `json:"type"`
-			Payload struct {
-				Type   string `json:"type"`
-				Name   string `json:"name"`
-				CallID string `json:"call_id"`
-				Output string `json:"output"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal(scan.Bytes(), &event) != nil || event.Type != "response_item" || event.Payload.CallID == "" {
-			continue
-		}
+	scanCodexRollout(c.store("codex"), threadID, func(event rolloutItem) {
 		item := event.Payload
 		switch item.Type {
 		case "function_call":
-			if item.Name == "exec_command" || item.Name == "shell_command" || item.Name == "shell" {
+			if isCodexShell(item.Name) {
 				shellCalls[item.CallID] = true
 			}
 		case "function_call_output":
@@ -84,8 +40,68 @@ func (c runtimeConfig) codexWorkerRolloutError(r Run, threadID string) string {
 				}
 			}
 		}
-	}
+	})
 	return cause
+}
+
+type rolloutItem struct {
+	Timestamp string `json:"timestamp"`
+	Type      string `json:"type"`
+	Payload   struct {
+		Type      string `json:"type"`
+		Name      string `json:"name"`
+		CallID    string `json:"call_id"`
+		Arguments string `json:"arguments"`
+		Output    string `json:"output"`
+	} `json:"payload"`
+}
+
+func isCodexShell(name string) bool {
+	return name == "exec_command" || name == "shell_command" || name == "shell"
+}
+
+func scanCodexRollout(store, threadID string, visit func(rolloutItem)) {
+	if !codexThreadID.MatchString(threadID) {
+		return
+	}
+	root, err := os.OpenRoot(filepath.Join(store, "sessions"))
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	paths, err := fs.Glob(root.FS(), "*/*/*/rollout-*-"+threadID+".jsonl")
+	if err != nil || len(paths) != 1 {
+		return
+	}
+	info, err := root.Stat(paths[0])
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	file, err := root.Open(paths[0])
+	if err != nil {
+		return
+	}
+	defer file.Close()
+
+	const recentBytes = 8 << 20
+	var offset int64
+	if info.Size() > recentBytes {
+		offset = info.Size() - recentBytes
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			return
+		}
+	}
+	scan := bufio.NewScanner(io.LimitReader(file, recentBytes))
+	scan.Buffer(make([]byte, 64<<10), recentBytes)
+	if offset != 0 {
+		scan.Scan() // Discard the potentially partial first record.
+	}
+	for scan.Scan() {
+		var event rolloutItem
+		if json.Unmarshal(scan.Bytes(), &event) == nil && event.Type == "response_item" && event.Payload.CallID != "" {
+			visit(event)
+		}
+	}
 }
 
 func workerChannelError(server, contextHash, output string) string {

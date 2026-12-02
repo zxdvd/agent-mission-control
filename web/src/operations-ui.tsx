@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { api, Icon, listAll, useApp, useData } from './shared'
 import type { Row } from './shared'
 
-export type ListPage = { items: Row[]; next_cursor?: string }
+export type ListPage = { items: Row[]; next_cursor?: string; total_count?: number }
 type ExecutionProject = { id: string; title: string; default_cwd?: string }
 
 export function useExecutionProjects(enabled: boolean) {

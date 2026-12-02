@@ -9,15 +9,16 @@ import (
 )
 
 type deskWork struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	MissionID    string `json:"mission_id"`
-	MissionTitle string `json:"mission_title"`
-	Continuation string `json:"continuation"`
-	State        string `json:"state"`
-	Reason       string `json:"reason"`
-	NextDueAt    string `json:"next_due_at"`
-	RunError     string `json:"run_error,omitempty"`
+	ID           string        `json:"id"`
+	Title        string        `json:"title"`
+	MissionID    string        `json:"mission_id"`
+	MissionTitle string        `json:"mission_title"`
+	Continuation string        `json:"continuation"`
+	State        string        `json:"state"`
+	Reason       string        `json:"reason"`
+	NextDueAt    string        `json:"next_due_at"`
+	RunError     string        `json:"run_error,omitempty"`
+	NextStep     *WorkNextStep `json:"next_step,omitempty"`
 }
 
 type deskFocus struct {
@@ -31,12 +32,25 @@ type deskFocus struct {
 }
 
 type deskOps struct {
-	Active       int    `json:"active"`
-	Queued       int    `json:"queued"`
-	Reconcile    int    `json:"reconcile"`
-	LastDispatch string `json:"last_dispatch_at"`
-	NextDueAt    string `json:"next_due_at"`
+	Active        int    `json:"active"`
+	Queued        int    `json:"queued"`
+	WaitingInputs int    `json:"waiting_inputs"`
+	Reconcile     int    `json:"reconcile"`
+	LastDispatch  string `json:"last_dispatch_at"`
+	NextDueAt     string `json:"next_due_at"`
 }
+
+// The overview rollup and execution lists use these same populations.
+const (
+	RunInProgressSQL         = `status IN ('starting','running')`
+	CancellationPendingError = "cancellation requested. Verify that the execution stopped"
+	RunReconcileSQL          = `(needs_review OR status='unknown' OR (manual_hold AND error='` + CancellationPendingError + `'))`
+)
+
+// PlanWindowSQL classifies both explicitly scoped plans and older plans without a recognized scope.
+const PlanWindowSQL = `CASE WHEN scope IN ('week','month','half') THEN scope
+	WHEN julianday(period_end)-julianday(period_start)<7 THEN 'week'
+	WHEN julianday(period_end)-julianday(period_start)<31 THEN 'month' ELSE 'half' END`
 
 type deskPage struct {
 	Items          []deskWork     `json:"items"`
@@ -44,6 +58,7 @@ type deskPage struct {
 	Counts         map[string]int `json:"counts"`
 	Focus          []deskFocus    `json:"focus"`
 	FocusCount     int            `json:"focus_count"`
+	FocusOffset    int            `json:"focus_offset"`
 	AttentionCount int            `json:"attention_count"`
 	Operations     deskOps        `json:"operations"`
 	NextOffset     int            `json:"next_offset,omitempty"`
@@ -56,13 +71,15 @@ func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		Error(w, http.StatusBadRequest, "invalid_limit", err.Error())
 		return
 	}
-	offset := 0
-	if raw := q.Get("offset"); raw != "" {
-		offset, err = strconv.Atoi(raw)
-		if err != nil || offset < 0 {
-			Error(w, http.StatusBadRequest, "invalid_offset", "offset must be zero or a positive integer")
-			return
-		}
+	offset, valid := deskOffset(q.Get("offset"))
+	if !valid {
+		Error(w, http.StatusBadRequest, "invalid_offset", "offset must be zero or a positive integer")
+		return
+	}
+	focusOffset, valid := deskOffset(q.Get("focus_offset"))
+	if !valid {
+		Error(w, http.StatusBadRequest, "invalid_offset", "focus_offset must be zero or a positive integer")
+		return
 	}
 	state := q.Get("state")
 	switch state {
@@ -73,7 +90,7 @@ func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		Error(w, http.StatusBadRequest, "invalid_state", "invalid work desk state")
 		return
 	}
-	result, err := readDesk(r.Context(), db, state, limit, offset, q.Get("state") == "" && offset == 0)
+	result, err := readDesk(r.Context(), db, state, limit, offset, focusOffset, q.Get("state") == "" && offset == 0)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "read work desk", "error", err)
 		Error(w, http.StatusInternalServerError, "overview_unavailable", "could not read work desk")
@@ -82,7 +99,15 @@ func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	JSON(w, http.StatusOK, result)
 }
 
-func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset int, includeResume bool) (deskPage, error) {
+func deskOffset(raw string) (int, bool) {
+	if raw == "" {
+		return 0, true
+	}
+	offset, err := strconv.Atoi(raw)
+	return offset, err == nil && offset >= 0
+}
+
+func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focusOffset int, includeResume bool) (deskPage, error) {
 	result := deskPage{
 		Items: []deskWork{}, Focus: []deskFocus{}, Resume: []deskResume{},
 		Counts: map[string]int{"all": 0, "running": 0, "waiting": 0, "queued": 0, "reconcile": 0, "other": 0},
@@ -137,7 +162,19 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset int, 
 	if len(result.Items) > 0 && offset+len(result.Items) < result.Counts[state] {
 		result.NextOffset = offset + len(result.Items)
 	}
-	if err := readDeskSide(ctx, tx, &result); err != nil {
+	for i := range result.Items {
+		row := &result.Items[i]
+		if row.Reason == "unarranged" || row.Reason == "run" {
+			row.NextStep, err = ReadWorkNextStep(ctx, tx, row.ID, row.Continuation)
+			if err != nil {
+				return result, err
+			}
+		}
+	}
+	if err := readDeskFocus(ctx, tx, &result, focusOffset); err != nil {
+		return result, err
+	}
+	if err := readDeskCounters(ctx, tx, &result); err != nil {
 		return result, err
 	}
 	if includeResume {
@@ -159,7 +196,8 @@ const WorkOperationalSQL = `WITH facts AS (
 		EXISTS(SELECT 1 FROM attentions a WHERE a.target_type='work' AND a.target_id=w.id AND a.state='open') AS attention,
 		EXISTS(SELECT 1 FROM artifacts a WHERE a.primary_followup_kind='work' AND a.primary_followup_ref=w.id
 			AND a.management_mode='managed' AND a.hidden=0) AS managed,
-		EXISTS(SELECT 1 FROM pending_events p WHERE p.target_kind='work' AND p.target=w.id AND p.state IN ('queued','parked')) AS pending,
+		EXISTS(SELECT 1 FROM pending_events p WHERE p.target_kind='work' AND p.target=w.id AND p.state='queued') AS pending,
+		EXISTS(SELECT 1 FROM pending_events p WHERE p.target_kind='work' AND p.target=w.id AND p.state='parked') AS parked,
 		COALESCE(r.status,'') AS run_status, COALESCE(r.needs_review,0) AS needs_review,
 		COALESCE(substr(r.error,1,300),'') AS run_error
 	FROM work_items w LEFT JOIN missions m ON m.id=w.mission_id
@@ -178,18 +216,19 @@ const WorkOperationalSQL = `WITH facts AS (
 		WHEN scheduled THEN 'schedule'
 		WHEN attention THEN 'attention'
 		WHEN managed THEN 'external'
+		WHEN parked THEN 'parked'
 		ELSE 'unarranged' END AS reason
 	FROM facts
 ), categorized AS (
 	SELECT *, CASE reason
 		WHEN 'run' THEN 'running' WHEN 'reconcile' THEN 'reconcile'
 		WHEN 'queued_run' THEN 'queued' WHEN 'pending' THEN 'queued'
-		WHEN 'schedule' THEN 'waiting' WHEN 'attention' THEN 'waiting' WHEN 'external' THEN 'waiting'
+		WHEN 'schedule' THEN 'waiting' WHEN 'attention' THEN 'waiting' WHEN 'external' THEN 'waiting' WHEN 'parked' THEN 'waiting'
 		ELSE 'other' END AS state
 	FROM reasoned
 ) `
 
-func readDeskSide(ctx context.Context, tx *sql.Tx, result *deskPage) error {
+func readDeskFocus(ctx context.Context, tx *sql.Tx, result *deskPage, offset int) error {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT e.id, e.plan_id, substr(coalesce(nullif(e.title,''), w.title, m.title, e.target_id),1,240),
 			substr(e.expected_outcome,1,240), e.target_type, e.target_id, coalesce(w.status,''), count(*) OVER()
@@ -197,8 +236,8 @@ func readDeskSide(ctx context.Context, tx *sql.Tx, result *deskPage) error {
 		LEFT JOIN work_items w ON e.target_type='work' AND w.id=e.target_id
 		LEFT JOIN missions m ON e.target_type='mission' AND m.id=e.target_id
 		WHERE e.status='committed' AND p.status='active' AND date('now') BETWEEN p.period_start AND p.period_end
-			AND julianday(p.period_end)-julianday(p.period_start)=6
-		ORDER BY e.focus_order,e.created_at,e.id LIMIT 3`)
+			AND (`+PlanWindowSQL+`)='week'
+		ORDER BY e.focus_order,e.created_at,e.id LIMIT 3 OFFSET ?`, offset)
 	if err != nil {
 		return err
 	}
@@ -216,19 +255,28 @@ func readDeskSide(ctx context.Context, tx *sql.Tx, result *deskPage) error {
 		return err
 	}
 	rows.Close()
+	if len(result.Focus) == 0 && offset > 0 {
+		return readDeskFocus(ctx, tx, result, 0)
+	}
+	result.FocusOffset = offset
+	return nil
+}
+
+func readDeskCounters(ctx context.Context, tx *sql.Tx, result *deskPage) error {
 	return tx.QueryRowContext(ctx, `
 		SELECT
 			(SELECT count(*) FROM attentions WHERE state='open'),
-			(SELECT count(*) FROM runs WHERE status IN ('starting','running')),
+			(SELECT count(*) FROM runs WHERE `+RunInProgressSQL+`),
 			(SELECT count(*) FROM runs WHERE status='queued') + (
 				SELECT count(DISTINCT CASE WHEN p.preferred_run='' THEN 'pending:' || p.id ELSE 'run:' || p.preferred_run END)
 				FROM pending_events p WHERE p.state IN ('queued','parked') AND NOT EXISTS (
 					SELECT 1 FROM runs q WHERE q.id=p.preferred_run AND q.status='queued'
 				)
 			),
-			(SELECT count(*) FROM runs WHERE status='unknown' OR needs_review),
+			(SELECT count(*) FROM pending_events WHERE state='queued'),
+			(SELECT count(*) FROM runs WHERE `+RunReconcileSQL+`),
 			coalesce((SELECT max(last_dispatch_at) FROM schedules WHERE role='manager'),''),
 			coalesce((SELECT min(nullif(next_due_at,'')) FROM schedules WHERE role='manager' AND state='active'),'')
-	`).Scan(&result.AttentionCount, &result.Operations.Active, &result.Operations.Queued, &result.Operations.Reconcile,
+	`).Scan(&result.AttentionCount, &result.Operations.Active, &result.Operations.Queued, &result.Operations.WaitingInputs, &result.Operations.Reconcile,
 		&result.Operations.LastDispatch, &result.Operations.NextDueAt)
 }

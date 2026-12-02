@@ -30,6 +30,27 @@ type pageOrder struct {
 type itemList[T any] struct {
 	Items      []T    `json:"items"`
 	NextCursor string `json:"next_cursor"`
+	TotalCount *int   `json:"total_count,omitempty"`
+}
+
+func selectCountedListPage[T any](ctx context.Context, db *sql.DB, columns, filter string, args []any,
+	order pageOrder, page listPage, scan func(scanner) (T, error), key func(T) (string, string),
+) (itemList[T], error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return itemList[T]{}, err
+	}
+	defer tx.Rollback()
+	var total int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*)"+filter, args...).Scan(&total); err != nil {
+		return itemList[T]{}, err
+	}
+	result, err := selectListPage(ctx, tx, "SELECT "+columns+filter, args, order, page, scan, key)
+	if err != nil {
+		return result, err
+	}
+	result.TotalCount = &total
+	return result, tx.Commit()
 }
 
 func readListPage(values url.Values) (listPage, error) {

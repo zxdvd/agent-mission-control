@@ -88,7 +88,7 @@ test('keyboard opens and minimizes Manager Chat and its draft survives workspace
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByText('工作事项', { exact: true }).click()
-  await expect(page).toHaveURL(/#\/work$/)
+  await expect(page).toHaveURL(/#\/work\?status=open$/)
   await expect(chat).toBeVisible()
   await expect(composer).toHaveValue('切换页面时应保留的草稿')
   await composer.focus()
@@ -140,7 +140,7 @@ test('a sending message survives minimizing and navigating and is registered onc
     await chat.getByRole('button', { name: minimizeName, exact: true }).click()
     const nav = page.getByRole('navigation', { name: '主导航' })
     await nav.getByText('工作事项', { exact: true }).click()
-    await expect(page).toHaveURL(/#\/work$/)
+    await expect(page).toHaveURL(/#\/work\?status=open$/)
     await launcher.click()
     await expect(composer).toHaveValue(prompt)
     await expect(composer).toBeDisabled()
