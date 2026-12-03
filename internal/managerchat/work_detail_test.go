@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -105,4 +106,79 @@ func checkDetailRuntime(t *testing.T, db *sql.DB, router http.Handler, work, run
 	check("reused", "fixture-small", "role_default")
 	exec(`UPDATE runs SET attempt=2 WHERE id=?`, run)
 	check("", "fixture-small", "role_default")
+}
+
+func TestDetailContinuationPinsTheRegisteredSession(t *testing.T) {
+	root := t.TempDir()
+	store := filepath.Join(root, "codex")
+	t.Setenv("CODEX_HOME", store)
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const instruction = "请在原卡继续核对，必须沿用上次的 Codex 会话，禁止新开。"
+	facts := make(chan json.RawMessage, 1)
+	db, chat, router := openChat(t, filepath.Join(root, "pmc.db"), managerchat.Config{
+		ApplyAction: managerchat.ApplyAction, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts,
+		Reasoner: reasonerFunc(func(_ context.Context, input managerchat.ReasoningInput) (managerchat.Decision, error) {
+			facts <- input.Facts
+			var decision managerchat.Decision
+			err := json.Unmarshal([]byte(`{"kind":"continue_work","instruction":"继续核对","require_prior_session":true}`), &decision)
+			return decision, err
+		}),
+	})
+	var work struct{ ID string }
+	chatRequest(t, router, "POST", "/work", `{"title":"合成核对卡"}`, 201, &work)
+	_, err = db.Exec(`INSERT INTO sessions(id,harness,host,cwd,profile,store_ref,native_id,created_at,updated_at)
+		VALUES('Ssn_fixture','codex',?,?,'codex',?,'native-fixture','01','01')`, host, root, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"R_first", "R_second"} {
+		_, err = db.Exec(`INSERT INTO runs(id,target_kind,target,scope,role,profile,cwd,execution_host,session_id,status,started_at,ended_at,created_at,updated_at)
+			VALUES(?,'work',?,?,'worker','codex',?,?,'Ssn_fixture','finished','01','02','01','02')`, id, work.ID, "work:"+work.ID, root, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	runningChat(t, chat)
+	var turn managerchat.Turn
+	body, _ := json.Marshal(managerchat.Request{RequestID: "strict", DetailWorkID: work.ID, AllowDispatch: true, Text: instruction})
+	chatRequest(t, router, "POST", "/manager/chat/messages", string(body), 202, &turn)
+	select {
+	case raw := <-facts:
+		var f struct {
+			Runs []struct {
+				SessionID string `json:"registered_session_id"`
+			}
+		}
+		if err := json.Unmarshal(raw, &f); err != nil || len(f.Runs) != 2 {
+			t.Fatalf("Run facts: %s", raw)
+		}
+		for _, run := range f.Runs {
+			if run.SessionID != "Ssn_fixture" {
+				t.Fatalf("missing registered Session in detail Work facts: %s", raw)
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("detail facts never reached the reasoner")
+	}
+	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
+		chatRequest(t, router, "GET", "/manager/chat/messages/"+turn.ID, "", 200, &turn)
+		if turn.State != "queued" && turn.State != "thinking" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if turn.State != "dispatched" {
+		t.Fatalf("wanted dispatch: %+v", turn)
+	}
+	var run struct {
+		SessionID string `json:"session_id"`
+		Status    string
+	}
+	chatRequest(t, router, "GET", "/runs/"+turn.RunID, "", 200, &run)
+	if run.Status != "queued" || run.SessionID != "Ssn_fixture" {
+		t.Fatalf("strict continuation queued with wrong binding: %+v", run)
+	}
 }
