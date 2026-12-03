@@ -4,7 +4,7 @@ import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write
 import type { Row } from './shared'
 import {
   ErrorNote, Facts, Pagination, ProjectSelect, RunTag, ScheduleTag, Section, Tag, TargetLink, firstLine,
-  isMergeWait, mergeFollowupPending, mergeWaitChange, profileOf, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
+  isMergeWait, mergeFollowupPending, mergeWaitChange, profileOf, queueLabels, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
   textError, timing, useExecutionProjects, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
@@ -313,18 +313,6 @@ function RunsList({ target, targetKind, filter, clearFilter }: {
 
 const pendingLabels: Record<string, [string, string]> = {
   queued: ['待执行', ''], claimed: ['已认领', 'blue'], parked: ['保留 · 待核对', 'amber'],
-}
-
-const queueLabels: Record<string, [string, string]> = {
-  runtime_unavailable: ['执行环境不可用', 'amber'],
-  capacity: ['等待执行槽', 'blue'],
-  active_scope: ['等待当前执行收尾', 'blue'],
-  reconcile: ['待核对', 'amber'],
-  manual_hold: ['手动接管', 'amber'],
-  inactive_target: ['责任已暂停或结项', ''],
-  artifact_outside_window: ['超出 SCM 活动范围', ''],
-  artifact_activity_unknown: ['尚未确认 SCM 活动', 'amber'],
-  merge_detail_unconfirmed: ['等待合入详情复核', 'amber'],
 }
 
 const queueDescriptions: Record<string, string> = {

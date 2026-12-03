@@ -124,11 +124,11 @@ function useManagerUnread(enabled: boolean) {
   return { item, selection, destination, openUnread, markViewed, readError: Boolean(item && readErrors.has(item.id)) }
 }
 
-function runInProgress(status: string | undefined) {
+export function runInProgress(status: string | undefined) {
   return status === 'queued' || status === 'starting' || status === 'running'
 }
 
-function turnNeedsReply(turn: ManagerTurn) {
+export function turnNeedsReply(turn: ManagerTurn) {
   return turn.state === 'queued' || turn.state === 'thinking'
 }
 

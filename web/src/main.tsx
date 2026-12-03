@@ -26,7 +26,7 @@ const pages: Record<Exclude<Page, 'manager'>, ComponentType> = {
   settings: Settings,
 }
 
-const detailComponents: Record<DetailKind, ComponentType<{ id: string }>> = {
+const detailComponents: Record<DetailKind, ComponentType<{ id: string; foreground: boolean }>> = {
   artifact: ArtifactDetail,
   verification: VerificationDetail,
   work: WorkDetail,
@@ -492,6 +492,7 @@ function App() {
       const DetailView = detailComponents[detail.kind]
       const copyIDLabel = detail.kind === 'run' ? '复制 Run ID' : `复制${details[detail.kind].label} ID`
       const covered = Boolean(modal || authOpen || chatOverDrawer)
+      const contents = <DetailView id={detail.id} foreground={active && !covered} />
       return <DrawerActivity key={`${index}:${detail.kind}:${detail.id}`} mode={active ? 'visible' : 'hidden'}>
         <AppContext.Provider value={{ ...context, detailTab: detail.tab ?? 'overview' }}>
           <aside className={`drawer open${chatOverDrawer ? ' manager-chat-behind' : ''}`} role="dialog" aria-modal="true"
@@ -512,7 +513,7 @@ function App() {
             {parentTitle && <button className="link drawer-return" type="button" title={`返回 ${parentTitle}`} onClick={close}>
               <Icon name="arrow" size="sm" />返回 <span className="truncate">{parentTitle}</span>
             </button>}
-            {detail.kind === 'artifact' ? <DetailView id={detail.id} /> : <div className="drawer-main"><DetailView id={detail.id} /></div>}
+            {detail.kind === 'artifact' ? contents : <div className="drawer-main">{contents}</div>}
           </aside>
         </AppContext.Provider>
       </DrawerActivity>

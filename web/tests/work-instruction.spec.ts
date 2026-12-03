@@ -1,17 +1,37 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 
-test('Work detail isolates questions, drafts, approvals and retry receipts on the original cards', async ({ page, request }) => {
+function workAPI(request: APIRequestContext) {
   const headers = { Authorization: 'Bearer browser-test-token' }
   async function get(path: string) {
-    const res = await request.get('/api/v1' + path, { headers })
-    expect(res.ok(), await res.text()).toBeTruthy()
-    return res.json()
+    const response = await request.get('/api/v1' + path, { headers })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return response.json()
   }
   async function post(path: string, data: object) {
-    const res = await request.post('/api/v1' + path, { headers, data })
-    expect(res.ok(), await res.text()).toBeTruthy()
-    return res.json()
+    const response = await request.post('/api/v1' + path, { headers, data })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return response.json()
   }
+  return { get, post }
+}
+
+async function connect(page: Page, route: string) {
+  await page.goto(route)
+  const login = page.getByRole('dialog', { name: '连接 PMC 服务' })
+  await login.getByLabel('API 令牌').fill('browser-test-token')
+  await login.getByRole('button', { name: '连接', exact: true }).click()
+}
+
+async function openRun(page: Page, button: Locator, id: string) {
+  await expect(button).toBeVisible()
+  await button.click()
+  await expect(page).toHaveURL(new RegExp('/run/' + id + '$'))
+  await expect(page.getByRole('dialog').getByText(id, { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: '关闭详情' }).click()
+}
+
+test('Work detail isolates questions, drafts, approvals and retry receipts on the original cards', async ({ page, request }) => {
+  const { get, post } = workAPI(request)
   const a = await post('/work', { title: '补充验收甲卡', outcome: '清点甲库样单' })
   const b = await post('/work', { title: '补充验收乙卡', outcome: '清点乙库样单' })
   const global = await post('/manager/chat/messages', {
@@ -21,10 +41,7 @@ test('Work detail isolates questions, drafts, approvals and retry receipts on th
   const before = await get('/manager/chat')
   const runs = async (id: string) => (await get('/runs?target_kind=work&target=' + id)).items
   const pending = async (id: string) => (await get('/pending?target_kind=work&target=' + id)).items
-  await page.goto('/#/work?q=补充验收')
-  const login = page.getByRole('dialog', { name: '连接 PMC 服务' })
-  await login.getByLabel('API 令牌').fill('browser-test-token')
-  await login.getByRole('button', { name: '连接', exact: true }).click()
+  await connect(page, '/#/work?q=补充验收')
 
   const section = page.getByRole('region', { name: '补充指令' })
   const input = section.getByRole('textbox', { name: '补充指令' })
@@ -87,7 +104,7 @@ test('Work detail isolates questions, drafts, approvals and retry receipts on th
   await execute.click()
   await expect(execute).toBeEnabled()
   await execute.click()
-  await expect(receipt.getByRole('button', { name: 'Worker · 已安排' })).toBeVisible()
+  await expect(receipt.getByRole('button', { name: '本条安排的执行 · 已安排' })).toBeVisible()
   expect(ids).toHaveLength(2)
   expect(ids[0]).toBe(ids[1])
   await expect(receipt).not.toContainText('原生会话')
@@ -115,4 +132,75 @@ test('Work detail isolates questions, drafts, approvals and retry receipts on th
   const after = await get('/manager/chat')
   expect(after.current_focus).toEqual({ kind: 'work', id: b.id })
   expect(after.items.map((t: { id: string }) => t.id)).toEqual(before.items.map((t: { id: string }) => t.id))
+})
+
+test('A Work keeps the instruction receipt and current execution linked to their own Runs', async ({ page, request }) => {
+  test.setTimeout(60000)
+  const { get, post } = workAPI(request)
+  const work = await post('/work', { title: '执行入口验收', outcome: '核对执行入口' })
+  await connect(page, '/#/work/work/' + work.id)
+  const instruction = page.getByRole('region', { name: '补充指令' })
+  const receipt = instruction.getByRole('status')
+  const current = page.getByRole('group', { name: '当前执行' })
+  const dispatch = async () => {
+    await instruction.getByRole('textbox').fill('按已批准的范围核对样单。')
+    await instruction.getByRole('button', { name: '请 Worker 执行' }).click()
+  }
+  await dispatch()
+  await expect(receipt).toContainText('已安排')
+  const [original] = (await get('/runs?target_kind=work&target=' + work.id)).items
+  await post('/runs/' + original.id + '/cancel', {})
+  const other = await post('/runs', { target_kind: 'work', target: work.id, prompt: '从另一入口核对样单' })
+  const currentRun = current.getByRole('button', { name: /从另一入口核对样单/ })
+  await expect(currentRun).toBeVisible({ timeout: 10000 })
+  await expect(receipt).toContainText('本条指令回执')
+  await openRun(page, receipt.getByRole('button', { name: /本条安排的执行/ }), original.id)
+  await openRun(page, currentRun, other.id)
+
+  await dispatch()
+  await expect(receipt).toContainText('没有重复派发')
+  await openRun(page, receipt.getByRole('button', { name: /已有执行/ }), other.id)
+  await instruction.getByRole('textbox').fill('这张卡要交付什么？')
+  await instruction.getByRole('button', { name: '询问 Manager' }).click()
+  await expect(receipt).toContainText('本卡验收目标')
+  await expect(receipt.getByRole('button')).toHaveCount(0)
+  await openRun(page, currentRun, other.id)
+  await post('/runs/' + other.id + '/cancel', {})
+  await expect(currentRun).toHaveCount(0, { timeout: 10000 })
+  const later = await post('/runs', { target_kind: 'work', target: work.id, prompt: '空列表后新安排' })
+  const restored = current.getByRole('button', { name: /空列表后新安排/ })
+  await expect(restored).toBeVisible({ timeout: 10000 })
+  await openRun(page, restored, later.id)
+  await post('/runs/' + later.id + '/takeover', {})
+  await dispatch()
+  await expect(receipt).toContainText('先前执行尚未核对')
+  await openRun(page, receipt.getByRole('button', { name: /查看阻塞执行/ }), later.id)
+})
+
+test('A queued replacement and its blocking Run each open the corresponding detail', async ({ page, request }) => {
+  const { post } = workAPI(request)
+  const work = await post('/work', { title: '原卡等待回执' })
+  const target = { target_kind: 'work', target: work.id }
+  const prior = await post('/runs', { ...target, prompt: '先前的执行', cwd: '/tmp' })
+  const replacement = await post('/runs', { ...target, prompt: '替换后等待的执行', cwd: '/' })
+  expect(prior.id).not.toBe(replacement.id)
+  const waiting = { code: 'active_scope', run_id: prior.id }
+  await page.route(url => url.pathname.endsWith('/runs') && url.searchParams.get('active') === 'true' && url.searchParams.get('target') === work.id,
+    route => route.fulfill({ json: { items: [{ ...replacement, waiting }, { ...prior, status: 'running', manual_hold: true }] } }))
+  await page.route(url => url.pathname.endsWith('/manager/chat') && url.searchParams.get('detail_work_id') === work.id,
+    route => route.fulfill({ json: { items: [{
+      state: 'dispatched', text: '按新要求继续', reply: '新执行等待先前执行收尾。', disposition: 'waiting_previous_attempt',
+      run_id: replacement.id, blocking_run_id: prior.id, worker: { status: 'queued', started: false },
+    }] } }))
+  await connect(page, '/#/work/work/' + work.id)
+  const current = page.getByRole('group', { name: '当前执行' })
+  await expect(current).toContainText('等待当前执行收尾')
+  const held = current.getByRole('button', { name: /先前的执行/ })
+  await expect(held).toContainText('执行中')
+  await expect(held).toContainText('手动接管')
+  await openRun(page, current.getByRole('button', { name: /替换后等待的执行/ }), replacement.id)
+  await openRun(page, current.getByRole('button', { name: /查看阻塞执行/ }), prior.id)
+  const receipt = page.getByRole('region', { name: '补充指令' }).getByRole('status')
+  await openRun(page, receipt.getByRole('button', { name: /本条安排的执行/ }), replacement.id)
+  await openRun(page, receipt.getByRole('button', { name: /阻塞执行/ }), prior.id)
 })

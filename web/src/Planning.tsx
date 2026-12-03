@@ -1,10 +1,10 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
 import { applicabilityLabel, observedApplicability, artifactRef, platformName, DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
 import type { Artifact, Verification } from './delivery-ui'
-import { isMergeWait, mergeFollowupPending, Pagination, requestID, RunTag, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
+import { isMergeWait, mergeFollowupPending, Pagination, queueLabels, requestID, RunTag, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
 import { retainedInputLabel, workDisplayName, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
 import { RichText, safeExternal } from './RichText'
@@ -843,12 +843,36 @@ function ContinuationLinks({ path, kind, label, icon, title, exclude }: { path: 
   </>
 }
 
-function WorkContinuationLinks({ work, evidenceArtifactID }: { work: Row; evidenceArtifactID?: string }) {
+const pollCurrentRuns = () => 5000
+
+function CurrentRuns({ workID, visible }: { workID: string; visible: boolean }) {
+  const path = endpoint('/runs', { target_kind: 'work', target: workID, limit: '4', active: 'true' })
+  const runs = useList(path, visible, pollCurrentRuns)
+  const items = runs.data?.items
+  useEffect(() => {
+    if (items?.length === 0 && !runs.error) runs.first?.()
+  }, [items, runs.error, runs.first])
+  if (!runs.error && !items?.length && !runs.previous) return null
+  return <div role="group" aria-label="当前执行" className="continuation-links">
+    <strong className="small">当前执行</strong>
+    <State error={runs.error} retry={runs.reload} />
+    {items?.map(run => <div key={run.id}>
+      <TargetLink kind="run" id={run.id}><span className="row"><Icon size="sm" name="terminal" />
+        {workDisplayName(runTitle(run), '查看执行')} <RunTag run={run} showStatus /></span></TargetLink>
+      {run.waiting && <div className="small muted">
+        {[queueLabels[run.waiting.code]?.[0], run.waiting.message].filter(Boolean).join(' · ')}
+        {run.waiting.run_id && run.waiting.run_id !== run.id && <> · <TargetLink kind="run" id={run.waiting.run_id}>查看阻塞执行 · {run.waiting.run_id}</TargetLink></>}
+      </div>}
+    </div>)}
+    <Pagination previous={runs.previous} next={runs.next} />
+  </div>
+}
+
+function WorkContinuationLinks({ work, evidenceArtifactID, visible }: { work: Row; evidenceArtifactID?: string; visible: boolean }) {
   const target = { target_kind: 'work', target: work.id, limit: '4' }
   return <div className="continuation-links">
+    <CurrentRuns key={work.id} workID={work.id} visible={visible} />
     {work.status === 'open' && <>
-      <ContinuationLinks path={endpoint('/runs', { ...target, active: 'true' })} kind="run" label="执行" icon="terminal"
-        title={run => <>{workDisplayName(runTitle(run), '查看执行')} <RunTag run={run} /></>} />
       <ContinuationLinks path={endpoint('/schedules', { ...target, state: 'active' })} kind="schedule" label="安排" icon="clock"
         title={schedule => {
           const link = isMergeWait(schedule) && work.artifacts?.find((item: Row) => item.artifact_id === schedule.timing_spec)
@@ -890,7 +914,15 @@ function WorkProgressFacts({ work, history = false }: { work: Row; history?: boo
   </Section>
 }
 
-export function WorkDetail({ id }: DetailProps) {
+function subscribeVisibility(notify: () => void) {
+  document.addEventListener('visibilitychange', notify)
+  return () => document.removeEventListener('visibilitychange', notify)
+}
+const documentVisible = () => document.visibilityState === 'visible'
+
+export function WorkDetail({ id, foreground }: DetailProps & { foreground: boolean }) {
+  const documentInFront = useSyncExternalStore(subscribeVisibility, documentVisible)
+  const visible = foreground && documentInFront
   const { open, detailTab: tab, setDetailTab } = useApp()
   const path = `/work/${segment(id)}`
   const data = useData(path, signal => api(path, { signal }))
@@ -957,9 +989,9 @@ export function WorkDetail({ id }: DetailProps) {
           </div>}
           {(work.operational === 'reconcile' || work.operational_reason === 'parked') && <WorkOperationalTag work={work} />}
           {work.next_due_at && <div className="small">下次安排 · {displayDate(work.next_due_at, true)}</div>}
-          <WorkContinuationLinks work={work} evidenceArtifactID={step?.artifact_id} />
+          <WorkContinuationLinks visible={visible} work={work} evidenceArtifactID={step?.artifact_id} />
         </section>
-        <WorkInstruction key={work.id} workID={work.id} />
+        <WorkInstruction key={work.id} workID={work.id} visible={visible} />
         {work.cancel_reason && <Section title="取消原因"><RichText value={work.cancel_reason} /></Section>}
         {work.health && <div className="small">{[work.health, work.health_reason].filter(Boolean).join(' · ')} <time className="muted">{work.health_updated_at && displayDate(work.health_updated_at, true)}</time></div>}
         <WorkProgressFacts work={work} />

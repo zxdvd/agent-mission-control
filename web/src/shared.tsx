@@ -48,7 +48,7 @@ type LoadState<T> = {
   error: string
 }
 
-export function useData<T>(key: string, load: (signal: AbortSignal) => Promise<T>, enabled = true) {
+export function useData<T>(key: string, load: (signal: AbortSignal) => Promise<T>, enabled = true, refreshAfter?: (data?: T) => number | undefined) {
   const { revision, authRevision } = useApp()
   const [reloads, setReloads] = useState(0)
   const [state, setState] = useState<LoadState<T>>({ key, authRevision, loading: true, error: '' })
@@ -67,12 +67,19 @@ export function useData<T>(key: string, load: (signal: AbortSignal) => Promise<T
       loading: previous.key !== key || previous.authRevision !== authRevision || previous.data === undefined,
       error: '',
     }))
+    let timer: number | undefined
+    const scheduleRefresh = (data?: T) => {
+      const delay = refreshAfter?.(data)
+      if (delay) timer = window.setTimeout(reload, delay)
+    }
     const fetchData = latestLoad.current
     Promise.resolve().then(() => {
       if (signal.aborted) return
       return fetchData(signal)
     }).then((data) => {
-      if (!signal.aborted) setState({ key, authRevision, data, loading: false, error: '' })
+      if (signal.aborted) return
+      setState({ key, authRevision, data, loading: false, error: '' })
+      scheduleRefresh(data)
     }).catch((error: unknown) => {
       if (signal.aborted) return
       setState((previous) => ({
@@ -82,9 +89,13 @@ export function useData<T>(key: string, load: (signal: AbortSignal) => Promise<T
         loading: false,
         error: error instanceof Error ? error.message : '读取失败',
       }))
+      scheduleRefresh()
     })
-    return () => controller.abort()
-  }, [key, revision, authRevision, reloads, enabled])
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [key, revision, authRevision, reloads, enabled, reload, refreshAfter])
 
   if (state.key !== key || state.authRevision !== authRevision) {
     return { data: undefined, loading: true, error: '', reload }

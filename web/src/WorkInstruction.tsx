@@ -1,7 +1,7 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ManagerTurn } from './ManagerConversation'
-import { managerMessagesPath } from './ManagerConversation'
+import { managerMessagesPath, runInProgress, turnNeedsReply } from './ManagerConversation'
 import { modelSelectionSources } from './model-options'
 import { requestID, runInfo, textError } from './operations-ui'
 import { RichText } from './RichText'
@@ -16,7 +16,7 @@ type WorkerReceipt = {
   selected_model?: string
   selection_source?: string
 }
-type DetailTurn = ManagerTurn & { worker?: WorkerReceipt }
+type DetailTurn = ManagerTurn & { worker?: WorkerReceipt; disposition?: string }
 
 type InstructionAction = 'ask' | 'execute' | 'resume'
 type Draft = { text: string; attempt?: { id: string; action: InstructionAction }; sending?: boolean; error?: string }
@@ -38,25 +38,29 @@ export function WorkInstructionDrafts({ children }: { children: ReactNode }) {
   return <DraftContext.Provider value={{ drafts, save }}>{children}</DraftContext.Provider>
 }
 
-export function WorkInstruction({ workID }: { workID: string }) {
+type DetailPage = { items: DetailTurn[] }
+function receiptRefreshAfter(page?: DetailPage) {
+  const turn = page?.items[0]
+  if (turn && turnNeedsReply(turn)) return 1000
+  if (!page || runInProgress(turn?.worker?.status)) return 5000
+}
+
+export function WorkInstruction({ workID, visible }: { workID: string; visible: boolean }) {
   const { refresh, open } = useApp()
   const { drafts, save } = useContext(DraftContext)!
   const draft = drafts.get(workID)
   const text = draft?.text ?? ''
   const sending = draft?.sending
   const path = '/manager/chat?' + new URLSearchParams({ detail_work_id: workID, limit: '1' })
-  const { data, error: readError, reload } = useData<{ items: DetailTurn[] }>(path, signal => api(path, { signal }))
+  const { data, error: readError, reload } = useData<DetailPage>(path, signal => api(path, { signal }), visible, receiptRefreshAfter)
   const turn = data?.items[0]
-  const pending = turn?.state === 'queued' || turn?.state === 'thinking'
+  const pending = turn && turnNeedsReply(turn)
   const worker = turn?.worker
   const runID = turn?.run_id || turn?.blocking_run_id
   const resumeIssue = worker?.requires_prior_session && (worker.waiting?.message || turn?.run_error)
-  const active = worker && ['queued', 'starting', 'running'].includes(worker.status)
-  useEffect(() => {
-    if (!pending && !active) return
-    const timer = window.setInterval(() => { if (!document.hidden) reload() }, pending ? 1000 : 5000)
-    return () => window.clearInterval(timer)
-  }, [pending, active, reload])
+  const active = runInProgress(worker?.status)
+  const blockingID = turn?.blocking_run_id
+  const runLabel = turn?.run_id ? '本条安排的执行' : turn?.disposition === 'waiting_previous_attempt' ? '查看阻塞执行' : '已有执行'
 
   async function send(action: InstructionAction) {
     if (!draft || sending || pending || !text.trim()) return
@@ -86,10 +90,11 @@ export function WorkInstruction({ workID }: { workID: string }) {
     </div>
     <State error={draft?.error || readError} retry={readError ? reload : undefined} />
     {turn && <div role="status">
-      <strong>{pending ? 'Manager 处理中' : 'Manager 回执'}</strong>
+      <strong>本条指令回执{pending && ' · Manager 处理中'}</strong>
+      <div className="small muted truncate" title={turn.text}>{turn.text}</div>
       {turn.error ? <p>{turn.error.message}</p> : turn.reply && <RichText value={worker ? turn.reply.split('\n')[0] : turn.reply} />}
       {worker && runID && <div className="small">
-        <button type="button" className="link" onClick={() => open('run', runID)}>Worker · {
+        <button type="button" className="link" onClick={() => open('run', runID)}>{runLabel} · {
           active && !worker.started ? '已安排' : runInfo(worker)[0]
         }</button>
         {worker.requires_prior_session && !worker.native_session_mode && active && (resumeIssue ? ' · 已要求沿用原会话' : ' · 已要求沿用，等待原生会话回报')}
@@ -97,6 +102,7 @@ export function WorkInstruction({ workID }: { workID: string }) {
         {worker.selected_model && worker.selection_source && ` · 已选 ${worker.selected_model}（${modelSelectionSources[worker.selection_source] ?? worker.selection_source}）`}
         {resumeIssue && <p>{resumeIssue}</p>}
       </div>}
+      {blockingID && turn.run_id && blockingID !== turn.run_id && <button type="button" className="link" onClick={() => open('run', blockingID)}>查看阻塞执行 · {blockingID}</button>}
     </div>}
   </section>
 }

@@ -28,11 +28,11 @@ export function withQuery(path: string, values: Record<string, string | undefine
   return query.size ? `${path}?${query}` : path
 }
 
-export function useList<T extends ListPage = ListPage>(path: string, enabled = true) {
+export function useList<T extends ListPage = ListPage>(path: string, enabled = true, refreshAfter?: (data?: T) => number | undefined) {
   const [pages, setPages] = useState<string[]>([''])
   const cursor = pages[pages.length - 1]
   const url = cursor ? `${path}${path.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : path
-  const result = useData<T>(url, signal => api<T>(url, { signal }), enabled)
+  const result = useData<T>(url, signal => api<T>(url, { signal }), enabled, refreshAfter)
   const next = result.data?.next_cursor
   return {
     ...result,
@@ -105,6 +105,18 @@ export function TargetLink({ row }: { row: Row }) {
   return row.target && ['work', 'artifact', 'mission'].includes(row.target_kind)
     ? <button className="link" type="button" onClick={() => open(row.target_kind, row.target)}>{rowTarget(row)}</button>
     : <>{rowTarget(row)}</>
+}
+
+export const queueLabels: Record<string, [string, string]> = {
+  runtime_unavailable: ['执行环境不可用', 'amber'],
+  capacity: ['等待执行槽', 'blue'],
+  active_scope: ['等待当前执行收尾', 'blue'],
+  reconcile: ['待核对', 'amber'],
+  manual_hold: ['手动接管', 'amber'],
+  inactive_target: ['责任已暂停或结项', ''],
+  artifact_outside_window: ['超出 SCM 活动范围', ''],
+  artifact_activity_unknown: ['尚未确认 SCM 活动', 'amber'],
+  merge_detail_unconfirmed: ['等待合入详情复核', 'amber'],
 }
 
 const scheduleStates: Record<string, [string, string]> = {
