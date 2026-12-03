@@ -497,9 +497,9 @@ function App() {
             <div className="drawer-top">
               <div className="row"><span className="small bold">{details[detail.kind].title}</span>
                 {copyIDLabel ? <button className="link mono muted drawer-id-copy" type="button"
-                  aria-label={`${copyIDLabel} ${detail.id}`} title={copyIDLabel}
-                  onClick={() => void copyText(detail.id, `已${copyIDLabel}`, '可从详情标题手工复制 ID')}>
-                  {detail.id}<Icon name="copy" size="sm" />
+                  aria-label={detail.kind === 'work' ? copyIDLabel : `${copyIDLabel} ${detail.id}`} title={copyIDLabel}
+                  onClick={() => void copyText(detail.id, `已${copyIDLabel}`, detail.kind === 'work' ? '可从详情链接中复制 ID' : '可从详情标题手工复制 ID')}>
+                  {detail.kind === 'work' ? '复制 ID' : detail.id}<Icon name="copy" size="sm" />
                 </button> : <span className="mono muted">{detail.id}</span>}</div>
               <div className="row">
                 {View && <ManagerLauncher drawer buttonRef={active ? drawerLauncher : null} onOpen={showChat} />}

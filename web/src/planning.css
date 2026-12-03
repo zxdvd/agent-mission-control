@@ -38,3 +38,9 @@
   .planning-button-row .tags { grid-column: 3; grid-row: 1; }
   .planning-fields-inline { gap: 0 10px; }
 }
+
+.work-next:has(> h3 + .continuation-links:empty) { display: none; }
+.work-next .continuation-links:not(:empty) { margin-top: 6px; }
+.work-next .continuation-box .planning-target { align-self: flex-start; text-align: left; }
+.planning-detail .work-status { width: auto; }
+.work-latest-result .planning-markdown { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

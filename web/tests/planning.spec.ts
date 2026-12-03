@@ -128,13 +128,17 @@ test('a rolling plan carries forward an entry with its related mission and outco
   await expect(main.getByRole('button', { name: '减少交付接续遗漏' })).toBeVisible()
 })
 
-test('work details show deployment evidence for each linked output and mark an unknown merge', async ({ page, request }) => {
+test('work details show recorded deployment once and omit unevidenced states', async ({ page, request }) => {
   const work = await create(request, '/work', { title: '逐项核对交付' })
   const deployed = await create(request, '/artifacts', {
     uri: 'https://example.test/team/service/-/merge_requests/2001', title: '已记录生产事实', work_id: work.id,
   })
-  await create(request, '/artifacts', {
+  const awaiting = await create(request, '/artifacts', {
     uri: 'https://example.test/team/service/-/merge_requests/2002', title: '等待外部反馈', work_id: work.id,
+  })
+  const pending = await create(request, '/verifications', {
+    kind: 'deployment', target_refs: [awaiting.id], environment: 'preview', verdict: 'unconfirmed',
+    summary: '尚未收到预览环境的回单',
   })
   await create(request, '/verifications', {
     kind: 'deployment', target_refs: [deployed.id], environment: 'production', verdict: 'confirmed',
@@ -143,13 +147,19 @@ test('work details show deployment evidence for each linked output and mark an u
 
   await connect(page, '#/work/work/' + work.id)
   const drawer = page.getByRole('dialog', { name: '工作详情' })
-  await expect(drawer).toContainText('1/2 确认部署')
-  const rows = drawer.locator('.planning-artifact-row')
-  await expect(rows.filter({ hasText: '已记录生产事实' })).toContainText('已确认部署')
-  const unconfirmed = rows.filter({ hasText: '等待外部反馈' })
-  await expect(unconfirmed).toContainText('合并 未知')
-  await expect(unconfirmed).toContainText('部署未确认')
-  await expect(unconfirmed).toContainText('等待首次同步')
+  const release = drawer.getByRole('button', { name: /环境发布 · production · 已记录生产事实 · 已确认部署/ })
+  await expect(release).toBeVisible()
+  await expect(drawer.getByText('确认已覆盖首个产物')).toBeVisible()
+  const unknown = drawer.locator('.planning-artifact-row').filter({ hasText: '等待外部反馈' })
+  await expect(unknown.getByRole('link', { name: /MR !2002/ })).toBeVisible()
+  await expect(unknown.locator('.tag')).toHaveCount(0)
+  await expect(drawer).not.toContainText('部署未确认')
+  await expect(drawer).not.toContainText('1/2 确认部署')
+  await drawer.getByRole('button', { name: '产物与证据' }).click()
+  await expect(unknown).not.toContainText('部署未确认')
+  await drawer.locator('summary').filter({ hasText: awaiting.title }).click()
+  await drawer.getByRole('button', { name: new RegExp(pending.summary) }).click()
+  await expect(page).toHaveURL(new RegExp('/verification/' + pending.id + '$'))
 })
 
 test('Work continuation links open only active records from the top of the drawer', async ({ page, request }) => {
@@ -181,7 +191,7 @@ test('Work continuation links open only active records from the top of the drawe
 
   await connect(page, '#/work/work/' + work.id)
   const drawer = page.getByRole('dialog', { name: '工作详情' })
-  const continuation = drawer.locator('section').filter({ has: page.getByRole('heading', { name: '实际接续安排' }) })
+  const continuation = drawer.locator('section').filter({ has: page.getByRole('heading', { name: '下一步' }) })
   const records = [
     { title: run.prompt, kind: 'run', id: run.id, dialog: '执行详情' },
     { title: schedule.prompt, kind: 'schedule', id: schedule.id, dialog: '定时安排详情' },
@@ -284,7 +294,104 @@ test('Work distinguishes the saved handoff, answered question, release and outst
   await expect(detail.getByText('上次记录的交接')).toBeVisible()
   await expect(detail.getByText(/Artifact 权限范围？ → public，继续/)).toBeVisible()
   await expect(detail.getByText('前后端灰度已就绪')).toBeVisible()
-  await expect(detail.getByText('未同步到对应记录', { exact: true })).toHaveCount(1)
-  await expect(detail.getByText(/未同步到与这项工作关联的原 Agent/)).toBeVisible()
-  await expect(detail.getByRole('button', { name: '用团队账号完成回跳并运行一条真实任务' })).toBeVisible()
+  await expect(detail.getByText('未同步到对应记录', { exact: true })).toHaveCount(0)
+  await expect(detail.getByText(/未同步到与这项工作关联的原 Agent/)).toHaveCount(0)
+  const next = detail.getByRole('button', { name: '用团队账号完成回跳并运行一条真实任务' })
+  await expect(next).toBeVisible()
+  await next.click()
+  await expect(page).toHaveURL(/\/verification\//)
+  const acceptance = await create(request, '/verifications', { kind: 'acceptance', target_refs: [work.id], verdict: 'passed',
+    summary: '演练账号回跳成功', evidence_refs: ['https://evidence.example.test/acceptance/6'] })
+  await page.goto('/#/work/work/' + work.id)
+  const result = detail.getByRole('button', { name: /场景验收.*通过/ })
+  await expect(result).toBeVisible()
+  await result.click()
+  await expect(page).toHaveURL(new RegExp('/verification/' + acceptance.id + '$'))
+})
+
+test('a sparse Work keeps its links and editing controls without invented progress', async ({ page, context, request }, info) => {
+  const work = await create(request, '/work', { title: 'DOC-218 · 整理发布说明' })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await connect(page, '#/work/work/' + work.id)
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  await expect(detail.getByRole('heading', { name: work.title })).toBeVisible()
+  await expect(detail).not.toContainText(work.id)
+  for (const empty of ['未归属', '未登记', '未同步', '暂无', '环境发布', '场景验收']) await expect(detail).not.toContainText(empty)
+  for (const name of ['下一步', '当前进展', '关联产物']) await expect(detail.getByRole('heading', { name })).toBeHidden()
+  await expect(detail.getByRole('button', { name: '补充进展' })).toBeInViewport()
+  await info.attach('sparse-work', { body: await detail.screenshot(), contentType: 'image/png' })
+  await detail.getByRole('button', { name: '复制详情链接' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url())
+  await detail.getByRole('button', { name: '编辑工作' }).click()
+  await expect(detail.getByLabel('接续摘要')).toBeVisible()
+  await detail.getByRole('button', { name: '取消', exact: true }).click()
+  await detail.getByRole('button', { name: '补充进展' }).click()
+  await detail.getByLabel('进展', { exact: true }).fill('发布说明已整理完成')
+  await detail.getByRole('button', { name: '保存进展' }).click()
+  await expect(detail.getByText('发布说明已整理完成')).toBeVisible()
+  const saved = await (await request.get('/api/v1/work/' + work.id, { headers })).json()
+  const renamed = await request.patch('/api/v1/work/' + work.id, { headers, data: { expected_revision: saved.revision, title: work.id } })
+  expect(renamed.ok()).toBeTruthy()
+  await page.reload()
+  await expect(detail.getByRole('heading', { name: '工作事项', exact: true })).toBeVisible()
+  await expect(detail).not.toContainText(work.id)
+})
+
+test('Work overview preserves scoped evidence, provider links and a human decision', async ({ page, context, request }, info) => {
+  const handoff = '沿用发布清单中的验收步骤。'
+  const work = await create(request, '/work', { title: 'SDK-416 · 核对试用版交付', continuation_md: handoff })
+  const refs = [
+    { label: 'MR !123', title: '补齐示例配置', uri: 'https://gitlab.example.test/demo/sdk/-/merge_requests/123', merge: 'merged' },
+    { label: 'CR 204', title: '更新 CR 2048 的使用说明', uri: 'https://review.example.test/c/demo/sdk/+/204', merge: 'open' },
+    { label: 'PR #37', title: '整理示例脚本', uri: 'https://github.example.test/demo/sdk/pull/37', merge: 'unknown' },
+  ]
+  const artifacts = []
+  for (const ref of refs) artifacts.push(await create(request, '/artifacts', { uri: ref.uri, title: ref.title, work_id: work.id }))
+  await create(request, '/verifications', { kind: 'deployment', target_refs: [artifacts[0].id], source_work: work.id, environment: 'preview',
+    verdict: 'rolled_back', summary: '预览环境已回滚到前一版。', evidence_refs: ['https://evidence.example.test/preview/8'] })
+  const decision = await create(request, '/attentions', { target_type: 'work', target_id: work.id, question: '是否重新开放预览？' })
+  // Replace only the SCM observation data in the local ledger response. The PR has no observer.
+  await page.route(/\/api\/v1\/artifacts\?/, async route => {
+    const response = await route.fetch()
+    const data = await response.json()
+    for (const artifact of data.items) {
+      const ref = refs.find(r => r.uri === artifact.uri)
+      if (ref && ref.merge !== 'unknown') Object.assign(artifact.delivery, { merge: ref.merge, freshness: 'fresh' })
+    }
+    await route.fulfill({ response, json: data })
+  })
+  await context.route('https://*.example.test/**', route => route.fulfill({ contentType: 'text/plain', body: 'Synthetic delivery' }))
+  await connect(page, '#/work/work/' + work.id)
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  const question = detail.getByRole('button', { name: decision.question, exact: true })
+  await expect(question).toHaveCount(1)
+  await expect(detail.getByText('需要我处理')).toBeVisible()
+  await expect(detail.getByRole('button', { name: /preview.*已知回滚/ })).toBeVisible()
+  await expect(detail.getByText(handoff, { exact: true })).toBeVisible()
+  for (const ref of refs) {
+    const row = detail.locator('.planning-artifact-row').filter({ hasText: ref.label })
+    await expect(row.getByRole('button', { name: ref.label + ' · ' + ref.title, exact: true })).toBeVisible()
+    const link = row.getByRole('link', { name: /打开原链接/ })
+    await expect(link).toHaveAttribute('href', ref.uri)
+    if (ref.merge === 'unknown') await expect(row.locator('.tag')).toHaveCount(0)
+    else await expect(row.locator('.tag')).toHaveText(ref.merge === 'merged' ? 'Merged' : 'Open')
+    const popup = context.waitForEvent('page')
+    await link.click()
+    const external = await popup
+    await expect(external).toHaveURL(ref.uri)
+    await expect(external.locator('body')).toHaveText('Synthetic delivery')
+    await external.close()
+  }
+  await expect(detail).not.toContainText('工作产出')
+  await expect(detail).not.toContainText('部署未确认')
+  await expect(detail).not.toContainText(work.id)
+  await expect(page.getByText('已连接 PMC 服务', { exact: true })).toBeHidden()
+  await page.mouse.move(0, 0)
+  await info.attach('delivery-work', { body: await detail.screenshot(), contentType: 'image/png' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(question).toBeInViewport()
+  await expect(detail.getByRole('link', { name: /打开原链接 · PR #37/ })).toBeInViewport()
+  await info.attach('mobile-work', { body: await detail.screenshot(), contentType: 'image/png' })
+  await question.click()
+  await expect(page).toHaveURL(new RegExp('/attention/' + decision.id + '$'))
 })
