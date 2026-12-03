@@ -138,6 +138,9 @@ func appendFact(ctx context.Context, tx *sql.Tx, sourceKey, eventKind, artifactI
 // Rebind re-evaluates the directly managed follow-up relationship without erasing
 // facts or the input history of work already in flight.
 func Rebind(ctx context.Context, tx *sql.Tx, artifactID string) error {
+	if err := RecheckMergeWaitScope(ctx, tx, "", artifactID); err != nil {
+		return err
+	}
 	d, err := currentBinding(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -219,6 +222,9 @@ func Repoint(ctx context.Context, tx *sql.Tx, from, to string) error {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO execution_scope_redirects(old_scope,scope) VALUES(?,?) ON CONFLICT(old_scope) DO UPDATE SET scope=excluded.scope`, before, after); err != nil {
+		return err
+	}
+	if err := repointMergeWaits(ctx, tx, from, to); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE schedules SET target=?,updated_at=? WHERE target_kind='artifact' AND target=?", to, now, from); err != nil {

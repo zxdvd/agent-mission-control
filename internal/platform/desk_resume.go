@@ -59,7 +59,7 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
                 JOIN attentions a ON a.target_type='work' AND a.target_id=w.id AND a.state='resolved'
                 WHERE a.answer<>'' AND julianday(a.resolved_at)>=julianday('now','-7 days')
             UNION ALL
-            SELECT w.id,'run',r.id,json_extract(r.checkpoint,'$.summary'),'checkpoint','',r.updated_at FROM resumable w
+            SELECT w.id,'run',r.id,json_extract(r.checkpoint,'$.summary'),CASE WHEN r.profile=? THEN r.profile ELSE 'checkpoint' END,'',r.updated_at FROM resumable w
                 JOIN runs r ON r.scope='work:'||w.id OR (r.target_kind='work' AND r.target=w.id)
                 WHERE json_valid(r.checkpoint) AND json_extract(r.checkpoint,'$.summary') IS NOT NULL AND julianday(r.updated_at)>=julianday('now','-7 days')
             UNION ALL
@@ -101,7 +101,7 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 		FROM resumable w LEFT JOIN ranked e ON e.work_id=w.id AND e.position=1
 		WHERE w.continuation<>'' OR e.id IS NOT NULL
 		ORDER BY julianday(e.recorded_at) DESC, w.continuation<>'' DESC, julianday(w.updated_at) DESC, w.id DESC
-		LIMIT 3`)
+		LIMIT 3`, MergeCheckProfile)
 	if err != nil {
 		return nil, err
 	}

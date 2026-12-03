@@ -185,9 +185,14 @@ type conversationFacts struct {
 
 type detailFact struct {
 	Reference
-	Label     string `json:"label,omitempty"`
-	State     string `json:"state,omitempty"`
-	NextDueAt string `json:"next_due_at,omitempty"`
+	Label              string                 `json:"label,omitempty"`
+	State              string                 `json:"state,omitempty"`
+	NextDueAt          string                 `json:"next_due_at,omitempty"`
+	Target             string                 `json:"target,omitempty"`
+	TimingKind         string                 `json:"timing_kind,omitempty"`
+	TimingSpec         string                 `json:"timing_spec,omitempty"`
+	MergeFollowupState string                 `json:"merge_followup_state,omitempty"`
+	LatestRun          *execution.ScheduleRun `json:"latest_run,omitempty"`
 }
 
 type projectFact struct {
@@ -483,7 +488,20 @@ func readDetailFact(ctx context.Context, q factQueries, ref Reference) (detailFa
 	case "attention":
 		state = "state"
 	case "schedule":
-		state, next = "state", "next_due_at"
+		schedule, err := execution.GetScheduleView(ctx, q, ref.ID)
+		if err != nil {
+			return fact, err
+		}
+		fact.State, fact.NextDueAt = schedule.State, schedule.NextDueAt
+		fact.Label = domainDisplay(schedule.Prompt, 240)
+		if fact.Label == "" {
+			fact.Label = domainDisplay(schedule.Target, 240)
+		}
+		if schedule.TimingKind == "gitlab_merged" {
+			fact.TimingKind, fact.TimingSpec, fact.Target = schedule.TimingKind, schedule.TimingSpec, schedule.Target
+			fact.MergeFollowupState, fact.LatestRun = schedule.MergeFollowupState, schedule.LatestRun
+		}
+		return fact, nil
 	}
 	record := domainRecords[ref.Kind]
 	var label string
@@ -582,8 +600,8 @@ func readRunFact(ctx context.Context, q factQueries, id string) (runFact, error)
 	var f runFact
 	err := q.QueryRowContext(ctx, `SELECT id,target_kind,target,role,profile,cwd,status,needs_review,manual_hold,started_at,ended_at,updated_at,
 		CASE WHEN json_valid(checkpoint) THEN coalesce(substr(json_extract(checkpoint,'$.summary'),1,1200),'') ELSE '' END,
-		CASE WHEN json_valid(checkpoint) THEN coalesce(substr(json_extract(checkpoint,'$.next'),1,500),'') ELSE '' END
-		FROM runs WHERE id=?`, id).Scan(&f.ID, &f.TargetKind, &f.Target, &f.Role, &f.Profile, &f.CWD, &f.Status, &f.NeedsReview, &f.ManualHold, &f.StartedAt, &f.EndedAt,
+		CASE WHEN profile<>? AND json_valid(checkpoint) THEN coalesce(substr(json_extract(checkpoint,'$.next'),1,500),'') ELSE '' END
+		FROM runs WHERE id=?`, platform.MergeCheckProfile, id).Scan(&f.ID, &f.TargetKind, &f.Target, &f.Role, &f.Profile, &f.CWD, &f.Status, &f.NeedsReview, &f.ManualHold, &f.StartedAt, &f.EndedAt,
 		&f.UpdatedAt, &f.CheckpointSummary, &f.CheckpointNext)
 	return f, err
 }

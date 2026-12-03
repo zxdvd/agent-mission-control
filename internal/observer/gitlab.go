@@ -28,6 +28,7 @@ type gitlabMR struct {
 	State                       string           `json:"state"`
 	SHA                         string           `json:"sha"`
 	UpdatedAt                   time.Time        `json:"updated_at"`
+	MergedAt                    optionalDate     `json:"merged_at"`
 	CreatedAt                   optionalDate     `json:"created_at"`
 	Author                      *gitlabAccount   `json:"author"`
 	Reviewers                   *[]gitlabAccount `json:"reviewers"`
@@ -251,6 +252,11 @@ func (a *adapter) fetchGitLab(ctx context.Context, ref reviewRef) (externalSnaps
 		fields["merge"] = "unknown"
 	}
 	fields["gitlab_state"] = mr.State
+	if authoritative.merge == "merged" {
+		if merged, err := time.Parse(time.RFC3339Nano, string(mr.MergedAt)); err == nil && !merged.IsZero() && !merged.After(mr.UpdatedAt) {
+			fields["merged_at"] = timestamp(merged)
+		}
+	}
 	if mr.Title != "" {
 		fields["title"] = mr.Title
 	}

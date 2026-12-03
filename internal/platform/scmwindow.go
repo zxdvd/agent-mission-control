@@ -78,3 +78,15 @@ func SCMExternalActivitySQL(alias string) string {
 	return "NULLIF(MAX(COALESCE(julianday(" + alias + ".external_updated_at),0),COALESCE(julianday(json_extract(" +
 		alias + ".snapshot_json,'$.discovered_updated_at')),0)),0)"
 }
+
+// SCMDetailFreshnessCutoff uses the configured cadence for open or terminal Watch details.
+func SCMDetailFreshnessCutoff(now time.Time, terminal bool) time.Time {
+	key, interval := "PMC_SCM_WATCH_INTERVAL", 5*time.Minute
+	if terminal {
+		key, interval = "PMC_SCM_TERMINAL_INTERVAL", time.Hour
+	}
+	if value, err := time.ParseDuration(os.Getenv(key)); err == nil && value > 0 {
+		interval = value
+	}
+	return now.Add(-3 * interval)
+}

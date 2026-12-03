@@ -301,6 +301,27 @@ func testOverviewNewerHandoff(t *testing.T, initialSource string) {
 	}
 }
 
+func TestLateGitLabDetailKeepsPostMergeHandoff(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	work := request(t, app, http.MethodPost, "/work", `{"title":"Check release health","continuation_md":"Read the production canary"}`, http.StatusCreated)["id"].(string)
+	id := createMR(t, app, 476, work)
+	// The first detail arrives after this handoff and reflects a subsequent label edit.
+	// Its actual merge predates the handoff.
+	now := time.Now().UTC()
+	snapshot := fmt.Sprintf(`{"provider":"gitlab","merge":"merged","merged_at":%q}`, now.Add(-24*time.Hour).Format(time.RFC3339Nano))
+	observe(t, db, id, ledger.Observation{ObservedAt: now.Format(time.RFC3339Nano), ExternalUpdatedAt: now.Format(time.RFC3339Nano), Snapshot: json.RawMessage(snapshot)})
+	desk := request(t, app, http.MethodGet, "/overview/desk", "", http.StatusOK)
+	row := desk["resume"].([]any)[0].(map[string]any)
+	detail := request(t, app, http.MethodGet, "/work/"+work, "", http.StatusOK)
+	if row["next_step"] != nil || detail["next_step"] != nil || row["continuation"] != "Read the production canary" || detail["delivery"].(map[string]any)["merged"] != float64(1) {
+		t.Fatalf("a later source edit displaced the saved post-merge action: desk=%v detail=%v", row, detail["next_step"])
+	}
+}
+
 func TestOverviewDeskScopesPartialMergeEvidenceToWorkOutputs(t *testing.T) {
 	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
 	defer db.Close()

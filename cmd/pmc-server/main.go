@@ -106,7 +106,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration,
 		managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, webSessionMigration, feishu.DigestMigration,
 		mission.ProjectFollowupMigration, execution.RetiredObservationMigration, feishu.PrivateChatMigration,
-		platform.WorkIdentifierMigration, feishu.PrivateWorkerProfileMigration)
+		platform.WorkIdentifierMigration, feishu.PrivateWorkerProfileMigration, execution.GitLabMergeWaitMigration)
 	if err != nil {
 		return err
 	}

@@ -82,3 +82,11 @@ func TestManagerDispatchSendsProjectAndDirectoryOverride(t *testing.T) {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
+
+func TestScheduleAddWaitsForTheSelectedGitLabArtifact(t *testing.T) {
+	checkModelCommands(t, []modelCommand{{
+		name: "wait for GitLab merge", method: "POST", path: "/api/v1/schedules",
+		args: []string{"schedule", "add", "--work", "W_release", "--when-gitlab-merged", "A_review"},
+		body: `{"target_kind":"work","target":"W_release","when_gitlab_merged":"A_review"}`,
+	}})
+}

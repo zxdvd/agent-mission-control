@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
@@ -106,6 +107,49 @@ func TestWorkCardUsesLinkedEvidenceAndFindsImportedIdentifiers(t *testing.T) {
 	next := request(t, app, "GET", "/search?q=LiCode&limit=12&cursor="+url.QueryEscape(page["next_cursor"].(string)), "", 200)
 	if len(next["items"].([]any)) != 7 {
 		t.Fatal(next)
+	}
+}
+
+func TestReadOnlyMergeReceiptPreservesWorkHandoffs(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	work := request(t, app, "POST", "/work", `{"title":"Check release","continuation_md":"Wait for the MR to merge"}`, 201)["id"].(string)
+	artifact := createMR(t, app, 3, work)
+	now := time.Now().UTC()
+	recordRun := func(id, profile, summary string, at time.Time) {
+		t.Helper()
+		_, err := db.Exec(`INSERT INTO runs(id,target_kind,target,scope,role,profile,status,checkpoint,created_at,updated_at)
+			VALUES(?,'work',?,'work:'||?,'worker',?,'finished',json_object('summary',?,'next','Wait for the MR to merge'),?,?)`,
+			id, work, work, profile, summary, at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordRun("R_native", "codex", "Prepared the release", now.Add(-2*time.Minute))
+	stage := request(t, app, "POST", "/verifications", fmt.Sprintf(`{"kind":"deployment","source_work":%q,"target_refs":[%q],"environment":"canary","observed_at":%q,"summary":"Canary ready","evidence_refs":["https://example.org/release"],"verdict":"confirmed","details":{"next_owner":"human","next_action":"Test the canary"}}`, work, artifact, now.Add(-time.Minute).Format(time.RFC3339Nano)), 201)
+	recordRun("R_merge", platform.MergeCheckProfile, "Confirmed the MR merge", now)
+
+	progress := request(t, app, "GET", "/work/"+work, "", 200)["progress"].(map[string]any)
+	if progress["next_owner"] != "human" || progress["next_action"] != "Test the canary" || progress["next_evidence_id"] != stage["id"] {
+		t.Fatalf("read-only receipt displaced deployment handoff: %v", progress)
+	}
+	facts := progress["latest"].([]any)
+	if len(facts) != 2 {
+		t.Fatalf("want system and native checkpoints: %v", facts)
+	}
+	receipt, handoff := facts[0].(map[string]any), facts[1].(map[string]any)
+	if receipt["id"] != "R_merge" || receipt["kind"] != "run" || receipt["source"] != platform.MergeCheckProfile || receipt["next"] != nil ||
+		handoff["id"] != "R_native" || handoff["source"] != nil || handoff["next"] != "Wait for the MR to merge" {
+		t.Fatalf("wrong checkpoint source or instructions: %v", facts)
+	}
+	desk := request(t, app, "GET", "/overview/desk", "", 200)
+	resume := desk["resume"].([]any)[0].(map[string]any)
+	evidence := resume["evidence"].(map[string]any)
+	if resume["id"] != work || evidence["kind"] != "run" || evidence["id"] != "R_merge" || evidence["fact"] != platform.MergeCheckProfile {
+		t.Fatalf("desk did not identify the read-only receipt: %v", resume)
 	}
 }
 

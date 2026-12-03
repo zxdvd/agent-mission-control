@@ -118,6 +118,20 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 		return getArtifact(ctx, tx, current.ID)
 	}
 	after := mergeSnapshot(before, incoming)
+	if snapshotString(incoming, "provider") == "gitlab" {
+		// Never combine a previous read's merge time with this detail's lifecycle.
+		delete(after, "merged_at")
+		if mergedAt := snapshotString(incoming, "merged_at"); mergedAt != "" {
+			after["merged_at"] = mergedAt
+		}
+		if o.ExternalUpdatedAt == "" {
+			after["scm_detail_activity_unconfirmed"] = true
+		}
+		if snapshotString(incoming, "merge") == "open" && changedAfter(o.ExternalUpdatedAt, snapshotString(before, "gitlab_last_open_at")) {
+			after["gitlab_last_open_at"] = o.ExternalUpdatedAt
+		}
+	}
+
 	if head := snapshotString(before, "revision"); head != "" && head != snapshotString(after, "revision") {
 		var reviewed bool
 		var account string
@@ -173,6 +187,11 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 	// An equal-time terminal detail closes the active queue. Other cached detail
 	// claims still lack matching lifecycle proof and cannot produce new events.
 	if !conflict {
+		if o.ExternalUpdatedAt != "" && snapshotString(incoming, "provider") == "gitlab" && snapshotString(incoming, "merge") == "merged" && snapshotString(incoming, "merged_at") != "" {
+			if err := execution.ObserveGitLabMerge(ctx, tx, current.ID); err != nil {
+				return Artifact{}, err
+			}
+		}
 		if err := recordChanges(ctx, tx, current.ID, o.ObservedAt, before, after, o.SuppressContinuation); err != nil {
 			return Artifact{}, err
 		}
@@ -478,7 +497,7 @@ func mergeSnapshotMetadata(facts, health, from, into Artifact) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, field := range []string{"discovered_updated_at", "refresh_requested_at"} {
+	for _, field := range []string{"discovered_updated_at", "refresh_requested_at", "gitlab_last_open_at"} {
 		if candidate := snapshotString(alternate, field); changedAfter(candidate, snapshotString(selected, field)) {
 			selected[field] = candidate
 		}

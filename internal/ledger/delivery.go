@@ -158,21 +158,12 @@ func (d *artifactDelivery) destinations() []any {
 }
 
 func deliveryContext() []any {
-	watch := configuredInterval("PMC_SCM_WATCH_INTERVAL", 5*time.Minute)
-	terminal := configuredInterval("PMC_SCM_TERMINAL_INTERVAL", time.Hour)
 	at := time.Now()
 	return []any{
-		timestamp(at.Add(-3 * watch)), timestamp(at.Add(-3 * terminal)),
+		timestamp(platform.SCMDetailFreshnessCutoff(at, false)), timestamp(platform.SCMDetailFreshnessCutoff(at, true)),
 		platform.SCMActivityCutoff(at),
 		strings.TrimSpace(os.Getenv("PMC_GITLAB_USER")), strings.TrimSpace(os.Getenv("PMC_GERRIT_USER")),
 	}
-}
-
-func configuredInterval(key string, fallback time.Duration) time.Duration {
-	if value, err := time.ParseDuration(os.Getenv(key)); err == nil && value > 0 {
-		return value
-	}
-	return fallback
 }
 
 type deliveryCoverage struct {

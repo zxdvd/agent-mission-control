@@ -4,7 +4,7 @@ import { api, Icon, listAll, PageHeader, State, useApp, useData, write } from '.
 import type { Row } from './shared'
 import {
   ErrorNote, Facts, Pagination, ProjectSelect, RunTag, ScheduleTag, Section, Tag, TargetLink, firstLine,
-  profileOf, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
+  isMergeWait, mergeFollowupPending, profileOf, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
   textError, timing, useExecutionProjects, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
@@ -37,12 +37,12 @@ function useOperationAction(reload: () => void) {
   const { notify, refresh } = useApp()
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
-  async function act(path: string, message: string | ((result: Row) => string), body?: Row) {
+  async function act(path: string, message: string | ((result: Row) => string), body?: Row, method = 'POST') {
     if (busy) return false
     setBusy(path)
     setError('')
     try {
-      const result = await write<Row>('POST', path, body)
+      const result = await write<Row>(method, path, body)
       notify(typeof message === 'function' ? message(result) : message)
       refresh()
       return true
@@ -72,6 +72,21 @@ function scheduleDispatchStatus(schedule: Row, blocked?: string) {
   return Date.parse(schedule.next_due_at) <= Date.now() ? '已到计划时间' : '等待计划时间'
 }
 
+function scheduleControls(schedule: Row) {
+  const blocked = blockedTargetStates[schedule.target_status]
+  const canPause = schedule.state === 'active' || mergeFollowupPending(schedule)
+  const canResume = schedule.state === 'paused' && !blocked && (isMergeWait(schedule) ? !schedule.last_dispatch_at : Boolean(schedule.next_due_at))
+  return { canPause, canResume, canCancel: canPause || schedule.state === 'paused' }
+}
+
+function changeSchedule(act: ReturnType<typeof useOperationAction>['act'], schedule: Row, action: 'pause' | 'resume' | 'cancel') {
+  const states = { pause: 'paused', resume: 'active', cancel: 'cancelled' }
+  const messages = { pause: '安排已暂停', resume: '安排已恢复', cancel: '安排已取消' }
+  const path = `/schedules/${encodeURIComponent(schedule.id)}`
+  return isMergeWait(schedule) ? act(path, messages[action], { state: states[action], revision: schedule.revision }, 'PATCH')
+    : act(`${path}/${action}`, messages[action])
+}
+
 export function Schedules() {
   const { open } = useApp()
   const list = useList('/schedules?limit=50')
@@ -84,21 +99,21 @@ export function Schedules() {
       <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !schedules.length ? '暂无定时安排' : undefined} retry={list.reload} />
       {schedules.map(schedule => {
         const active = schedule.state === 'active'
-        const blocked = blockedTargetStates[schedule.target_status]
-        const canToggle = active || (schedule.state === 'paused' && schedule.next_due_at && !blocked)
+        const blocked = (active || schedule.state === 'paused') && blockedTargetStates[schedule.target_status]
+        const { canPause, canResume } = scheduleControls(schedule)
         const detail = () => open('schedule', schedule.id)
-        const path = `/schedules/${encodeURIComponent(schedule.id)}/${active ? 'pause' : 'resume'}`
         const title = scheduleTitle(schedule)
-        return <div className="schedule-row" role="group" key={schedule.id} onClick={detail}>
+        return <div className={`schedule-row${isMergeWait(schedule) ? ' merge-wait-row' : ''}`} role="group" key={schedule.id} onClick={detail}>
           <div className={`status-icon ${active ? 'blue' : ''}`}><Icon name="clock" /></div>
           <div className="grow operations-min">
             <button className="title operations-title" type="button" onClick={event => { event.stopPropagation(); detail() }}>{title}</button>
-            <div className="tiny muted operations-subline">{profileOf(schedule)}{schedule.target ? ` · ${rowTarget(schedule)}` : ''}</div>
+            <div className="tiny muted operations-subline">{isMergeWait(schedule) ? schedule.timing_spec : profileOf(schedule)}{schedule.target ? ` · ${rowTarget(schedule)}` : ''}</div>
           </div>
           <span className="sch-timing small muted">{timing(schedule)}</span>
           <span className="sch-next small" title={blocked ? undefined : schedule.next_due_at || undefined}>{blocked || whenDue(schedule)}</span>
-          {canToggle ? <button className={`switch ${active ? 'on' : ''}`} type="button" role="switch" aria-checked={active} aria-label={`${active ? '暂停' : '启用'} ${title}`}
-            disabled={Boolean(busy)} onClick={event => { event.stopPropagation(); void act(path, active ? '安排已暂停' : '安排已启用') }}><span /></button>
+          {canPause || canResume ? <button className={`switch ${canPause ? 'on' : ''}`} type="button" role="switch" aria-checked={canPause} aria-label={`${canPause ? '暂停' : '启用'} ${title}`}
+            title={mergeFollowupPending(schedule) ? '暂停将撤销已入队的这次核对' : undefined}
+            disabled={Boolean(busy)} onClick={event => { event.stopPropagation(); void changeSchedule(act, schedule, canPause ? 'pause' : 'resume') }}><span /></button>
             : <span />}
         </div>
       })}
@@ -119,16 +134,23 @@ export function ScheduleDetail({ id }: { id: string }) {
   if (!schedule) return <State loading={record.loading} error={record.error} retry={record.reload} />
   const active = schedule.state === 'active'
   const blocked = blockedTargetStates[schedule.target_status]
-  const canResume = schedule.state === 'paused' && Boolean(schedule.next_due_at) && !blocked
+  const mergeWait = isMergeWait(schedule)
+  const { canPause, canResume, canCancel } = scheduleControls(schedule)
   const latest = schedule.latest_run
   return <>
     <div className="eyebrow">{profileOf(schedule)}</div>
     <h1>{scheduleTitle(schedule)}</h1>
     <ScheduleTag row={schedule} />
-    {schedule.prompt && <p className="desc operations-preserve">{schedule.prompt}</p>}
+    {schedule.prompt && !mergeWait && <p className="desc operations-preserve">{schedule.prompt}</p>}
     {record.error && <ErrorNote>{record.error}</ErrorNote>}
     {error && <ErrorNote>{error}</ErrorNote>}
-    <Facts entries={[
+    <Facts entries={mergeWait ? [
+      ['关联工作', <TargetLink row={schedule} />],
+      ['GitLab 产物', <button className="link" type="button" onClick={() => open('artifact', schedule.timing_spec)}>{schedule.timing_spec}</button>],
+      ...(active && blocked ? [['目标状态', blocked] as [string, ReactNode]] : []),
+      ...(schedule.last_dispatch_at ? [['合入触发时间', stamp(schedule.last_dispatch_at)] as [string, ReactNode]] : []),
+      ...(latest ? [['核对回执', <button className="link" type="button" onClick={() => open('run', latest.id)}>查看核对回执</button>] as [string, ReactNode]] : []),
+    ] : [
       ['执行周期', timing(schedule)], ['下一次执行', blocked || whenDue(schedule)], ['时区', schedule.timezone],
       ['关联责任', <TargetLink row={schedule} />], ['执行方式', profileOf(schedule)], ['Skill', schedule.skill],
       ['Session', schedule.session_id ? <code>{schedule.session_id}</code> : undefined],
@@ -143,22 +165,23 @@ export function ScheduleDetail({ id }: { id: string }) {
       <ExecutionForm mode="schedule" key={schedule.revision} record={schedule} onCancel={() => setEditing(false)}
         onSaved={() => { setEditing(false); notify('定时安排已更新'); record.reload(); refresh() }} />
     </Section> : <>
-      <Section title="接续说明"><div className="note">到达计划时间后，系统先登记持久的执行请求。同一巡检已有在途执行时，最多保留一次待补请求。</div></Section>
+      <Section title="接续说明"><div className="note">{mergeWait
+        ? 'GitLab 详情确认这条 MR 合入后，PMC 在原工作中只读核对一次，留下合入证据和已记录的下一步。'
+        : '到达计划时间后，系统先登记持久的执行请求。同一巡检已有在途执行时，最多保留一次待补请求。'}{mergeFollowupPending(schedule) && <p>暂停或取消将撤销已入队的这次核对。</p>}</div></Section>
       {confirm && <Section title="取消安排">
-        <div className="note">确认取消后，此安排的未来请求将被撤销。已经启动的执行可以继续收尾。</div>
+        <div className="note">{mergeWait ? '确认后取消这次合入跟进，撤销仍在等待的核对。' : '确认取消后，此安排的未来请求将被撤销。已经启动的执行可以继续收尾。'}</div>
         <div className="modal-actions">
           <button className="btn" type="button" onClick={() => setConfirm(false)}>返回</button>
           <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={async () => {
-            if (await act(`${path}/cancel`, '安排已取消')) setConfirm(false)
+            if (await changeSchedule(act, schedule, 'cancel')) setConfirm(false)
           }}>确认取消安排</button>
         </div>
       </Section>}
       {!confirm && <div className="modal-actions operations-actions">
-        {['active', 'paused'].includes(schedule.state) && <button className="btn" type="button" onClick={() => setConfirm(true)} disabled={Boolean(busy)}>取消安排</button>}
-        <button className="btn" type="button" onClick={() => setEditing(true)} disabled={Boolean(busy)}><Icon name="calendar" size={14} /> 编辑安排</button>
-        {(active || canResume) && <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={() => void act(
-          `${path}/${active ? 'pause' : 'resume'}`, active ? '安排已暂停' : '安排已恢复'
-        )}><Icon name={active ? 'pause' : 'play'} size={14} /> {active ? '暂停安排' : '恢复安排'}</button>}
+        {canCancel && <button className="btn" type="button" onClick={() => setConfirm(true)} disabled={Boolean(busy)}>取消安排</button>}
+        {!mergeWait && <button className="btn" type="button" onClick={() => setEditing(true)} disabled={Boolean(busy)}><Icon name="calendar" size={14} /> 编辑安排</button>}
+        {(canPause || canResume) && <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={() => void changeSchedule(act, schedule, canPause ? 'pause' : 'resume')}>
+          <Icon name={canPause ? 'pause' : 'play'} size={14} /> {canPause ? '暂停安排' : '恢复安排'}</button>}
       </div>}
     </>}
   </>
@@ -187,6 +210,7 @@ const activityLabels: Record<string, string> = {
   'run.checkpoint': '登记执行交接', 'run.finished': '执行结算', 'run.queued': '已登记执行请求',
   'run.starting': '已认领执行', 'run.unknown': '执行状态未知', 'run.failed': '执行异常',
   'run.reconciled': '执行已核对', 'schedule.due': '计划时间已到', 'schedule.created': '新建安排',
+  'schedule.gitlab_merged': 'GitLab MR 合入后核对', 'schedule.gitlab_merge_armed': '等待 GitLab MR 合入',
   'schedule.updated': '安排已更新', 'work.created': '创建工作', 'work.updated': '更新工作',
   'work.continuation_saved': '保存工作交接',
   'plan.updated': '更新计划', 'plan.entry.updated': '调整计划条目',
@@ -275,6 +299,7 @@ const queueLabels: Record<string, [string, string]> = {
   inactive_target: ['责任已暂停或结项', ''],
   artifact_outside_window: ['超出 SCM 活动范围', ''],
   artifact_activity_unknown: ['尚未确认 SCM 活动', 'amber'],
+  merge_detail_unconfirmed: ['等待合入详情复核', 'amber'],
 }
 
 const queueDescriptions: Record<string, string> = {
@@ -286,6 +311,7 @@ const queueDescriptions: Record<string, string> = {
   inactive_target: '当前责任状态不允许自动派发。',
   artifact_outside_window: '产物最近一次外部活动已超出当前范围，暂不自动执行。',
   artifact_activity_unknown: '产物的外部活动时间尚未确认，暂不自动执行。',
+  merge_detail_unconfirmed: '等待 GitLab 详情再次确认这条关联 MR 的同一合入记录。',
 }
 
 function QueueExplanation({ reason, runID, shownMessage }: {
@@ -588,19 +614,26 @@ export function RunDetail({ id }: { id: string }) {
   const canTakeOver = !run.manual_hold && ['queued', 'starting', 'running'].includes(run.status)
   const canResume = run.manual_hold && !run.needs_review && run.status !== 'unknown' && !run.error?.startsWith('cancellation requested')
   const instruction = run.checkpoint
+  const readOnly = run.profile === 'pmc-readonly'
   const waiting = run.waiting
   const waitLabel = queueLabels[waiting?.code]?.[0]
   const historical: HistoricalRunReview | undefined = run.historical_review
   const visibleRunError = run.status === 'queued' && waitLabel ? undefined : run.error
-  const modelFacts: [string, ReactNode][] = [
+  const runtimeFacts: [string, ReactNode][] = [
     ['已解析模型', model?.model ? <>{model.preset_id ? `${model.preset_id} · ` : ''}<code>{model.model}</code>{model.effort ? ` · ${model.effort}` : ''}{model.locked ? ' · 已锁定' : ''}</> : '沿用 Runtime 默认配置'],
     ['实际使用模型', '未知（Runtime 未报告）'],
   ]
   if (model) {
-    modelFacts.push(['模型选择来源', modelSelectionSources[model.source] ?? model.source], ['模型选择理由', model.reason])
-    if (model.selected_by_run_id) modelFacts.push(['选择来源 Run', <button className="link mono" type="button"
+    runtimeFacts.push(['模型选择来源', modelSelectionSources[model.source] ?? model.source], ['模型选择理由', model.reason])
+    if (model.selected_by_run_id) runtimeFacts.push(['选择来源 Run', <button className="link mono" type="button"
       onClick={() => open('run', model.selected_by_run_id)}>{model.selected_by_run_id}</button>])
   }
+  runtimeFacts.push(
+    ['归属工作', run.work_id ? <button type="button" className="link" onClick={() => open('work', run.work_id)}>{run.work_id}</button> : '未关联具体工作'],
+    ['原执行主机', run.execution_host || session?.host], ['工作目录', run.cwd || session?.cwd],
+    ['本机接续', run.location_reason === 'foreign_host' ? '历史记录 · 原会话位于其他主机' : run.location_reason === 'missing_directory' ? '历史记录 · 原工作目录不可用' : run.attach ? '可打开本机执行入口' : run.status === 'queued' ? '已排队，尚未启动' : '暂无已确认的本机执行入口'],
+    ['原生会话', session?.native_id ? <code>{session.native_id}</code> : sessionID ? '尚未获取原生 Session ID' : undefined],
+  )
   const copyAttach = async () => {
     try {
       await navigator.clipboard.writeText(run.attach)
@@ -622,25 +655,22 @@ export function RunDetail({ id }: { id: string }) {
       <QueueExplanation reason={waiting} runID={run.id} shownMessage={visibleRunError} />
     </div></Section>}
     <Facts entries={[
-      ['Run', <code>{run.id}</code>], ['关联责任', historical && run.target_kind === 'work' ? undefined : <TargetLink row={run} />], ['执行载体', run.execution_ref || undefined],
-      ...modelFacts,
-      ['归属工作', run.work_id ? <button type="button" className="link" onClick={() => open('work', run.work_id)}>{run.work_id}</button> : '未关联具体工作'],
-      ['原执行主机', run.execution_host || session?.host], ['工作目录', run.cwd || session?.cwd],
-      ['本机接续', run.location_reason === 'foreign_host' ? '历史记录 · 原会话位于其他主机' : run.location_reason === 'missing_directory' ? '历史记录 · 原工作目录不可用' : run.attach ? '可打开本机执行入口' : run.status === 'queued' ? '已排队，尚未启动' : '暂无已确认的本机执行入口'],
-      ['原生会话', session?.native_id ? <code>{session.native_id}</code> : sessionID ? '尚未获取原生 Session ID' : undefined],
+      ['Run', <code>{run.id}</code>], ['关联责任', historical && run.target_kind === 'work' ? undefined : <TargetLink row={run} />],
+      ['执行载体', readOnly ? profileOf(run) : run.execution_ref || undefined],
+      ...(readOnly ? [] : runtimeFacts),
       ['请求时间', stamp(run.requested_at || run.created_at)], ['提交时间', stamp(run.submitted_at)],
       ['开始时间', stamp(run.started_at)], ['结束时间', stamp(run.ended_at)],
       ['Checkpoint', instruction ? <Tag tone={run.status === 'finished' ? 'green' : 'blue'}>{run.status === 'finished' ? '已结算' : '已登记交接'}</Tag>
         : run.status === 'queued' ? '尚未执行' : ended || canReconcile ? <Tag tone="amber">未结算</Tag> : '本轮尚未提交'],
     ]} />
     {sessionRecord.error && <ErrorNote>{sessionRecord.error}</ErrorNote>}
-    {instruction && <Section title="本轮交接"><div className="note">
+    {instruction && <Section title={readOnly ? '核对回执' : '本轮交接'}><div className="note">
       <div className="operations-preserve">{instruction.summary}</div>
-      {instruction.next && <p className="source-note operations-preserve">下一步 · {instruction.next}</p>}
+      {instruction.next && <p className="source-note operations-preserve">{readOnly ? '核对时原工作已记录的交接' : '下一步'} · {instruction.next}</p>}
       {!!instruction.unprocessed?.length && <p className="source-note">保留 {instruction.unprocessed.length} 项未处理输入</p>}
       {run.handoff_schedule_id && <button className="link" type="button" onClick={() => open('schedule', run.handoff_schedule_id)}>查看关联安排 <Icon name="chevron" size={13} /></button>}
     </div></Section>}
-    <Section title="原生执行入口">
+    {!readOnly && <Section title="原生执行入口">
       <div className="note">
         {run.attach ? <>
           <p className="operations-native">{run.execution_host && <span className="muted">{run.execution_host} · </span>}<code>{run.attach}</code></p>
@@ -650,7 +680,7 @@ export function RunDetail({ id }: { id: string }) {
           <p className="source-note">查询执行事实 · <code>pmc run get {run.id}</code></p>
         </>}
       </div>
-    </Section>
+    </Section>}
     {(control === 'reconcile' || retryingInputs) && <Section title={retryingInputs ? '重新入队保留输入' : '核对执行'}>
       <div className="note"><p>确认进程实际已结束，并对照外部结果检查未处理的输入。</p>
         {retryingInputs && <p className="source-note">当前有 {retryableInputs} 项保留输入可重新入队。</p>}

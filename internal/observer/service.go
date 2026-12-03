@@ -90,6 +90,17 @@ func loadService(db *sql.DB) service {
 	}
 }
 
+// WatchesGitLabMR checks the same configured adapter and URL rules as Watch,
+// without contacting GitLab or running the CLI.
+func WatchesGitLabMR(uri string) bool {
+	src := loadSource("gitlab")
+	if src.adapter == nil {
+		return false
+	}
+	_, ok := src.adapter.refFromURL(uri)
+	return ok
+}
+
 func envDuration(name string, fallback time.Duration) time.Duration {
 	if value, err := time.ParseDuration(strings.TrimSpace(os.Getenv(name))); err == nil && value > 0 {
 		return value
@@ -381,7 +392,11 @@ const watchRequestAt = "COALESCE(json_extract(a.snapshot_json, '$.refresh_reques
 
 var watchEligibility = `a.observation_supported = 1 AND a.hidden = 0
 	AND (` + watchRequestAt + ` <> '' OR
-	     (` + platform.SCMExternalActivitySQL("a") + ` >= julianday(?) AND COALESCE(r.next_attempt_at, '') <= ?))`
+	     ((` + platform.SCMExternalActivitySQL("a") + ` >= julianday(?) OR
+	         EXISTS (SELECT 1 FROM schedules s WHERE s.timing_kind='gitlab_merged' AND s.timing_spec=a.id
+	           AND (s.state='active' OR (s.state='completed' AND EXISTS (SELECT 1 FROM pending_events p
+	             WHERE p.schedule_id=s.id AND p.state IN ('queued','claimed','parked'))))))
+	       AND COALESCE(r.next_attempt_at, '') <= ?))`
 
 // The slower interval requires terminal detail that agrees with the latest lifecycle evidence.
 var watchTerminalSQL = `COALESCE((` + platform.SCMDetailMergeSQL("a") + `) IN ('merged','closed','abandoned'), 0)

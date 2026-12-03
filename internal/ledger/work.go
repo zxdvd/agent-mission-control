@@ -349,6 +349,11 @@ func saveWorkInTx(ctx context.Context, tx *sql.Tx, id string, in workInput) (Wor
 			return Work{}, err
 		}
 	}
+	if !creating && before.Status != after.Status && isOneOf(after.Status, "paused", "done", "cancelled") {
+		if err := execution.RecheckMergeWaitScope(ctx, tx, after.ID, ""); err != nil {
+			return Work{}, err
+		}
+	}
 	if !creating && (before.Status != after.Status || before.RuntimeBinding != after.RuntimeBinding) {
 		if err := rebindWorkArtifacts(ctx, tx, after.ID); err != nil {
 			return Work{}, err

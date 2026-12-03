@@ -29,6 +29,9 @@ type workContinuationReader interface {
 // WorkHandoffSaved records when Work instructions last changed independently of metadata edits.
 const WorkHandoffSaved = "work.continuation_saved"
 
+// MergeCheckProfile identifies PMC's read-only merge receipts in Run history.
+const MergeCheckProfile = "pmc-readonly"
+
 // ReadWorkNextStep compares the recorded handoff with changes this Work produces
 // or explicitly follows. Related and reference-only artifacts remain available as evidence.
 func ReadWorkNextStep(ctx context.Context, db workContinuationReader, workID, continuation string) (*WorkNextStep, error) {
@@ -40,6 +43,8 @@ func ReadWorkNextStep(ctx context.Context, db workContinuationReader, workID, co
 		UNION SELECT id FROM artifacts WHERE primary_followup_kind='work' AND primary_followup_ref=? AND management_mode='managed'
 	), lifecycle AS (
 		SELECT a.id, substr(a.title,1,240) AS title, `+SCMEffectiveMergeSQL("a")+` AS state,
+			CASE WHEN a.kind='gitlab_mr' AND json_extract(a.snapshot_json,'$.provider')='gitlab'
+				THEN coalesce(json_extract(a.snapshot_json,'$.merged_at'),'') ELSE '' END AS merged_at,
 			`+SCMEffectiveMergeSourceSQL("a")+` AS source, a.external_updated_at, a.observed_at,
 			`+SCMDiscoveryMergeSQL("a")+` AS list_state,
 			`+SCMDetailMergeSQL("a")+` AS detail_state,
@@ -47,7 +52,7 @@ func ReadWorkNextStep(ctx context.Context, db workContinuationReader, workID, co
 		FROM linked l JOIN artifacts a ON a.id=l.id
 		WHERE a.hidden=0 AND a.kind IN ('gitlab_mr','gerrit_change')
 	)
-	SELECT a.id, a.title, a.state, a.source, coalesce(a.state=a.detail_state,0), a.external_updated_at, a.observed_at,
+	SELECT a.id, a.title, a.state, a.source, coalesce(a.state=a.detail_state,0), a.external_updated_at, a.observed_at, a.merged_at,
 		CASE WHEN a.state=a.list_state THEN a.listed_at ELSE '' END,
 		coalesce((SELECT e.observed_at FROM events e WHERE e.artifact_id=a.id AND e.kind='artifact.merge' AND NOT e.retired
 			AND json_extract(e.payload,'$.current')=a.state ORDER BY julianday(e.observed_at) DESC,e.observed_at DESC LIMIT 1),''),
@@ -63,9 +68,9 @@ func ReadWorkNextStep(ctx context.Context, db workContinuationReader, workID, co
 	var step WorkNextStep
 	var latest time.Time
 	for rows.Next() {
-		var id, title, state, source, providerAt, observedAt, listedAt, eventAt, differentAt, handoffAt string
+		var id, title, state, source, providerAt, observedAt, mergedAt, listedAt, eventAt, differentAt, handoffAt string
 		var detailMatches bool
-		if err := rows.Scan(&id, &title, &state, &source, &detailMatches, &providerAt, &observedAt, &listedAt, &eventAt, &differentAt, &handoffAt); err != nil {
+		if err := rows.Scan(&id, &title, &state, &source, &detailMatches, &providerAt, &observedAt, &mergedAt, &listedAt, &eventAt, &differentAt, &handoffAt); err != nil {
 			return nil, err
 		}
 		switch state {
@@ -81,6 +86,15 @@ func ReadWorkNextStep(ctx context.Context, db workContinuationReader, workID, co
 			continue
 		}
 		at, source := workLifecycleTime(source, providerAt, observedAt, listedAt, eventAt, differentAt, detailMatches)
+		// The first detail may follow an unrelated edit to an already merged MR.
+		// Prefer its dated transition when it predates the available lifecycle evidence.
+		if state == "merged" && detailMatches && mergedAt != "" {
+			merged, mergeErr := time.Parse(time.RFC3339Nano, mergedAt)
+			updated, updateErr := time.Parse(time.RFC3339Nano, providerAt)
+			if mergeErr == nil && updateErr == nil && !merged.After(updated) && merged.Before(at) {
+				at, source = merged, "detail"
+			}
+		}
 		handoff, err := time.Parse(time.RFC3339Nano, handoffAt)
 		if err == nil && at.After(handoff) && at.After(latest) {
 			latest = at

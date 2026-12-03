@@ -30,6 +30,12 @@ func MergeDiscoveryEvidence(ctx context.Context, tx *sql.Tx, id string, evidence
 		return err
 	}
 	changed := mergeDiscoveryLifecycle(snapshot, evidence.Merge, evidence.UpdatedAt)
+	if a.Kind == "gitlab_mr" && evidence.Merge == "open" && !evidence.UpdatedAt.IsZero() {
+		if openAt := timestamp(evidence.UpdatedAt); changedAfter(openAt, snapshotString(snapshot, "gitlab_last_open_at")) {
+			snapshot["gitlab_last_open_at"] = openAt
+			changed = true
+		}
+	}
 	changed = retainProviderCreation(snapshot, evidence.CreatedAt) || changed
 	if !changed {
 		return nil

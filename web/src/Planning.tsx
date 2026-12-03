@@ -4,7 +4,7 @@ import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write
 import type { Row } from './shared'
 import { DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
-import { RunTag, runTitle, scheduleTitle, useList } from './operations-ui'
+import { isMergeWait, requestID, RunTag, runTitle, scheduleTitle, useList } from './operations-ui'
 import { retainedInputLabel, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
 import { RichText, safeExternal } from './RichText'
@@ -350,7 +350,7 @@ function Select({ label, name, value, children }: { label: string; name: string;
   return <Field label={label}><select name={name} defaultValue={value ?? ''}>{children}</select></Field>
 }
 
-function useMutation() {
+function useMutation({ showServerConflict = false } = {}) {
   const { notify, refresh } = useApp()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -366,7 +366,7 @@ function useMutation() {
       refresh()
       success?.(value)
     } catch (failure) {
-      setError(failure instanceof APIError && failure.status === 409
+      setError(!showServerConflict && failure instanceof APIError && failure.status === 409
         ? '记录已由其他会话修改。请读取最新内容、核对变更后再保存。'
         : failure instanceof Error ? failure.message : '保存失败')
     } finally {
@@ -554,7 +554,9 @@ function LinkedRows({ path, label, kind, title, icon }: { path: string; label: s
   </Section>
 }
 function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) {
-  const mutation = useMutation()
+  const { open } = useApp()
+  const mutation = useMutation({ showServerConflict: true })
+  const mergeRequests = useRef(new Map<string, string>())
   const [add, setAdd] = useState(false)
   const [cursor, setCursor] = useState('')
   const links: Row[] = work.artifacts ?? []
@@ -564,6 +566,18 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
     ? api<{ items: Artifact[]; next_cursor?: string }>(factsPath, { signal }) : undefined)
   const byID = new Map(facts.data?.items.map(artifact => [artifact.id, artifact]))
   const visibleLinks = facts.data ? links.filter(link => byID.has(link.artifact_id)) : links.slice(0, 20)
+  const canWait = Boolean(allowEdit && ['open', 'backlog'].includes(work.status) && facts.data?.items.some(a => a.kind === 'gitlab_mr' && !a.hidden && a.management_mode === 'tracked'))
+  const waits = useData(`merge-waits:${work.id}`, async signal => {
+    const pages = await Promise.all(['active', 'paused'].map(state => listAll(endpoint('/schedules', { target_kind: 'work', target: work.id, state }), signal)))
+    return pages.flat().filter(isMergeWait)
+  }, canWait)
+  function waitForMerge(artifactID: string) {
+    const key = work.id + '/' + artifactID
+    const id = mergeRequests.current.get(key) ?? requestID()
+    mergeRequests.current.set(key, id)
+    void mutation.mutate(() => write('POST', '/schedules', { target_kind: 'work', target: work.id, when_gitlab_merged: artifactID, request_id: id }),
+      '已安排合入后核对', saved => { mergeRequests.current.delete(key); open('schedule', saved.id) })
+  }
   function addLink(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
@@ -575,6 +589,9 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
       <State loading={facts.loading && !facts.data} error={facts.error} retry={facts.reload} empty={facts.data && !visibleLinks.length && '本页暂无产物'} />
       {visibleLinks.map(link => {
         const artifact = byID.get(link.artifact_id)
+        const mergeWait = waits.data?.find(schedule => schedule.timing_spec === link.artifact_id)
+        const showWait = canWait && artifact?.kind === 'gitlab_mr' && !artifact.hidden && artifact.management_mode === 'tracked'
+          && visibleLinks.find(other => other.artifact_id === link.artifact_id) === link
         return <div className="panel-row planning-artifact-row" key={link.artifact_id + link.relation}>
           <div className="row planning-wrap">
             <div className="platform-icon"><Icon name="git" size="sm" /></div>
@@ -590,6 +607,10 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
             {(artifact.observation_supported || artifact.delivery.deployment !== 'unconfirmed') && <span className="row">部署 <DeliveryLabel artifact={artifact} field="deployment" /></span>}
             <ReviewNext artifact={artifact} /><Freshness artifact={artifact} />
           </div>}
+          {showWait && (mergeWait
+            ? mergeWait.state === 'paused' ? <TargetLink kind="schedule" id={mergeWait.id}>合入跟进已暂停</TargetLink> : <span className="tiny muted">已安排合入后核对</span>
+            : artifact.delivery.merge === 'open' && artifact.delivery.freshness === 'fresh' &&
+              <button className="link" type="button" disabled={mutation.busy || !waits.data} onClick={() => waitForMerge(artifact.id)}>合入后核对工作</button>)}
         </div>
       })}
       <Pages cursor={cursor} next={facts.data?.next_cursor} choose={setCursor} />
@@ -602,6 +623,7 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
       <div className="modal-actions"><button type="button" className="btn" onClick={() => setAdd(false)}>取消</button><button type="submit" className="btn primary" disabled={mutation.busy}>关联产物</button></div>
     </form>}
     <State error={mutation.error} />
+    {canWait && <State error={waits.error} retry={waits.reload} />}
   </Section>
 }
 function WorkDependencies({ work }: { work: Row }) {
@@ -726,7 +748,8 @@ function WorkContinuationLinks({ work, evidenceArtifactID }: { work: Row; eviden
     {work.status === 'open' && <>
       <ContinuationLinks path={endpoint('/runs', { ...target, active: 'true' })} kind="run" label="执行" icon="terminal"
         title={run => <>{runTitle(run)} <RunTag run={run} /></>} />
-      <ContinuationLinks path={endpoint('/schedules', { ...target, state: 'active' })} kind="schedule" label="安排" icon="clock" title={scheduleTitle} />
+      <ContinuationLinks path={endpoint('/schedules', { ...target, state: 'active' })} kind="schedule" label="安排" icon="clock"
+        title={schedule => isMergeWait(schedule) ? `${scheduleTitle(schedule)} · ${schedule.timing_spec}` : scheduleTitle(schedule)} />
       <ContinuationLinks path={endpoint('/artifacts', { primary_followup_work_id: work.id, management_mode: 'managed', limit: '4' })}
         kind="artifact" label="事件接续" icon="git" exclude={evidenceArtifactID} title={artifact => `${artifact.title || artifact.id} · 事件接续`} />
     </>}
@@ -751,8 +774,8 @@ function WorkProgressFacts({ work }: { work: Row }) {
           <time className="tiny muted">{displayDate(f.recorded_at, true)}</time></div>) : '未同步到对应记录'] as [string, ReactNode]
       }),
     ]} />
-    {(progress.latest as Row[]).map(f => <div className="panel-row" key={f.id}><TargetLink kind={f.kind} id={f.id}>{sources[f.kind]} · {displayDate(f.recorded_at, true)}</TargetLink><RichText value={f.summary} />{f.next && <div className="small">当时记录的下一步 · {f.next}</div>}</div>)}
-    {!progress.latest.some((f: Row) => f.kind === 'run') && <div className="source-note">未同步到与这项工作关联的原 Agent 会话交接。</div>}
+    {(progress.latest as Row[]).map(f => <div className="panel-row" key={f.id}><TargetLink kind={f.kind} id={f.id}>{f.source === 'pmc-readonly' ? 'PMC 只读核对' : sources[f.kind]} · {displayDate(f.recorded_at, true)}</TargetLink><RichText value={f.summary} />{f.next && <div className="small">当时记录的下一步 · {f.next}</div>}</div>)}
+    {!progress.latest.some((f: Row) => f.kind === 'run' && f.source !== 'pmc-readonly') && <div className="source-note">未同步到与这项工作关联的原 Agent 会话交接。</div>}
   </>
 }
 
@@ -818,7 +841,7 @@ export function WorkDetail({ id }: DetailProps) {
         {work.cancel_reason && <Section title="取消原因"><RichText value={work.cancel_reason} /></Section>}
         <WorkArtifacts work={work} allowEdit />
         <WorkDependencies work={work} />
-        <LinkedRows path={endpoint('/schedules', { target_kind: 'work', target: work.id, state: 'active' })} label="未来安排" kind="schedule" icon="clock" title={schedule => schedule.prompt || displayDate(schedule.next_due_at, true)} />
+        <LinkedRows path={endpoint('/schedules', { target_kind: 'work', target: work.id, state: 'active' })} label="未来安排" kind="schedule" icon="clock" title={schedule => isMergeWait(schedule) ? `${scheduleTitle(schedule)} · ${schedule.timing_spec}` : schedule.prompt || displayDate(schedule.next_due_at, true)} />
         <LinkedRows path={endpoint('/attentions', { target_type: 'work', target_id: work.id, state: 'open' })} label="待回答问题" kind="attention" icon="alert" title={attention => attention.question} />
       </>}
     </>}

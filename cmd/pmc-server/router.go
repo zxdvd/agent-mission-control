@@ -70,7 +70,7 @@ func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge, preferences 
 			return observer.Coverage(ctx, db, provider)
 		}))
 		mission.Register(api, db)
-		execution.Register(api, db)
+		execution.Register(api, db, observer.WatchesGitLabMR)
 		observer.Register(api, db)
 		bridge.Register(api)
 		chat.Register(api)

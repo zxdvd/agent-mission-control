@@ -325,6 +325,9 @@ func normalizeDispatch(ctx context.Context, tx *sql.Tx, d *Dispatch, allowInacti
 			return err
 		}
 	}
+	if d.Profile == platform.MergeCheckProfile {
+		return invalid("the read-only GitLab merge check requires a merge wait")
+	}
 	if strings.ContainsAny(d.CWD, "\r\n\x00") {
 		return invalid("invalid working directory")
 	}

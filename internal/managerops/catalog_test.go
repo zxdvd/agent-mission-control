@@ -130,3 +130,11 @@ func TestRedactRetainsStructuredStatusInsteadOfDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateScheduleAcceptsOneLinkedGitLabMerge(t *testing.T) {
+	input := Input{Name: "create_schedule", Body: json.RawMessage(`{"target_kind":"work","target":"W_release","when_gitlab_merged":"A_review"}`)}
+	op, route, _, err := Prepare(input)
+	if err != nil || op.Method != "POST" || route != "/api/v1/schedules" {
+		t.Fatalf("cannot schedule a merge follow-up: %s %s %v", op.Method, route, err)
+	}
+}

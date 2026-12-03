@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 type workFact struct {
@@ -12,6 +14,7 @@ type workFact struct {
 	Summary    string `json:"summary"`
 	RecordedAt string `json:"recorded_at"`
 	Next       string `json:"next,omitempty"`
+	Source     string `json:"source,omitempty"`
 }
 
 // WorkStageFact is a recorded deployment or acceptance for one target and environment.
@@ -50,23 +53,31 @@ type workProgress struct {
 // have no causal link to a native session and cannot establish an outstanding decision.
 func readWorkProgress(ctx context.Context, db queryer, w Work) (*workProgress, error) {
 	p := &workProgress{NextOwner: "unknown", Latest: []workFact{}}
-	rows, err := db.QueryContext(ctx, `WITH facts(kind,id,summary,recorded_at,next) AS (
-		SELECT 'update',id,summary,created_at,'' FROM updates WHERE target_type='work' AND target_id=?1 AND NOT (actor='manager-followup' AND kind='finding')
-		UNION ALL SELECT 'attention',id,question||' → '||answer,resolved_at,'' FROM attentions
+	rows, err := db.QueryContext(ctx, `WITH facts(kind,id,summary,recorded_at,next,source) AS (
+		SELECT 'update',id,summary,created_at,'','' FROM updates WHERE target_type='work' AND target_id=?1 AND NOT (actor='manager-followup' AND kind='finding')
+		UNION ALL SELECT 'attention',id,question||' → '||answer,resolved_at,'','' FROM attentions
 		  WHERE target_type='work' AND target_id=?1 AND state='resolved' AND answer<>'' AND resolved_at IS NOT NULL
-		UNION ALL SELECT 'run',id,json_extract(checkpoint,'$.summary'),updated_at,coalesce(json_extract(checkpoint,'$.next'),'')
+		UNION ALL SELECT 'run',id,json_extract(checkpoint,'$.summary'),updated_at,coalesce(json_extract(checkpoint,'$.next'),''),
+		  CASE WHEN profile=?2 THEN profile ELSE '' END
 		  FROM runs WHERE (scope='work:'||?1 OR (target_kind='work' AND target=?1)) AND json_valid(checkpoint)
 		  AND json_extract(checkpoint,'$.summary') IS NOT NULL
-	), ranked AS (SELECT *, row_number() OVER(PARTITION BY kind ORDER BY recorded_at DESC,id DESC) n FROM facts)
-	SELECT kind,id,summary,recorded_at,next FROM ranked WHERE n=1 ORDER BY recorded_at DESC,id DESC`, w.ID)
+	), ranked AS (SELECT *, row_number() OVER(PARTITION BY kind,source ORDER BY recorded_at DESC,id DESC) n FROM facts)
+	SELECT kind,id,summary,recorded_at,next,source FROM ranked WHERE n=1 ORDER BY recorded_at DESC,id DESC`, w.ID, platform.MergeCheckProfile)
 	if err != nil {
 		return nil, err
 	}
+	var latestHandoff string
 	for rows.Next() {
 		var f workFact
-		if err := rows.Scan(&f.Kind, &f.ID, &f.Summary, &f.RecordedAt, &f.Next); err != nil {
+		if err := rows.Scan(&f.Kind, &f.ID, &f.Summary, &f.RecordedAt, &f.Next, &f.Source); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if f.Source == platform.MergeCheckProfile {
+			// The receipt captured the Work's previous instructions. It made no new handoff.
+			f.Next = ""
+		} else if latestHandoff == "" {
+			latestHandoff = f.RecordedAt
 		}
 		p.Latest = append(p.Latest, f)
 	}
@@ -97,7 +108,7 @@ func readWorkProgress(ctx context.Context, db queryer, w Work) (*workProgress, e
 		// A later decision, checkpoint or acceptance can invalidate an earlier release handoff.
 		if len(p.Stages) > 0 {
 			last := p.Stages[0]
-			if last.Next != "" && last.Owner != "" && (len(p.Latest) == 0 || p.Latest[0].RecordedAt <= last.RecordedAt) {
+			if last.Next != "" && last.Owner != "" && latestHandoff <= last.RecordedAt {
 				p.NextOwner, p.NextAction, p.NextEvidenceID = last.Owner, last.Next, last.ID
 			}
 		}

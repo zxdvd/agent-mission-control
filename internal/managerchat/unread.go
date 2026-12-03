@@ -31,6 +31,7 @@ const unreadCandidates = `WITH latest_work_turns AS (
 ), linked_work AS (
 	SELECT t.id, t.sequence, t.work_id, t.blocking_run_id, (
 		SELECT r.id FROM runs r WHERE r.scope='work:'||t.work_id AND r.target_kind='work' AND r.target=t.work_id AND r.role='worker'
+		AND r.profile<>'` + platform.MergeCheckProfile + `'
 		ORDER BY r.created_at DESC,(r.id=t.run_id) DESC,r.id DESC LIMIT 1
 	) AS current_run_id
 	FROM latest_work_turns l JOIN manager_chat_turns t ON t.sequence=l.sequence

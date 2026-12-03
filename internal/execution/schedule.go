@@ -16,47 +16,50 @@ import (
 type Schedule struct {
 	ID string `json:"id"`
 	Dispatch
-	ModelSelection *ModelSelection `json:"model_selection,omitempty"`
-	Skill          string          `json:"skill,omitempty"`
-	TimingKind     string          `json:"timing_kind"`
-	TimingSpec     string          `json:"timing_spec"`
-	Timezone       string          `json:"timezone"`
-	NextDueAt      string          `json:"next_due_at,omitempty"`
-	LastDispatchAt string          `json:"last_dispatch_at,omitempty"`
-	State          string          `json:"state"`
-	TargetStatus   string          `json:"target_status,omitempty"`
-	LatestRun      *scheduleRun    `json:"latest_run,omitempty"`
-	Revision       int             `json:"revision"`
-	CreatedAt      string          `json:"created_at"`
-	UpdatedAt      string          `json:"updated_at"`
+	ModelSelection     *ModelSelection `json:"model_selection,omitempty"`
+	Skill              string          `json:"skill,omitempty"`
+	TimingKind         string          `json:"timing_kind"`
+	TimingSpec         string          `json:"timing_spec"`
+	Timezone           string          `json:"timezone"`
+	NextDueAt          string          `json:"next_due_at,omitempty"`
+	LastDispatchAt     string          `json:"last_dispatch_at,omitempty"`
+	State              string          `json:"state"`
+	TargetStatus       string          `json:"target_status,omitempty"`
+	MergeFollowupState string          `json:"merge_followup_state,omitempty"`
+	LatestRun          *ScheduleRun    `json:"latest_run,omitempty"`
+	Revision           int             `json:"revision"`
+	CreatedAt          string          `json:"created_at"`
+	UpdatedAt          string          `json:"updated_at"`
 }
 
 type scheduleChange struct {
-	TargetKind     *string `json:"target_kind"`
-	Target         *string `json:"target"`
-	ProjectID      *string `json:"project_id,omitempty"`
-	Role           *string `json:"role"`
-	Profile        *string `json:"profile"`
-	SessionID      *string `json:"session_id"`
-	Prompt         *string `json:"prompt"`
-	Skill          *string `json:"skill"`
-	CWD            *string `json:"cwd"`
-	At             *string `json:"at"`
-	After          *string `json:"after"`
-	Every          *string `json:"every"`
-	Cron           *string `json:"cron"`
-	Timezone       *string `json:"timezone"`
-	State          *string `json:"state"`
-	Revision       *int    `json:"revision"`
-	RequestID      string  `json:"request_id"`
-	ModelPreset    *string `json:"model_preset,omitempty"`
-	Model          *string `json:"model,omitempty"`
-	ModelEffort    *string `json:"model_effort,omitempty"`
-	ModelRole      *string `json:"model_role,omitempty"`
-	ModelReason    *string `json:"model_reason,omitempty"`
-	ModelLocked    *bool   `json:"model_locked,omitempty"`
-	modelAuthority modelAuthority
-	modelFromRun   *ModelSelection
+	TargetKind       *string `json:"target_kind"`
+	Target           *string `json:"target"`
+	ProjectID        *string `json:"project_id,omitempty"`
+	Role             *string `json:"role"`
+	Profile          *string `json:"profile"`
+	SessionID        *string `json:"session_id"`
+	Prompt           *string `json:"prompt"`
+	Skill            *string `json:"skill"`
+	CWD              *string `json:"cwd"`
+	At               *string `json:"at"`
+	After            *string `json:"after"`
+	Every            *string `json:"every"`
+	Cron             *string `json:"cron"`
+	WhenGitLabMerged *string `json:"when_gitlab_merged,omitempty"`
+	Timezone         *string `json:"timezone"`
+	State            *string `json:"state"`
+	Revision         *int    `json:"revision"`
+	RequestID        string  `json:"request_id"`
+	ModelPreset      *string `json:"model_preset,omitempty"`
+	Model            *string `json:"model,omitempty"`
+	ModelEffort      *string `json:"model_effort,omitempty"`
+	ModelRole        *string `json:"model_role,omitempty"`
+	ModelReason      *string `json:"model_reason,omitempty"`
+	ModelLocked      *bool   `json:"model_locked,omitempty"`
+	matchGitLabWatch *GitLabWatchMatcher
+	modelAuthority   modelAuthority
+	modelFromRun     *ModelSelection
 }
 
 const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id,model_request,model_selection`
@@ -211,34 +214,18 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 		}
 	}
 	initial := s
-	changed, err := applyScheduleChange(&s, c, now)
-	if err != nil {
-		return s, err
-	}
-	if !created && !changed {
-		return s, nil
-	}
-	if initial.State == "completed" && s.State == "completed" && s.NextDueAt != "" {
-		s.State = "active"
-	}
-	declaredProfile := s.Profile
-	if s.State == "active" || created || s.modelRequest != initial.modelRequest ||
-		s.Profile != initial.Profile || s.SessionID != initial.SessionID {
-		if err := normalizeDispatch(ctx, tx, &s.Dispatch, s.State != "active"); err != nil {
-			return s, err
-		}
-		if err := validateSelectedProject(ctx, tx, s.ProjectID); err != nil {
-			return s, err
+	var changed bool
+	var err error
+	if c.WhenGitLabMerged != nil || s.TimingKind == "gitlab_merged" {
+		changed, err = prepareGitLabMergeWait(ctx, tx, &s, c, created, now)
+	} else {
+		changed, err = applyScheduleChange(&s, c, now)
+		if err == nil && (changed || created) {
+			err = prepareTimedSchedule(ctx, tx, &s, initial, c, created)
 		}
 	}
-	if err := configureScheduleModel(ctx, tx, &s, initial, c, created, declaredProfile); err != nil {
+	if err != nil || !created && !changed {
 		return s, err
-	}
-	if strings.TrimSpace(s.Prompt) == "" && strings.TrimSpace(s.Skill) == "" {
-		return s, invalid("prompt or skill is required")
-	}
-	if s.TimingKind == "" {
-		return s, invalid("provide one of at, after, every or cron")
 	}
 	s.UpdatedAt = at
 	if created {
@@ -258,6 +245,32 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 		kind = "schedule.created"
 	}
 	return s, platform.Activity(ctx, tx, kind, s.ID, "Execution schedule "+s.State)
+}
+
+func prepareTimedSchedule(ctx context.Context, tx *sql.Tx, s *Schedule, initial Schedule, c scheduleChange, created bool) error {
+	if initial.State == "completed" && s.State == "completed" && s.NextDueAt != "" {
+		s.State = "active"
+	}
+	declaredProfile := s.Profile
+	if s.State == "active" || created || s.modelRequest != initial.modelRequest ||
+		s.Profile != initial.Profile || s.SessionID != initial.SessionID {
+		if err := normalizeDispatch(ctx, tx, &s.Dispatch, s.State != "active"); err != nil {
+			return err
+		}
+		if err := validateSelectedProject(ctx, tx, s.ProjectID); err != nil {
+			return err
+		}
+	}
+	if err := configureScheduleModel(ctx, tx, s, initial, c, created, declaredProfile); err != nil {
+		return err
+	}
+	if strings.TrimSpace(s.Prompt) == "" && strings.TrimSpace(s.Skill) == "" {
+		return invalid("prompt or skill is required")
+	}
+	if s.TimingKind == "" {
+		return invalid("provide one of at, after, every, cron or when_gitlab_merged")
+	}
+	return nil
 }
 
 func stringPointer(s string) *string { return &s }

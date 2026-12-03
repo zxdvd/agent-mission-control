@@ -83,7 +83,7 @@ const workLabels: Record<string, [string, string, string]> = {
   unarranged: ['待安排', '', 'circle'],
 }
 const resumeFactLabels: Record<string, string> = {
-  manager_draft: '阅读 Manager 草稿', decision: '已答复', checkpoint: 'Agent 交接', update: '进展记录', deployment: '部署记录', linked_change: '关联 CR / MR',
+  manager_draft: '阅读 Manager 草稿', decision: '已答复', checkpoint: 'Agent 交接', 'pmc-readonly': 'PMC 只读核对', update: '进展记录', deployment: '部署记录', linked_change: '关联 CR / MR',
   'artifact.revision': '代码版本变化', 'artifact.base_revision': '目标分支基线变化',
   'artifact.review': '评审状态变化', 'artifact.feedback': '评审意见变化',
   'artifact.merge': '合并状态变化', 'artifact.ci': 'CI 状态变化',

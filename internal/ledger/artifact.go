@@ -683,6 +683,11 @@ func changeLink(ctx context.Context, tx *sql.Tx, workID, artifact, relation, not
 	if err != nil || n == 0 {
 		return err
 	}
+	if remove {
+		if err := execution.RecheckMergeWaitScope(ctx, tx, workID, id); err != nil {
+			return err
+		}
+	}
 	return platform.Activity(ctx, tx, "work.artifact_changed", workID, relation+" "+id)
 }
 

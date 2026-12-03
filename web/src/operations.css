@@ -3,6 +3,11 @@
 button.operations-title { padding: 0; }
 button.operations-title:hover { color: var(--accent); }
 .operations-subline { margin-top: 4px; }
+.merge-wait-row .operations-subline { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .schedule-row.merge-wait-row .sch-next { display: block; grid-column: 2; grid-row: 2; }
+  .merge-wait-row .switch { grid-column: 3; grid-row: 1; }
+}
 .operations-row { width: 100%; text-align: left; }
 .operations-error-line { overflow-wrap: anywhere; }
 .operations-preserve { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -80,8 +80,8 @@ func priorChatWorkBinding(ctx context.Context, tx *sql.Tx, workID, hint string) 
 	// A continued assignment can keep its accepted runtime and checkout
 	// through refresh. A stale hint from another Work cannot transfer them.
 	run, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
-		WHERE target_kind='work' AND target=? AND scope=? AND role='worker'
-		ORDER BY created_at DESC,(id=?) DESC,id DESC LIMIT 1`, workID, scopeFor("work", workID), hint))
+		WHERE target_kind='work' AND target=? AND scope=? AND role='worker' AND profile<>?
+		ORDER BY created_at DESC,(id=?) DESC,id DESC LIMIT 1`, workID, scopeFor("work", workID), platform.MergeCheckProfile, hint))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, nil
 	}

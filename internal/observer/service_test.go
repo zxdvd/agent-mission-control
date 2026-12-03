@@ -34,7 +34,7 @@ func testObserverService(t *testing.T) (http.Handler, *sql.DB, func()) {
 		return Coverage(ctx, db, provider)
 	}))
 	Register(r, db)
-	execution.Register(r, db)
+	execution.Register(r, db, WatchesGitLabMR)
 	return r, db, func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := Start(ctx, db)

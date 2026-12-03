@@ -16,7 +16,10 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-func Register(router chi.Router, db *sql.DB) {
+// GitLabWatchMatcher checks whether the active Observer can read the exact MR URL.
+type GitLabWatchMatcher func(uri string) bool
+
+func Register(router chi.Router, db *sql.DB, watch ...GitLabWatchMatcher) {
 	id := func(r *http.Request) string { return chi.URLParam(r, "id") }
 	router.Get("/runs", func(w http.ResponseWriter, r *http.Request) {
 		values := r.URL.Query()
@@ -135,7 +138,7 @@ func Register(router chi.Router, db *sql.DB) {
 		reply(w, http.StatusOK, result, err)
 	})
 	router.Get("/schedules/{id}", func(w http.ResponseWriter, r *http.Request) {
-		s, err := readScheduleView(r.Context(), db, id(r))
+		s, err := GetScheduleView(r.Context(), db, id(r))
 		reply(w, 200, s, err)
 	})
 	writeSchedule := func(w http.ResponseWriter, r *http.Request, id string, status int, c scheduleChange) {
@@ -145,6 +148,9 @@ func Register(router chi.Router, db *sql.DB) {
 				return Schedule{}, err
 			}
 			c.modelAuthority = authority
+			if len(watch) > 0 {
+				c.matchGitLabWatch = &watch[0]
+			}
 			return upsertSchedule(r.Context(), tx, id, c, time.Now())
 		})
 		reply(w, status, s, err)

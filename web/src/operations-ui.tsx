@@ -89,6 +89,7 @@ export function firstLine(prompt: string | undefined, fallback: string) {
 }
 
 export function profileOf(row: Row) {
+  if (row.profile === 'pmc-readonly' || isMergeWait(row)) return 'PMC 只读核对'
   const profile = row.profile || (row.role === 'manager' ? 'dsh' : 'codex')
   return profile === 'codex' ? 'Codex · HC' : profile === 'dsh' ? 'DSH Headless' : profile
 }
@@ -115,22 +116,44 @@ const scheduleStates: Record<string, [string, string]> = {
 
 const timingLabels: Record<string, string> = { at: '指定时间', after: '延时', every: '固定间隔', cron: 'Cron' }
 
+export function isMergeWait(row: Row) {
+  return row.timing_kind === 'gitlab_merged'
+}
+
+export function mergeFollowupPending(schedule: Row) {
+  return ['queued', 'parked', 'claimed'].includes(schedule.merge_followup_state)
+}
+
+function scheduleState(schedule: Row): [string, string] {
+  if (isMergeWait(schedule) && schedule.state === 'completed') {
+    if (schedule.latest_run?.status === 'finished') return ['已只读核对', 'green']
+    if (mergeFollowupPending(schedule)) return ['已触发，等待原工作接续', 'blue']
+    if (schedule.merge_followup_state === 'expired') return ['输入已过期', '']
+    if (schedule.merge_followup_state === 'cancelled') return ['输入已取消', '']
+    return ['已触发，暂无核对回执', '']
+  }
+  return scheduleStates[schedule.state] || [schedule.state || '未知', 'amber']
+}
+
 export function scheduleTitle(schedule: Row) {
+  if (isMergeWait(schedule)) return '等待 GitLab MR 合入'
   return firstLine(schedule.prompt, schedule.skill || schedule.id)
 }
 
 export function timing(schedule: Row) {
+  if (isMergeWait(schedule)) return '一次核对'
   return [timingLabels[schedule.timing_kind], schedule.timing_spec].filter(Boolean).join(' · ')
 }
 
 export function whenDue(schedule: Row) {
-  if (schedule.state !== 'active') return scheduleStates[schedule.state]?.[0] || schedule.state
+  if (schedule.state !== 'active') return scheduleState(schedule)[0]
+  if (isMergeWait(schedule)) return '等待合入'
   if (!schedule.next_due_at) return '暂无下一次安排'
   return stamp(schedule.next_due_at, schedule.timezone)
 }
 
 export function ScheduleTag({ row }: { row: Row }) {
-  const [label, tone] = scheduleStates[row.state] || [row.state || '未知', 'amber']
+  const [label, tone] = scheduleState(row)
   return <Tag tone={tone}>{label}</Tag>
 }
 

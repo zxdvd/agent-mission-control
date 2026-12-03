@@ -43,6 +43,18 @@ func TestUnreadChatAlertsForAnAttentionRequirementOrASettledResult(t *testing.T)
 			t.Fatal(err)
 		}
 	}
+	// A local merge receipt can complete while the operator's native assignment
+	// is still queued. It is progress on the Work, not a result of the chat assignment.
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO runs
+		(id,target_kind,target,scope,role,profile,status,attempt,created_at,updated_at,ended_at)
+		VALUES('R_merge_receipt','work',?,'work:'||?,'worker','pmc-readonly','finished',1,?,?,?)`,
+		turn.WorkID, turn.WorkID, stamp, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if item := unread().Item; item != nil {
+		t.Fatalf("merge receipt replaced the queued chat assignment: %+v", item)
+	}
 	setRun("running", false, "")
 	if item := unread().Item; item != nil {
 		t.Fatalf("ordinary running work must remain quiet: %+v", item)

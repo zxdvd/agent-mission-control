@@ -10,7 +10,22 @@ function domainAction(name, args) {
 }
 
 function decision(input) {
+  const mergeWait = input.message.text.match(/^请在 (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)
+  if (mergeWait) return domainAction('create_schedule', { body: { target_kind: 'work', target: mergeWait[2], when_gitlab_merged: mergeWait[1] } })
   switch (input.message.text) {
+    case '这项合入跟进的核对回执是什么？': {
+      const focused = input.facts?.details?.find(row => row.id === input.current_focus?.id)
+      if (focused?.timing_kind !== 'gitlab_merged' || !focused.target || !focused.timing_spec) throw new Error('Missing focused merge schedule')
+      if (!input.operation_result) return focused.latest_run
+        ? domainAction('get_schedule', { path: { id: focused.id } })
+        : domainAction('list_schedules', { query: { target_kind: 'work', target: focused.target } })
+      const response = input.operation_result.result
+      const saved = response.items?.find(row => row.id === focused.id) ?? response
+      if (saved.state !== 'completed' || saved.merge_followup_state !== focused.merge_followup_state ||
+          saved.latest_run?.id !== focused.latest_run?.id) throw new Error('Focused and saved merge receipts disagree')
+      const outcome = saved.latest_run?.status === 'finished' ? saved.latest_run.id : saved.merge_followup_state === 'queued' ? '等待原工作接续' : ''
+      return { kind: 'reply', reply: [saved.target, saved.timing_spec, outcome].join(' · ') }
+    }
     case 'Prepare the internal work draft and its next step.':
       if (input.facts?.context !== '试点只有一位值班员，换班需要纸面交接。' || input.history?.length) throw new Error('Unexpected project draft material')
       return { kind: 'reply', reply: '交接草稿：记录当班未结事项、下一班负责人和接手时间。', instruction: '用一次真实换班核对这三个字段。' }

@@ -224,3 +224,82 @@ func TestDiscoveryActivityRevivesWatchWithoutReplacingDetail(t *testing.T) {
 		t.Fatalf("valid detailed data did not restore activity confirmation: %+v %s", recovered, recovered.Snapshot)
 	}
 }
+
+func TestExplicitGitLabWaitRetainsWatchCadenceBeyondActivityWindow(t *testing.T) {
+	old := time.Now().Add(-time.Hour)
+	var reads atomic.Int32
+	var merged atomic.Bool
+	var mergedAt time.Time
+	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v4/projects/team/repo/merge_requests/2", "/api/v4/projects/8/merge_requests/2":
+			reads.Add(1)
+			if merged.Load() {
+				fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"merged","merged_at":%q,"updated_at":%q}`, timestamp(mergedAt), timestamp(mergedAt))
+			} else {
+				fmt.Fprintf(w, `{"project_id":8,"iid":2,"state":"opened","updated_at":%q}`, timestamp(old))
+			}
+		case "/api/v4/projects/8/merge_requests/2/discussions":
+			fmt.Fprint(w, "[]")
+		case "/api/v4/projects/8/merge_requests/2/approvals":
+			fmt.Fprint(w, "{}")
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer scm.Close()
+	t.Setenv("PMC_GITLAB_URL", scm.URL)
+	t.Setenv("PMC_GITLAB_TRANSPORT", "http")
+	t.Setenv("PMC_GITLAB_USER", "")
+	t.Setenv("PMC_GERRIT_URL", "")
+	h, db, _ := testObserverService(t)
+	svc := loadService(db)
+	var work struct{ ID string }
+	var artifact ledger.Artifact
+	request(t, h, "POST", "/work", `{"title":"Follow this merge"}`, 201, &work)
+	request(t, h, "POST", "/artifacts", fmt.Sprintf(`{"uri":%q,"work_id":%q}`, scm.URL+"/team/repo/-/merge_requests/2", work.ID), 201, &artifact)
+	check := func(want int32) {
+		t.Helper()
+		if err := svc.runWatch(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if reads.Load() != want {
+			t.Fatalf("expected %d Watch reads, got %d", want, reads.Load())
+		}
+	}
+	due := func() {
+		t.Helper()
+		if _, err := db.Exec("UPDATE observer_refresh SET next_attempt_at='' WHERE artifact_id=?", artifact.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(1)
+	var schedule struct{ ID string }
+	// A restart may retain fresh cached facts from a different configured instance.
+	t.Setenv("PMC_GITLAB_URL", "https://other.example.test")
+	request(t, h, "POST", "/schedules", fmt.Sprintf(`{"target_kind":"work","target":%q,"when_gitlab_merged":%q}`, work.ID, artifact.ID), 409, nil)
+	t.Setenv("PMC_GITLAB_URL", scm.URL)
+	request(t, h, "POST", "/schedules", fmt.Sprintf(`{"target_kind":"work","target":%q,"when_gitlab_merged":%q}`, work.ID, artifact.ID), 201, &schedule)
+	svc.settings.history = time.Nanosecond
+	check(1) // Retaining the watch must still honor next_attempt_at.
+	due()
+	check(2)
+	request(t, h, "POST", "/schedules/"+schedule.ID+"/pause", "", 200, nil)
+	due()
+	check(2)
+	request(t, h, "POST", "/schedules/"+schedule.ID+"/resume", "", 200, nil)
+	mergedAt = time.Now()
+	merged.Store(true)
+	t.Setenv("PMC_SCM_HISTORY", "1ns")
+	check(3)
+	var after struct{ State string }
+	request(t, h, "GET", "/schedules/"+schedule.ID, "", 200, &after)
+	if after.State != "completed" {
+		t.Fatalf("freshly read post-arm merge should survive overdue Watch, got %s", after.State)
+	}
+	due()
+	check(4) // A Work may still be busy with an earlier input.
+	request(t, h, "POST", "/schedules/"+schedule.ID+"/cancel", "", 200, nil)
+	due()
+	check(4)
+}

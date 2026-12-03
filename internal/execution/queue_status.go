@@ -60,7 +60,7 @@ func readQueueSnapshot(ctx context.Context, q queryer) queueSnapshot {
 	return s
 }
 
-func (s queueSnapshot) waiting(ctx context.Context, q queryer, d Dispatch, scope, artifact, excludeRun string) (*QueueStatus, error) {
+func (s queueSnapshot) waiting(ctx context.Context, q queryer, d Dispatch, scope, artifact, excludeRun string, inProcess bool) (*QueueStatus, error) {
 	// Active and unverified attempts reserve their scope independently of
 	// current executables. Reconciliation keeps its own reason after a restart.
 	if artifact == "" && d.TargetKind == "artifact" {
@@ -88,8 +88,10 @@ func (s queueSnapshot) waiting(ctx context.Context, q queryer, d Dispatch, scope
 	if runID != "" {
 		return &QueueStatus{Code: "active_scope", RunID: runID}, nil
 	}
-	if _, reason := s.cfg.available(roleProfile(d)); reason != "" {
-		return &QueueStatus{Code: "runtime_unavailable", Message: reason}, nil
+	if !inProcess || s.cfg.disabled {
+		if _, reason := s.cfg.available(roleProfile(d)); reason != "" {
+			return &QueueStatus{Code: "runtime_unavailable", Message: reason}, nil
+		}
 	}
 	if strings.HasPrefix(scope, "work:") {
 		state, err := scanString(q.QueryRowContext(ctx, "SELECT status FROM work_items WHERE id=?", strings.TrimPrefix(scope, "work:")))
@@ -132,7 +134,7 @@ func annotateRunStatus(ctx context.Context, q queryer, s queueSnapshot, r *Run) 
 	case r.ManualHold:
 		r.Waiting = &QueueStatus{Code: "manual_hold", RunID: r.ID}
 	case r.Status == "queued":
-		waiting, err := s.waiting(ctx, q, r.Dispatch, r.scope, "", r.ID)
+		waiting, err := s.waiting(ctx, q, r.Dispatch, r.scope, "", r.ID, false)
 		r.Waiting = waiting
 		return err
 	}
@@ -155,7 +157,13 @@ func annotatePending(ctx context.Context, db *sql.DB, items []Pending) error {
 			var reason string
 			var err error
 			now := time.Now()
-			if p.ArtifactID != "" {
+			if p.Kind == gitlabMergeInput {
+				var confirmed bool
+				_, confirmed, err = readGitLabMergeReceipt(ctx, db, p.ID)
+				if !confirmed {
+					reason = "merge_detail_unconfirmed"
+				}
+			} else if p.ArtifactID != "" {
 				reason, err = scmObservationWait(ctx, db, p.EventID, now)
 			} else if p.ScheduleID != "" && p.TargetKind == "artifact" {
 				reason, err = scmArtifactWait(ctx, db, p.Target, now)
@@ -167,7 +175,7 @@ func annotatePending(ctx context.Context, db *sql.DB, items []Pending) error {
 				p.Waiting = &QueueStatus{Code: reason}
 				continue
 			}
-			waiting, err := s.waiting(ctx, db, p.dispatch, p.scope, p.ArtifactID, "")
+			waiting, err := s.waiting(ctx, db, p.dispatch, p.scope, p.ArtifactID, "", p.Kind == gitlabMergeInput)
 			if err != nil {
 				return err
 			}

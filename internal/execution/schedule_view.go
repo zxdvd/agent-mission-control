@@ -9,13 +9,16 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-type scheduleRun struct {
+type ScheduleRun struct {
 	ID        string `json:"id"`
 	StartedAt string `json:"started_at"`
 	Status    string `json:"status"`
 }
 
-func annotateScheduleTargets(ctx context.Context, db *sql.DB, schedules []Schedule) error {
+func annotateScheduleTargets(ctx context.Context, db queryer, schedules []Schedule) error {
+	if err := annotateMergeFollowups(ctx, db, schedules); err != nil {
+		return err
+	}
 	var projects []string
 	for _, schedule := range schedules {
 		if schedule.ProjectID != "" {
@@ -78,7 +81,8 @@ func annotateScheduleTargets(ctx context.Context, db *sql.DB, schedules []Schedu
 	return nil
 }
 
-func readScheduleView(ctx context.Context, db *sql.DB, id string) (Schedule, error) {
+// GetScheduleView returns the schedule, its current target and its latest execution evidence.
+func GetScheduleView(ctx context.Context, db queryer, id string) (Schedule, error) {
 	schedule, err := getSchedule(ctx, db, id)
 	if err != nil {
 		return schedule, err
@@ -88,7 +92,10 @@ func readScheduleView(ctx context.Context, db *sql.DB, id string) (Schedule, err
 		return schedule, err
 	}
 	schedule = items[0]
-	var run scheduleRun
+	if schedule.TimingKind == "gitlab_merged" {
+		return schedule, nil
+	}
+	var run ScheduleRun
 	err = db.QueryRowContext(ctx, `SELECT r.id,r.started_at,r.status FROM pending_events p
 		JOIN run_inputs i ON i.pending_id=p.id JOIN runs r ON r.id=i.run_id
 		WHERE p.schedule_id=? AND r.started_at<>'' ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, schedule.ID).
@@ -100,4 +107,41 @@ func readScheduleView(ctx context.Context, db *sql.DB, id string) (Schedule, err
 		schedule.LatestRun = &run
 	}
 	return schedule, err
+}
+
+// Merge waits have one input and one deterministic result. Surface both receipts
+// on list pages as well as detail so callers can stop an outstanding follow-up.
+func annotateMergeFollowups(ctx context.Context, db queryer, schedules []Schedule) error {
+	var ids []string
+	byID := map[string]*Schedule{}
+	for i := range schedules {
+		s := &schedules[i]
+		if s.TimingKind == "gitlab_merged" && s.LastDispatchAt != "" {
+			ids = append(ids, s.ID)
+			byID[s.ID] = s
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT p.schedule_id,p.state,COALESCE(r.id,''),COALESCE(r.status,''),COALESCE(r.started_at,'')
+        FROM pending_events p LEFT JOIN run_inputs i ON i.pending_id=p.id LEFT JOIN runs r ON r.id=i.run_id
+        WHERE p.schedule_id IN (SELECT value FROM json_each(?))`, marshal(ids))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, state string
+		var run ScheduleRun
+		if err := rows.Scan(&id, &state, &run.ID, &run.Status, &run.StartedAt); err != nil {
+			return err
+		}
+		s := byID[id]
+		s.MergeFollowupState = state
+		if run.ID != "" {
+			s.LatestRun = &run
+		}
+	}
+	return rows.Err()
 }

@@ -309,6 +309,10 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 		intro = localizedDomain(current, "Here’s the current PMC result.", "以下是 PMC 的当前查询结果。")
 	}
 	switch operation.Name {
+	case "create_schedule":
+		if row, ok := payload.(map[string]any); ok && row["timing_kind"] == "gitlab_merged" {
+			intro = localizedDomain(current, "PMC scheduled a one-time check after this MR merges.", "已安排合入后核对。")
+		}
 	case "refresh_artifact", "refresh_discovery":
 		intro = localizedDomain(current, "PMC queued the request.", "PMC 已将请求加入队列。")
 	case "create_run":
@@ -328,7 +332,7 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 		}
 		for _, item := range items[:min(8, len(items))] {
 			if record, ok := item.(map[string]any); ok {
-				if entry := domainResultLine(record); entry != "" {
+				if entry := domainResultLine(current, record); entry != "" {
 					intro += "\n- " + entry
 				}
 			}
@@ -339,7 +343,7 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 			intro += localizedDomain(current, "\nOnly the first eight records are shown here.", "\n此处仅展示本页前八条。")
 		}
 	} else if row != nil {
-		if entry := domainResultLine(row); entry != "" {
+		if entry := domainResultLine(current, row); entry != "" {
 			intro += "\n- " + entry
 		}
 	}
@@ -422,7 +426,37 @@ func domainResultRows(payload any) ([]any, map[string]any) {
 	return nil, nil
 }
 
-func domainResultLine(row map[string]any) string {
+func domainResultLine(current job, row map[string]any) string {
+	if row["timing_kind"] == "gitlab_merged" {
+		target, _ := row["target"].(string)
+		artifact, _ := row["timing_spec"].(string)
+		id, _ := row["id"].(string)
+		state, _ := row["state"].(string)
+		switch state {
+		case "active":
+			state = localizedDomain(current, "Waiting for merge", "等待 GitLab MR 合入")
+		case "paused":
+			state = localizedDomain(current, "Paused", "已暂停")
+		case "cancelled":
+			state = localizedDomain(current, "Cancelled", "已取消")
+		case "completed":
+			input, _ := row["merge_followup_state"].(string)
+			latest, _ := row["latest_run"].(map[string]any)
+			run, _ := latest["id"].(string)
+			switch {
+			case latest["status"] == "finished" && run != "":
+				state = localizedDomain(current, "Read-only check recorded", "已只读核对") + " " + run
+			case input == "queued" || input == "parked" || input == "claimed":
+				state = localizedDomain(current, "Triggered, waiting for the original Work", "已触发，等待原工作接续")
+			default:
+				state = localizedDomain(current, "Triggered with no confirmed check receipt", "已触发，暂无核对回执")
+				if input != "" {
+					state += " (" + input + ")"
+				}
+			}
+		}
+		return strings.Join([]string{id, "Work " + target, "GitLab MR " + artifact, state}, " · ")
+	}
 	name := domainRecordLabel(row)
 	id, _ := row["id"].(string)
 	var details []string
