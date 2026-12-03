@@ -2,6 +2,7 @@ package observer
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -44,5 +45,83 @@ func TestGerritWatchReadsExistingFeedbackAndVersion(t *testing.T) {
 		fields["merge"] != "open" || fields["mergeability"] != "blocked" || fields["patchset"] != 2 || fields["ci"].(map[string]any)["status"] != "failed" || len(feedback) != 2 ||
 		feedback[0]["body"] != "Please handle retry" || feedback[1]["value"] != -1 {
 		t.Fatalf("unexpected snapshot: %+v", got)
+	}
+}
+
+func TestGerritRESTMergeEvidenceRequiresCurrentDetail(t *testing.T) {
+	const submitted = "2026-12-01 22:00:31.123456789"
+	const mergedAt = "2026-12-01T22:00:31.123456789Z"
+	for _, tc := range []struct {
+		name          string
+		fields        map[string]any
+		wantProof     bool
+		identityError bool
+	}{
+		{name: "submitted", wantProof: true},
+		{name: "missing submitted", fields: map[string]any{"submitted": nil}},
+		{name: "malformed submitted", fields: map[string]any{"submitted": false}},
+		{name: "timestamp before creation", fields: map[string]any{"submitted": "2026-12-01 21:00:00"}},
+		{name: "timestamp after update", fields: map[string]any{"submitted": "2026-12-01 22:01:01"}},
+		{name: "open despite timestamp", fields: map[string]any{"status": "NEW"}},
+		{name: "abandoned despite timestamp", fields: map[string]any{"status": "ABANDONED"}},
+		{name: "missing revisions", fields: map[string]any{"revisions": nil}},
+		{name: "wrong revision key", fields: map[string]any{"current_revision": "other"}},
+		{name: "patchset number conflict", fields: map[string]any{"current_revision_number": 3}},
+		{name: "patchset ref conflict", fields: map[string]any{"revisions": map[string]any{"abc": map[string]any{"_number": 2, "ref": "refs/changes/31/31/3"}}}},
+		{name: "wrong number", fields: map[string]any{"_number": 21}, identityError: true},
+		{name: "wrong project", fields: map[string]any{"project": "other/repo"}, identityError: true},
+		{name: "wrong branch", fields: map[string]any{"branch": "develop"}, identityError: true},
+		{name: "wrong change-id", fields: map[string]any{"change_id": "I789"}, identityError: true},
+		{name: "missing known branch", fields: map[string]any{"branch": nil}, identityError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail := map[string]any{
+				"_number": 31, "project": "tools/review", "branch": "main", "change_id": "I123", "status": "MERGED",
+				"created": "2026-12-01 21:30:00", "updated": "2026-12-01 22:01:00", "submitted": submitted,
+				"current_revision": "abc", "revisions": map[string]any{"abc": map[string]any{"_number": 2}},
+			}
+			for key, value := range tc.fields {
+				detail[key] = value
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/changes/31/detail":
+					fmt.Fprintln(w, ")]}'")
+					_ = json.NewEncoder(w).Encode(detail)
+				case "/changes/31/comments":
+					fmt.Fprint(w, "{}")
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			a, err := newAdapter(sourceConfig{provider: "gerrit", rawURL: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref, ok := a.refFromURL(server.URL + "/c/tools/review/+/31")
+			if !ok {
+				t.Fatal("unrecognized fixture link")
+			}
+			ref.branch, ref.changeID = "main", "I123"
+			got, err := a.fetch(t.Context(), ref)
+			if tc.identityError {
+				if err == nil {
+					t.Fatalf("accepted detail for a different change: %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantProof {
+				if got.fields["gerrit_merged_at"] != mergedAt || got.fields["gerrit_merge_source"] != "rest_submitted" ||
+					got.fields["gerrit_project"] != "tools/review" || got.fields["transport"] != "http" || got.fields["patchset"] != 2 {
+					t.Fatalf("missing authoritative REST merge evidence: %+v", got)
+				}
+			} else if got.fields["gerrit_merged_at"] != nil || got.fields["gerrit_merge_source"] != nil {
+				t.Fatalf("accepted unsupported merge evidence: %+v", got)
+			}
+		})
 	}
 }

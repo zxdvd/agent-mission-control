@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,22 +12,48 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-func prepareGitLabMergeWait(ctx context.Context, tx *sql.Tx, s *Schedule, c scheduleChange, created bool, now time.Time) (bool, error) {
+const gitlabMergeTiming = "gitlab_merged"
+
+func isMergeWait(kind string) bool {
+	return kind == gitlabMergeTiming || kind == gerritMergeTiming
+}
+
+func mergeWaitSubjectName(kind string) string {
+	if kind == gerritMergeTiming {
+		return "Gerrit change"
+	}
+	return "GitLab MR"
+}
+
+func prepareMergeWait(ctx context.Context, tx *sql.Tx, s *Schedule, c scheduleChange, created bool, now time.Time) (bool, error) {
 	// Only allow the fields for this fixed operation. A new dispatch option
 	// must not silently gain authority over an existing read-only wait.
-	allowed := scheduleChange{RequestID: c.RequestID, modelAuthority: c.modelAuthority, matchGitLabWatch: c.matchGitLabWatch}
+	allowed := scheduleChange{RequestID: c.RequestID, modelAuthority: c.modelAuthority, matchGitLabWatch: c.matchGitLabWatch, matchGerritWatch: c.matchGerritWatch}
 	if created {
-		allowed.TargetKind, allowed.Target, allowed.WhenGitLabMerged = c.TargetKind, c.Target, c.WhenGitLabMerged
-		if c != allowed || c.TargetKind == nil || *c.TargetKind != "work" || c.Target == nil || c.WhenGitLabMerged == nil {
-			return false, invalid("a merge wait accepts target_kind=work, target, when_gitlab_merged and optional request_id")
+		timing, field, artifact := gitlabMergeTiming, "when_gitlab_merged", c.WhenGitLabMerged
+		if c.WhenGerritMerged != nil {
+			timing, field, artifact = gerritMergeTiming, "when_gerrit_merged", c.WhenGerritMerged
+			allowed.WhenGerritMerged = artifact
+		} else {
+			allowed.WhenGitLabMerged = artifact
+		}
+		allowed.TargetKind, allowed.Target = c.TargetKind, c.Target
+		if c != allowed || c.TargetKind == nil || *c.TargetKind != "work" || c.Target == nil || artifact == nil {
+			return false, invalid("a merge wait accepts target_kind=work, target, " + field + " and optional request_id")
 		}
 		s.TargetKind, s.Target, s.Role = "work", strings.TrimSpace(*c.Target), "worker"
-		s.TimingKind, s.TimingSpec, s.Timezone = "gitlab_merged", strings.TrimSpace(*c.WhenGitLabMerged), "UTC"
+		s.TimingKind, s.TimingSpec, s.Timezone = timing, strings.TrimSpace(*artifact), "UTC"
 		s.Prompt = "Record the confirmed GitLab merge on this Work."
+		if timing == gerritMergeTiming {
+			s.Prompt = "Record the confirmed Gerrit merge on this Work."
+		}
 	} else {
 		allowed.Revision, allowed.State = c.Revision, c.State
-		if s.TimingKind != "gitlab_merged" || c != allowed || c.State == nil {
+		if !isMergeWait(s.TimingKind) || c != allowed || c.State == nil {
 			return false, invalid("a merge wait only accepts a state change, revision and request_id")
+		}
+		if s.TimingKind == gerritMergeTiming && c.matchGerritWatch != nil && c.Revision == nil {
+			return false, invalid("a Gerrit merge wait state change requires its current revision")
 		}
 		if *c.State == s.State {
 			return false, nil
@@ -36,6 +63,9 @@ func prepareGitLabMergeWait(ctx context.Context, tx *sql.Tx, s *Schedule, c sche
 		}
 		if s.State == "completed" {
 			if s.LastDispatchAt == "" {
+				if s.TimingKind == gerritMergeTiming {
+					return false, conflict("the Gerrit merge wait has already ended")
+				}
 				return false, conflict("the GitLab merge wait has already ended")
 			}
 			var outstanding bool
@@ -62,52 +92,78 @@ func prepareGitLabMergeWait(ctx context.Context, tx *sql.Tx, s *Schedule, c sche
 			return false, invalid("state must be active, paused or cancelled")
 		}
 	}
+	subject := mergeWaitSubjectName(s.TimingKind)
 	var uri string
 	err := tx.QueryRowContext(ctx, `SELECT id,uri FROM artifacts WHERE id=COALESCE((SELECT artifact_id FROM artifact_redirects WHERE id=?),?)`, s.TimingSpec, s.TimingSpec).Scan(&s.TimingSpec, &uri)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, conflict("merge wait requires a registered GitLab MR")
+		return false, conflict("merge wait requires a registered " + subject)
 	}
 	if err != nil {
 		return false, err
 	}
-	if c.matchGitLabWatch != nil && !(*c.matchGitLabWatch)(uri) {
+	if s.TimingKind == gitlabMergeTiming && c.matchGitLabWatch != nil && !(*c.matchGitLabWatch)(uri) {
 		return false, conflict("the configured GitLab Watch does not cover this MR")
 	}
-	proof, err := gitlabMergeDetail(ctx, tx, s.Target, s.TimingSpec)
+	proof, err := currentMergeDetail(ctx, tx, s.TimingKind, s.Target, s.TimingSpec)
 	if err != nil {
 		return false, err
 	}
 	if proof.merge != "open" {
-		return false, conflict("merge wait requires an active Work directly linked to a visible tracked GitLab MR with fresh, dated, open Watch detail")
+		return false, conflict("merge wait requires an active Work directly linked to a visible tracked " + subject + " with fresh, dated, open Watch detail")
+	}
+	if s.TimingKind == gerritMergeTiming && (c.matchGerritWatch == nil || !proof.gerrit.coveredBy(*c.matchGerritWatch, uri)) {
+		return false, conflict("the configured Gerrit Watch does not cover this change")
 	}
 	var exists bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schedules WHERE timing_kind='gitlab_merged' AND timing_spec=? AND target=? AND id<>? AND state IN ('active','paused'))`, s.TimingSpec, s.Target, s.ID).Scan(&exists)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM schedules WHERE timing_kind=? AND timing_spec=? AND target=? AND id<>? AND state IN ('active','paused'))`, s.TimingKind, s.TimingSpec, s.Target, s.ID).Scan(&exists)
 	if err != nil {
 		return false, err
 	}
 	if exists {
+		if s.TimingKind == gerritMergeTiming {
+			return false, conflict("a merge wait already exists for this Work and change")
+		}
 		return false, conflict("a merge wait already exists for this Work and MR")
 	}
 	revision := s.Revision
 	if !created {
 		revision++
 	}
-	_, _, err = insertEvent(ctx, tx, armKey(s.ID, revision), "schedule.gitlab_merge_armed", "", marshal(map[string]string{"work_id": s.Target, "artifact_id": s.TimingSpec, "schedule_id": s.ID, "baseline_at": proof.providerAt}), false, stamp(now))
+	kind := mergeWaitEvent(s.TimingKind, "_merge_armed")
+	payload := map[string]any{"work_id": s.Target, "artifact_id": s.TimingSpec, "schedule_id": s.ID, "baseline_at": proof.providerAt}
+	if s.TimingKind == gerritMergeTiming {
+		payload["gerrit"] = proof.gerrit
+		payload["baseline_observed_at"] = proof.observedAt
+	}
+	_, _, err = insertEvent(ctx, tx, mergeWaitArmKey(s.ID, revision, kind), kind, "", marshal(payload), false, stamp(now))
 	return true, err
 }
 
-func armKey(schedule string, revision int) string {
-	return fmt.Sprintf("schedule:%s:%d:gitlab_merge_armed", schedule, revision)
+func mergeWaitEvent(timing, suffix string) string {
+	return "schedule." + strings.TrimSuffix(timing, "_merged") + suffix
 }
 
-type gitlabMergeProof struct {
+func mergeWaitArmKey(schedule string, revision int, kind string) string {
+	return fmt.Sprintf("schedule:%s:%d:%s", schedule, revision, strings.TrimPrefix(kind, "schedule."))
+}
+
+type mergeDetail struct {
 	merge, providerAt, mergedAt, observedAt string
+	mergeSource                             string
+	gerrit                                  gerritMergeSubject
+}
+
+func currentMergeDetail(ctx context.Context, q queryer, timing, work, artifact string) (mergeDetail, error) {
+	if timing == gerritMergeTiming {
+		return gerritMergeDetail(ctx, q, work, artifact)
+	}
+	return gitlabMergeDetail(ctx, q, work, artifact)
 }
 
 // gitlabMergeDetail reports dated Watch detail for this exact Work-MR link.
 // Unknown, stale or contradictory facts cannot arm a wait or authorize a result.
-func gitlabMergeDetail(ctx context.Context, q queryer, work, artifact string) (gitlabMergeProof, error) {
-	var proof gitlabMergeProof
+func gitlabMergeDetail(ctx context.Context, q queryer, work, artifact string) (mergeDetail, error) {
+	var proof mergeDetail
 	var lastOpen, listedMergedSince string
 	err := q.QueryRowContext(ctx, `SELECT COALESCE(json_extract(a.snapshot_json,'$.merge'),''),a.external_updated_at,
       COALESCE(json_extract(a.snapshot_json,'$.merged_at'),''),a.observed_at,
@@ -123,35 +179,35 @@ func gitlabMergeDetail(ctx context.Context, q queryer, work, artifact string) (g
 	      WHERE l.artifact_id=a.id AND w.id=? AND w.status IN ('open','backlog'))`, artifact, work).
 		Scan(&proof.merge, &proof.providerAt, &proof.mergedAt, &proof.observedAt, &lastOpen, &listedMergedSince)
 	if errors.Is(err, sql.ErrNoRows) {
-		return gitlabMergeProof{}, nil
+		return mergeDetail{}, nil
 	}
 	if err != nil {
-		return gitlabMergeProof{}, err
+		return mergeDetail{}, err
 	}
 	now := time.Now()
 	provider, err := time.Parse(time.RFC3339Nano, proof.providerAt)
 	observed, observeErr := time.Parse(time.RFC3339Nano, proof.observedAt)
 	if err != nil || observeErr != nil || provider.After(now) || proof.merge == "open" && provider.Before(now.Add(-platform.SCMActivityWindow())) || observed.Before(platform.SCMDetailFreshnessCutoff(now, proof.merge == "merged")) || observed.After(now) {
-		return gitlabMergeProof{}, nil
+		return mergeDetail{}, nil
 	}
 	proof.providerAt, proof.observedAt = stamp(provider), stamp(observed)
 	if proof.merge == "merged" {
 		merged, err := time.Parse(time.RFC3339Nano, proof.mergedAt)
 		if err != nil || merged.After(provider) || merged.IsZero() {
-			return gitlabMergeProof{}, nil
+			return mergeDetail{}, nil
 		}
 		// A later activity update does not change when the MR actually merged.
 		// A dated open at/after, or a dated merged listing before, contradicts that instant.
 		if lastOpen != "" {
 			open, err := time.Parse(time.RFC3339Nano, lastOpen)
 			if err != nil || !merged.After(open) {
-				return gitlabMergeProof{}, nil
+				return mergeDetail{}, nil
 			}
 		}
 		if listedMergedSince != "" {
 			listed, err := time.Parse(time.RFC3339Nano, listedMergedSince)
 			if err != nil || merged.After(listed) {
-				return gitlabMergeProof{}, nil
+				return mergeDetail{}, nil
 			}
 		}
 		proof.mergedAt = stamp(merged)
@@ -159,31 +215,40 @@ func gitlabMergeDetail(ctx context.Context, q queryer, work, artifact string) (g
 	return proof, nil
 }
 
-type gitlabMergeArm struct{ baselineAt, armedAt string }
+type mergeWaitArm struct {
+	armedAt            string
+	BaselineAt         string             `json:"baseline_at"`
+	BaselineObservedAt string             `json:"baseline_observed_at"`
+	Gerrit             gerritMergeSubject `json:"gerrit"`
+}
 
 // Reuse the immutable arm receipt at both release and claim; resuming creates
 // a new baseline and moves the boundary past all time spent paused.
-func readGitLabMergeArm(ctx context.Context, q queryer, schedule string, revision int) (gitlabMergeArm, error) {
-	var arm gitlabMergeArm
-	err := q.QueryRowContext(ctx, `SELECT observed_at,COALESCE(json_extract(payload,'$.baseline_at'),'') FROM events WHERE source_key=? AND kind='schedule.gitlab_merge_armed'`, armKey(schedule, revision)).Scan(&arm.armedAt, &arm.baselineAt)
+func readMergeWaitArm(ctx context.Context, q queryer, timing, schedule string, revision int) (mergeWaitArm, error) {
+	var arm mergeWaitArm
+	var payload string
+	kind := mergeWaitEvent(timing, "_merge_armed")
+	err := q.QueryRowContext(ctx, `SELECT observed_at,payload FROM events WHERE source_key=? AND kind=?`, mergeWaitArmKey(schedule, revision, kind), kind).Scan(&arm.armedAt, &payload)
 	if errors.Is(err, sql.ErrNoRows) {
-		return gitlabMergeArm{}, nil
+		return mergeWaitArm{}, nil
 	}
 	if err != nil {
-		return gitlabMergeArm{}, err
+		return mergeWaitArm{}, err
 	}
-	baseline, baselineErr := time.Parse(time.RFC3339Nano, arm.baselineAt)
+	if err := json.Unmarshal([]byte(payload), &arm); err != nil {
+		return mergeWaitArm{}, nil
+	}
+	baseline, baselineErr := time.Parse(time.RFC3339Nano, arm.BaselineAt)
 	armed, armedErr := time.Parse(time.RFC3339Nano, arm.armedAt)
 	if baselineErr != nil || armedErr != nil || baseline.IsZero() || armed.IsZero() || baseline.After(armed) {
-		return gitlabMergeArm{}, nil
+		return mergeWaitArm{}, nil
 	}
-	return gitlabMergeArm{baselineAt: stamp(baseline), armedAt: stamp(armed)}, nil
+	arm.BaselineAt, arm.armedAt = stamp(baseline), stamp(armed)
+	return arm, nil
 }
 
-const gitlabMergeBeforeArm = "schedule.gitlab_merge_before_arm"
-
-func gitlabMergeBeforeArmKey(schedule string) string {
-	return "schedule:" + schedule + ":gitlab_merge_before_arm"
+func mergeWaitOutcomeKey(timing, schedule string) string {
+	return "schedule:" + schedule + ":" + strings.TrimSuffix(timing, "_merged") + "_merge_before_arm"
 }
 
 // MergeWaitOutcome is the evidence that ended a wait without dispatching.
@@ -196,50 +261,62 @@ type MergeWaitOutcome struct {
 	ArmedAt       string `json:"armed_at"`
 	SCMActivityAt string `json:"scm_activity_at"`
 	ObservedAt    string `json:"observed_at"`
+	MergeSource   string `json:"merge_source,omitempty"`
 }
 
 // ObserveGitLabMerge settles only an explicitly armed wait. Watch detail, the
 // schedule transition and its receipt commit together.
 func ObserveGitLabMerge(ctx context.Context, tx *sql.Tx, artifact string) error {
-	schedules, err := scanList(ctx, tx, "SELECT "+scheduleColumns+` FROM schedules WHERE timing_kind='gitlab_merged' AND timing_spec=? AND state='active'`, scanSchedule, artifact)
+	return settleMergeWait(ctx, tx, gitlabMergeTiming, artifact)
+}
+
+func settleMergeWait(ctx context.Context, tx *sql.Tx, timing, artifact string) error {
+	schedules, err := scanList(ctx, tx, "SELECT "+scheduleColumns+` FROM schedules WHERE timing_kind=? AND timing_spec=? AND state='active'`, scanSchedule, timing, artifact)
 	if err != nil {
 		return err
 	}
 	for _, s := range schedules {
-		proof, err := gitlabMergeDetail(ctx, tx, s.Target, artifact)
+		proof, err := currentMergeDetail(ctx, tx, timing, s.Target, artifact)
 		if err != nil {
 			return err
 		}
 		if proof.merge != "merged" {
 			continue
 		}
-		arm, err := readGitLabMergeArm(ctx, tx, s.ID, s.Revision)
+		arm, err := readMergeWaitArm(ctx, tx, timing, s.ID, s.Revision)
 		if err != nil {
 			return err
 		}
-		if arm.armedAt == "" || proof.mergedAt <= arm.baselineAt {
+		if arm.armedAt == "" || proof.mergedAt <= arm.BaselineAt ||
+			timing == gerritMergeTiming && !gerritMergeFollowsBaseline(proof, arm) {
 			continue
 		}
 		now := nowStamp()
 		dispatchedAt := ""
+		subject := mergeWaitSubjectName(timing)
 		if proof.mergedAt <= arm.armedAt {
+			kind := mergeWaitEvent(timing, "_merge_before_arm")
 			outcome := MergeWaitOutcome{Reason: "merged_before_arm", ArtifactID: artifact, WorkID: s.Target,
-				MergedAt: proof.mergedAt, BaselineAt: arm.baselineAt, ArmedAt: arm.armedAt, SCMActivityAt: proof.providerAt, ObservedAt: proof.observedAt}
-			_, created, err := insertEvent(ctx, tx, gitlabMergeBeforeArmKey(s.ID), gitlabMergeBeforeArm, artifact, marshal(outcome), false, now)
+				MergedAt: proof.mergedAt, BaselineAt: arm.BaselineAt, ArmedAt: arm.armedAt, SCMActivityAt: proof.providerAt, ObservedAt: proof.observedAt, MergeSource: proof.mergeSource}
+			_, created, err := insertEvent(ctx, tx, mergeWaitOutcomeKey(timing, s.ID), kind, artifact, marshal(outcome), false, now)
 			if err != nil {
 				return err
 			}
 			if created {
-				if err := platform.Activity(ctx, tx, gitlabMergeBeforeArm, s.ID, "GitLab MR merged at or before the wait was armed"); err != nil {
+				if err := platform.Activity(ctx, tx, kind, s.ID, subject+" merged at or before the wait was armed"); err != nil {
 					return err
 				}
 			}
 		} else {
 			// The pending input uses the transitioned schedule revision. The
 			// immutable arm receipt belongs to the immediately preceding revision.
-			payload := marshal(map[string]string{"schedule_id": s.ID, "work_id": s.Target, "artifact_id": artifact, "merge": "merged",
-				"merged_at": proof.mergedAt, "baseline_at": arm.baselineAt, "scm_activity_at": proof.providerAt})
-			event, created, err := insertEvent(ctx, tx, "schedule:"+s.ID+":gitlab_merged", gitlabMergeInput, "", payload, true, now)
+			payload := map[string]any{"schedule_id": s.ID, "work_id": s.Target, "artifact_id": artifact, "merge": "merged",
+				"merged_at": proof.mergedAt, "baseline_at": arm.BaselineAt, "scm_activity_at": proof.providerAt}
+			if timing == gerritMergeTiming {
+				payload["gerrit"] = proof.gerrit
+				payload["merge_source"] = proof.mergeSource
+			}
+			event, created, err := insertEvent(ctx, tx, "schedule:"+s.ID+":"+timing, "schedule."+timing, "", marshal(payload), true, now)
 			if err != nil {
 				return err
 			}
@@ -249,7 +326,11 @@ func ObserveGitLabMerge(ctx context.Context, tx *sql.Tx, artifact string) error 
 			if _, err := enqueue(ctx, tx, s.Dispatch, scopeFor("work", s.Target), event, s.ID, s.Revision+1, "", now); err != nil {
 				return err
 			}
-			if err := platform.Activity(ctx, tx, gitlabMergeInput, s.ID, "Confirmed GitLab merge queued for "+s.Target); err != nil {
+			provider := "GitLab"
+			if timing == gerritMergeTiming {
+				provider = "Gerrit"
+			}
+			if err := platform.Activity(ctx, tx, "schedule."+timing, s.ID, "Confirmed "+provider+" merge queued for "+s.Target); err != nil {
 				return err
 			}
 			dispatchedAt = now
@@ -266,8 +347,9 @@ func ObserveGitLabMerge(ctx context.Context, tx *sql.Tx, artifact string) error 
 // restore an authorization that was withdrawn.
 func RecheckMergeWaitScope(ctx context.Context, tx *sql.Tx, work, artifact string) error {
 	query := `SELECT s.id,s.state,w.status,EXISTS(SELECT 1 FROM artifacts a JOIN artifact_links l ON l.artifact_id=a.id
-      WHERE l.work_id=s.target AND a.id=s.timing_spec AND a.kind='gitlab_mr' AND NOT a.hidden AND a.management_mode='tracked')
-      FROM schedules s JOIN work_items w ON w.id=s.target WHERE s.timing_kind='gitlab_merged'
+      WHERE l.work_id=s.target AND a.id=s.timing_spec AND NOT a.hidden AND a.management_mode='tracked'
+        AND a.kind=CASE WHEN s.timing_kind='gerrit_merged' THEN 'gerrit_change' ELSE 'gitlab_mr' END)
+      FROM schedules s JOIN work_items w ON w.id=s.target WHERE s.timing_kind IN ('gitlab_merged','gerrit_merged')
       AND (s.state IN ('active','paused') OR s.state='completed' AND EXISTS (
         SELECT 1 FROM pending_events p WHERE p.schedule_id=s.id AND p.state IN ('queued','claimed','parked')))`
 	var args []any
@@ -316,10 +398,10 @@ func RecheckMergeWaitScope(ctx context.Context, tx *sql.Tx, work, artifact strin
 func repointMergeWaits(ctx context.Context, tx *sql.Tx, from, to string) error {
 	// A second alias may already have an independent wait for this same Work.
 	// Keep its canonical wait and release no duplicate input.
-	duplicates, err := scanList(ctx, tx, `SELECT s.id FROM schedules s WHERE s.timing_kind='gitlab_merged'
+	duplicates, err := scanList(ctx, tx, `SELECT s.id FROM schedules s WHERE s.timing_kind IN ('gitlab_merged','gerrit_merged')
         AND s.timing_spec IN (?,?) AND (s.state IN ('active','paused') OR s.state='completed' AND EXISTS(
           SELECT 1 FROM pending_events p WHERE p.schedule_id=s.id AND p.state IN ('queued','claimed','parked')))
-        AND EXISTS(SELECT 1 FROM schedules other WHERE other.timing_kind='gitlab_merged' AND other.target=s.target
+        AND EXISTS(SELECT 1 FROM schedules other WHERE other.timing_kind=s.timing_kind AND other.target=s.target
           AND other.timing_spec IN (?,?) AND other.timing_spec<>s.timing_spec
           AND (EXISTS(SELECT 1 FROM pending_events p WHERE p.schedule_id=other.id AND p.state='handled')
             OR s.timing_spec=? AND (other.state IN ('active','paused') OR other.state='completed' AND other.last_dispatch_at<>'')))`, scanString, from, to, from, to, from)
@@ -331,7 +413,7 @@ func repointMergeWaits(ctx context.Context, tx *sql.Tx, from, to string) error {
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE schedules SET timing_spec=?,updated_at=? WHERE timing_kind='gitlab_merged' AND timing_spec=?`, to, nowStamp(), from)
+	_, err = tx.ExecContext(ctx, `UPDATE schedules SET timing_spec=?,updated_at=? WHERE timing_kind IN ('gitlab_merged','gerrit_merged') AND timing_spec=?`, to, nowStamp(), from)
 	return err
 }
 

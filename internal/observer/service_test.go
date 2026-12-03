@@ -22,9 +22,38 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-func testObserverService(t *testing.T) (http.Handler, *sql.DB, func()) {
+func TestGerritWatchScopeFollowsExactConfiguredChange(t *testing.T) {
+	const uri = "https://gerrit.example.test/review/c/team/service/+/33"
+	const key = "gerrit:https://gerrit.example.test/review/33"
+	t.Setenv("PMC_GERRIT_URL", "https://gerrit.example.test/review")
+	t.Setenv("PMC_GERRIT_USER", "tester")
+	t.Setenv("PMC_GERRIT_TRANSPORT", "ssh")
+	t.Setenv("PMC_GERRIT_SSH_ALIAS", "fixture-gerrit")
+	t.Setenv("PMC_SSH_BIN", "/bin/true")
+	t.Setenv("PMC_GERRIT_PROJECTS", "team/service,another/service")
+	scope := loadSource("gerrit").gerritWatchScope()
+	if !WatchesGerritChange(uri, key, "team/service", scope) {
+		t.Fatal("the configured Watch should cover the exact change")
+	}
+	t.Setenv("PMC_GERRIT_PROJECTS", "another/service,new/service,team/service")
+	if !WatchesGerritChange(uri, key, "team/service", scope) {
+		t.Fatal("unrelated project edits should preserve the existing change scope")
+	}
+	t.Setenv("PMC_GERRIT_PROJECTS", "another/service")
+	if WatchesGerritChange(uri, key, "team/service", scope) {
+		t.Fatal("an excluded project should lose authorization for its saved detail")
+	}
+	t.Setenv("PMC_GERRIT_PROJECTS", "team/service")
+	t.Setenv("PMC_GERRIT_SSH_ALIAS", "second-fixture-gerrit")
+	if WatchesGerritChange(uri, key, "team/service", scope) {
+		t.Fatal("another SSH route should require its own detail")
+	}
+}
+
+func testObserverService(t *testing.T, extraMigrations ...string) (http.Handler, *sql.DB, func()) {
 	t.Helper()
-	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), ledger.Migration, mission.Migration, execution.Migration, Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration)
+	migrations := []string{ledger.Migration, mission.Migration, execution.Migration, Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration}
+	db, err := platform.Open(filepath.Join(t.TempDir(), "pmc.db"), append(migrations, extraMigrations...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +63,7 @@ func testObserverService(t *testing.T) (http.Handler, *sql.DB, func()) {
 		return Coverage(ctx, db, provider)
 	}))
 	Register(r, db)
-	execution.Register(r, db, WatchesGitLabMR)
+	execution.Register(r, db, execution.WatchMatchers{GitLab: WatchesGitLabMR, Gerrit: WatchesGerritChange})
 	return r, db, func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := Start(ctx, db)

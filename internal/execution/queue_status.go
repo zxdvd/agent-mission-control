@@ -141,7 +141,7 @@ func annotateRunStatus(ctx context.Context, q queryer, s queueSnapshot, r *Run) 
 	return nil
 }
 
-func annotatePending(ctx context.Context, db *sql.DB, items []Pending) error {
+func annotatePending(ctx context.Context, db *sql.DB, items []Pending, gerritWatch GerritWatchMatcher) error {
 	s := readQueueSnapshot(ctx, db)
 	for i := range items {
 		p := &items[i]
@@ -157,9 +157,10 @@ func annotatePending(ctx context.Context, db *sql.DB, items []Pending) error {
 			var reason string
 			var err error
 			now := time.Now()
-			if p.Kind == gitlabMergeInput {
+			mergeCheck := isMergeInput(p.Kind)
+			if mergeCheck {
 				var confirmed bool
-				_, confirmed, err = readGitLabMergeReceipt(ctx, db, p.ID)
+				_, confirmed, err = readMergeReceipt(ctx, db, p.ID, p.Kind, gerritWatch)
 				if !confirmed {
 					reason = "merge_detail_unconfirmed"
 				}
@@ -175,7 +176,7 @@ func annotatePending(ctx context.Context, db *sql.DB, items []Pending) error {
 				p.Waiting = &QueueStatus{Code: reason}
 				continue
 			}
-			waiting, err := s.waiting(ctx, db, p.dispatch, p.scope, p.ArtifactID, "", p.Kind == gitlabMergeInput)
+			waiting, err := s.waiting(ctx, db, p.dispatch, p.scope, p.ArtifactID, "", mergeCheck)
 			if err != nil {
 				return err
 			}

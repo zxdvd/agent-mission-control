@@ -48,6 +48,7 @@ type scheduleChange struct {
 	Every            *string `json:"every"`
 	Cron             *string `json:"cron"`
 	WhenGitLabMerged *string `json:"when_gitlab_merged,omitempty"`
+	WhenGerritMerged *string `json:"when_gerrit_merged,omitempty"`
 	Timezone         *string `json:"timezone"`
 	State            *string `json:"state"`
 	Revision         *int    `json:"revision"`
@@ -59,6 +60,7 @@ type scheduleChange struct {
 	ModelReason      *string `json:"model_reason,omitempty"`
 	ModelLocked      *bool   `json:"model_locked,omitempty"`
 	matchGitLabWatch *GitLabWatchMatcher
+	matchGerritWatch *GerritWatchMatcher
 	modelAuthority   modelAuthority
 	modelFromRun     *ModelSelection
 }
@@ -217,8 +219,8 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 	initial := s
 	var changed bool
 	var err error
-	if c.WhenGitLabMerged != nil || s.TimingKind == "gitlab_merged" {
-		changed, err = prepareGitLabMergeWait(ctx, tx, &s, c, created, now)
+	if c.WhenGitLabMerged != nil || c.WhenGerritMerged != nil || isMergeWait(s.TimingKind) {
+		changed, err = prepareMergeWait(ctx, tx, &s, c, created, now)
 	} else {
 		changed, err = applyScheduleChange(&s, c, now)
 		if err == nil && (changed || created) {
@@ -269,7 +271,7 @@ func prepareTimedSchedule(ctx context.Context, tx *sql.Tx, s *Schedule, initial 
 		return invalid("prompt or skill is required")
 	}
 	if s.TimingKind == "" {
-		return invalid("provide one of at, after, every, cron or when_gitlab_merged")
+		return invalid("provide one of at, after, every, cron, when_gitlab_merged or when_gerrit_merged")
 	}
 	return nil
 }

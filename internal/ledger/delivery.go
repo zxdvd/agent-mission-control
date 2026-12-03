@@ -24,6 +24,7 @@ type artifactDelivery struct {
 	Mine             bool     `json:"mine"`
 	Merge            string   `json:"merge"`
 	MergeSource      string   `json:"merge_source"`
+	GerritBaseline   bool     `json:"gerrit_watch_baseline,omitempty"`
 	Verification     string   `json:"verification"`
 	Deployment       string   `json:"deployment"`
 	Environment      string   `json:"environment"`
@@ -151,10 +152,13 @@ func currentDetailSQL(field string) string {
 var deploymentColumns = currentDetailSQL(personalReviewSQL) + `,` + currentDetailSQL(reviewStateSQL) + `,` + currentDetailSQL(reviewAssignmentSQL) + `,` + mineSQL + `,` + mergeStateSQL + `,` + mergeSourceSQL + `,` + currentDetailSQL(mergeabilityStateSQL) + `,` + freshnessSQL + `,` + detailConflictSQL + `,` + verificationStateSQL + `,` + deploymentStateSQL + `,
 	EXISTS(SELECT 1 FROM verification_targets t JOIN verifications v ON v.id=t.verification_id
 	WHERE t.target_kind='artifact' AND t.target_id=a.id AND v.kind='deployment' AND v.environment=? AND v.verdict='confirmed'),
-	COALESCE((SELECT v.id` + deploymentEffectiveSQL + `),''), COALESCE((SELECT v.observed_at` + deploymentEffectiveSQL + `),'')`
+	COALESCE((SELECT v.id` + deploymentEffectiveSQL + `),''), COALESCE((SELECT v.observed_at` + deploymentEffectiveSQL + `),''),
+	COALESCE(a.kind='gerrit_change' AND json_extract(a.snapshot_json,'$.merge')='open'
+	  AND json_extract(a.snapshot_json,'$.gerrit_watch_key')=a.canonical_key
+	  AND json_extract(a.snapshot_json,'$.gerrit_watch_scope')<>'',0)`
 
 func (d *artifactDelivery) destinations() []any {
-	return []any{&d.PersonalReview, &d.Review, &d.ReviewAssignment, &d.Mine, &d.Merge, &d.MergeSource, &d.Mergeability, &d.Freshness, &d.detailConflict, &d.Verification, &d.Deployment, &d.EverDeployed, &d.DeploymentID, &d.DeploymentAt}
+	return []any{&d.PersonalReview, &d.Review, &d.ReviewAssignment, &d.Mine, &d.Merge, &d.MergeSource, &d.Mergeability, &d.Freshness, &d.detailConflict, &d.Verification, &d.Deployment, &d.EverDeployed, &d.DeploymentID, &d.DeploymentAt, &d.GerritBaseline}
 }
 
 func deliveryContext() []any {

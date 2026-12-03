@@ -29,10 +29,14 @@ type gerritChange struct {
 	Owner           *gerritAccount `json:"owner"`
 	Updated         string         `json:"updated"`
 	Created         optionalDate   `json:"created"`
+	Submitted       optionalDate   `json:"submitted"`
 	CurrentRevision string         `json:"current_revision"`
+	CurrentPatchset *int           `json:"current_revision_number"`
 	Revisions       map[string]struct {
-		Number int `json:"_number"`
+		Number int    `json:"_number"`
+		Ref    string `json:"ref"`
 		Commit *struct {
+			Commit  string `json:"commit"`
 			Parents []struct {
 				Commit string `json:"commit"`
 			} `json:"parents"`
@@ -240,6 +244,78 @@ func gerritTime(raw string) time.Time {
 	return t
 }
 
+func (a *adapter) gerritDetailRef(change gerritChange, requested reviewRef) (reviewRef, error) {
+	resolved, err := a.gerritRef(change)
+	if err != nil {
+		return reviewRef{}, err
+	}
+	if change.Number != requested.number || requested.key != "" && resolved.key != requested.key ||
+		requested.project != "" && change.Project != requested.project ||
+		requested.watchedProject != "" && change.Project != requested.watchedProject ||
+		requested.branch != "" && change.Branch != requested.branch ||
+		requested.changeID != "" && change.ChangeID != requested.changeID {
+		return reviewRef{}, errors.New("Gerrit returned a different or incomplete change identity")
+	}
+	if change.Status == "" {
+		return reviewRef{}, errors.New("Gerrit response is missing change status")
+	}
+	return resolved, nil
+}
+
+func (c gerritChange) detailFields(ref reviewRef, transport string) map[string]any {
+	merge := ref.merge
+	if merge == "" {
+		merge = "unknown"
+	}
+	fields := map[string]any{"provider": "gerrit", "transport": transport, "change_number": c.Number,
+		"merge": merge, "gerrit_status": c.Status}
+	for name, value := range map[string]string{"title": c.Subject, "gerrit_project": c.Project,
+		"branch": c.Branch, "change_id": c.ChangeID, "revision": c.CurrentRevision} {
+		if value != "" {
+			fields[name] = value
+		}
+	}
+	return fields
+}
+
+func (c gerritChange) hasCompleteIdentity() bool {
+	return c.Number > 0 && strings.TrimSpace(c.Project) != "" && strings.TrimSpace(c.Branch) != "" &&
+		strings.TrimSpace(c.ChangeID) != "" && strings.TrimSpace(c.CurrentRevision) != ""
+}
+
+func (c gerritChange) setMergeEvidence(fields map[string]any, submitted time.Time, source string) {
+	submitted = submitted.UTC()
+	if c.Status != "MERGED" || submitted.Unix() <= 0 || submitted.Year() < 1970 || submitted.Year() > 9999 {
+		return
+	}
+	updated, created := gerritTime(c.Updated), gerritTime(string(c.Created))
+	if updated.IsZero() || submitted.After(updated) || !created.IsZero() && submitted.Before(created) {
+		return
+	}
+	fields["gerrit_merged_at"] = timestamp(submitted)
+	fields["gerrit_merge_source"] = source
+}
+
+func (c gerritChange) restCurrentPatchset() int {
+	revision, ok := c.Revisions[c.CurrentRevision]
+	if !ok || strings.TrimSpace(c.CurrentRevision) == "" || revision.Number <= 0 ||
+		c.CurrentPatchset != nil && *c.CurrentPatchset != revision.Number ||
+		!gerritPatchRefMatches(revision.Ref, c.Number, int64(revision.Number)) ||
+		revision.Commit != nil && revision.Commit.Commit != "" && revision.Commit.Commit != c.CurrentRevision {
+		return 0
+	}
+	for head, other := range c.Revisions {
+		if head != c.CurrentRevision && other.Number == revision.Number {
+			return 0
+		}
+	}
+	return revision.Number
+}
+
+func gerritPatchRefMatches(ref string, changeNumber, patchset int64) bool {
+	return ref == "" || ref == fmt.Sprintf("refs/changes/%02d/%d/%d", changeNumber%100, changeNumber, patchset)
+}
+
 func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnapshot, error) {
 	if a.transport == "ssh" {
 		return a.fetchGerritSSH(ctx, ref)
@@ -256,37 +332,16 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	if err != nil {
 		return externalSnapshot{}, fmt.Errorf("Gerrit change: %w", err)
 	}
-	authoritative, err := a.gerritRef(change)
+	authoritative, err := a.gerritDetailRef(change, ref)
 	if err != nil {
 		return externalSnapshot{}, err
-	}
-	if change.Number != ref.number {
-		return externalSnapshot{}, errors.New("Gerrit returned a different change identity")
 	}
 	var comments map[string][]gerritComment
 	if _, err := a.get(ctx, endpoint+"/comments", nil, &comments); err != nil {
 		return externalSnapshot{}, fmt.Errorf("Gerrit comments: %w", err)
 	}
-	fields := map[string]any{
-		"provider": "gerrit", "change_number": change.Number, "comments": comments,
-	}
-	if change.Status == "" {
-		return externalSnapshot{}, errors.New("Gerrit response is missing change status")
-	}
-	fields["merge"] = authoritative.merge
-	if authoritative.merge == "" {
-		fields["merge"] = "unknown"
-	}
-	fields["gerrit_status"] = change.Status
-	if change.Subject != "" {
-		fields["title"] = change.Subject
-	}
-	if change.Branch != "" {
-		fields["branch"] = change.Branch
-	}
-	if change.ChangeID != "" {
-		fields["change_id"] = change.ChangeID
-	}
+	fields := change.detailFields(authoritative, "http")
+	fields["comments"] = comments
 	a.setGerritOwner(fields, change.Owner)
 	// Gerrit omits work_in_progress when false.
 	draft := change.Status == "DRAFT" || change.WorkInProgress != nil && *change.WorkInProgress
@@ -306,16 +361,17 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	}
 	fields["mergeability"] = gerritMergeability(change, draft, mergeable)
 	head := change.CurrentRevision
-	if head != "" {
-		fields["revision"] = head
-		if revision, ok := change.Revisions[head]; ok {
-			if revision.Number > 0 {
-				fields["patchset"] = revision.Number
-			}
-			if revision.Commit != nil && len(revision.Commit.Parents) == 1 && revision.Commit.Parents[0].Commit != "" {
-				fields["base_revision"] = revision.Commit.Parents[0].Commit
-			}
+	patchset := change.restCurrentPatchset()
+	identityConfirmed := patchset > 0 && change.hasCompleteIdentity()
+	if patchset > 0 {
+		fields["patchset"] = patchset
+		revision := change.Revisions[head]
+		if revision.Commit != nil && len(revision.Commit.Parents) == 1 && revision.Commit.Parents[0].Commit != "" {
+			fields["base_revision"] = revision.Commit.Parents[0].Commit
 		}
+	}
+	if identityConfirmed {
+		change.setMergeEvidence(fields, gerritTime(string(change.Submitted)), "rest_submitted")
 	}
 	fields["review_assignment"] = "unknown"
 	fields["review_assignment_account"] = a.user
@@ -370,7 +426,7 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	}
 	sort.Slice(feedback, func(i, j int) bool { return feedback[i]["key"].(string) < feedback[j]["key"].(string) })
 	fields["feedback"] = feedback
-	return externalSnapshot{ref: authoritative, updatedAt: gerritTime(change.Updated), fields: fields}, nil
+	return externalSnapshot{ref: authoritative, updatedAt: gerritTime(change.Updated), fields: fields, gerritIdentityConfirmed: identityConfirmed}, nil
 }
 
 func (a *adapter) setGerritOwner(fields map[string]any, owner *gerritAccount) {

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { startConversationFixture } from './conversation-fixture.mjs'
 
-async function mergeFixture(request: APIRequestContext) {
+async function mergeFixture(request: APIRequestContext, provider: 'gitlab' | 'gerrit' = 'gitlab') {
   const root = fileURLToPath(new URL('../../', import.meta.url))
   const dir = await mkdtemp(join(tmpdir(), 'pmc-merge-followup-'))
   const token = 'merge-followup-test-token'
@@ -20,10 +20,24 @@ async function mergeFixture(request: APIRequestContext) {
   const conversation = await startConversationFixture(dir)
   const openedAt = new Date(Date.now() - 3600_000).toISOString()
   let mergedAt = ''
-  const gitlab = createServer((req, res) => {
+  let updatedAt = ''
+  let includePatchset = true
+  const scm = createServer((req, res) => {
     const path = new URL(req.url!, 'http://localhost').pathname
     res.setHeader('Content-Type', 'application/json')
     if (req.method !== 'GET') { res.writeHead(405).end(); return }
+    if (provider === 'gerrit') {
+      if (path === '/changes/8/comments') { res.end('{}'); return }
+      if (path === '/changes/8/detail') {
+        res.end(JSON.stringify({ _number: 8, project: 'team/release', branch: 'main', subject: 'Release review',
+          change_id: 'I6f1a035da42bd70a948a5471c2b486d80b234567', status: mergedAt ? 'MERGED' : 'NEW',
+          created: openedAt, updated: updatedAt || openedAt, submitted: mergedAt || undefined,
+          current_revision: 'abcd', revisions: includePatchset ? { abcd: { _number: 1, ref: 'refs/changes/08/8/1' } } : undefined }))
+        return
+      }
+      res.writeHead(404).end()
+      return
+    }
     if (path.endsWith('/discussions')) { res.end('[]'); return }
     if (path.endsWith('/approvals')) { res.end('{}'); return }
     if (path.endsWith('/merge_requests/8')) {
@@ -33,13 +47,16 @@ async function mergeFixture(request: APIRequestContext) {
     }
     res.writeHead(404).end()
   })
-  gitlab.listen(0, '127.0.0.1')
-  await once(gitlab, 'listening')
-  const source = 'http://127.0.0.1:' + (gitlab.address() as AddressInfo).port
+  scm.listen(0, '127.0.0.1')
+  await once(scm, 'listening')
+  const source = 'http://127.0.0.1:' + (scm.address() as AddressInfo).port
   const mrURL = source + '/team/release/-/merge_requests/8'
+  const crURL = source + '/c/team/release/+/8'
+  const sourceEnv = provider === 'gerrit' ? { PMC_GERRIT_URL: source, PMC_GERRIT_DISCOVERY: 'false', PMC_GERRIT_TRANSPORT: 'http' }
+    : { PMC_GITLAB_URL: source, PMC_GITLAB_DISCOVERY: 'false' }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PMC_')))
   const app = spawn(join(root, 'bin/pmc-server'), ['--listen', '127.0.0.1:0', '--db', join(dir, 'pmc.db'), '--web-dir', join(root, 'web/dist')], {
-    env: { ...env, ...conversation.env, PMC_API_TOKEN: token, PMC_GITLAB_URL: source, PMC_GITLAB_DISCOVERY: 'false',
+    env: { ...env, ...conversation.env, ...sourceEnv, PMC_API_TOKEN: token,
       PMC_SCM_WATCH_INTERVAL: '1h', PMC_HC_BIN: join(dir, 'unavailable-hc') },
     stdio: ['ignore', 'ignore', 'pipe'],
   })
@@ -48,7 +65,7 @@ async function mergeFixture(request: APIRequestContext) {
     app.kill('SIGTERM')
     await exited
     conversation.close()
-    gitlab.close()
+    scm.close()
     await rm(dir, { recursive: true, force: true })
   }
   try {
@@ -85,7 +102,11 @@ async function mergeFixture(request: APIRequestContext) {
       const turn = await post('/manager/chat/messages', { text: '这项合入跟进的核对回执是什么？', request_id: id, focus: { kind: 'schedule', id: scheduleID } })
       await expect.poll(async () => (await turnResult(turn.id))?.reply).toBe(expected)
     }
-    return { base, mrURL, openedAt, merge(at: string) { mergedAt = at }, get, post, cli, login, turnResult, managerReads, close }
+    return {
+      base, mrURL, crURL, openedAt, get, post, cli, login, turnResult, managerReads, close,
+      merge(at: string, updated = at) { mergedAt = at; updatedAt = updated },
+      setPatchset(included: boolean) { includePatchset = included },
+    }
   } catch (error) {
     await close()
     throw error
@@ -265,6 +286,97 @@ test('a merge between open Watch and registration leaves a durable non-dispatch 
     await saved.getByRole('button', { name: 'GitLab MR 合入等待回执' }).click()
     await expect(detail.getByText('登记时已合入，未派工', { exact: true })).toBeVisible()
     expect((await get('/runs?target=' + work.id)).items).toHaveLength(0)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt on its original Work', async ({ page, request }) => {
+  const fixture = await mergeFixture(request, 'gerrit')
+  const { base, crURL, get, post, cli, login, turnResult, managerReads } = fixture
+  try {
+    fixture.setPatchset(false)
+    const work = await post('/work', { title: 'Gerrit release review', continuation_md: '核对当前发布清单' })
+    const artifact = await post('/artifacts', { uri: crURL, title: 'Release review', work_id: work.id })
+    const artifactPath = `/artifacts/${artifact.id}`
+    const refreshPath = `${artifactPath}/refresh`
+    await post(refreshPath, {})
+    await expect.poll(async () => (await get(artifactPath)).delivery.freshness).toBe('fresh')
+
+    const workURL = `/#/work/work/${work.id}`
+    await login(page, workURL)
+    const workDetail = page.getByRole('dialog', { name: '工作详情' })
+    const row = workDetail.locator('.planning-artifact-row').filter({ hasText: artifact.id })
+    const waitButton = row.getByRole('button', { name: '合入后核对工作' })
+    await expect(row.getByText('登记合入等待需要 Gerrit Watch 确认当前开放的补丁集。')).toBeVisible()
+    await expect(waitButton).toHaveCount(0)
+    fixture.setPatchset(true)
+    await post(refreshPath, {})
+    await expect.poll(async () => (await get(`/artifacts?work_id=${work.id}`)).items[0]?.delivery.gerrit_watch_baseline).toBe(true)
+    await page.reload()
+    await expect(waitButton).toBeEnabled()
+    const create = page.waitForResponse(response => response.url().endsWith('/api/v1/schedules') && response.request().method() === 'POST')
+    await waitButton.click()
+    const created = await create
+    expect(created.status()).toBe(201)
+    expect(created.request().postDataJSON()).toEqual({ target_kind: 'work', target: work.id, when_gerrit_merged: artifact.id, request_id: expect.any(String) })
+    const schedule = await created.json()
+    expect(schedule).toMatchObject({ timing_kind: 'gerrit_merged', timing_spec: artifact.id, target: work.id, state: 'active' })
+    const detail = page.getByRole('dialog', { name: '定时安排详情' })
+    await expect(detail.getByRole('heading', { name: '等待 Gerrit CR 合入' })).toBeVisible()
+    await expect(detail.getByRole('button', { name: artifact.id, exact: true })).toBeVisible()
+    await expect(detail.getByRole('button', { name: '编辑安排' })).toHaveCount(0)
+    await detail.getByRole('button', { name: '取消安排' }).click()
+    const cancel = page.waitForResponse(response => response.url().endsWith(`/api/v1/schedules/${schedule.id}`) && response.request().method() === 'PATCH')
+    await detail.getByRole('button', { name: '确认取消安排' }).click()
+    const cancelled = await cancel
+    expect(cancelled.status()).toBe(200)
+    expect(cancelled.request().postDataJSON()).toEqual({ state: 'cancelled', revision: schedule.revision })
+    await expect(detail.getByText('已取消', { exact: true })).toBeVisible()
+
+    const otherWork = await post('/work', { title: 'Separate Gerrit responsibility' })
+    await post(`/work/${otherWork.id}/artifacts/${artifact.id}`, { relation: 'related' })
+    const viaCLI = await cli('schedule', 'add', '--work', otherWork.id, '--when-gerrit-merged', artifact.id)
+    expect(viaCLI).toMatchObject({ timing_kind: 'gerrit_merged', timing_spec: artifact.id, target: otherWork.id, state: 'active' })
+    expect((await cli('schedule', 'list', '--timing-kind', 'gerrit_merged', '--target', otherWork.id)).items).toMatchObject([{ id: viaCLI.id, timing_kind: 'gerrit_merged' }])
+    const paused = await cli('schedule', 'pause', viaCLI.id, '--expected-revision', String(viaCLI.revision))
+    expect(paused.state).toBe('paused')
+    const resumed = await cli('schedule', 'resume', viaCLI.id, '--expected-revision', String(paused.revision))
+    expect(resumed.state).toBe('active')
+    expect(await cli('schedule', 'cancel', viaCLI.id, '--expected-revision', String(resumed.revision))).toMatchObject({ state: 'cancelled' })
+
+    const turn = await post('/manager/chat/messages', { text: `请在 Gerrit CR ${artifact.id} 合入后核对 ${work.id}`, request_id: 'gerrit-wait' })
+    await expect.poll(async () => (await turnResult(turn.id))?.action?.status).toBe('completed')
+    expect((await turnResult(turn.id)).reply).toContain('已登记 Gerrit CR 合入等待')
+    const waiting = (await get(`/schedules?target=${work.id}&timing_kind=gerrit_merged&state=active`)).items
+    expect(waiting).toHaveLength(1)
+    expect((await get(`/runs?target=${work.id}`)).items).toHaveLength(0)
+
+    const submittedAt = Math.floor(Date.parse(waiting[0].created_at) / 1000) * 1000 + 1000
+    await expect.poll(() => Date.now()).toBeGreaterThan(submittedAt)
+    fixture.merge(new Date(submittedAt).toISOString(), new Date().toISOString())
+    await post(refreshPath, {})
+    const savedPath = `/schedules/${waiting[0].id}`
+    await expect.poll(async () => (await get(savedPath)).latest_run?.status).toBe('finished')
+    const saved = await get(savedPath)
+    const receipt = await get(`/runs/${saved.latest_run.id}`)
+    expect(receipt).toMatchObject({ target: work.id, profile: 'pmc-readonly', status: 'finished' })
+    expect(receipt).not.toHaveProperty('attach')
+    expect(receipt).not.toHaveProperty('session_id')
+    expect((await get(`/runs?target=${work.id}`)).items).toHaveLength(1)
+    expect((await get(`/runs?target=${otherWork.id}`)).items).toHaveLength(0)
+    await managerReads(saved.id, `${work.id} · ${artifact.id} · ${receipt.id}`, 'gerrit-read-finished')
+
+    await page.goto(base + workURL)
+    await row.getByRole('button', { name: '已只读核对' }).click()
+    await expect(detail.getByRole('heading', { name: '等待 Gerrit CR 合入' })).toBeVisible()
+    await detail.getByRole('button', { name: '查看核对回执' }).click()
+    const run = page.getByRole('dialog', { name: '执行详情' })
+    await expect(run.getByRole('heading', { name: '核对回执' })).toBeVisible()
+    await expect(run).toContainText(crURL)
+    await expect(run).toContainText('Gerrit REST submitted')
+    await expect(run).toContainText('核对时原工作已记录的交接 · 核对当前发布清单')
+    await expect(run.getByText('原生执行入口', { exact: true })).toHaveCount(0)
   } finally {
     await fixture.close()
   }

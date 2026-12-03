@@ -524,7 +524,7 @@ func readDetailFact(ctx context.Context, q factQueries, ref Reference) (detailFa
 		if fact.Label == "" {
 			fact.Label = domainDisplay(schedule.Target, 240)
 		}
-		if schedule.TimingKind == "gitlab_merged" {
+		if mergeWaitChange(schedule.TimingKind) != "" {
 			fact.TimingKind, fact.TimingSpec, fact.Target = schedule.TimingKind, schedule.TimingSpec, schedule.Target
 			fact.Revision, fact.MergeWaitOutcome = schedule.Revision, schedule.MergeWaitOutcome
 			fact.LastDispatchAt = schedule.LastDispatchAt

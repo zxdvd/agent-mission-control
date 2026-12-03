@@ -4,7 +4,7 @@ import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write
 import type { Row } from './shared'
 import {
   ErrorNote, Facts, Pagination, ProjectSelect, RunTag, ScheduleTag, Section, Tag, TargetLink, firstLine,
-  isMergeWait, mergeFollowupPending, profileOf, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
+  isMergeWait, mergeFollowupPending, mergeWaitChange, profileOf, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
   textError, timing, useExecutionProjects, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
@@ -139,7 +139,11 @@ export function ScheduleDetail({ id }: { id: string }) {
   const active = schedule.state === 'active'
   const blocked = blockedTargetStates[schedule.target_status]
   const mergeWait = isMergeWait(schedule)
+  const change = mergeWaitChange(schedule)
+  const gerrit = schedule.timing_kind === 'gerrit_merged'
   const outcome = schedule.merge_wait_outcome
+  const mergeSource = outcome?.merge_source === 'rest_submitted' ? 'Gerrit REST submitted'
+    : outcome?.merge_source === 'ssh_submit_approval' ? 'Gerrit SSH SUBM' : undefined
   const queuedFollowup = mergeFollowupPending(schedule)
   const { canPause, canResume, canCancel } = scheduleControls(schedule)
   const confirming = confirm && confirm.id === schedule.id && (!mergeWait || canCancel && confirm.revision === schedule.revision)
@@ -154,13 +158,14 @@ export function ScheduleDetail({ id }: { id: string }) {
     {error && <ErrorNote>{error}</ErrorNote>}
     <Facts entries={mergeWait ? [
       ['关联工作', <TargetLink row={schedule} />],
-      ['GitLab 产物', <button className="link" type="button" onClick={() => open('artifact', schedule.timing_spec)}>{schedule.timing_spec}</button>],
+      [gerrit ? change : 'GitLab 产物', <button className="link" type="button" onClick={() => open('artifact', schedule.timing_spec)}>{schedule.timing_spec}</button>],
       ...(active && blocked ? [['目标状态', blocked] as [string, ReactNode]] : []),
       ...(schedule.last_dispatch_at ? [['PMC 入队时间', <time dateTime={schedule.last_dispatch_at}>{schedule.last_dispatch_at}</time>] as [string, ReactNode]] : []),
       ...(latest ? [['核对回执', <button className="link" type="button" onClick={() => open('run', latest.id)}>查看核对回执</button>] as [string, ReactNode]] : []),
       ...(outcome?.reason === 'merged_before_arm' ? [
-        ['未触发原因', 'GitLab 确认的合入时间未晚于本次等待的登记时间。'],
-        ['GitLab 合入时间', <time dateTime={outcome.merged_at}>{outcome.merged_at}</time>],
+        ['未触发原因', `${gerrit ? 'Gerrit' : 'GitLab'} 确认的合入时间未晚于本次等待的登记时间。`],
+        [gerrit ? 'Gerrit 合入时间' : 'GitLab 合入时间', <time dateTime={outcome.merged_at}>{outcome.merged_at}</time>],
+        ...(mergeSource ? [['合入时间来源', mergeSource] as [string, ReactNode]] : []),
         ['上次开放确认的来源时间', <time dateTime={outcome.baseline_at}>{outcome.baseline_at}</time>],
         ['等待登记时间', <time dateTime={outcome.armed_at}>{outcome.armed_at}</time>],
         ['合入详情来源更新时间', <time dateTime={outcome.scm_activity_at}>{outcome.scm_activity_at}</time>],
@@ -182,7 +187,8 @@ export function ScheduleDetail({ id }: { id: string }) {
         onSaved={() => { setEditing(false); notify('定时安排已更新'); record.reload(); refresh() }} />
     </Section> : !outcome && <>
       {(!mergeWait || active || schedule.state === 'paused' && !schedule.last_dispatch_at) && <Section title="接续说明"><div className="note">{mergeWait
-        ? 'GitLab 详情确认这条 MR 合入后，PMC 在原工作中只读核对一次，留下合入证据和已记录的下一步。'
+        ? gerrit ? 'Gerrit 详情确认这条 CR 在登记之后合入时，PMC 在原工作中保存一次只读核对回执，附上合入证据和已记录的下一步。'
+          : 'GitLab 详情确认这条 MR 合入后，PMC 在原工作中只读核对一次，留下合入证据和已记录的下一步。'
         : '到达计划时间后，系统先登记持久的执行请求。同一巡检已有在途执行时，最多保留一次待补请求。'}</div></Section>}
       {confirming && <Section title={cancelLabel}>
         <div className="note">{queuedFollowup ? '确认后，这次已入队的核对将被撤销。' : mergeWait ? '确认后取消这次合入跟进。' : '确认取消后，此安排的未来请求将被撤销。已经启动的执行可以继续收尾。'}</div>
@@ -228,6 +234,8 @@ const activityLabels: Record<string, string> = {
   'run.reconciled': '执行已核对', 'schedule.due': '计划时间已到', 'schedule.created': '新建安排',
   'schedule.gitlab_merged': 'GitLab MR 合入后核对', 'schedule.gitlab_merge_armed': '等待 GitLab MR 合入',
   'schedule.gitlab_merge_before_arm': '登记时已合入，未派工',
+  'schedule.gerrit_merged': 'Gerrit CR 合入后核对', 'schedule.gerrit_merge_armed': '等待 Gerrit CR 合入',
+  'schedule.gerrit_merge_before_arm': 'Gerrit CR 登记时已合入',
   'schedule.updated': '安排已更新', 'work.created': '创建工作', 'work.updated': '更新工作',
   'work.continuation_saved': '保存工作交接',
   'plan.updated': '更新计划', 'plan.entry.updated': '调整计划条目',
@@ -331,12 +339,12 @@ const queueDescriptions: Record<string, string> = {
   merge_detail_unconfirmed: '等待 GitLab 详情再次确认这条关联 MR 的同一合入记录。',
 }
 
-function QueueExplanation({ reason, runID, shownMessage }: {
-  reason: Row; runID?: string; shownMessage?: string
+function QueueExplanation({ reason, runID, shownMessage, gerritMerge }: {
+  reason: Row; runID?: string; shownMessage?: string; gerritMerge?: boolean
 }) {
   const { open } = useApp()
   return <>
-    {queueDescriptions[reason.code]}
+    {gerritMerge && reason.code === 'merge_detail_unconfirmed' ? '等待 Gerrit 详情再次确认这条关联 CR 的同一合入记录。' : queueDescriptions[reason.code]}
     {reason.message && reason.message !== shownMessage ? ` ${reason.message}` : ''}
     {reason.run_id && reason.run_id !== runID &&
       <div className="operations-targets">
@@ -373,7 +381,7 @@ function PendingList({ target, targetKind, allInputs, toggleInputFilter }: {
         <div className="grow operations-min">
           <div className="small bold operations-title">{pendingTitle(entry)}</div>
           <div className="tiny muted">{entry.id} · {stamp(entry.created_at)}</div>
-          {reason?.code && <div className="source-note operations-error-line"><QueueExplanation reason={reason} /></div>}
+          {reason?.code && <div className="source-note operations-error-line"><QueueExplanation reason={reason} gerritMerge={entry.kind === 'schedule.gerrit_merged'} /></div>}
           <div className="row operations-targets">
             {entry.target && <TargetLink row={entry} />}
             {entry.schedule_id && <button className="link" type="button" onClick={() => open('schedule', entry.schedule_id)}>查看定时安排</button>}

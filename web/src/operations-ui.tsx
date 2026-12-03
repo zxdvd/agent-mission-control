@@ -117,7 +117,11 @@ const scheduleStates: Record<string, [string, string]> = {
 const timingLabels: Record<string, string> = { at: '指定时间', after: '延时', every: '固定间隔', cron: 'Cron' }
 
 export function isMergeWait(row: Row) {
-  return row.timing_kind === 'gitlab_merged'
+  return row.timing_kind === 'gitlab_merged' || row.timing_kind === 'gerrit_merged'
+}
+
+export function mergeWaitChange(row: Row) {
+  return row.timing_kind === 'gerrit_merged' ? 'Gerrit CR' : 'GitLab MR'
 }
 
 export function mergeFollowupPending(schedule: Row) {
@@ -139,8 +143,10 @@ function scheduleState(schedule: Row): [string, string] {
 }
 
 export function scheduleTitle(schedule: Row) {
-  if (schedule.merge_wait_outcome?.reason === 'merged_before_arm') return 'GitLab MR 合入等待回执'
-  if (isMergeWait(schedule)) return '等待 GitLab MR 合入'
+  if (isMergeWait(schedule)) {
+    const change = mergeWaitChange(schedule)
+    return schedule.merge_wait_outcome?.reason === 'merged_before_arm' ? `${change} 合入等待回执` : `等待 ${change} 合入`
+  }
   return firstLine(schedule.prompt, schedule.skill || schedule.id)
 }
 

@@ -2,9 +2,11 @@ package observer
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
@@ -99,6 +101,31 @@ func WatchesGitLabMR(uri string) bool {
 	}
 	_, ok := src.adapter.refFromURL(uri)
 	return ok
+}
+
+// WatchesGerritChange compares the last accepted detail with the active
+// instance, transport, account and project scope without a provider request.
+func WatchesGerritChange(uri, canonicalKey, project, scope string) bool {
+	src := loadSource("gerrit")
+	return src.matchesGerritWatch(uri, canonicalKey, project) && scope == src.gerritWatchScope()
+}
+
+func (s source) matchesGerritWatch(uri, canonicalKey, project string) bool {
+	a := s.adapter
+	if a == nil || project == "" || len(a.projects) != 0 && !slices.Contains(a.projects, project) {
+		return false
+	}
+	ref, ok := a.refFromURL(uri)
+	return ok && canonicalKey == fmt.Sprintf("gerrit:%s/%d", a.instance(), ref.number) &&
+		(ref.project == "" || ref.project == project)
+}
+
+func (s source) gerritWatchScope() string {
+	// The scope contains no credentials. Include the configured SSH route so
+	// evidence obtained under a different route cannot satisfy this arm.
+	a := s.adapter
+	fields, _ := json.Marshal([]string{a.instance(), a.user, a.transport, a.sshAlias})
+	return fmt.Sprintf("%x", sha256.Sum256(fields))
 }
 
 func envDuration(name string, fallback time.Duration) time.Duration {
@@ -393,7 +420,7 @@ const watchRequestAt = "COALESCE(json_extract(a.snapshot_json, '$.refresh_reques
 var watchEligibility = `a.observation_supported = 1 AND a.hidden = 0
 	AND (` + watchRequestAt + ` <> '' OR
 	     ((` + platform.SCMExternalActivitySQL("a") + ` >= julianday(?) OR
-	         EXISTS (SELECT 1 FROM schedules s WHERE s.timing_kind='gitlab_merged' AND s.timing_spec=a.id
+	         EXISTS (SELECT 1 FROM schedules s WHERE s.timing_kind IN ('gitlab_merged','gerrit_merged') AND s.timing_spec=a.id
 	           AND (s.state='active' OR (s.state='completed' AND EXISTS (SELECT 1 FROM pending_events p
 	             WHERE p.schedule_id=s.id AND p.state IN ('queued','claimed','parked'))))))
 	       AND COALESCE(r.next_attempt_at, '') <= ?))`
@@ -405,7 +432,10 @@ var watchTerminalSQL = `COALESCE((` + platform.SCMDetailMergeSQL("a") + `) IN ('
 func (s service) runWatch(ctx context.Context) error {
 	now := time.Now()
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id, a.kind, a.uri, a.canonical_key, COALESCE(r.failures, 0)
+		SELECT a.id, a.kind, a.uri, a.canonical_key, COALESCE(r.failures, 0), a.project,
+		       COALESCE(json_extract(a.snapshot_json, '$.gerrit_project'), ''),
+		       COALESCE(json_extract(a.snapshot_json, '$.branch'), ''),
+		       COALESCE(json_extract(a.snapshot_json, '$.change_id'), '')
 		FROM artifacts a LEFT JOIN observer_refresh r ON r.artifact_id = a.id
 		WHERE `+watchEligibility+`
 		ORDER BY (`+watchRequestAt+` <> '') DESC, `+watchRequestAt+`,
@@ -418,13 +448,23 @@ func (s service) runWatch(ctx context.Context) error {
 	defer rows.Close()
 	var tasks []watchTask
 	for len(tasks) < 20 && rows.Next() {
-		var id, kind, uri, key string
+		var id, kind, uri, key, project, watchedProject, branch, changeID string
 		var failures int
-		if err := rows.Scan(&id, &kind, &uri, &key, &failures); err != nil {
+		if err := rows.Scan(&id, &kind, &uri, &key, &failures, &project, &watchedProject, &branch, &changeID); err != nil {
 			return err
 		}
 		src, ref, found := s.artifactSource(kind, uri, key)
 		if found {
+			if src.provider == "gerrit" {
+				// Classic Gerrit links may contain only the change number.
+				if ref.project == "" && watchedProject == "" {
+					ref.project = project
+				}
+				ref.watchedProject, ref.branch, ref.changeID = watchedProject, branch, changeID
+				if !strings.HasPrefix(key, "pending:") {
+					ref.key = key
+				}
+			}
 			tasks = append(tasks, watchTask{id, ref, src, failures})
 		}
 	}
@@ -499,6 +539,9 @@ func (s service) watch(ctx context.Context, task watchTask) error {
 		observation.Project = snapshot.ref.project
 		observation.Account = task.src.adapter.user
 		observation.ExternalUpdatedAt = timeValue(snapshot.updatedAt)
+		if snapshot.gerritIdentityConfirmed && task.src.matchesGerritWatch(snapshot.ref.uri, snapshot.ref.key, snapshot.ref.project) {
+			observation.GerritWatchScope = task.src.gerritWatchScope()
+		}
 		observation.SuppressContinuation = snapshot.updatedAt.Before(started.Add(-s.settings.history))
 	} else {
 		observation.Status = "error"

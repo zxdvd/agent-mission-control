@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ type Observation struct {
 	ObservedAt, CheckedAt, ExternalUpdatedAt, Status, Error string
 	DiscoveryReasons                                        []string
 	Snapshot                                                json.RawMessage
+	GerritWatchScope                                        string
 	SuppressContinuation                                    bool
 	UnconfirmedActivity                                     bool
 }
@@ -114,6 +116,22 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 			if err := setSyncError(ctx, tx, current, o.ObservedAt, o.CheckedAt, "provider detail has not caught up with its listed lifecycle"); err != nil {
 				return Artifact{}, err
 			}
+		} else if current.Kind == "gerrit_change" && snapshotString(incoming, "provider") == "gerrit" &&
+			o.CanonicalKey != "" && changedAfter(o.ObservedAt, current.observationStartedAt) {
+			// A later Watch request that cannot confirm the saved provider
+			// activity blocks the receipt until Watch obtains consistent detail.
+			if err := setSyncError(ctx, tx, current, o.ObservedAt, o.CheckedAt, "Gerrit Watch did not confirm the saved provider activity"); err != nil {
+				return Artifact{}, err
+			}
+		}
+		return getArtifact(ctx, tx, current.ID)
+	}
+	if conflict || changedAfter(current.observationStartedAt, o.ObservedAt) {
+		o.GerritWatchScope = ""
+	}
+	if o.GerritWatchScope != "" && gerritPatchsetConflict(before, incoming, o.CanonicalKey) {
+		if err := setSyncError(ctx, tx, current, o.ObservedAt, o.CheckedAt, "Gerrit Watch returned a conflicting current patch set"); err != nil {
+			return Artifact{}, err
 		}
 		return getArtifact(ctx, tx, current.ID)
 	}
@@ -129,6 +147,14 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 		}
 		if snapshotString(incoming, "merge") == "open" && changedAfter(o.ExternalUpdatedAt, snapshotString(before, "gitlab_last_open_at")) {
 			after["gitlab_last_open_at"] = o.ExternalUpdatedAt
+		}
+	}
+	if current.Kind == "gerrit_change" {
+		if err := recordGerritWatchDetail(before, incoming, after, o); err != nil {
+			if err := setSyncError(ctx, tx, current, o.ObservedAt, o.CheckedAt, err.Error()); err != nil {
+				return Artifact{}, err
+			}
+			return getArtifact(ctx, tx, current.ID)
 		}
 	}
 
@@ -192,11 +218,98 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 				return Artifact{}, err
 			}
 		}
+		if snapshotString(after, "gerrit_watch_key") != "" && snapshotString(after, "gerrit_merged_at") != "" {
+			if err := execution.ObserveGerritMerge(ctx, tx, current.ID); err != nil {
+				return Artifact{}, err
+			}
+		}
 		if err := recordChanges(ctx, tx, current.ID, o.ObservedAt, before, after, o.SuppressContinuation); err != nil {
 			return Artifact{}, err
 		}
 	}
 	return getArtifact(ctx, tx, current.ID)
+}
+
+func recordGerritWatchDetail(before, incoming, after map[string]any, o Observation) error {
+	// Cached review facts can outlive a request which omitted them. Merge
+	// evidence and the authority to use it belong only to this exact read.
+	for _, field := range []string{"gerrit_watch_key", "gerrit_watch_scope", "gerrit_merged_at", "gerrit_merge_source", "gerrit_project"} {
+		delete(after, field)
+	}
+	if o.GerritWatchScope == "" || o.CanonicalKey == "" || o.ExternalUpdatedAt == "" || snapshotString(incoming, "provider") != "gerrit" {
+		return nil
+	}
+	for _, field := range []string{"gerrit_project", "gerrit_status", "transport", "branch", "change_id", "revision", "merge"} {
+		if strings.TrimSpace(snapshotString(incoming, field)) == "" {
+			return nil
+		}
+	}
+	for _, field := range []string{"change_number", "patchset"} {
+		if snapshotInteger(incoming, field) <= 0 {
+			return nil
+		}
+	}
+	after["gerrit_watch_key"], after["gerrit_watch_scope"] = o.CanonicalKey, o.GerritWatchScope
+	after["gerrit_project"] = incoming["gerrit_project"]
+	// Retain the last confirmed identity even when a later read cannot
+	// attest the current merge proof.
+	after["gerrit_patchset_lineage"] = map[string]any{
+		"key": o.CanonicalKey, "patchset": incoming["patchset"], "revision": incoming["revision"],
+	}
+	switch snapshotString(incoming, "merge") {
+	case "open":
+		if changedAfter(o.ExternalUpdatedAt, snapshotString(before, "gerrit_last_open_at")) {
+			after["gerrit_last_open_at"] = o.ExternalUpdatedAt
+		}
+		if changedAfter(o.ObservedAt, snapshotString(before, "gerrit_last_open_observed_at")) {
+			after["gerrit_last_open_observed_at"] = o.ObservedAt
+		}
+	case "merged":
+		if mergedAt, source := snapshotString(incoming, "gerrit_merged_at"), snapshotString(incoming, "gerrit_merge_source"); mergedAt != "" && source != "" {
+			transport := snapshotString(incoming, "transport")
+			merged, err := time.Parse(time.RFC3339Nano, mergedAt)
+			if err != nil || merged.Unix() <= 0 || changedAfter(mergedAt, o.ExternalUpdatedAt) || changedAfter(o.ExternalUpdatedAt, o.CheckedAt) ||
+				snapshotString(incoming, "gerrit_status") != "MERGED" ||
+				!(transport == "http" && source == "rest_submitted" || transport == "ssh" && source == "ssh_submit_approval") {
+				return nil
+			}
+			mergedAt = timestamp(merged)
+			// Keep dated claims across incomplete refreshes. SSH reports
+			// whole seconds, so comparisons across transports use that precision.
+			dates, _ := before["gerrit_merge_dates"].(map[string]any)
+			for origin := range dates {
+				previous, err := time.Parse(time.RFC3339Nano, snapshotString(dates, origin))
+				if err != nil || previous.Unix() != merged.Unix() || origin == source && !previous.Equal(merged) {
+					return fmt.Errorf("Gerrit Watch returned a conflicting merge time")
+				}
+			}
+			dates = maps.Clone(dates)
+			if dates == nil {
+				dates = map[string]any{}
+			}
+			dates[source] = mergedAt
+			after["gerrit_merge_dates"] = dates
+			after["gerrit_merged_at"], after["gerrit_merge_source"] = mergedAt, source
+		}
+	}
+	return nil
+}
+
+func gerritPatchsetConflict(before, incoming map[string]any, canonicalKey string) bool {
+	lineage, _ := before["gerrit_patchset_lineage"].(map[string]any)
+	if snapshotString(lineage, "key") != canonicalKey {
+		return false
+	}
+	previous, current := snapshotInteger(lineage, "patchset"), snapshotInteger(incoming, "patchset")
+	head := snapshotString(incoming, "revision")
+	return previous > 0 && current > 0 && head != "" &&
+		(current < previous || current == previous && head != snapshotString(lineage, "revision"))
+}
+
+func snapshotInteger(snapshot map[string]any, field string) int64 {
+	number, _ := snapshot[field].(json.Number)
+	value, _ := number.Int64()
+	return value
 }
 
 func setSyncError(ctx context.Context, tx *sql.Tx, a Artifact, started, checked, message string) error {
@@ -497,7 +610,7 @@ func mergeSnapshotMetadata(facts, health, from, into Artifact) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, field := range []string{"discovered_updated_at", "refresh_requested_at", "gitlab_last_open_at"} {
+	for _, field := range []string{"discovered_updated_at", "refresh_requested_at", "gitlab_last_open_at", "gerrit_last_open_at", "gerrit_last_open_observed_at"} {
 		if candidate := snapshotString(alternate, field); changedAfter(candidate, snapshotString(selected, field)) {
 			selected[field] = candidate
 		}

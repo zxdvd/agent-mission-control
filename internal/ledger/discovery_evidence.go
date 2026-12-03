@@ -30,9 +30,13 @@ func MergeDiscoveryEvidence(ctx context.Context, tx *sql.Tx, id string, evidence
 		return err
 	}
 	changed := mergeDiscoveryLifecycle(snapshot, evidence.Merge, evidence.UpdatedAt)
-	if a.Kind == "gitlab_mr" && evidence.Merge == "open" && !evidence.UpdatedAt.IsZero() {
-		if openAt := timestamp(evidence.UpdatedAt); changedAfter(openAt, snapshotString(snapshot, "gitlab_last_open_at")) {
-			snapshot["gitlab_last_open_at"] = openAt
+	if (a.Kind == "gitlab_mr" || a.Kind == "gerrit_change") && evidence.Merge == "open" && !evidence.UpdatedAt.IsZero() {
+		field := "gitlab_last_open_at"
+		if a.Kind == "gerrit_change" {
+			field = "gerrit_last_open_at"
+		}
+		if openAt := timestamp(evidence.UpdatedAt); changedAfter(openAt, snapshotString(snapshot, field)) {
+			snapshot[field] = openAt
 			changed = true
 		}
 	}

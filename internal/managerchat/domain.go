@@ -176,13 +176,13 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 		}
 	}
 	if operation.Confirm || domainNeedsConfirmation(operation, resolved) {
-		withdrawMergeFollowup := false
+		withdrawMergeFollowup := ""
 		if operation.Name == "cancel_schedule" {
 			schedule, err := execution.GetScheduleView(reasonCtx, s.db, resolved.Path["id"])
 			if err != nil {
 				return s.rejectDomain(ctx, current, action, "I could not verify the current schedule.", "无法核对安排的当前状态。", "")
 			}
-			if schedule.TimingKind == "gitlab_merged" {
+			if change := mergeWaitChange(schedule.TimingKind); change != "" {
 				var control struct {
 					Revision *int `json:"revision"`
 				}
@@ -195,13 +195,13 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 					return s.rejectDomain(ctx, current, action, "The schedule changed. Check the latest receipt first.", "安排已变更，请先查看最新回执。", "")
 				}
 				if schedule.MergeWaitOutcome != nil {
-					return s.rejectDomain(ctx, current, action, "The MR was already merged at registration. No check was dispatched.", "登记时已合入，未派工。", "")
+					return s.rejectDomain(ctx, current, action, "The change was already merged at registration. No check was dispatched.", "登记时已合入，未派工。", "")
 				}
 				control.Revision = &schedule.Revision
 				resolved.Body, _ = json.Marshal(control)
 				switch schedule.MergeFollowupState {
 				case "queued", "parked", "claimed":
-					withdrawMergeFollowup = true
+					withdrawMergeFollowup = change
 				}
 			}
 		}

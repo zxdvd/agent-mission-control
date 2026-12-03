@@ -12,6 +12,8 @@ function domainAction(name, args) {
 function decision(input) {
   const mergeWait = input.message.text.match(/^请在 (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)
   if (mergeWait) return domainAction('create_schedule', { body: { target_kind: 'work', target: mergeWait[2], when_gitlab_merged: mergeWait[1] } })
+  const gerritWait = input.message.text.match(/^请在 Gerrit CR (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)
+  if (gerritWait) return domainAction('create_schedule', { body: { target_kind: 'work', target: gerritWait[2], when_gerrit_merged: gerritWait[1] } })
   switch (input.message.text) {
     case '查看刚打开的交接清单。':
       return { kind: 'reply', reply: input.facts.work.find(row => row.id === input.current_focus.id).outcome }
@@ -31,13 +33,13 @@ function decision(input) {
     }
     case '这项合入跟进的核对回执是什么？': {
       const focused = input.facts?.details?.find(row => row.id === input.current_focus?.id)
-      if (focused?.timing_kind !== 'gitlab_merged' || !focused.target || !focused.timing_spec) throw new Error('Missing focused merge schedule')
+      if (!['gitlab_merged', 'gerrit_merged'].includes(focused?.timing_kind) || !focused.target || !focused.timing_spec) throw new Error('Missing focused merge schedule')
       if (!input.operation_result) return focused.latest_run
         ? domainAction('get_schedule', { path: { id: focused.id } })
         : domainAction('list_schedules', { query: { target_kind: 'work', target: focused.target } })
       const response = input.operation_result.result
       const saved = response.items?.find(row => row.id === focused.id) ?? response
-      if (saved.state !== 'completed' || saved.revision !== focused.revision || saved.merge_followup_state !== focused.merge_followup_state ||
+      if (saved.state !== 'completed' || saved.timing_kind !== focused.timing_kind || saved.revision !== focused.revision || saved.merge_followup_state !== focused.merge_followup_state ||
           saved.latest_run?.id !== focused.latest_run?.id) throw new Error('Focused and saved merge receipts disagree')
       if (saved.merge_wait_outcome) {
         const proof = saved.merge_wait_outcome

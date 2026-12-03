@@ -96,7 +96,7 @@ func GetScheduleView(ctx context.Context, db queryer, id string) (Schedule, erro
 		return schedule, err
 	}
 	schedule = items[0]
-	if schedule.TimingKind == "gitlab_merged" {
+	if isMergeWait(schedule.TimingKind) {
 		return schedule, nil
 	}
 	var run ScheduleRun
@@ -120,7 +120,7 @@ func annotateMergeFollowups(ctx context.Context, db queryer, schedules []Schedul
 	byID := map[string]*Schedule{}
 	for i := range schedules {
 		s := &schedules[i]
-		if s.TimingKind == "gitlab_merged" && s.LastDispatchAt != "" {
+		if isMergeWait(s.TimingKind) && s.LastDispatchAt != "" {
 			ids = append(ids, s.ID)
 			byID[s.ID] = s
 		}
@@ -155,8 +155,8 @@ func annotateMergeWaitOutcomes(ctx context.Context, db queryer, schedules []Sche
 	byKey := map[string]*Schedule{}
 	for i := range schedules {
 		s := &schedules[i]
-		if s.TimingKind == "gitlab_merged" && s.State == "completed" && s.LastDispatchAt == "" {
-			key := gitlabMergeBeforeArmKey(s.ID)
+		if isMergeWait(s.TimingKind) && s.State == "completed" && s.LastDispatchAt == "" {
+			key := mergeWaitOutcomeKey(s.TimingKind, s.ID)
 			keys = append(keys, key)
 			byKey[key] = s
 		}
@@ -165,7 +165,8 @@ func annotateMergeWaitOutcomes(ctx context.Context, db queryer, schedules []Sche
 		return nil
 	}
 	rows, err := db.QueryContext(ctx, `SELECT source_key,payload FROM events
-		WHERE kind=? AND source_key IN (SELECT value FROM json_each(?))`, gitlabMergeBeforeArm, marshal(keys))
+		WHERE kind IN ('schedule.gitlab_merge_before_arm','schedule.gerrit_merge_before_arm')
+		  AND source_key IN (SELECT value FROM json_each(?))`, marshal(keys))
 	if err != nil {
 		return err
 	}

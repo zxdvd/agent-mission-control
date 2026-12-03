@@ -107,7 +107,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, webSessionMigration, feishu.DigestMigration,
 		mission.ProjectFollowupMigration, execution.RetiredObservationMigration, feishu.PrivateChatMigration,
 		platform.WorkIdentifierMigration, feishu.PrivateWorkerProfileMigration, execution.GitLabMergeWaitMigration,
-		execution.GitLabMergeWaitRevisionMigration)
+		execution.GitLabMergeWaitRevisionMigration, execution.GerritMergeWaitMigration)
 	if err != nil {
 		return err
 	}
@@ -168,7 +168,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 	workerCtx, stopWorkers := context.WithCancel(ctx)
 	defer stopWorkers()
 	backend := router(db, restorePending, bridge, preferences, chat)
-	workers := []<-chan struct{}{execution.Start(workerCtx, db), observer.Start(workerCtx, db), bridge.Start(workerCtx), chat.Start(workerCtx)}
+	workers := []<-chan struct{}{execution.Start(workerCtx, db, observer.WatchesGerritChange), observer.Start(workerCtx, db), bridge.Start(workerCtx), chat.Start(workerCtx)}
 	if !restorePending && os.Getenv("PMC_RUNTIME_DISABLED") != "1" {
 		workers = append(workers, managerchat.StartProjectFollowup(workerCtx, db))
 	}

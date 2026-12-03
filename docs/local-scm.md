@@ -31,6 +31,18 @@ pmc schedule add --work W_123 --when-gitlab-merged A_456
 
 若合入发生在登记之后，PMC 为原 Work 排入一次只读核对。如果原 Work 已有执行，这次核对会等它结束。等待合入时可以暂停、恢复。核对入队后，可以查看最新状态并显式撤销尚未执行的核对。旧页面遇到版本冲突会重新读取安排。旧版暂停操作已经撤销的核对会保留撤销记录。核对回执和已有的下一步可在工作详情查看。部署和验收仍以各自的证据为准。
 
+## 等 Gerrit CR 合入后核对原工作
+
+在 Work 的关联产物中，对已由 Watch 确认开放的「仅观察」CR 选择「合入后核对工作」。Manager 和 CLI 也可登记同一项等待。
+
+```sh
+pmc schedule add --work W_123 --when-gerrit-merged A_456
+```
+
+Watch 读取原 CR 的 `MERGED` 详情。REST 采用 `submitted`，SSH 采用当前 patch set 中唯一有效的 `SUBM +1` 的 `grantedOn`。两种方式都要求能区分合入和登记所在的秒。登记前合入会留下未派工原因，登记后合入会在原 Work 的执行历史中留下单次只读回执。服务重启后可以继续等待，也可以显式撤销尚未处理的核对。
+
+缺少提交时间、落在登记同一秒、对象不符或记录互相矛盾时，PMC 保留等待。`lastUpdated` 描述最近活动，`mergedafter:` 包含查询边界，两者均不足以单独确定这次合入的先后。[Gerrit 详情字段](https://gerrit-review.googlesource.com/Documentation/rest-api-changes.html#change-info) · [SSH 审批字段](https://gerrit-review.googlesource.com/Documentation/json.html#approval) · [查询边界](https://gerrit-review.googlesource.com/Documentation/user-search.html#mergedafter)
+
 ## 环境变量部署
 
 | 环境变量 | GitLab | Gerrit |

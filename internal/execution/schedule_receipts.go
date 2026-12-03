@@ -39,7 +39,7 @@ func upsertSchedule(ctx context.Context, tx *sql.Tx, id string, change scheduleC
 		}
 		var schedule Schedule
 		err = json.Unmarshal([]byte(response), &schedule)
-		if err == nil && schedule.State == "active" && schedule.TimingKind != "gitlab_merged" && !change.modelAuthority.accepts(schedule.ModelSelection) {
+		if err == nil && schedule.State == "active" && !isMergeWait(schedule.TimingKind) && !change.modelAuthority.accepts(schedule.ModelSelection) {
 			err = lockedModelConflict()
 		}
 		return schedule, err

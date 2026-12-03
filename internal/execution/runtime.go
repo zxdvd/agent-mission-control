@@ -20,6 +20,7 @@ type runtimeConfig struct {
 	hc, codex, dsh, cli, dir, host, server, cwd string
 	workSlots, urgentSlots, managerSlots        int
 	disabled                                    bool
+	gerritWatch                                 GerritWatchMatcher
 }
 
 func envOr(name, def string) string {

@@ -11,7 +11,7 @@ func executionOperations() []Operation {
 	})
 	run := merge(dispatch, "", map[string]Field{"prompt": required(stringField), "urgent": boolField, "independent": boolField})
 	schedule := merge(dispatch, "skill at after every cron timezone", map[string]Field{"state": option("active", "paused", "cancelled")})
-	scheduleCancellation := object(map[string]Field{"revision": described(intField, "Only cancel this saved revision")})
+	scheduleControl := object(map[string]Field{"revision": described(intField, "Only change this saved revision. Required for Gerrit merge waits")})
 	modelPreset := object(map[string]Field{
 		"id": required(stringField), "profile": required(option("codex", "dsh")), "model": required(stringField), "effort": stringField,
 	})
@@ -28,16 +28,19 @@ func executionOperations() []Operation {
 		{Name: "resume_run", Description: "Resume automatic handling of a manually held run", Method: post, Route: "/runs/{id}/resume", Path: recordPath("run")},
 		{Name: "reconcile_run", Description: "Record confirmation that an old attempt has stopped and optionally retry unprocessed input", Method: post, Route: "/runs/{id}/reconcile",
 			Path: recordPath("run"), Confirm: true, Body: payload(map[string]Field{"confirmed_inactive": required(boolField), "retry": boolField})},
-		{Name: "list_schedules", Description: "List scheduled runs and monitoring jobs", Method: get, Route: "/schedules",
-			Query: merge(merge(page, "state status", nil), "", targetFilters)},
-		{Name: "get_schedule", Description: "Read schedule settings and its latest run", Method: get, Route: "/schedules/{id}", Path: recordPath("schedule")},
-		{Name: "create_schedule", Description: "Schedule a prompt or Skill with at, after, every or cron, or wait once for a linked GitLab MR to merge and record a read-only follow-up on its Work", Method: post, Route: "/schedules",
-			Body: payload(merge(schedule, "", map[string]Field{"when_gitlab_merged": described(reference("artifact"), "Exact linked GitLab MR Artifact ID; use only with a Work target and optional request_id")}))},
-		{Name: "update_schedule", Description: "Edit timing, target, prompt or runtime options of a schedule", Method: patch, Route: "/schedules/{id}", Path: recordPath("schedule"),
+		{Name: "list_schedules", Description: "List saved schedules, including merge waits", Method: get, Route: "/schedules",
+			Query: merge(merge(page, "state status timing_kind", nil), "", targetFilters)},
+		{Name: "get_schedule", Description: "Read schedule settings, merge wait outcome and latest run receipt", Method: get, Route: "/schedules/{id}", Path: recordPath("schedule")},
+		{Name: "create_schedule", Description: "Schedule a prompt or Skill with at, after, every or cron, or wait once for a linked GitLab MR or Gerrit CR to record a read-only merge receipt on its Work", Method: post, Route: "/schedules",
+			Body: payload(merge(schedule, "", map[string]Field{
+				"when_gitlab_merged": described(reference("artifact"), "Exact linked GitLab MR Artifact ID; use only with a Work target and optional request_id"),
+				"when_gerrit_merged": described(reference("artifact"), "Exact linked Gerrit CR Artifact ID; use only with a Work target and optional request_id"),
+			}))},
+		{Name: "update_schedule", Description: "Edit a schedule or change its state with the saved revision", Method: patch, Route: "/schedules/{id}", Path: recordPath("schedule"),
 			Body: payload(merge(schedule, "", map[string]Field{"revision": revision}))},
-		{Name: "pause_schedule", Description: "Pause a schedule", Method: post, Route: "/schedules/{id}/pause", Path: recordPath("schedule")},
-		{Name: "resume_schedule", Description: "Resume a schedule", Method: post, Route: "/schedules/{id}/resume", Path: recordPath("schedule")},
-		{Name: "cancel_schedule", Description: "Cancel a schedule or withdraw a queued GitLab merge follow-up", Method: post, Route: "/schedules/{id}/cancel", Path: recordPath("schedule"), Body: &scheduleCancellation, Confirm: true},
+		{Name: "pause_schedule", Description: "Pause a schedule", Method: post, Route: "/schedules/{id}/pause", Path: recordPath("schedule"), Body: &scheduleControl},
+		{Name: "resume_schedule", Description: "Resume a schedule", Method: post, Route: "/schedules/{id}/resume", Path: recordPath("schedule"), Body: &scheduleControl},
+		{Name: "cancel_schedule", Description: "Cancel a schedule or withdraw a queued merge check", Method: post, Route: "/schedules/{id}/cancel", Path: recordPath("schedule"), Body: &scheduleControl, Confirm: true},
 		{Name: "list_sessions", Description: "List registered execution sessions by runtime and host", Method: get, Route: "/sessions", Query: merge(page, "host harness profile", nil)},
 		{Name: "get_session", Description: "Read the PMC details of a registered session", Method: get, Route: "/sessions/{id}", Path: recordPath("session")},
 		{Name: "list_events", Description: "List events observed by PMC", Method: get, Route: "/events", Query: merge(page, "kind", targetFilters)},

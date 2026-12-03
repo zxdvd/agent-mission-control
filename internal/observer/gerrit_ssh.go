@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -60,36 +61,61 @@ func (n *sshInteger) UnmarshalJSON(raw []byte) error {
 }
 
 type gerritSSHChange struct {
-	URL             string                  `json:"url"`
-	Number          sshInteger              `json:"number"`
-	Project         string                  `json:"project"`
-	Branch          string                  `json:"branch"`
-	ID              string                  `json:"id"`
-	Subject         string                  `json:"subject"`
-	Status          string                  `json:"status"`
-	Owner           *gerritAccount          `json:"owner"`
-	Updated         sshInteger              `json:"lastUpdated"`
-	Created         json.RawMessage         `json:"createdOn"`
-	WorkInProgress  *bool                   `json:"wip"`
-	Mergeable       *bool                   `json:"mergeable"`
-	CurrentPatchSet *gerritSSHPatchSet      `json:"currentPatchSet"`
-	AllReviewers    *[]gerritAccount        `json:"allReviewers"`
-	Comments        *[]gerritSSHComment     `json:"comments"`
-	SubmitRecords   []gerritSSHSubmitRecord `json:"submitRecords"`
+	URL             string             `json:"url"`
+	Number          sshInteger         `json:"number"`
+	Project         string             `json:"project"`
+	Branch          string             `json:"branch"`
+	ID              string             `json:"id"`
+	Subject         string             `json:"subject"`
+	Status          string             `json:"status"`
+	Owner           *gerritAccount     `json:"owner"`
+	Updated         sshInteger         `json:"lastUpdated"`
+	Created         json.RawMessage    `json:"createdOn"`
+	WorkInProgress  *bool              `json:"wip"`
+	Mergeable       *bool              `json:"mergeable"`
+	CurrentPatchSet *gerritSSHPatchSet `json:"currentPatchSet"`
+	PatchSets       []struct {
+		Number    sshInteger      `json:"number"`
+		Revision  string          `json:"revision"`
+		Ref       string          `json:"ref"`
+		Approvals json.RawMessage `json:"approvals"`
+	} `json:"patchSets"`
+	AllReviewers  *[]gerritAccount        `json:"allReviewers"`
+	Comments      *[]gerritSSHComment     `json:"comments"`
+	SubmitRecords []gerritSSHSubmitRecord `json:"submitRecords"`
 }
 
 type gerritSSHPatchSet struct {
 	Number    sshInteger           `json:"number"`
 	Revision  string               `json:"revision"`
+	Ref       string               `json:"ref"`
 	Parents   []string             `json:"parents"`
 	Approvals *[]gerritSSHApproval `json:"approvals"`
 	Comments  *[]gerritSSHComment  `json:"comments"`
 }
 
 type gerritSSHApproval struct {
-	Type  string        `json:"type"`
-	Value *sshInteger   `json:"value"`
-	By    gerritAccount `json:"by"`
+	Type      string        `json:"type"`
+	Value     *sshInteger   `json:"value"`
+	By        gerritAccount `json:"by"`
+	grantedOn sshInteger
+}
+
+func (a *gerritSSHApproval) UnmarshalJSON(raw []byte) error {
+	type approval gerritSSHApproval
+	wire := struct {
+		*approval
+		GrantedOn json.RawMessage `json:"grantedOn"`
+	}{approval: (*approval)(a)}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	// A malformed optional timestamp cannot date the approval. Preserve the vote
+	// for ordinary review observations and leave its snapshot representation alone.
+	if len(wire.GrantedOn) > 0 {
+		_ = json.Unmarshal(wire.GrantedOn, &a.grantedOn)
+	}
+	return nil
 }
 
 type gerritSSHComment struct {
@@ -252,6 +278,71 @@ func (c gerritSSHChange) updatedAt() time.Time {
 	return time.Unix(int64(c.Updated), 0).UTC()
 }
 
+func (c gerritSSHChange) currentPatchset() int64 {
+	patch := c.CurrentPatchSet
+	if patch == nil || strings.TrimSpace(patch.Revision) == "" || patch.Number <= 0 ||
+		!gerritPatchRefMatches(patch.Ref, int64(c.Number), int64(patch.Number)) {
+		return 0
+	}
+	return int64(patch.Number)
+}
+
+func (a *adapter) gerritSSHURLConflicts(change gerritChange) bool {
+	u, err := url.Parse(change.BrowserURI)
+	if err != nil {
+		return false
+	}
+	path, found := strings.CutPrefix(u.Fragment, "/c/")
+	if found {
+		path, _, _ = strings.Cut(path, "?")
+		path, _, _ = strings.Cut(path, "#")
+	} else if path, found = strings.CutPrefix(u.Path, a.base.Path+"/c/"); !found {
+		_, path, _ = strings.Cut(u.Path, "/c/")
+	}
+	project, number := gerritReviewPath(path)
+	return number > 0 && (number != change.Number || project != "" && project != change.Project)
+}
+
+// A second view of the current patch set can invalidate the current detail.
+// Approvals from that view never provide substitute merge evidence.
+func (c gerritSSHChange) currentPatchsetMatchesListed(submitted time.Time) bool {
+	patch := c.CurrentPatchSet
+	for _, listed := range c.PatchSets {
+		if listed.Number != patch.Number {
+			continue
+		}
+		if listed.Revision != "" && listed.Revision != patch.Revision ||
+			!gerritPatchRefMatches(listed.Ref, int64(c.Number), int64(patch.Number)) {
+			return false
+		}
+		if len(listed.Approvals) == 0 {
+			continue
+		}
+		var approvals []gerritSSHApproval
+		if err := json.Unmarshal(listed.Approvals, &approvals); err != nil {
+			return false
+		}
+		if listedSubmit, present := sshSubmitApproval(approvals); present && (listedSubmit.IsZero() || !listedSubmit.Equal(submitted)) {
+			return false
+		}
+	}
+	return true
+}
+
+func sshSubmitApproval(approvals []gerritSSHApproval) (time.Time, bool) {
+	var submitted time.Time
+	for _, vote := range approvals {
+		if vote.Type != "SUBM" {
+			continue
+		}
+		if !submitted.IsZero() || vote.Value == nil || *vote.Value != 1 || vote.grantedOn <= 0 {
+			return time.Time{}, true
+		}
+		submitted = time.Unix(int64(vote.grantedOn), 0).UTC()
+	}
+	return submitted, !submitted.IsZero()
+}
+
 func (a *adapter) gerritSSHPages(ctx context.Context, query string, validate func(gerritChange) error) ([]gerritChange, error) {
 	query += " limit:" + strconv.Itoa(pageSize)
 	var rows []gerritChange
@@ -290,26 +381,32 @@ func (a *adapter) fetchGerritSSH(ctx context.Context, ref reviewRef) (externalSn
 	if err != nil {
 		return externalSnapshot{}, err
 	}
-	if len(page.changes) != 1 || int64(page.changes[0].Number) != ref.number || page.more != nil && *page.more {
+	if len(page.changes) != 1 || page.more != nil && *page.more {
 		return externalSnapshot{}, errors.New("Gerrit SSH did not confirm the requested change identity")
 	}
 	row := page.changes[0]
 	change := row.change()
-	authoritative, err := a.gerritRef(change)
+	authoritative, err := a.gerritDetailRef(change, ref)
 	if err != nil {
 		return externalSnapshot{}, err
 	}
-	fields := map[string]any{"provider": "gerrit", "transport": "ssh", "change_number": change.Number, "gerrit_status": change.Status}
-	if change.Status == "" {
-		return externalSnapshot{}, errors.New("Gerrit SSH response is missing change status")
-	}
-	fields["merge"] = authoritative.merge
-	if authoritative.merge == "" {
-		fields["merge"] = "unknown"
-	}
-	for name, value := range map[string]string{"title": change.Subject, "branch": change.Branch, "change_id": change.ChangeID, "revision": change.CurrentRevision} {
-		if value != "" {
-			fields[name] = value
+	fields := change.detailFields(authoritative, "ssh")
+	var identityConfirmed bool
+	if patchset := row.currentPatchset(); patchset > 0 {
+		fields["patchset"] = patchset
+		patch := row.CurrentPatchSet
+		if len(patch.Parents) == 1 && patch.Parents[0] != "" {
+			fields["base_revision"] = patch.Parents[0]
+		}
+		var submitted time.Time
+		var hasSubmit bool
+		if patch.Approvals != nil {
+			submitted, hasSubmit = sshSubmitApproval(*patch.Approvals)
+		}
+		identityConfirmed = change.hasCompleteIdentity() && (!hasSubmit || !submitted.IsZero()) &&
+			!a.gerritSSHURLConflicts(change) && row.currentPatchsetMatchesListed(submitted)
+		if identityConfirmed {
+			change.setMergeEvidence(fields, submitted, "ssh_submit_approval")
 		}
 	}
 	a.setGerritOwner(fields, change.Owner)
@@ -353,7 +450,7 @@ func (a *adapter) fetchGerritSSH(ctx context.Context, ref reviewRef) (externalSn
 	} else {
 		fields["feedback_coverage"] = "partial"
 	}
-	return externalSnapshot{ref: authoritative, updatedAt: row.updatedAt(), fields: fields}, nil
+	return externalSnapshot{ref: authoritative, updatedAt: row.updatedAt(), fields: fields, gerritIdentityConfirmed: identityConfirmed}, nil
 }
 
 func (a *adapter) sshReviewAssignment(ctx context.Context, number int64) (assignment, coverage string) {
@@ -428,12 +525,6 @@ func (a *adapter) sshVotes(row gerritSSHChange, fields map[string]any) ([]map[st
 	patch := row.CurrentPatchSet
 	if patch == nil {
 		return feedback, false
-	}
-	if patch.Number > 0 {
-		fields["patchset"] = int64(patch.Number)
-	}
-	if len(patch.Parents) == 1 && patch.Parents[0] != "" {
-		fields["base_revision"] = patch.Parents[0]
 	}
 	if patch.Approvals == nil {
 		return feedback, false

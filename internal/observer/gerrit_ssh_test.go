@@ -207,6 +207,107 @@ func TestGerritSSHTransportAndAliasRequireTheirOwnDiscoveryCoverage(t *testing.T
 	need("error")
 }
 
+func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.T) {
+	const submitted = 1794736800
+	const mergedAt = "2026-11-15T10:00:00.000000000Z"
+	submit := map[string]any{"type": "SUBM", "value": "1", "grantedOn": submitted}
+	review := map[string]any{"type": "Code-Review", "value": "2", "grantedOn": submitted + 60}
+	for _, tc := range []struct {
+		name          string
+		approvals     []map[string]any
+		change        map[string]any
+		patch         map[string]any
+		wantProof     bool
+		identityError bool
+		unconfirmed   bool
+	}{
+		{name: "current submit approval", approvals: []map[string]any{review, submit}, wantProof: true},
+		{name: "numeric vote and quoted epoch", approvals: []map[string]any{{"type": "SUBM", "value": 1, "grantedOn": "1794736800"}}, wantProof: true},
+		{name: "no approvals"},
+		{name: "ordinary vote", approvals: []map[string]any{review}},
+		{name: "duplicate submit approval", approvals: []map[string]any{submit, submit}},
+		{name: "conflicting submit vote", approvals: []map[string]any{submit, {"type": "SUBM", "value": "-1", "grantedOn": submitted}}},
+		{name: "undated submit approval", approvals: []map[string]any{{"type": "SUBM", "value": "1"}}},
+		{name: "invalid submitted timestamp", approvals: []map[string]any{{"type": "SUBM", "value": "1", "grantedOn": "unknown"}}},
+		{name: "epoch zero", approvals: []map[string]any{{"type": "SUBM", "value": "1", "grantedOn": 0}}},
+		{name: "epoch negative", approvals: []map[string]any{{"type": "SUBM", "value": "1", "grantedOn": -1}}},
+		{name: "epoch out of range", approvals: []map[string]any{{"type": "SUBM", "value": "1", "grantedOn": "9223372036854775807"}}},
+		{name: "before creation", approvals: []map[string]any{submit}, change: map[string]any{"createdOn": submitted + 1}},
+		{name: "after update", approvals: []map[string]any{submit}, change: map[string]any{"lastUpdated": submitted - 1}},
+		{name: "older patchset vote", change: map[string]any{"patchSets": []any{map[string]any{"number": 1, "revision": "other", "approvals": []any{submit}}}}},
+		{name: "duplicate current patchset agrees", approvals: []map[string]any{submit}, wantProof: true,
+			change: map[string]any{"patchSets": []any{map[string]any{"number": 2, "revision": "abc", "approvals": []any{submit}}}}},
+		{name: "duplicate current patchset head conflict", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"patchSets": []any{map[string]any{"number": 2, "revision": "other"}}}},
+		{name: "duplicate current submit date conflict", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"patchSets": []any{map[string]any{"number": 2, "revision": "abc", "approvals": []any{map[string]any{"type": "SUBM", "value": "1", "grantedOn": submitted + 1}}}}}},
+		{name: "duplicate current patchset as fallback", unconfirmed: true,
+			change: map[string]any{"patchSets": []any{map[string]any{"number": 2, "revision": "abc", "approvals": []any{submit}}}}},
+		{name: "wrong linked number", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": "https://review.example.test/#/c/32?view=files"}},
+		{name: "wrong linked project", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": "https://another.example.test/prefix/c/other/repo/+/31"}},
+		{name: "open despite submit vote", approvals: []map[string]any{submit}, change: map[string]any{"status": "NEW"}},
+		{name: "open with wrong linked project", unconfirmed: true,
+			change: map[string]any{"status": "NEW", "url": "https://review.example.test/c/other/repo/+/31"}},
+		{name: "missing head", approvals: []map[string]any{submit}, patch: map[string]any{"revision": ""}},
+		{name: "missing patch number", approvals: []map[string]any{submit}, patch: map[string]any{"number": nil}},
+		{name: "wrong patch ref", approvals: []map[string]any{submit}, patch: map[string]any{"ref": "refs/changes/31/31/3"}},
+		{name: "wrong project", approvals: []map[string]any{submit}, change: map[string]any{"project": "wrong/repo"}, identityError: true},
+		{name: "wrong branch", approvals: []map[string]any{submit}, change: map[string]any{"branch": "develop"}, identityError: true},
+		{name: "wrong change-id", approvals: []map[string]any{submit}, change: map[string]any{"id": "I789"}, identityError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patch := map[string]any{"number": "2", "revision": "abc", "ref": "refs/changes/31/31/2", "approvals": tc.approvals}
+			for key, value := range tc.patch {
+				patch[key] = value
+			}
+			detail := map[string]any{
+				"number": "31", "project": "tools/review", "branch": "main", "id": "I123", "status": "MERGED",
+				"createdOn": submitted - 3600, "lastUpdated": submitted + 60, "currentPatchSet": patch,
+			}
+			for key, value := range tc.change {
+				detail[key] = value
+			}
+			wire, err := json.Marshal(detail)
+			if err != nil {
+				t.Fatal(err)
+			}
+			program := filepath.Join(t.TempDir(), "ssh")
+			script := "#!/bin/sh\nprintf '%s\\n' " + sshQuote(string(wire)) + ` '{"type":"stats","rowCount":1,"moreChanges":false}'` + "\n"
+			if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			a, err := newAdapter(sourceConfig{provider: "gerrit", rawURL: "https://review.example.test", transport: "ssh", executable: program, sshAlias: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := reviewRef{number: 31, project: "tools/review", branch: "main", changeID: "I123"}
+			got, err := a.fetch(t.Context(), ref)
+			if tc.identityError {
+				if err == nil {
+					t.Fatalf("accepted detail for a different change: %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.unconfirmed && got.gerritIdentityConfirmed || tc.wantProof && !got.gerritIdentityConfirmed {
+				t.Fatalf("unexpected authority for current change identity: %+v", got)
+			}
+			if tc.wantProof {
+				if got.fields["gerrit_merged_at"] != mergedAt || got.fields["gerrit_merge_source"] != "ssh_submit_approval" ||
+					got.fields["gerrit_project"] != "tools/review" || got.fields["transport"] != "ssh" || got.fields["patchset"] != int64(2) {
+					t.Fatalf("missing authoritative SSH merge evidence: %+v", got)
+				}
+			} else if got.fields["gerrit_merged_at"] != nil || got.fields["gerrit_merge_source"] != nil {
+				t.Fatalf("accepted unsupported merge evidence: %+v", got)
+			}
+		})
+	}
+}
+
 func configureGerritSSHFixture(t *testing.T, program string) {
 	t.Helper()
 	t.Setenv("PMC_GITLAB_URL", "")

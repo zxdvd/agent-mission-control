@@ -46,6 +46,9 @@ type reviewRef struct {
 	uri            string
 	title          string
 	project        string
+	watchedProject string
+	branch         string
+	changeID       string
 	number         int64
 	projectID      int64
 	updatedAt      time.Time
@@ -56,9 +59,10 @@ type reviewRef struct {
 }
 
 type externalSnapshot struct {
-	ref       reviewRef
-	updatedAt time.Time
-	fields    map[string]any
+	ref                     reviewRef
+	updatedAt               time.Time
+	fields                  map[string]any
+	gerritIdentityConfirmed bool
 }
 
 type adapter struct {
@@ -225,15 +229,17 @@ func (a *adapter) refFromURL(raw string) (reviewRef, bool) {
 		if strings.HasPrefix(u.Fragment, "/c/") {
 			path = strings.TrimPrefix(u.Fragment, "/c/")
 		}
-		project, number, ok := strings.Cut(path, "/+/")
-		if ok {
-			ref.project = project
-			path = number
-		}
-		ref.number = reviewNumber(path, "/")
+		ref.project, ref.number = gerritReviewPath(path)
 	}
 	ref.uri = raw
 	return ref, ref.number > 0
+}
+
+func gerritReviewPath(path string) (string, int64) {
+	if project, number, ok := strings.Cut(path, "/+/"); ok {
+		return project, reviewNumber(number, "/")
+	}
+	return "", reviewNumber(path, "/")
 }
 
 func reviewNumber(raw, separator string) int64 {

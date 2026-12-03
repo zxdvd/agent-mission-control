@@ -586,15 +586,20 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
     ? api<{ items: Artifact[]; next_cursor?: string }>(factsPath, { signal }) : undefined)
   const byID = new Map(facts.data?.items.map(artifact => [artifact.id, artifact]))
   const visibleLinks = facts.data ? links.filter(link => byID.has(link.artifact_id)) : links.slice(0, 20)
-  const hasTrackedMR = facts.data?.items.some(a => a.kind === 'gitlab_mr' && !a.hidden && a.management_mode === 'tracked')
+  const tracked = facts.data?.items.filter(a => !a.hidden && a.management_mode === 'tracked') ?? []
+  const hasTrackedMR = tracked.some(a => a.kind === 'gitlab_mr')
+  const hasTrackedCR = tracked.some(a => a.kind === 'gerrit_change')
   const canWait = ['open', 'backlog'].includes(work.status)
-  const waitsPath = endpoint('/schedules', { target_kind: 'work', target: work.id, timing_kind: 'gitlab_merged' })
-  const waits = useData(waitsPath, signal => listAll(waitsPath, signal), Boolean(hasTrackedMR))
-  function waitForMerge(artifactID: string) {
-    const key = work.id + '/' + artifactID
+  const gitlabWaitsPath = endpoint('/schedules', { target_kind: 'work', target: work.id, timing_kind: 'gitlab_merged' })
+  const gitlabWaits = useData(gitlabWaitsPath, signal => listAll(gitlabWaitsPath, signal), hasTrackedMR)
+  const gerritWaitsPath = endpoint('/schedules', { target_kind: 'work', target: work.id, timing_kind: 'gerrit_merged' })
+  const gerritWaits = useData(gerritWaitsPath, signal => listAll(gerritWaitsPath, signal), hasTrackedCR)
+  function waitForMerge(artifact: Artifact) {
+    const key = work.id + '/' + artifact.id
     const id = mergeRequests.current.get(key) ?? requestID()
     mergeRequests.current.set(key, id)
-    void mutation.mutate(() => write<Row>('POST', '/schedules', { target_kind: 'work', target: work.id, when_gitlab_merged: artifactID, request_id: id }),
+    const trigger = artifact.kind === 'gerrit_change' ? 'when_gerrit_merged' : 'when_gitlab_merged'
+    void mutation.mutate(() => write<Row>('POST', '/schedules', { target_kind: 'work', target: work.id, [trigger]: artifact.id, request_id: id }),
       saved => saved.state === 'completed' ? whenDue(saved) : '已安排合入后核对',
       saved => { mergeRequests.current.delete(key); open('schedule', saved.id) })
   }
@@ -622,10 +627,11 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
         const showDeployment = deployment && deployment !== 'unconfirmed' && (!overview ||
           !work.progress?.stages?.some((f: Row) => f.kind === 'deployment' && f.target === artifact.id && f.environment === artifact.delivery.environment))
 
+        const waits = artifact?.kind === 'gerrit_change' ? gerritWaits : gitlabWaits
         const artifactWaits = waits.data?.filter(schedule => schedule.timing_spec === link.artifact_id)
         const liveWait = artifactWaits?.find(schedule => schedule.state === 'active' || schedule.state === 'paused')
         const mergeWait = artifactWaits?.find(mergeFollowupPending) ?? liveWait ?? artifactWaits?.find(schedule => schedule.state === 'completed')
-        const showWait = artifact?.kind === 'gitlab_mr' && !artifact.hidden && artifact.management_mode === 'tracked'
+        const showWait = artifact && (artifact.kind === 'gitlab_mr' || artifact.kind === 'gerrit_change') && !artifact.hidden && artifact.management_mode === 'tracked'
           && first
         return <div className="panel-row planning-artifact-row" key={link.artifact_id + link.relation}>
           <div className="row planning-wrap">
@@ -651,7 +657,9 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
             {mergeWait.state === 'active' ? '已安排合入后核对' : whenDue(mergeWait)}
           </TargetLink>}
           {showWait && canWait && !liveWait && artifact.delivery.merge === 'open' && artifact.delivery.freshness === 'fresh' &&
-            <button className="link" type="button" disabled={mutation.busy || !waits.data} onClick={() => waitForMerge(artifact.id)}>合入后核对工作</button>}
+            (artifact.kind === 'gerrit_change' && !artifact.delivery.gerrit_watch_baseline
+              ? <div className="source-note">登记合入等待需要 Gerrit Watch 确认当前开放的补丁集。</div>
+              : <button className="link" type="button" disabled={mutation.busy || !waits.data} onClick={() => waitForMerge(artifact)}>合入后核对工作</button>)}
         </div>
       })}
       <Pages cursor={cursor} next={facts.data?.next_cursor} choose={setCursor} />
@@ -664,7 +672,8 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
       <div className="modal-actions"><button type="button" className="btn" onClick={() => setAdd(false)}>取消</button><button type="submit" className="btn primary" disabled={mutation.busy}>关联产物</button></div>
     </form>}
     <State error={mutation.error} />
-    {hasTrackedMR && <State error={waits.error} retry={waits.reload} />}
+    {hasTrackedMR && <State error={gitlabWaits.error} retry={gitlabWaits.reload} />}
+    {hasTrackedCR && <State error={gerritWaits.error} retry={gerritWaits.reload} />}
   </Section>
 }
 function WorkDependencies({ work }: { work: Row }) {

@@ -19,7 +19,19 @@ import (
 // GitLabWatchMatcher checks whether the active Observer can read the exact MR URL.
 type GitLabWatchMatcher func(uri string) bool
 
-func Register(router chi.Router, db *sql.DB, watch ...GitLabWatchMatcher) {
+// GerritWatchMatcher checks the active source against the accepted detail's scope.
+type GerritWatchMatcher func(uri, canonicalKey, project, scope string) bool
+
+type WatchMatchers struct {
+	GitLab GitLabWatchMatcher
+	Gerrit GerritWatchMatcher
+}
+
+func Register(router chi.Router, db *sql.DB, watch ...WatchMatchers) {
+	var watches WatchMatchers
+	if len(watch) > 0 {
+		watches = watch[0]
+	}
 	id := func(r *http.Request) string { return chi.URLParam(r, "id") }
 	router.Get("/runs", func(w http.ResponseWriter, r *http.Request) {
 		values := r.URL.Query()
@@ -148,9 +160,10 @@ func Register(router chi.Router, db *sql.DB, watch ...GitLabWatchMatcher) {
 				return Schedule{}, err
 			}
 			c.modelAuthority = authority
-			if len(watch) > 0 {
-				c.matchGitLabWatch = &watch[0]
+			if watches.GitLab != nil {
+				c.matchGitLabWatch = &watches.GitLab
 			}
+			c.matchGerritWatch = &watches.Gerrit
 			return upsertSchedule(r.Context(), tx, id, c, time.Now())
 		})
 		reply(w, status, s, err)
@@ -236,7 +249,7 @@ func Register(router chi.Router, db *sql.DB, watch ...GitLabWatchMatcher) {
 		}
 		result, err := selectCountedListPage(r.Context(), db, pendingColumns, filter, args, pendingOrder, page, scanPending, pendingKey)
 		if err == nil {
-			err = annotatePending(r.Context(), db, result.Items)
+			err = annotatePending(r.Context(), db, result.Items, watches.Gerrit)
 		}
 		reply(w, http.StatusOK, result, err)
 	})

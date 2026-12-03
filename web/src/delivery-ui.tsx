@@ -23,7 +23,7 @@ export type Artifact = {
   snapshot: { revision?: string; base_revision?: string; external_created_at?: string; external_labels?: string[] | Record<string, unknown> }
   delivery: {
     review_steps?: string[]; personal_review?: string; review: string; review_assignment?: string; mine?: boolean; merge: string; merge_source?: string; mergeability: string; freshness: string; verification: string
-    deployment: string; environment: string; ever_deployed: boolean; deployment_observed_at: string
+    deployment: string; environment: string; ever_deployed: boolean; deployment_observed_at: string; gerrit_watch_baseline?: boolean
   }
   work?: WorkLink[]
 }

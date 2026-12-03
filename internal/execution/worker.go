@@ -82,9 +82,12 @@ func token() (string, error) {
 
 // Start reconciles durable runtime intentions and dispatches due work until
 // the context is cancelled. It does not terminate externally hosted work.
-func Start(ctx context.Context, db *sql.DB) <-chan struct{} {
+func Start(ctx context.Context, db *sql.DB, watches ...GerritWatchMatcher) <-chan struct{} {
 	done := make(chan struct{})
 	cfg := loadRuntime()
+	if len(watches) > 0 {
+		cfg.gerritWatch = watches[0]
+	}
 	go func() {
 		defer close(done)
 		t := time.NewTicker(750 * time.Millisecond)
@@ -126,7 +129,7 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	// A stale merge requires individual revalidation in its claim transaction.
 	// Bound those checks per cycle independently of the normal dispatch budget.
 	candidates, err := scanList(ctx, db, `WITH eligible AS MATERIALIZED (
-        SELECT p.id,p.urgent,p.created_at,p.updated_at,e.kind=? AS merge_check`+pendingJoin+`
+        SELECT p.id,p.urgent,p.created_at,p.updated_at,e.kind IN `+mergeInputKindsSQL+` AS merge_check`+pendingJoin+`
         WHERE `+platform.LocalPendingSQL+` AND p.state='queued' AND NOT e.retired AND p.updated_at<=?
         AND NOT (p.schedule_id<>'' AND p.target_kind='artifact' AND `+blockedSCMArtifactSQL("p.target")+`)
         AND NOT `+blockedSCMObservationSQL()+`
@@ -140,7 +143,7 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
         SELECT * FROM native UNION ALL SELECT * FROM merge_checks
     )
     SELECT `+queueColumns+pendingJoin+` JOIN batch b ON b.id=p.id
-    ORDER BY b.urgent DESC,b.due,b.id`, scanQueued, gitlabMergeInput, nowStamp(), cutoff, cutoff, cutoff)
+    ORDER BY b.urgent DESC,b.due,b.id`, scanQueued, nowStamp(), cutoff, cutoff, cutoff)
 	if err != nil {
 		return err
 	}
@@ -152,7 +155,7 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 		}
 		key := queueKey{p.scope, p.Role, roleProfile(p.Dispatch), effectiveCWD(p.CWD, cfg.cwd), p.SessionID, p.ProjectID, modelSelectionJSON(p.model), p.preferredRun}
 		// The in-process check handles a single condition and needs no native harness.
-		if p.kind != gitlabMergeInput {
+		if !isMergeInput(p.kind) {
 			if attempted[key] {
 				continue
 			}
@@ -259,12 +262,12 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		if err != nil || !valid {
 			return empty, err
 		}
-		if live.kind == gitlabMergeInput {
+		if isMergeInput(live.kind) {
 			slot, err := availableSlot(ctx, tx, cfg, live.Dispatch)
 			if err != nil || slot == "" {
 				return empty, err
 			}
-			return empty, runGitLabMergeFollowup(ctx, tx, live)
+			return empty, runMergeFollowup(ctx, tx, live, cfg.gerritWatch)
 		}
 		d := live.Dispatch
 		// A manual input attached to an explicit queued Run should claim that
@@ -367,7 +370,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
             AND COALESCE(NULLIF(p.cwd,''),?)=?
             AND p.model_selection=?
             AND (p.preferred_run='' OR p.preferred_run=? OR p.id=?)
-            AND e.kind<>'`+gitlabMergeInput+`' AND (p.id=? OR (e.kind<>? AND e.kind NOT IN `+chatInputKindsSQL+` AND ?=0))
+            AND e.kind NOT IN `+mergeInputKindsSQL+` AND (p.id=? OR (e.kind<>? AND e.kind NOT IN `+chatInputKindsSQL+` AND ?=0))
             AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+blocksScopeOnThisHost+` AND `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT `+revokedInputBlock+`
           ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, isDistinctInput(live.kind))
