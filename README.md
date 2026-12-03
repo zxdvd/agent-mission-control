@@ -167,7 +167,7 @@ To check a backup, start the server with `--db` pointing at a copy of the backup
 
 ## Work reply preferences
 
-The host administrator can publish one page of Markdown about how to present Work answers. On a new Work, **询问 Manager** answers normally, then makes one optional tool-free wording pass. The current question takes priority. Only the Work display gets this version. Conversation history, decisions, model selection, execution and notification summaries use the original answer. Chat messages never update the preference file.
+The host administrator can publish one page of Markdown about how to present Work answers. On a new Work, **询问 Manager** answers normally, then makes one optional tool-free wording pass. The current question takes priority. Only the Work display gets this version. Conversation history, decisions, model selection and execution use the original answer. Successful read-only Work answers are excluded from the group digest. Chat messages never update the preference file.
 
 Enable this only on a host where the existing runtimes cannot administer PMC or write to its preferences store. Use a separate root-owned directory per workspace, readable by the existing server group. The path must be absolute, free of symbolic links and have root-owned ancestors protected against runtime writes. On macOS use the physical path under `/private/etc`. The server must already run without root privileges. Running these commands as the administrator requires no change to Manager or Worker identities.
 

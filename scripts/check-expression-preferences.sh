@@ -57,7 +57,7 @@ ask() {
             python3 - "$db" "$turn" <<'CHECK'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-    assert db.execute("select detail from feishu_digest_chat where source=?", (sys.argv[2],)).fetchone() == ("Original.",)
+    assert db.execute("select 1 from feishu_digest_chat where source=?", (sys.argv[2],)).fetchone() is None
     assert db.execute("select (select count(*) from runs) + (select count(*) from pending_events)").fetchone() == (0,)
 CHECK
             return
