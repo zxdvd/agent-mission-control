@@ -102,3 +102,25 @@ test('overview lists reach records past the first hundred and retain batch selec
   for (let index = 0; index < 4; index++) await page.getByRole('button', { name: '显示更多产物' }).click()
   await expect(target).toBeVisible()
 })
+
+test('a merge check leads a multi-delivery Work while its saved instructions remain readable', async ({ page }) => {
+  const continuation = '在原卡核对 A 的生产发布回执'
+  await page.route('**/api/v1/overview/desk', async route => {
+    const response = await route.fetch()
+    const desk = await response.json()
+    await route.fulfill({ response, json: { ...desk, resume: [{
+      id: 'W_release', title: '核对两项交付', continuation,
+      next_step: { kind: 'merged', artifact_id: 'A_b', artifact_title: '变更 B', source: 'detail',
+        recorded_at: '2026-12-01T12:00:00Z', merged: 2, open: 0, closed: 0, unknown: 0 },
+    }] } })
+  })
+  await page.addInitScript(credential => sessionStorage.setItem('pmc.apiToken', credential), token)
+  await page.goto('/#/overview')
+  const resume = page.getByRole('region', { name: '今天从哪里接着做' })
+  await expect(resume.getByRole('button', { name: /核对两项交付/ })).toContainText('关联代码已合并 · 核对后续安排')
+  await expect(resume.getByText(continuation, { exact: true })).toBeHidden()
+  await resume.getByText('查看原交接', { exact: true }).click()
+  await expect(resume.getByText(continuation, { exact: true })).toBeVisible()
+  await resume.getByRole('button', { name: /变更 B/ }).click()
+  await expect(page).toHaveURL(/\/overview\/artifact\/A_b$/)
+})

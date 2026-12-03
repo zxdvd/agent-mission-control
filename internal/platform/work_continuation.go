@@ -35,6 +35,10 @@ const MergeCheckProfile = "pmc-readonly"
 // ReadWorkNextStep compares the recorded handoff with changes this Work produces
 // or explicitly follows. Related and reference-only artifacts remain available as evidence.
 func ReadWorkNextStep(ctx context.Context, db workContinuationReader, workID, continuation string) (*WorkNextStep, error) {
+	return readWorkNextStep(ctx, db, workID, continuation, "")
+}
+
+func readWorkNextStep(ctx context.Context, db workContinuationReader, workID, continuation, artifactID string) (*WorkNextStep, error) {
 	if strings.TrimSpace(continuation) == "" {
 		return nil, nil
 	}
@@ -83,6 +87,9 @@ func ReadWorkNextStep(ctx context.Context, db workContinuationReader, workID, co
 			step.Closed++
 		default:
 			step.Unknown++
+			continue
+		}
+		if artifactID != "" && id != artifactID {
 			continue
 		}
 		at, source := workLifecycleTime(source, providerAt, observedAt, listedAt, eventAt, differentAt, detailMatches)

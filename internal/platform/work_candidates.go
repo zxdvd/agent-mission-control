@@ -62,7 +62,7 @@ func CurrentStageHandoffSQL(workID, stageAt string) string {
 // its merge check. Its copy of next is not an independent Work instruction.
 var WorkCandidateSQL = WorkOperationalSQL + `, work_handoffs AS NOT MATERIALIZED (
  SELECT d.*, trim(item.continuation_md, char(9)||char(10)||char(13)||' ') AS saved_next,
-  coalesce(receipt.profile='` + MergeCheckProfile + `',0) AS merge_receipt,
+  receipt.id AS receipt_id, coalesce(receipt.profile='` + MergeCheckProfile + `',0) AS merge_receipt,
   CASE WHEN json_extract(receipt.checkpoint,'$.work_followup')='none'
    AND (item.updated_at<=receipt.created_at OR EXISTS(SELECT 1 FROM continuations c WHERE c.run_id=receipt.id AND c.updated_at=item.updated_at))
    THEN receipt.created_at END AS no_followup_since,

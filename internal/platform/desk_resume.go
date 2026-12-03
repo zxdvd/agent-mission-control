@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"time"
 )
 
 type deskResume struct {
 	compareLifecycle bool
+	mergeReceiptRun  string
 	ID               string          `json:"id"`
 	Title            string          `json:"title"`
 	Continuation     string          `json:"continuation"`
@@ -29,7 +31,7 @@ type resumeEvidence struct {
 func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 	rows, err := tx.QueryContext(ctx, WorkCandidateSQL+`
 		, resumable AS MATERIALIZED (
-			SELECT id, title, reason, updated_at, merge_receipt, ended_handoff, stage_next, handoff_at, stage_at, created_at,
+			SELECT id, title, reason, updated_at, merge_receipt, receipt_id, ended_handoff, stage_next, handoff_at, stage_at, created_at,
 				CASE WHEN stage_next<>'' THEN stage_next WHEN ended_handoff THEN '' ELSE saved_next END AS continuation
 			FROM work_handoffs WHERE NOT attention AND manual_start='' AND state NOT IN ('running','queued')
 		), work_artifacts AS MATERIALIZED (
@@ -91,7 +93,8 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 				ORDER BY julianday(recorded_at) DESC, recorded_at DESC, id DESC, fact) AS position
 			FROM evidence
 		)
-		SELECT w.id, substr(w.title,1,240), substr(w.continuation,1,240), w.reason, w.stage_next='' AND NOT w.merge_receipt,
+		SELECT w.id, substr(w.title,1,240), substr(w.continuation,1,240), w.reason, w.stage_next='',
+			CASE WHEN w.merge_receipt THEN w.receipt_id ELSE '' END,
 			coalesce(e.kind,''), coalesce(e.id,''), coalesce(substr(e.summary,1,240),''), coalesce(e.fact,''),
 			coalesce(e.value,''), coalesce(e.recorded_at,''),
 			coalesce(e.kind='artifact' AND e.recorded_at>w.updated_at AND e.recorded_at > CASE w.reason
@@ -116,7 +119,7 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 	for rows.Next() {
 		var row deskResume
 		var evidence resumeEvidence
-		if err := rows.Scan(&row.ID, &row.Title, &row.Continuation, &row.Reason, &row.compareLifecycle,
+		if err := rows.Scan(&row.ID, &row.Title, &row.Continuation, &row.Reason, &row.compareLifecycle, &row.mergeReceiptRun,
 			&evidence.Kind, &evidence.ID, &evidence.Summary, &evidence.Fact, &evidence.Value,
 			&evidence.RecordedAt, &evidence.ChangedWhileWaiting); err != nil {
 			return nil, err
@@ -137,12 +140,45 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 		if !items[i].compareLifecycle {
 			continue
 		}
-		items[i].NextStep, err = ReadWorkNextStep(ctx, tx, items[i].ID, items[i].Continuation)
+		row := &items[i]
+		if row.mergeReceiptRun == "" {
+			row.NextStep, err = ReadWorkNextStep(ctx, tx, row.ID, row.Continuation)
+		} else {
+			row.NextStep, err = readDeskMergeReceiptStep(ctx, tx, *row)
+		}
 		if err != nil {
 			return nil, err
 		}
 	}
 	return items, nil
+}
+
+func readDeskMergeReceiptStep(ctx context.Context, tx *sql.Tx, row deskResume) (*WorkNextStep, error) {
+	var artifact, armedAt string
+	err := tx.QueryRowContext(ctx, `SELECT s.timing_spec, arm.observed_at
+		FROM run_inputs i JOIN pending_events p ON p.id=i.pending_id
+		JOIN schedules s ON s.id=p.schedule_id JOIN events e ON e.id=p.event_id
+		JOIN events arm ON arm.source_key='schedule:'||s.id||':'||(p.schedule_revision-1)||':'||replace(s.timing_kind,'_merged','_merge_armed')
+		WHERE i.run_id=? AND s.target_kind='work' AND s.target=?
+		  AND s.timing_kind IN ('gitlab_merged','gerrit_merged') AND e.kind='schedule.'||s.timing_kind AND NOT e.retired
+		  AND NOT arm.retired`, row.mergeReceiptRun, row.ID).Scan(&artifact, &armedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	step, err := readWorkNextStep(ctx, tx, row.ID, row.Continuation, artifact)
+	if err != nil || step == nil || step.Kind != "merged" {
+		return nil, err
+	}
+	// An already armed wait must not replace a later instruction when it settles.
+	armed, err := time.Parse(time.RFC3339Nano, armedAt)
+	handoff, _ := time.Parse(time.RFC3339Nano, step.HandoffAt)
+	if err != nil || handoff.After(armed) {
+		return nil, nil
+	}
+	return step, nil
 }
 
 func resumeChangeValue(fact, value string) string {

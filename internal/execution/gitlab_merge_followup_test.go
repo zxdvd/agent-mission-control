@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/execution"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 func TestGitLabMergeFollowupReportsBackToOriginalWorkWithoutHarness(t *testing.T) {
@@ -198,5 +200,85 @@ func TestUnconfirmedGitLabMergeReceiptsDoNotStarveNativeDispatch(t *testing.T) {
 	}
 	if !untouched {
 		t.Fatal("native dispatch waited for every stale merge input to be rechecked")
+	}
+}
+
+func TestDeskResumesAfterMergeReceiptForTheOriginalDelivery(t *testing.T) {
+	t.Setenv("PMC_RUNTIME_DISABLED", "0")
+	t.Setenv("PMC_HC_BIN", t.TempDir()+"/absent")
+	db, router := scmWindowRouter(t)
+	platform.Register(router.(chi.Router), db)
+	const original = "Implement the remaining fix in A"
+	work := request(t, router, "POST", "/work", fmt.Sprintf(`{"title":"Verify A and B","continuation_md":%q}`, original), "", 201)["id"].(string)
+	create := func(n int) string {
+		t.Helper()
+		id := request(t, router, "POST", "/artifacts", fmt.Sprintf(`{"uri":"https://gitlab.example.test/sample/demo/-/merge_requests/%d","relation":"produces","work_id":%q}`, n, work), "", 201)["id"].(string)
+		setSCMDetail(t, db, id, time.Now().Add(-time.Minute), `{"provider":"gitlab","merge":"open"}`)
+		return id
+	}
+	a, b := create(71), create(72)
+	resume := func() map[string]any {
+		t.Helper()
+		rows := request(t, router, "GET", "/overview/desk", "", "", 200)["resume"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["id"] != work {
+			t.Fatalf("want original Work, got %v", rows)
+		}
+		return rows[0].(map[string]any)
+	}
+	expectHandoff := func(text string) {
+		t.Helper()
+		if row := resume(); row["next_step"] != nil || row["continuation"] != text {
+			t.Fatalf("want current handoff %q, got %v", text, row)
+		}
+	}
+	observeMerge := func(id string) {
+		t.Helper()
+		at := time.Now().UTC()
+		setSCMDetail(t, db, id, at, fmt.Sprintf(`{"provider":"gitlab","merge":"merged","merged_at":%q}`, at.Format(time.RFC3339Nano)))
+	}
+	arm := func(id string) string {
+		t.Helper()
+		return request(t, router, "POST", "/schedules", fmt.Sprintf(`{"target_kind":"work","target":%q,"when_gitlab_merged":%q}`, work, id), "", 201)["id"].(string)
+	}
+	settle := func(id, sched string) {
+		t.Helper()
+		observeMerge(id)
+		waitFor(t, func() bool {
+			run, _ := request(t, router, "GET", "/schedules/"+sched, "", "", 200)["latest_run"].(map[string]any)
+			return run["status"] == "finished"
+		})
+	}
+	stop := startWorker(t, db)
+	defer stop()
+	expectHandoff(original)
+	settle(b, arm(b))
+	mixed := resume()
+	partial, _ := mixed["next_step"].(map[string]any)
+	if partial["artifact_id"] != b || partial["open"] != float64(1) || mixed["continuation"] != original {
+		t.Fatalf("want B merge evidence and saved A instructions, got %v", mixed)
+	}
+	settle(a, arm(a))
+	step, _ := resume()["next_step"].(map[string]any)
+	if step["kind"] != "merged" || step["artifact_id"] != a || step["merged"] != float64(2) {
+		t.Fatalf("want post-merge check for A, got %v", resume())
+	}
+	setSCMDetail(t, db, b, time.Now(), `{"provider":"gitlab","merge":"open"}`)
+	pendingB := arm(b)
+	const later = "Verify A in production"
+	request(t, router, "PATCH", "/work/"+work, fmt.Sprintf(`{"continuation_md":%q}`, later), "", 200)
+	expectHandoff(later)
+	settle(b, pendingB)
+	expectHandoff(later)
+	if got := request(t, router, "GET", "/work/"+work, "", "", 200); got["status"] != "open" {
+		t.Fatalf("Work was settled: %v", got)
+	}
+	runs := lookupPending(t, router, "/runs?target="+work)
+	if len(runs) != 3 {
+		t.Fatalf("want one receipt per wait, got %v", runs)
+	}
+	for _, r := range runs {
+		if run := r.(map[string]any); run["profile"] != platform.MergeCheckProfile || run["status"] != "finished" {
+			t.Fatalf("unexpected execution: %v", run)
+		}
 	}
 }

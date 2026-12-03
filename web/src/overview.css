@@ -40,6 +40,7 @@
 .home-resume-row > button:hover { background: var(--hover); }
 .home-resume-row > button:focus-visible { outline-offset: -2px; }
 .home-resume-row > button > .ic { color: var(--muted); }
+.home-resume-handoff { grid-column: 1 / -1; padding: 4px 10px; overflow-wrap: anywhere; }
 .home-resume-work:only-child { grid-column: 1 / -1; }
 .home-resume-evidence { border-left: 1px solid var(--line); }
 .home-resume-evidence .home-sub { white-space: normal; }

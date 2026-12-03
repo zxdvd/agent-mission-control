@@ -368,6 +368,9 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
           </span>
           <Icon name="chevron" size="sm" />
         </button>}
+        {step?.kind === 'merged' && continuation && step.merged + step.open + step.unknown + step.closed > 1 && <details className="home-resume-handoff">
+          <summary>查看原交接</summary><div>{continuation}</div>
+        </details>}
       </li>)}
     </ul>
   </HomeSection>
