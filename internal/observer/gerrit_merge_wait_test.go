@@ -23,6 +23,14 @@ for command in "$@"; do :; done
 case "$command" in 'gerrit query --format=JSON --start 0 '*"change:"*' limit:2'"'") ;; *) exit 1 ;; esac
 number=${command##*change:}
 number=${number%% *}
+case "$command" in
+  *' is:merged mergedafter:'*' mergedbefore:'*)
+    touch ` + sshQuote(dir) + `/${number}.range-checked
+    if [ -f ` + sshQuote(dir) + `/${number}.range-miss ]; then
+      printf '%s\n' '{"type":"stats","rowCount":0,"moreChanges":false}'
+      exit 0
+    fi ;;
+esac
 cat ` + sshQuote(dir) + `/"$number.json"
 printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 `
@@ -43,15 +51,19 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 		}
 	}
 	providerBaseline := time.Now().Add(-time.Minute).Unix()
-	writeChange := func(n int, branch, browserURL string, submitted int64) {
+	writeChange := func(n int, branch string, browserURL *string, submitted int64) {
 		t.Helper()
 		status, updated, approval := "NEW", providerBaseline, ""
 		if submitted > 0 {
 			status, updated = "MERGED", submitted
 			approval = fmt.Sprintf(`{"type":"SUBM","value":1,"grantedOn":%d}`, submitted)
 		}
-		row := fmt.Sprintf(`{"url":%q,"number":%d,"lastUpdated":%d,"project":"tools/review","branch":%q,"id":"I%040x","status":%q,"currentPatchSet":{"number":2,"revision":"%040x","approvals":[%s]}}`,
-			browserURL, n, updated, branch, n, status, n, approval)
+		urlField := ""
+		if browserURL != nil {
+			urlField = fmt.Sprintf(`,"url":%q`, *browserURL)
+		}
+		row := fmt.Sprintf(`{"number":%d,"lastUpdated":%d,"project":"tools/review","branch":%q,"id":"I%040x","status":%q,"currentPatchSet":{"number":2,"revision":"%040x","approvals":[%s]}%s}`,
+			n, updated, branch, n, status, n, approval, urlField)
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.json", n)), []byte(row), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -64,18 +76,23 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 		body string
 	}
 	const next = "Check the original QA requirements"
-	const foreignURL = "https://other.example.test/review/c/tools/review/+/42"
+	foreignURL := "https://other.example.test/review/c/tools/review/+/42"
+	emptyURL := ""
+	sourceURL := func(number int) *string {
+		uri := fmt.Sprintf("https://review.example.test/review/c/tools/review/+/%d", number)
+		return &uri
+	}
 	for i, name := range []string{"before-arm", "after-arm", "same-second", "cancelled"} {
 		f := &fixtures[i]
 		f.name = name
 		n := 41 + i
-		browserURL := ""
+		browserURL := sourceURL(n)
 		if n == 42 {
-			browserURL = foreignURL
+			browserURL = &foreignURL
 		}
 		writeChange(n, "main", browserURL, 0)
 		request(t, h, "POST", "/work", fmt.Sprintf(`{"title":%q,"continuation_md":%q}`, name, next), 201, &f.work)
-		uri := fmt.Sprintf("https://review.example.test/review/c/tools/review/+/%d", n)
+		uri := *sourceURL(n)
 		request(t, h, "POST", "/artifacts", fmt.Sprintf(`{"uri":%q,"work_id":%q,"relation":"produces"}`, uri, f.work.ID), 201, &f.cr)
 		f.body = fmt.Sprintf(`{"target_kind":"work","target":%q,"when_gerrit_merged":%q,"request_id":%q}`, f.work.ID, f.cr.ID, name)
 	}
@@ -94,9 +111,20 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 		return fields
 	}
 	request(t, h, "POST", "/schedules", fixtures[1].body, 409, nil)
-	writeChange(42, "main", "", 0)
+	for _, uri := range []*string{nil, &emptyURL} {
+		writeChange(42, "main", uri, 0)
+		if fields := refreshChange(1); fields["merge"] != "open" || fields["gerrit_watch_scope"] != nil {
+			t.Fatalf("missing source must retain ordinary open detail without confirming it for the wait: %+v", fields)
+		}
+		request(t, h, "POST", "/schedules", fixtures[1].body, 409, nil)
+	}
+	writeChange(42, "main", sourceURL(42), 0)
 	refreshChange(1)
-	writeChange(43, "release", "", 0)
+	writeChange(43, "release", nil, 0)
+	if fields := refreshChange(2); fields["branch"] != "release" || fields["gerrit_evidence_branch"] != "main" || fields["gerrit_watch_scope"] != nil {
+		t.Fatalf("branch move without a source URL changed the evidence baseline or left ordinary detail stale: %+v", fields)
+	}
+	writeChange(43, "release", sourceURL(43), 0)
 	if fields := refreshChange(2); fields["branch"] != "release" || fields["gerrit_watch_scope"] == nil {
 		t.Fatalf("open branch move did not establish fresh Watch detail: %+v", fields)
 	}
@@ -106,7 +134,7 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 		return second.Unix()
 	}
 	before := nextSecond()
-	writeChange(41, "main", "", before)
+	writeChange(41, "main", sourceURL(41), before)
 	nextSecond()
 	for i := range fixtures {
 		f := &fixtures[i]
@@ -120,7 +148,7 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeChange(43, "release", "", same.Unix())
+	writeChange(43, "release", sourceURL(43), same.Unix())
 	post := nextSecond()
 	assertStillWaiting := func() {
 		t.Helper()
@@ -130,20 +158,33 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 			t.Fatalf("conflicting detail changed the original wait: %+v", arm)
 		}
 	}
-	writeChange(42, "main", foreignURL, post)
-	if fields := refreshChange(1); fields["gerrit_merged_at"] != nil {
-		t.Fatalf("foreign instance supplied merge evidence: %+v", fields)
+	for _, uri := range []*string{&foreignURL, nil, &emptyURL} {
+		writeChange(42, "main", uri, post)
+		if fields := refreshChange(1); fields["merge"] != "merged" || fields["gerrit_watch_scope"] != nil || fields["gerrit_merged_at"] != nil {
+			t.Fatalf("unconfirmed instance must retain ordinary merged detail without confirming it for the wait: %+v", fields)
+		}
+		assertStillWaiting()
 	}
-	assertStillWaiting()
-	writeChange(42, "release", "", post)
+	writeChange(42, "release", sourceURL(42), post)
 	for range 2 {
 		if fields := refreshChange(1); fields["branch"] != "release" || fields["gerrit_merged_at"] != nil {
 			t.Fatalf("terminal branch change was not confined to display: %+v", fields)
 		}
 		assertStillWaiting()
 	}
-	writeChange(42, "main", "", post)
-	writeChange(44, "release", "", post)
+	writeChange(42, "main", sourceURL(42), post)
+	indexMiss := filepath.Join(dir, "42.range-miss")
+	if err := os.WriteFile(indexMiss, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if fields := refreshChange(1); fields["merge"] != "merged" || fields["gerrit_merged_at"] != nil {
+		t.Fatalf("index mismatch must retain ordinary merged detail without confirming the merge time: %+v", fields)
+	}
+	assertStillWaiting()
+	if err := os.Remove(indexMiss); err != nil {
+		t.Fatal(err)
+	}
+	writeChange(44, "release", sourceURL(44), post)
 	if fields := refreshChange(3); fields["branch"] != "release" || fields["merge"] != "merged" {
 		t.Fatalf("move and merge between polls left ordinary Watch stale: %+v", fields)
 	}
@@ -155,6 +196,12 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 		watch()
 	}
 	refresh()
+	if _, err := os.Stat(filepath.Join(dir, "42.range-checked")); err != nil {
+		t.Fatalf("Watch did not check the index for the active wait: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "44.range-checked")); !os.IsNotExist(err) {
+		t.Fatalf("Watch checked the index without an outstanding wait: %v", err)
+	}
 	for i, state := range []string{"completed", "completed", "active", "cancelled"} {
 		f := fixtures[i]
 		var got execution.Schedule

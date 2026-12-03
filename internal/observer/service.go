@@ -417,12 +417,14 @@ type watchTask struct {
 
 const watchRequestAt = "COALESCE(json_extract(a.snapshot_json, '$.refresh_requested_at'), '')"
 
+const outstandingMergeWait = `s.timing_spec=a.id AND (s.state='active' OR (s.state='completed' AND EXISTS (
+	SELECT 1 FROM pending_events p WHERE p.schedule_id=s.id AND p.state IN ('queued','claimed','parked'))))`
+
+// Keep equality predicates for both providers so SQLite can use the partial schedule indexes.
 var watchEligibility = `a.observation_supported = 1 AND a.hidden = 0
 	AND (` + watchRequestAt + ` <> '' OR
 	     ((` + platform.SCMExternalActivitySQL("a") + ` >= julianday(?) OR
-	         EXISTS (SELECT 1 FROM schedules s WHERE s.timing_kind IN ('gitlab_merged','gerrit_merged') AND s.timing_spec=a.id
-	           AND (s.state='active' OR (s.state='completed' AND EXISTS (SELECT 1 FROM pending_events p
-	             WHERE p.schedule_id=s.id AND p.state IN ('queued','claimed','parked'))))))
+	         EXISTS (SELECT 1 FROM schedules s WHERE (s.timing_kind='gitlab_merged' OR s.timing_kind='gerrit_merged') AND ` + outstandingMergeWait + `))
 	       AND COALESCE(r.next_attempt_at, '') <= ?))`
 
 // The slower interval requires terminal detail that agrees with the latest lifecycle evidence.
@@ -432,10 +434,12 @@ var watchTerminalSQL = `COALESCE((` + platform.SCMDetailMergeSQL("a") + `) IN ('
 func (s service) runWatch(ctx context.Context) error {
 	now := time.Now()
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id, a.kind, a.uri, a.canonical_key, COALESCE(r.failures, 0), a.project,
-		       COALESCE(json_extract(a.snapshot_json, '$.gerrit_project'), ''),
-		       COALESCE(json_extract(a.snapshot_json, '$.gerrit_evidence_branch'), json_extract(a.snapshot_json, '$.branch'), ''),
-		       COALESCE(json_extract(a.snapshot_json, '$.change_id'), '')
+		SELECT a.id, a.kind, a.uri, a.canonical_key, COALESCE(r.failures, 0),
+		       COALESCE(json_extract(a.snapshot_json, '$.gerrit_patchset_lineage.project'), json_extract(a.snapshot_json, '$.gerrit_project'), ''),
+		       COALESCE(json_extract(a.snapshot_json, '$.gerrit_patchset_lineage.branch'), CASE
+		         WHEN json_extract(a.snapshot_json, '$.gerrit_watch_key')=a.canonical_key THEN json_extract(a.snapshot_json, '$.branch') END, ''),
+		       COALESCE(json_extract(a.snapshot_json, '$.gerrit_patchset_lineage.change_id'), CASE
+		         WHEN json_extract(a.snapshot_json, '$.gerrit_watch_key')=a.canonical_key THEN json_extract(a.snapshot_json, '$.change_id') END, '')
 		FROM artifacts a LEFT JOIN observer_refresh r ON r.artifact_id = a.id
 		WHERE `+watchEligibility+`
 		ORDER BY (`+watchRequestAt+` <> '') DESC, `+watchRequestAt+`,
@@ -448,18 +452,14 @@ func (s service) runWatch(ctx context.Context) error {
 	defer rows.Close()
 	var tasks []watchTask
 	for len(tasks) < 20 && rows.Next() {
-		var id, kind, uri, key, project, watchedProject, branch, changeID string
+		var id, kind, uri, key, watchedProject, branch, changeID string
 		var failures int
-		if err := rows.Scan(&id, &kind, &uri, &key, &failures, &project, &watchedProject, &branch, &changeID); err != nil {
+		if err := rows.Scan(&id, &kind, &uri, &key, &failures, &watchedProject, &branch, &changeID); err != nil {
 			return err
 		}
 		src, ref, found := s.artifactSource(kind, uri, key)
 		if found {
 			if src.provider == "gerrit" {
-				// Classic Gerrit links may contain only the change number.
-				if ref.project == "" && watchedProject == "" {
-					ref.project = project
-				}
 				ref.watchedProject, ref.branch, ref.changeID = watchedProject, branch, changeID
 				if !strings.HasPrefix(key, "pending:") {
 					ref.key = key
@@ -505,12 +505,16 @@ func (s service) artifactSource(kind, uri, key string) (source, reviewRef, bool)
 func (s service) watch(ctx context.Context, task watchTask) error {
 	ctx = platform.WithActor(ctx, "observer:"+task.src.provider)
 	started := time.Now()
-	var due bool
 	// Earlier requests in the batch can be slow or merge duplicate identities.
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM artifacts a LEFT JOIN observer_refresh r ON r.artifact_id = a.id
+	err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN a.kind='gerrit_change' THEN EXISTS (
+		SELECT 1 FROM schedules s WHERE s.timing_kind='gerrit_merged' AND `+outstandingMergeWait+`) ELSE 0 END
+		FROM artifacts a LEFT JOIN observer_refresh r ON r.artifact_id = a.id
 		WHERE a.id = ? AND `+watchEligibility+`
-	)`, task.id, timestamp(started.Add(-s.settings.history)), timestamp(started)).Scan(&due); err != nil || !due {
+	`, task.id, timestamp(started.Add(-s.settings.history)), timestamp(started)).Scan(&task.ref.needsGerritMergeEvidence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	snapshot, fetchErr := task.src.adapter.fetch(ctx, task.ref)

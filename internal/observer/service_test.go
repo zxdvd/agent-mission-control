@@ -50,6 +50,122 @@ func TestGerritWatchScopeFollowsExactConfiguredChange(t *testing.T) {
 	}
 }
 
+func TestGerritWatchResolvesClassicLinkWithManualProject(t *testing.T) {
+	updated := timestamp(time.Now().Add(-time.Minute))
+	const project = "tools/review"
+	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/changes/31/detail":
+			fmt.Fprintf(w, `{"_number":31,"project":%q,"branch":"main","change_id":"I123","status":"NEW","updated":%q,"current_revision":"abc","revisions":{"abc":{"_number":2}}}`, project, updated)
+		case "/changes/31/comments":
+			fmt.Fprint(w, "{}")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer scm.Close()
+	t.Setenv("PMC_GERRIT_URL", scm.URL)
+	t.Setenv("PMC_GERRIT_TRANSPORT", "http")
+	t.Setenv("PMC_GERRIT_TOKEN", "")
+	t.Setenv("PMC_GERRIT_PROJECTS", project)
+	t.Setenv("PMC_GITLAB_URL", "")
+	h, db, _ := testObserverService(t)
+	var artifact ledger.Artifact
+	request(t, h, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q,"project":"manual grouping"}`, scm.URL+"/#/c/31/"), http.StatusCreated, &artifact)
+	if err := loadService(db).runWatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	request(t, h, http.MethodGet, "/artifacts/"+artifact.ID, "", http.StatusOK, &artifact)
+	if artifact.SyncStatus != "synced" || artifact.Project != project || artifact.CanonicalKey != "gerrit:"+scm.URL+"/31" ||
+		!artifact.Delivery.GerritBaseline {
+		t.Fatalf("Watch did not resolve the project from the classic link: %+v", artifact)
+	}
+}
+
+func TestGerritWatchPinsOnlyConfirmedIdentity(t *testing.T) {
+	var detail atomic.Value
+	setDetail := func(branch, changeID, status, updated string, confirmed bool) {
+		fields := map[string]any{"_number": 31, "project": "tools/review", "branch": branch, "change_id": changeID,
+			"status": status, "updated": updated, "current_revision": "abc"}
+		if confirmed {
+			fields["revisions"] = map[string]any{"abc": map[string]any{"_number": 2}}
+		}
+		if status == "MERGED" {
+			fields["submitted"] = updated
+		}
+		detail.Store(fields)
+	}
+	scm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/changes/31/detail":
+			if err := json.NewEncoder(w).Encode(detail.Load()); err != nil {
+				t.Error(err)
+			}
+		case "/changes/31/comments":
+			fmt.Fprint(w, "{}")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer scm.Close()
+	t.Setenv("PMC_GERRIT_URL", scm.URL)
+	t.Setenv("PMC_GERRIT_TRANSPORT", "http")
+	t.Setenv("PMC_GERRIT_TOKEN", "")
+	t.Setenv("PMC_GERRIT_PROJECTS", "tools/review")
+	t.Setenv("PMC_GITLAB_URL", "")
+	h, db, _ := testObserverService(t)
+	var work struct{ ID string }
+	request(t, h, http.MethodPost, "/work", `{"title":"Original work"}`, http.StatusCreated, &work)
+	var artifact ledger.Artifact
+	request(t, h, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q,"work_id":%q}`, scm.URL+"/#/c/31/", work.ID), http.StatusCreated, &artifact)
+	svc := loadService(db)
+	refresh := func() ledger.Artifact {
+		t.Helper()
+		path := "/artifacts/" + artifact.ID
+		request(t, h, http.MethodPost, path+"/refresh", "", http.StatusAccepted, nil)
+		if err := svc.runWatch(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var got ledger.Artifact
+		request(t, h, http.MethodGet, path, "", http.StatusOK, &got)
+		return got
+	}
+	opened := timestamp(time.Now().Add(-time.Minute))
+	setDetail("unconfirmed", "Iunconfirmed", "NEW", opened, false)
+	if got := refresh(); got.SyncStatus != "synced" || got.Delivery.GerritBaseline {
+		t.Fatalf("incomplete detail must remain ordinary Watch data: %+v", got)
+	}
+	setDetail("main", "Icorrect", "NEW", opened, true)
+	if got := refresh(); got.SyncStatus != "synced" || !got.Delivery.GerritBaseline {
+		t.Fatalf("unconfirmed identity blocked authoritative open detail: %+v", got)
+	}
+	var wait execution.Schedule
+	request(t, h, http.MethodPost, "/schedules", fmt.Sprintf(`{"target_kind":"work","target":%q,"when_gerrit_merged":%q}`, work.ID, artifact.ID), http.StatusCreated, &wait)
+	path := "/schedules/" + wait.ID
+	setDetail("main", "Icorrect", "NEW", opened, false)
+	if got := refresh(); got.SyncStatus != "synced" || got.Delivery.GerritBaseline {
+		t.Fatalf("incomplete detail must discard current attestation without changing the pinned identity: %+v", got)
+	}
+	merged := time.Now().Truncate(time.Second).Add(time.Second)
+	time.Sleep(time.Until(merged))
+	setDetail("main", "Iwrong", "MERGED", timestamp(merged), true)
+	if got := refresh(); got.SyncStatus != "error" {
+		t.Fatalf("Watch accepted the wrong Change-Id: %+v", got)
+	}
+	request(t, h, http.MethodGet, path, "", http.StatusOK, &wait)
+	if wait.State != "active" || wait.LastDispatchAt != "" {
+		t.Fatalf("wrong Change-Id changed the wait: %+v", wait)
+	}
+	setDetail("main", "Icorrect", "MERGED", timestamp(merged), true)
+	if got := refresh(); got.SyncStatus != "synced" || got.Delivery.Merge != "merged" {
+		t.Fatalf("Watch did not recover authoritative merge detail: %+v", got)
+	}
+	request(t, h, http.MethodGet, path, "", http.StatusOK, &wait)
+	if wait.State != "completed" || wait.MergeFollowupState != "queued" || wait.Target != work.ID || wait.TimingSpec != artifact.ID {
+		t.Fatalf("authoritative merge did not queue on the original Work: %+v", wait)
+	}
+}
+
 func testObserverService(t *testing.T, extraMigrations ...string) (http.Handler, *sql.DB, func()) {
 	t.Helper()
 	migrations := []string{ledger.Migration, mission.Migration, execution.Migration, Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration}

@@ -255,6 +255,7 @@ func recordGerritWatchDetail(before, incoming, after map[string]any, o Observati
 	// attest the current merge proof.
 	after["gerrit_patchset_lineage"] = map[string]any{
 		"key": o.CanonicalKey, "patchset": incoming["patchset"], "revision": incoming["revision"],
+		"project": incoming["gerrit_project"], "branch": incoming["branch"], "change_id": incoming["change_id"],
 	}
 	switch snapshotString(incoming, "merge") {
 	case "open":

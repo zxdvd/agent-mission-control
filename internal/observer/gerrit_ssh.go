@@ -374,6 +374,7 @@ func (a *adapter) fetchGerritSSH(ctx context.Context, ref reviewRef) (externalSn
 		return externalSnapshot{}, err
 	}
 	fields := change.detailFields(authoritative, "ssh")
+	sourceConfirmed := a.gerritSSHSourceAgrees(change)
 	var submitted time.Time
 	var identityConfirmed bool
 	if patchset := row.currentPatchset(); patchset > 0 {
@@ -386,15 +387,22 @@ func (a *adapter) fetchGerritSSH(ctx context.Context, ref reviewRef) (externalSn
 		if patch.Approvals != nil {
 			submitted, hasSubmit = sshSubmitApproval(*patch.Approvals)
 		}
-		identityConfirmed = change.hasCompleteIdentity() && a.gerritSSHSourceAgrees(change) &&
+		identityConfirmed = change.hasCompleteIdentity() && (sourceConfirmed || change.BrowserURI == "") &&
 			(!hasSubmit || !submitted.IsZero()) && row.currentPatchsetMatchesListed(submitted)
 	}
 	identityConfirmed, err = change.confirmMergeBranch(fields, ref, identityConfirmed)
 	if err != nil {
 		return externalSnapshot{}, err
 	}
-	if identityConfirmed {
-		change.setMergeEvidence(fields, submitted, "ssh_submit_approval")
+	if !sourceConfirmed {
+		// Detail can still be displayed without a URL. Only the SSH response's
+		// own link can bind this read to the configured instance for a receipt.
+		delete(fields, "gerrit_evidence_branch")
+		identityConfirmed = false
+	}
+	if identityConfirmed && ref.needsGerritMergeEvidence && change.hasConsistentMergeTime(submitted) &&
+		a.gerritSSHConfirmsMergeSecond(ctx, change, *row.CurrentPatchSet, submitted) {
+		setGerritMergeEvidence(fields, submitted, "ssh_submit_approval")
 	}
 	a.setGerritOwner(fields, change.Owner)
 	// Gerrit emits wip for work-in-progress changes and omits it when false.
@@ -438,6 +446,29 @@ func (a *adapter) fetchGerritSSH(ctx context.Context, ref reviewRef) (externalSn
 		fields["feedback_coverage"] = "partial"
 	}
 	return externalSnapshot{ref: authoritative, updatedAt: row.updatedAt(), fields: fields, gerritIdentityConfirmed: identityConfirmed}, nil
+}
+
+func (a *adapter) gerritSSHConfirmsMergeSecond(ctx context.Context, change gerritChange, detailPatch gerritSSHPatchSet, submitted time.Time) bool {
+	// Gerrit indexes the NoteDb submission commit and includes both bounds.
+	// Match the one second reported by SUBM using the index's millisecond precision.
+	start := submitted.UTC().Truncate(time.Second)
+	end := start.Add(time.Second - time.Millisecond)
+	query := fmt.Sprintf("change:%d is:merged mergedafter:%q mergedbefore:%q limit:2",
+		change.Number, start.Format("2006-01-02 15:04:05 -0700"), end.Format("2006-01-02 15:04:05.000 -0700"))
+	page, err := a.gerritSSHQuery(ctx, query, 0, false)
+	if err != nil || len(page.changes) != 1 || page.more != nil && *page.more {
+		return false
+	}
+	row := page.changes[0]
+	if patch := row.CurrentPatchSet; patch != nil &&
+		(patch.Number != 0 && patch.Number != detailPatch.Number ||
+			patch.Revision != "" && patch.Revision != detailPatch.Revision ||
+			!gerritPatchRefMatches(patch.Ref, change.Number, int64(detailPatch.Number))) {
+		return false
+	}
+	match := row.change()
+	return match.Status == "MERGED" && match.Number == change.Number && match.Project == change.Project &&
+		match.Branch == change.Branch && match.ChangeID == change.ChangeID && a.gerritSSHSourceAgrees(match)
 }
 
 func (a *adapter) sshReviewAssignment(ctx context.Context, number int64) (assignment, coverage string) {

@@ -154,7 +154,7 @@ func (a *adapter) gerritSourceLink(raw string, number int64, project string) str
 }
 
 func (a *adapter) gerritSSHSourceAgrees(change gerritChange) bool {
-	if change.BrowserURI == "" || a.gerritSourceLink(change.BrowserURI, change.Number, change.Project) != "" {
+	if a.gerritSourceLink(change.BrowserURI, change.Number, change.Project) != "" {
 		return true
 	}
 	// Older Gerrit versions can report a short numeric URL. Keep the canonical
@@ -314,15 +314,15 @@ func (c gerritChange) hasCompleteIdentity() bool {
 		strings.TrimSpace(c.ChangeID) != "" && strings.TrimSpace(c.CurrentRevision) != ""
 }
 
-func (c gerritChange) setMergeEvidence(fields map[string]any, submitted time.Time, source string) {
-	submitted = submitted.UTC()
+func (c gerritChange) hasConsistentMergeTime(submitted time.Time) bool {
 	if c.Status != "MERGED" || submitted.Unix() <= 0 || submitted.Year() < 1970 || submitted.Year() > 9999 {
-		return
+		return false
 	}
 	updated, created := gerritTime(c.Updated), gerritTime(string(c.Created))
-	if updated.IsZero() || submitted.After(updated) || !created.IsZero() && submitted.Before(created) {
-		return
-	}
+	return !updated.IsZero() && !submitted.After(updated) && (created.IsZero() || !submitted.Before(created))
+}
+
+func setGerritMergeEvidence(fields map[string]any, submitted time.Time, source string) {
 	fields["gerrit_merged_at"] = timestamp(submitted)
 	fields["gerrit_merge_source"] = source
 }
@@ -404,8 +404,8 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 			fields["base_revision"] = revision.Commit.Parents[0].Commit
 		}
 	}
-	if identityConfirmed {
-		change.setMergeEvidence(fields, gerritTime(string(change.Submitted)), "rest_submitted")
+	if submitted := gerritTime(string(change.Submitted)); identityConfirmed && change.hasConsistentMergeTime(submitted) {
+		setGerritMergeEvidence(fields, submitted, "rest_submitted")
 	}
 	fields["review_assignment"] = "unknown"
 	fields["review_assignment_account"] = a.user

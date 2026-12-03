@@ -220,9 +220,11 @@ func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.
 		wantProof     bool
 		identityError bool
 		unconfirmed   bool
+		withoutWait   bool
 	}{
 		{name: "current submit approval", approvals: []map[string]any{review, submit}, wantProof: true},
 		{name: "numeric vote and quoted epoch", approvals: []map[string]any{{"type": "SUBM", "value": 1, "grantedOn": "1794736800"}}, wantProof: true},
+		{name: "merged without a registered wait", approvals: []map[string]any{submit}, withoutWait: true},
 		{name: "no approvals"},
 		{name: "ordinary vote", approvals: []map[string]any{review}},
 		{name: "duplicate submit approval", approvals: []map[string]any{submit, submit}},
@@ -251,6 +253,10 @@ func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.
 			change: map[string]any{"url": "https://review.example.test/review/31"}},
 		{name: "matching numeric URL with slash", approvals: []map[string]any{submit}, wantProof: true,
 			change: map[string]any{"url": "https://review.example.test/review/31/"}},
+		{name: "missing URL", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": nil}},
+		{name: "empty URL", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": ""}},
 		{name: "numeric URL in a sibling mount", approvals: []map[string]any{submit}, unconfirmed: true,
 			change: map[string]any{"url": "https://review.example.test/review-other/31"}},
 		{name: "foreign host", approvals: []map[string]any{submit}, unconfirmed: true,
@@ -266,12 +272,12 @@ func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.
 		{name: "nested classic mount", approvals: []map[string]any{submit}, unconfirmed: true,
 			change: map[string]any{"url": "https://review.example.test/review/other/#/c/31"}},
 		{name: "wrong linked number", approvals: []map[string]any{submit}, unconfirmed: true,
-			change: map[string]any{"url": "https://review.example.test/#/c/32?view=files"}},
+			change: map[string]any{"url": "https://review.example.test/review/#/c/32?view=files"}},
 		{name: "wrong linked project", approvals: []map[string]any{submit}, unconfirmed: true,
-			change: map[string]any{"url": "https://another.example.test/prefix/c/other/repo/+/31"}},
+			change: map[string]any{"url": "https://review.example.test/review/c/other/repo/+/31"}},
 		{name: "open despite submit vote", approvals: []map[string]any{submit}, change: map[string]any{"status": "NEW"}},
 		{name: "open with wrong linked project", unconfirmed: true,
-			change: map[string]any{"status": "NEW", "url": "https://review.example.test/c/other/repo/+/31"}},
+			change: map[string]any{"status": "NEW", "url": "https://review.example.test/review/c/other/repo/+/31"}},
 		{name: "open with foreign host", unconfirmed: true,
 			change: map[string]any{"status": "NEW", "url": "https://another.example.test/review/c/tools/review/+/31"}},
 		{name: "missing head", approvals: []map[string]any{submit}, patch: map[string]any{"revision": ""}},
@@ -289,16 +295,29 @@ func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.
 			detail := map[string]any{
 				"number": "31", "project": "tools/review", "branch": "main", "id": "I123", "status": "MERGED",
 				"createdOn": submitted - 3600, "lastUpdated": submitted + 60, "currentPatchSet": patch,
+				"url": "https://review.example.test/review/c/tools/review/+/31",
 			}
 			for key, value := range tc.change {
-				detail[key] = value
+				if value == nil {
+					delete(detail, key)
+				} else {
+					detail[key] = value
+				}
 			}
 			wire, err := json.Marshal(detail)
 			if err != nil {
 				t.Fatal(err)
 			}
-			program := filepath.Join(t.TempDir(), "ssh")
-			script := "#!/bin/sh\nprintf '%s\\n' " + sshQuote(string(wire)) + ` '{"type":"stats","rowCount":1,"moreChanges":false}'` + "\n"
+			dir := t.TempDir()
+			program := filepath.Join(dir, "ssh")
+			probed := filepath.Join(dir, "probed")
+			script := `#!/bin/sh
+set -eu
+for command do :; done
+case "$command" in
+  *mergedafter:*) touch ` + sshQuote(probed) + ` ;;
+esac
+printf '%s\n' ` + sshQuote(string(wire)) + ` '{"type":"stats","rowCount":1,"moreChanges":false}'` + "\n"
 			if err := os.WriteFile(program, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -306,7 +325,7 @@ func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			ref := reviewRef{number: 31, project: "tools/review", branch: "main", changeID: "I123"}
+			ref := reviewRef{number: 31, project: "tools/review", branch: "main", changeID: "I123", needsGerritMergeEvidence: !tc.withoutWait}
 			got, err := a.fetch(t.Context(), ref)
 			if tc.identityError {
 				if err == nil {
@@ -327,6 +346,61 @@ func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.
 				}
 			} else if got.fields["gerrit_merged_at"] != nil || got.fields["gerrit_merge_source"] != nil {
 				t.Fatalf("accepted unsupported merge evidence: %+v", got)
+			}
+			if _, err := os.Stat(probed); tc.wantProof && err != nil || !tc.wantProof && !os.IsNotExist(err) {
+				t.Fatalf("did not limit the secondary query to an eligible wait: %v", err)
+			}
+		})
+	}
+}
+
+func TestGerritSSHMergeSecondChecksQueryPage(t *testing.T) {
+	const query = `change:31 is:merged mergedafter:"2026-11-15 10:00:00 +0000" mergedbefore:"2026-11-15 10:00:00.999 +0000" limit:2`
+	const changeRow = `{"url":"https://review.example.test/review/c/tools/review/+/31","number":31,"project":"tools/review","branch":"main","id":"I123","status":"MERGED"}`
+	const stats = `{"type":"stats","rowCount":1,"moreChanges":false}`
+	for _, tc := range []struct {
+		name, response string
+		want           bool
+	}{
+		{name: "exact match", response: changeRow + "\n" + stats, want: true},
+		{name: "complete page without a more marker", response: changeRow + "\n" + `{"type":"stats","rowCount":1}`, want: true},
+		{name: "unsupported predicate", response: `{"type":"error","message":"unsupported operator mergedafter"}`},
+		{name: "no exact match", response: `{"type":"stats","rowCount":0,"moreChanges":false}`},
+		{name: "incomplete page", response: changeRow},
+		{name: "more records", response: changeRow + "\n" + `{"type":"stats","rowCount":1,"moreChanges":true}`},
+		{name: "two matches", response: changeRow + "\n" + changeRow + "\n" + `{"type":"stats","rowCount":2,"moreChanges":false}`},
+		{name: "other instance", response: strings.Replace(changeRow, "review.example.test", "other.example.test", 1) + "\n" + stats},
+		{name: "missing instance", response: `{"number":31,"project":"tools/review","branch":"main","id":"I123","status":"MERGED"}` + "\n" + stats},
+		{name: "different project", response: strings.ReplaceAll(changeRow, "tools/review", "tools/other") + "\n" + stats},
+		{name: "different serial number", response: strings.ReplaceAll(changeRow, "31", "32") + "\n" + stats},
+		{name: "different branch", response: strings.Replace(changeRow, "main", "release", 1) + "\n" + stats},
+		{name: "different Change-Id", response: strings.Replace(changeRow, "I123", "I456", 1) + "\n" + stats},
+		{name: "open change", response: strings.Replace(changeRow, "MERGED", "NEW", 1) + "\n" + stats},
+		{name: "matching current patchset", response: strings.TrimSuffix(changeRow, "}") + `,"currentPatchSet":{"number":2,"revision":"abc","ref":"refs/changes/31/31/2"}}` + "\n" + stats, want: true},
+		{name: "different current patchset revision", response: strings.TrimSuffix(changeRow, "}") + `,"currentPatchSet":{"number":2,"revision":"def"}}` + "\n" + stats},
+		{name: "different current patchset number", response: strings.TrimSuffix(changeRow, "}") + `,"currentPatchSet":{"number":3,"revision":"abc"}}` + "\n" + stats},
+		{name: "different current patchset ref", response: strings.TrimSuffix(changeRow, "}") + `,"currentPatchSet":{"ref":"refs/changes/31/31/3"}}` + "\n" + stats},
+		{name: "same change with old patchset navigation URL", response: strings.Replace(changeRow, "/review/c/tools/review/+/31", "/review/#/c/31/1", 1) + "\n" + stats, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			program := filepath.Join(t.TempDir(), "ssh")
+			command := "gerrit query --format=JSON --start 0 --all-reviewers " + sshQuote(query)
+			script := `#!/bin/sh
+set -eu
+for command do :; done
+[ "$command" = ` + sshQuote(command) + ` ] || exit 1
+printf '%s\n' ` + sshQuote(tc.response) + "\n"
+			if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			a, err := newAdapter(sourceConfig{provider: "gerrit", rawURL: "https://review.example.test/review", transport: "ssh", executable: program, sshAlias: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			change := gerritChange{Number: 31, Project: "tools/review", Branch: "main", ChangeID: "I123"}
+			patch := gerritSSHPatchSet{Number: 2, Revision: "abc"}
+			if got := a.gerritSSHConfirmsMergeSecond(t.Context(), change, patch, time.Unix(1794736800, 0)); got != tc.want {
+				t.Fatalf("confirmed = %t, want %t", got, tc.want)
 			}
 		})
 	}

@@ -42,20 +42,21 @@ func (d *optionalDate) UnmarshalJSON(raw []byte) error {
 }
 
 type reviewRef struct {
-	key            string
-	uri            string
-	title          string
-	project        string
-	watchedProject string
-	branch         string
-	changeID       string
-	number         int64
-	projectID      int64
-	updatedAt      time.Time
-	createdAt      time.Time
-	merge          string
-	mergeUpdatedAt time.Time
-	reasons        []string
+	key                      string
+	uri                      string
+	title                    string
+	project                  string
+	watchedProject           string
+	branch                   string
+	changeID                 string
+	number                   int64
+	projectID                int64
+	updatedAt                time.Time
+	createdAt                time.Time
+	merge                    string
+	mergeUpdatedAt           time.Time
+	reasons                  []string
+	needsGerritMergeEvidence bool
 }
 
 type externalSnapshot struct {
