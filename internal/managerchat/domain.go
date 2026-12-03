@@ -388,6 +388,17 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 	}
 	action.Refs = collectDomainResultReferences(operation, result, action.Refs)
 	if !mutating && summary != nil {
+		if selected := workReadFocus(summary.Call, result, current.Request.Text); selected != nil {
+			if current.focus == nil || *current.focus != *selected {
+				// The detail result supplies the new card. The earlier facts describe the old focus.
+				summary.Reasoning.Facts = nil
+			}
+			current.focus = selected
+			summary.Reasoning.CurrentFocus = selected
+			if !retainsWorkAssignment(selected, summary.Reasoning.CurrentWorkID) {
+				summary.Reasoning.CurrentWorkID, summary.Reasoning.CurrentRunID = "", ""
+			}
+		}
 		action.Continuation = domainContinuation(operation, summary.Call, result)
 	}
 	reply := summarizeDomain(current, action, operation, result, response.truncated)

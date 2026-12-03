@@ -13,6 +13,7 @@ import (
 
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/managerops"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -113,6 +114,25 @@ func workspaceLinkReference(locator string) Reference {
 	return Reference{Kind: parts[1], ID: parts[2]}
 }
 
+// A resolved request identifies the intended target. Only a matching detail response
+// confirms the Work that was read. One operand of a comparison is not a new selection.
+func workReadFocus(call managerops.Input, result json.RawMessage, message string) *Reference {
+	var work struct{ ID string }
+	if call.Name != "get_work" || json.Unmarshal(result, &work) != nil || work.ID == "" || work.ID != call.Path["id"] {
+		return nil
+	}
+	for _, locator := range contextLocators.FindAllString(message, -1) {
+		ref := Reference{Kind: contextEntityKinds[locator[0]], ID: locator}
+		if strings.HasPrefix(locator, "http") {
+			ref = workspaceLinkReference(strings.TrimRight(locator, ".,!?;:)]}"))
+		}
+		if ref.Kind == "work" && ref.ID != work.ID {
+			return nil
+		}
+	}
+	return &Reference{Kind: "work", ID: work.ID}
+}
+
 func addReference(refs []Reference, ref Reference) []Reference {
 	if ref.ID != "" && !slices.Contains(refs, ref) {
 		return append(refs, ref)
@@ -166,6 +186,10 @@ func chooseFocus(ctx context.Context, q factQueries, drawer, previous *Reference
 
 func retainsWorkContext(focus *Reference) bool {
 	return focus == nil || focus.Kind == "work" || focus.Kind == "artifact"
+}
+
+func retainsWorkAssignment(focus *Reference, workID string) bool {
+	return retainsWorkContext(focus) && (focus == nil || focus.Kind != "work" || focus.ID == workID)
 }
 
 type conversationFacts struct {
@@ -334,7 +358,7 @@ func loadFacts(ctx context.Context, db *sql.DB, input ReasoningInput, read RunRe
 	if err != nil {
 		return nil, err
 	}
-	if !retainsWorkContext(facts.Focus) {
+	if !retainsWorkAssignment(facts.Focus, facts.CurrentWorkID) {
 		facts.CurrentWorkID, facts.CurrentRunID = "", ""
 	}
 	refs := make([]Reference, 0, 16)

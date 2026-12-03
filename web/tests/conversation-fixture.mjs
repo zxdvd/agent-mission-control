@@ -13,6 +13,22 @@ function decision(input) {
   const mergeWait = input.message.text.match(/^请在 (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)
   if (mergeWait) return domainAction('create_schedule', { body: { target_kind: 'work', target: mergeWait[2], when_gitlab_merged: mergeWait[1] } })
   switch (input.message.text) {
+    case '查看刚打开的交接清单。':
+      return { kind: 'reply', reply: input.facts.work.find(row => row.id === input.current_focus.id).outcome }
+    case '换回北库那张交接清单，读一下原卡。': {
+      if (!input.operation_result) {
+        const north = input.facts.work.find(work => work.outcome === '复核北库封存样单')
+        return domainAction('get_work', { path: { id: north.id } })
+      }
+      const work = input.operation_result.result
+      if (work.id !== input.current_focus?.id) throw new Error('Detail result and summary focus disagree')
+      return { kind: 'reply', reply: work.outcome }
+    }
+    case '这张原来交付的 MR/CR 是哪个？': {
+      const work = input.facts.work.find(row => row.id === input.current_focus?.id)
+      const delivered = work.linked_artifacts.preview.find(row => row.relations.includes('produces'))
+      return { kind: 'reply', reply: delivered.uri }
+    }
     case '这项合入跟进的核对回执是什么？': {
       const focused = input.facts?.details?.find(row => row.id === input.current_focus?.id)
       if (focused?.timing_kind !== 'gitlab_merged' || !focused.target || !focused.timing_spec) throw new Error('Missing focused merge schedule')

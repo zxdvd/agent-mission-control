@@ -1,0 +1,138 @@
+package managerchat_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
+	"github.com/zxdvd/agent-mission-control/internal/managerops"
+)
+
+func TestWorkDetailReadBecomesSavedAndInheritedFocus(t *testing.T) {
+	const title = "交接清单复核"
+	const note = "北库签字样单已封存"
+	var north, south, noDetails struct{ ID string }
+	reason := func(_ context.Context, in managerchat.ReasoningInput) (managerchat.Decision, error) {
+		call := managerops.Input{Name: "get_work", Path: map[string]string{"id": north.ID}}
+		switch in.Message.Text {
+		case "打开南库":
+			return managerchat.Decision{Kind: managerchat.ReplyDecision, Reply: "查看南库"}, nil
+		case "按同名标题查询":
+			call.Path["id"] = title
+		case "按不存在的名字查询":
+			call.Path["id"] = "不存在的交接"
+		case "查看没有详情的响应":
+			call.Path["id"] = noDetails.ID
+		case "核对返回了其他 ID 的详情":
+			call.Path["id"] = noDetails.ID
+			call.Query = map[string]string{"environment": "test"}
+		case "只列出缺少详情的测试对照":
+			call = managerops.Input{Name: "list_work", Query: map[string]string{"q": "缺少详情的测试对照"}}
+		case "列出同名工作":
+			call = managerops.Input{Name: "list_work", Query: map[string]string{"q": title}}
+		case "我接着补一句：" + note:
+			if in.CurrentFocus == nil || in.CurrentWorkID != "" || in.CurrentRunID != "" {
+				return managerchat.Decision{}, fmt.Errorf("unexpected inherited focus or assignment: %v %q %q", in.CurrentFocus, in.CurrentWorkID, in.CurrentRunID)
+			}
+			body, err := json.Marshal(map[string]string{"target_type": "work", "target_id": in.CurrentFocus.ID, "kind": "progress", "summary": note})
+			if err != nil {
+				return managerchat.Decision{}, err
+			}
+			call = managerops.Input{Name: "create_update", Body: body}
+		}
+		return managerchat.Decision{Kind: managerchat.DomainDecision, Operation: &call}, nil
+	}
+	db, service, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), managerchat.Config{
+		Reasoner: reasonerFunc(reason), ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts,
+	})
+	domain := chi.NewRouter()
+	domain.Mount("/api/v1", router)
+	service.UseDomainHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/work/"+noDetails.ID {
+			if r.URL.Query().Get("environment") == "test" {
+				fmt.Fprintf(w, `{"id":%q}`, north.ID)
+			} else {
+				fmt.Fprint(w, "{}")
+			}
+			return
+		}
+		domain.ServeHTTP(w, r)
+	}))
+	chatRequest(t, router, "POST", "/work", `{"title":"交接清单复核","outcome":"北库清单"}`, 201, &north)
+	chatRequest(t, router, "POST", "/work", `{"title":"交接清单复核","outcome":"南库清单"}`, 201, &south)
+	chatRequest(t, router, "POST", "/work", `{"title":"缺少详情的测试对照"}`, 201, &noDetails)
+	runningChat(t, service)
+	var anchor managerchat.Turn
+	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(
+		`{"request_id":"open-south","text":"打开南库","focus":{"kind":"work","id":%q}}`, south.ID), 202, &anchor)
+	waitTurn(t, router, anchor.ID, "answered")
+	// Represent an older assignment recorded for the south card without starting a worker.
+	if _, err := db.Exec("UPDATE manager_chat_turns SET work_id=? WHERE id=?", south.ID, anchor.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, message, status, focus string }{
+		{"ambiguous", "按同名标题查询", "rejected", south.ID},
+		{"missing", "按不存在的名字查询", "rejected", south.ID},
+		{"no-details", "查看没有详情的响应", "completed", south.ID},
+		{"mismatched-result", "核对返回了其他 ID 的详情", "completed", south.ID},
+		{"list", "列出同名工作", "completed", south.ID},
+		{"compare", "比较 " + south.ID + " 和 " + north.ID, "completed", south.ID},
+		{"list-one", "只列出缺少详情的测试对照", "completed", south.ID},
+		{"compare-links", "比较 https://pmc.example.invalid/#/work/work/" + south.ID + " 和 " + north.ID, "completed", south.ID},
+		{"choose", "换回北库，请读原卡", "completed", north.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := sendTurn(t, router, tc.name, tc.message)
+			turn := waitTurn(t, router, request.ID, "answered")
+			if turn.Focus == nil || turn.Focus.ID != tc.focus || turn.WorkID != "" || turn.RunID != "" || turn.Action == nil || turn.Action.Status != tc.status {
+				t.Fatalf("wrong saved focus or receipt: %+v", turn)
+			}
+			if tc.name == "ambiguous" && len(turn.Action.Refs) != 2 {
+				t.Fatalf("expected both same-name candidates, got %+v", turn.Action)
+			}
+			if tc.name == "list-one" && (len(turn.Action.Refs) != 1 || turn.Action.Refs[0].ID != noDetails.ID) {
+				t.Fatalf("expected one unselected listing, got %+v", turn.Action)
+			}
+			if tc.name == "choose" && (len(turn.Action.Refs) != 1 || turn.Action.Refs[0].ID != north.ID) {
+				t.Fatalf("read a different Work: %+v", turn.Action)
+			}
+			var reloaded page
+			chatRequest(t, router, "GET", "/manager/chat?include_facts=true", "", 200, &reloaded)
+			if reloaded.CurrentFocus == nil || reloaded.CurrentFocus.ID != tc.focus || (tc.focus == north.ID && reloaded.CurrentWorkID != "") {
+				t.Fatalf("reloaded focus=%+v linked assignment=%s", reloaded.CurrentFocus, reloaded.CurrentWorkID)
+			}
+		})
+	}
+	var works, runs, updates int
+	if err := db.QueryRow("SELECT (SELECT count(*) FROM work_items),(SELECT count(*) FROM runs),(SELECT count(*) FROM updates)").Scan(&works, &runs, &updates); err != nil {
+		t.Fatal(err)
+	}
+	if works != 3 || runs != 0 || updates != 0 {
+		t.Fatalf("read-only requests changed work/run/update counts: %d/%d/%d", works, runs, updates)
+	}
+	request := sendTurn(t, router, "append-note", "我接着补一句："+note)
+	turn := waitTurn(t, router, request.ID, "answered")
+	if turn.Action == nil || turn.Action.Status != "completed" || turn.Action.Name != "create_update" {
+		t.Fatalf("missing note receipt: %+v", turn)
+	}
+	var savedNote struct{ Items []struct{ Summary string } }
+	chatRequest(t, router, "GET", "/updates?target_type=work&target_id="+north.ID, "", 200, &savedNote)
+	if len(savedNote.Items) != 1 || savedNote.Items[0].Summary != note {
+		t.Fatalf("wrong notes on north: %+v", savedNote.Items)
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM updates").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected just the explicitly requested note, count=%d err=%v", count, err)
+	}
+	var previous managerchat.Turn
+	chatRequest(t, router, "GET", "/manager/chat/messages/"+anchor.ID, "", 200, &previous)
+	if previous.Focus == nil || previous.Focus.ID != south.ID || previous.WorkID != south.ID {
+		t.Fatalf("older assignment changed: %+v", previous)
+	}
+}

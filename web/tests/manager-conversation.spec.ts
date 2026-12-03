@@ -41,6 +41,55 @@ test('a normal chat reply is shared across the full and floating views and survi
   expect(posts).toBe(1)
 })
 
+test('a saved detail read opens the same Work after refresh and a fresh session uses its delivery link', async ({ page, browser, request }) => {
+  const northMR = 'https://gitlab.example.invalid/north/paper/-/merge_requests/41'
+  const southCR = 'https://gerrit.example.invalid/c/south/paper/+/73'
+  async function seed(outcome: string, uri: string) {
+    const work = await request.post('/api/v1/work', { headers, data: { title: '同名交接清单', outcome } })
+    expect(work.ok(), await work.text()).toBeTruthy()
+    const { id } = await work.json()
+    const artifact = await request.post('/api/v1/artifacts', { headers, data: { work_id: id, relation: 'produces', title: outcome, uri } })
+    expect(artifact.ok(), await artifact.text()).toBeTruthy()
+    // An earlier conversation on each card leaves the south drawer as the last selection.
+    const message = await request.post('/api/v1/manager/chat/messages', { headers, data: {
+      request_id: 'work-history-' + id, text: '查看刚打开的交接清单。', focus: { kind: 'work', id },
+    } })
+    expect(message.ok(), await message.text()).toBeTruthy()
+    const turn = await message.json()
+    await expect.poll(async () => {
+      const response = await request.get('/api/v1/manager/chat/messages/' + turn.id, { headers })
+      return (await response.json()).state
+    }).toBe('answered')
+    return id
+  }
+  const north = await seed('复核北库封存样单', northMR)
+  await seed('复核南库扫码回执', southCR)
+  await connect(page)
+  const query = '换回北库那张交接清单，读一下原卡。'
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(query)
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const answer = page.getByRole('article', { name: query, exact: true })
+  await expect(answer.getByText('复核北库封存样单', { exact: true })).toBeVisible()
+  await page.reload()
+  await answer.getByRole('button', { name: '查看关联工作', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '工作详情' })).toBeVisible()
+  expect(new URL(page.url()).hash).toBe('#/manager/work/' + north)
+
+  const fresh = await browser.newContext({ baseURL: new URL(page.url()).origin })
+  try {
+    const next = await fresh.newPage()
+    await connect(next)
+    const followup = '这张原来交付的 MR/CR 是哪个？'
+    await next.getByRole('textbox', { name: 'Manager 消息' }).fill(followup)
+    await next.getByRole('button', { name: '发送消息', exact: true }).click()
+    const reply = next.getByRole('article', { name: followup, exact: true })
+    await expect(reply).toContainText(northMR)
+    await expect(reply).not.toContainText(southCR)
+  } finally {
+    await fresh.close()
+  }
+})
+
 test('a Manager project request opens the saved project and replay still points to the same record', async ({ page, request }) => {
   await connect(page)
   const message = '请帮我创建一个叫 LiCode 的项目。'

@@ -133,7 +133,7 @@ func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInp
 			return input, err
 		}
 	}
-	if !retainsWorkContext(input.CurrentFocus) {
+	if !retainsWorkAssignment(input.CurrentFocus, input.CurrentWorkID) {
 		input.CurrentWorkID, input.CurrentRunID = "", ""
 	}
 	if s.config.LoadFacts != nil {

@@ -172,6 +172,9 @@ func loadPage(ctx context.Context, db *sql.DB, before int64, limit int) (convers
 		slices.Reverse(items)
 		result.Items = items
 		result.conversationFocus, err = activeFocus(ctx, tx, math.MaxInt64)
+		if !retainsWorkAssignment(result.CurrentFocus, result.CurrentWorkID) {
+			result.CurrentWorkID, result.CurrentRunID = "", ""
+		}
 		return result, err
 	})
 }
