@@ -126,16 +126,8 @@ func reserveDraft(ctx context.Context, db *sql.DB) (projectDraft, error) {
 // Re-run this selection before saving. Human edits, new evidence, new
 // arrangements or revocation of the project delegation invalidate the draft.
 func eligibleDraft(ctx context.Context, tx *sql.Tx, project, work string) (projectDraft, error) {
-	var d projectDraft
-	err := tx.QueryRowContext(ctx, platform.WorkOperationalSQL+`
-		SELECT m.id,w.id,m.revision,w.revision,json_object(
-			'project',substr(m.title,1,300),'objective',substr(m.objective,1,1800),
-			'project_success',substr(m.success_criteria,1,1800),'project_context',substr(m.context_md,1,2000),
-			'title',substr(w.title,1,400),'outcome',substr(w.outcome,1,2000),
-			'context',substr(w.context_md,1,4800),'acceptance',substr(w.acceptance_md,1,2000),
-			'recent_updates',json((SELECT json_group_array(json(note)) FROM
-				(SELECT json_object('kind',u.kind,'summary',substr(u.summary,1,1200)) AS note FROM updates u
-				WHERE u.target_type='work' AND u.target_id=w.id ORDER BY u.created_at DESC,u.id DESC LIMIT 5))))
+	rows, err := tx.QueryContext(ctx, platform.WorkOperationalSQL+`
+		SELECT w.id
 		FROM missions m JOIN work_items w ON w.mission_id=m.id JOIN reasoned c ON c.id=w.id
 		WHERE m.id=? AND m.followup_mode='draft' AND m.status IN ('active','open') AND (?='' OR w.id=?)
 		AND w.status='open' AND w.health<>'blocked' AND trim(w.continuation_md)='' AND c.reason='unarranged'
@@ -145,7 +137,42 @@ func eligibleDraft(ctx context.Context, tx *sql.Tx, project, work string) (proje
 		AND NOT EXISTS (SELECT 1 FROM pending_events p WHERE p.scope='work:'||w.id AND p.state IN ('queued','claimed','parked'))
 		AND NOT EXISTS (SELECT 1 FROM work_dependencies d LEFT JOIN work_items dependency ON dependency.id=d.target
 			WHERE d.work_id=w.id AND coalesce(dependency.status,'')<>'done')
-		ORDER BY (w.id<=m.followup_cursor),w.id LIMIT 1`, project, work, work).
+		ORDER BY (w.id<=m.followup_cursor),w.id`, project, work, work)
+	if err != nil {
+		return projectDraft{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return projectDraft{}, err
+		}
+		hasHandoff, err := ledger.HasDraftHandoff(ctx, tx, id)
+		if err != nil {
+			return projectDraft{}, err
+		}
+		if !hasHandoff {
+			return readProjectDraft(ctx, tx, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return projectDraft{}, err
+	}
+	return projectDraft{}, sql.ErrNoRows
+}
+
+func readProjectDraft(ctx context.Context, tx *sql.Tx, work string) (projectDraft, error) {
+	var d projectDraft
+	err := tx.QueryRowContext(ctx, `
+		SELECT m.id,w.id,m.revision,w.revision,json_object(
+			'project',substr(m.title,1,300),'objective',substr(m.objective,1,1800),
+			'project_success',substr(m.success_criteria,1,1800),'project_context',substr(m.context_md,1,2000),
+			'title',substr(w.title,1,400),'outcome',substr(w.outcome,1,2000),
+			'context',substr(w.context_md,1,4800),'acceptance',substr(w.acceptance_md,1,2000),
+			'recent_updates',json((SELECT json_group_array(json(note)) FROM
+				(SELECT json_object('kind',u.kind,'summary',substr(u.summary,1,1200)) AS note FROM updates u
+				WHERE u.target_type='work' AND u.target_id=w.id ORDER BY u.created_at DESC,u.id DESC LIMIT 5))))
+		FROM work_items w JOIN missions m ON m.id=w.mission_id WHERE w.id=?`, work).
 		Scan(&d.project, &d.work, &d.projectRevision, &d.workRevision, &d.material)
 	return d, err
 }

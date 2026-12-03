@@ -5,10 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/mission"
@@ -50,6 +54,82 @@ func draftText(t *testing.T, db *sql.DB, query string) string {
 		t.Fatal(err)
 	}
 	return text
+}
+
+func recordDraftAcceptance(t *testing.T, db *sql.DB, work, observedAt, verdict, details string) {
+	t.Helper()
+	router := chi.NewRouter()
+	ledger.Register(router, db)
+	body := fmt.Sprintf(`{"kind":"acceptance","target_refs":[%q],"environment":"canary","observed_at":%q,"summary":"Acceptance check","verdict":%q,"details":%s}`, work, observedAt, verdict, details)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/verifications", strings.NewReader(body)))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record acceptance: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestFollowupSkipsOnlyCurrentHandoffs(t *testing.T) {
+	db := draftDB(t)
+	draftProject(t, db, "M_a")
+	for _, work := range []string{"W_assigned", "W_free", "W_history", "W_resolved", "W_updated"} {
+		draftWork(t, db, "M_a", work)
+	}
+	const before = "2026-01-01T09:00:00Z"
+	const handoff = `{"next_owner":"human","next_action":"Check the two missing receipts"}`
+	recordDraftAcceptance(t, db, "W_assigned", before, "pending", handoff)
+	recordDraftAcceptance(t, db, "W_history", before, "passed", `{}`)
+	recordDraftAcceptance(t, db, "W_resolved", before, "pending", handoff)
+	recordDraftAcceptance(t, db, "W_resolved", "2026-01-02T09:00:00Z", "passed", `{}`)
+	recordDraftAcceptance(t, db, "W_updated", before, "pending", handoff)
+	draftExec(t, db, `INSERT INTO updates(id,target_type,target_id,kind,summary,evidence_refs,actor,run_id,created_at)
+		VALUES('U_done','work','W_updated','progress','Both receipts checked','[]','owner','','2026-01-02T09:00:00Z')`)
+	draftExec(t, db, `UPDATE missions SET followup_mode='draft'`)
+	var called []string
+	for range 5 {
+		if err := followupOnce(t.Context(), db, func(_ context.Context, in ReasoningInput) (Decision, error) {
+			var facts struct{ Title string }
+			if err := json.Unmarshal(in.Facts, &facts); err != nil {
+				t.Fatal(err)
+			}
+			called = append(called, facts.Title)
+			return Decision{Kind: ReplyDecision, Reply: "draft", Instruction: "next"}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		draftExec(t, db, `UPDATE missions SET followup_after=''`)
+	}
+	if !slices.Equal(called, []string{"W_free", "W_history", "W_resolved", "W_updated"}) {
+		t.Fatalf("model called for %v", called)
+	}
+	if got := draftText(t, db, `SELECT count(*) FROM updates WHERE actor='manager-followup' AND kind='finding' AND target_id<>'W_assigned'`); got != "4" {
+		t.Fatalf("drafts saved: %s", got)
+	}
+	if got := draftText(t, db, `SELECT count(*) FROM work_items WHERE id='W_assigned' AND revision=1 AND continuation_md=''`); got != "1" {
+		t.Fatal("work with a current human handoff was edited")
+	}
+}
+
+func TestFollowupDiscardsDraftWhenAcceptanceAddsHandoff(t *testing.T) {
+	db := draftDB(t)
+	draftProject(t, db, "M_a")
+	draftWork(t, db, "M_a", "W_a")
+	draftExec(t, db, `UPDATE missions SET followup_mode='draft'`)
+	called := false
+	err := followupOnce(t.Context(), db, func(context.Context, ReasoningInput) (Decision, error) {
+		called = true
+		// A verification can change the work card's next action without editing the Work revision.
+		recordDraftAcceptance(t, db, "W_a", "2026-01-01T09:00:00Z", "pending", `{"next_owner":"human","next_action":"Review the two receipts"}`)
+		return Decision{Kind: ReplyDecision, Reply: "obsolete draft", Instruction: "obsolete next"}, nil
+	})
+	if err != nil || !called {
+		t.Fatalf("model called=%v: %v", called, err)
+	}
+	if got := draftText(t, db, `SELECT count(*) FROM updates WHERE actor='manager-followup'`); got != "0" {
+		t.Fatalf("drafts saved after handoff: %s", got)
+	}
+	if got := draftText(t, db, `SELECT count(*) FROM work_items WHERE revision=1 AND continuation_md=''`); got != "1" {
+		t.Fatal("a competing continuation was saved")
+	}
 }
 
 func TestFollowupAcrossImportedProjects(t *testing.T) {
