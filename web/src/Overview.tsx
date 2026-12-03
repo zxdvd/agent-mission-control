@@ -3,10 +3,10 @@ import type { ReactNode } from 'react'
 import { api, APIError, Icon, useApp, useData } from './shared'
 import type { Row } from './shared'
 import { BatchDecisions } from './overview-forms'
-import { artifactRef, coverageFor, ReviewNext, DeliveryLabel, reviewOptions } from './delivery-ui'
+import { artifactRef, coverageFor, ReviewNext, DeliveryLabel, deliveryViewOptions, reviewOptions } from './delivery-ui'
 import { useDiscoveryStatus } from './delivery-sources'
 import { safeExternal } from './RichText'
-import type { Artifact, Coverage, DeliveryScope } from './delivery-ui'
+import type { Artifact, Coverage, DeliveryScope, Option } from './delivery-ui'
 import { retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import { useDeskStream } from './overview-work'
 import { resultGroups, resultPreview } from './overview-results'
@@ -65,7 +65,7 @@ type ViewResult<T> = { data: T | undefined; loading: boolean; error: string; rel
 const workFilters: [WorkState, string][] = [
   ['all', '全部当前'], ['running', '执行中'], ['waiting', '等待'], ['queued', '待执行'], ['reconcile', '待核对'], ['other', '其他'],
 ]
-const deliveryFilters = [
+const deliveryFilters: Option[] = [
   ['open', '进行中'], ['all', '全部缓存'], ['unrequested', '未请求 Review'], ['pending', '评审中'],
   ['feedback', '有评审意见'], ['ready', '待合并'], ['unconfirmed', '部署未确认'], ['sync', '同步待核对'],
 ]
@@ -411,7 +411,8 @@ function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, co
   const { open } = useApp()
   const count = summary?.counts[view]
   const rows = result.data?.items
-  const label = deliveryFilters.find(([key]) => view === key)?.[1]
+  const filters = deliveryViewOptions(deliveryFilters, scope)
+  const label = filters.find(([key]) => view === key)?.[1]
   const coverage = summary && coverageFor(summary, view)
   const shown = '显示 ' + (rows?.length ?? 0)
   const cachedView = view === 'all' || view === 'sync'
@@ -420,7 +421,7 @@ function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, co
   return <div className="home-data-panel" role="tabpanel" aria-labelledby="overview-delivery-tab">
     <div className="home-list-controls home-delivery-controls">
       <span className="home-list-label">{scope === 'review' ? '指派给我评审' : '我的交付'} · {label}</span>
-      {deliveryFilters.map(([id, name]) => <button type="button" className={'home-filter ' + (view === id ? 'on' : '')}
+      {filters.map(([id, name]) => <button type="button" className={'home-filter ' + (view === id ? 'on' : '')}
         aria-pressed={view === id} onClick={() => show(scope, id)} key={id}>
         {name} {summary && <span>{['all', 'sync'].includes(id) ? summary.counts[id] : actionCount(summary.counts[id], coverageFor(summary, id), id === 'ready' || (id === 'open' && scope === 'review'))}</span>}
       </button>)}

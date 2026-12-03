@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
-import { artifactRef, coverageFor, ReviewNext, deliveryEnvironment, DeliveryLabel, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
+import { artifactRef, coverageFor, ReviewNext, deliveryEnvironment, DeliveryLabel, deliveryViewOptions, errorText, externalURL, formatDate, Freshness, Options, platformName, reviewOptions } from './delivery-ui'
 import type { Artifact, Coverage, DeliveryScope, Option, Page } from './delivery-ui'
 import { discoveryProviderName, useDiscoveryStatus } from './delivery-sources'
 import './delivery.css'
@@ -14,6 +14,7 @@ type BatchResult = { items: { index: number; ok: boolean; error?: { message: str
 
 const scopes: Option[] = [['mine', '我的交付'], ['review', '指派给我评审'], ['all', '全部纳管'], ['hidden', '已隐藏']]
 const quickViews: Option[] = [['open', '进行中'], ['all', '全部'], ['ready', '待合并'], ['unrequested', '未请求 Review'], ['feedback', '有意见'], ['unconfirmed', '部署未确认']]
+const personalReviewShortcuts: Option[] = [['awaiting_review', '待我审'], ['re_review', '待我重审']]
 const extraViews: Option[] = [['pending', '评审中'], ['merged', '已合并'], ['unknown', '状态未知'], ['sync', '同步待核对'], ['rollback', '已知回滚']]
 const sorts: Option[] = [['attention', '按关注顺序'], ['observed', '最近确认'], ['repo', '仓库'], ['title', '标题']]
 const filterFields: [string, string, Option[]][] = [
@@ -113,9 +114,9 @@ export function Delivery() {
     if (next.toString() !== query.toString()) navigate('delivery', next)
   }
 
-  function changeView(nextView: string) {
+  function changeView(nextView: string, facets: Record<string, string> = {}) {
     const view = nextView || defaultView
-    change({ view, ...Object.fromEntries(incompatible(view).map(key => [key, ''])) })
+    change({ view, ...Object.fromEntries(incompatible(view).map(key => [key, ''])), ...facets })
   }
 
   function changeFacet(key: string, value: string) {
@@ -285,11 +286,16 @@ export function Delivery() {
       </div>
     </div>
     <div className="status-filterbar">
+      {scope === 'review' && personalReviewShortcuts.map(([key, label]) => {
+        const selected = query.get('personal_review') === key
+        return <button key={key} className={`status-filter ${selected ? 'active' : ''}`} aria-pressed={selected}
+          onClick={() => changeView('open', { review: '', personal_review: key })}>{label}</button>
+      })}
       {quickViews.map(([key, label]) => <button key={key} className={`status-filter ${view === key ? 'active' : ''}`} aria-pressed={view === key}
         onClick={() => changeView(key)}>{label} {!hasFacetFilter && <span>{visibleCount(scopeSummary, key, scope === 'hidden')}</span>}</button>)}
       <select className="details-field extra-views" aria-label="更多快捷视图" value={extraViews.some(([key]) => key === view) ? view : ''}
         onChange={event => changeView(event.target.value)}>
-        <Options values={[[ '', '更多视图' ], ...extraViews.map(([key, label]) => [key, hasFacetFilter ? label : `${label} ${visibleCount(scopeSummary, key, scope === 'hidden')}`] as const)]} />
+        <Options values={[[ '', '更多视图' ], ...deliveryViewOptions(extraViews, scope).map(([key, label]) => [key, hasFacetFilter ? label : `${label} ${visibleCount(scopeSummary, key, scope === 'hidden')}`] as const)]} />
       </select>
     </div>
     <div className="toolbar delivery-toolbar">

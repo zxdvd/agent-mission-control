@@ -37,6 +37,11 @@ export type Verification = {
 }
 
 export type Option = readonly [value: string, label: string]
+export function deliveryViewOptions(options: Option[], scope: string): Option[] {
+  if (scope !== 'review') return options
+  return options.map(option => option[0] === 'pending' ? ['pending', '外部评审中'] : option)
+}
+
 export const reviewOptions: Option[] = [
   ['not_requested', '未请求评审'], ['pending', '评审中'], ['feedback', '有评审意见'],
   ['approved', '评审通过'], ['unknown', '未确认'],

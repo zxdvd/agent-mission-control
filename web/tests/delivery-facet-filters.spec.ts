@@ -91,3 +91,58 @@ test('changing a rollback shortcut to confirmed deployment finds the saved envir
   await expect(deployment).toHaveValue('')
   await expect(rows).toHaveText([/rolled_back/])
 })
+
+test('personal review shortcuts replace a previous external review restriction', async ({ page }) => {
+  const items = [
+    ['A', 'feedback', 'awaiting_review'], ['B', 'pending', 'awaiting_review'],
+    ['C', 'feedback', 're_review'], ['F', 'pending', 'unknown'],
+  ].map(([id, review, personal_review]) => ({
+    id, title: `Patch ${id}`, project: 'team/repo', kind: 'gitlab_mr', uri: `https://fixture.invalid/${id}`,
+    delivery: { merge: 'open', review, personal_review, review_assignment: 'assigned', freshness: 'fresh' },
+  }))
+  await page.route(/\/api\/v1\/delivery\?/, route => {
+    const query = new URL(route.request().url()).searchParams
+    const matches = items.filter(({ delivery }) =>
+      (query.get('view') !== 'pending' || delivery.review === 'pending') &&
+      (!query.has('review') || query.get('review') === delivery.review) &&
+      (!query.has('personal_review') || query.get('personal_review') === delivery.personal_review))
+    return route.fulfill({ json: { items: matches, next_cursor: '' } })
+  })
+  const bookmark = '/#/delivery?audience=review&view=pending&review=pending&project=team%2Frepo&q=patch&sort=title'
+  await page.goto(bookmark)
+  const login = page.getByRole('dialog', { name: '连接 PMC 服务' })
+  await login.getByLabel('API 令牌').fill(token)
+  await login.getByRole('button', { name: '连接', exact: true }).click()
+
+  const main = page.getByRole('main')
+  const awaiting = main.getByRole('button', { name: '待我审', exact: true })
+  const rereview = main.getByRole('button', { name: '待我重审', exact: true })
+  const rows = main.getByRole('row').filter({ hasText: 'Patch ' })
+  await expect(rows).toHaveText([/Patch B/, /Patch F/])
+  await expect(awaiting).toBeVisible()
+  await awaiting.click()
+  await expect(awaiting).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveText([/Patch A/, /Patch B/])
+  const afterClick = new URLSearchParams(page.url().split('?')[1])
+  expect(Object.fromEntries(afterClick)).toEqual({
+    audience: 'review', view: 'open', personal_review: 'awaiting_review', project: 'team/repo', q: 'patch', sort: 'title',
+  })
+  await main.getByRole('button', { name: /^筛选/ }).click()
+  const external = main.getByLabel('外部评审筛选')
+  await expect(external).toHaveValue('')
+  await external.selectOption('feedback')
+  await expect(main.getByLabel('我的评审筛选')).toHaveValue('awaiting_review')
+  await expect(rows).toHaveText([/Patch A/])
+  await rereview.click()
+  await expect(external).toHaveValue('')
+  await expect(main.getByLabel('我的评审筛选')).toHaveValue('re_review')
+  await page.reload()
+  await expect(rereview).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveText([/Patch C/])
+  await page.goBack()
+  await expect(awaiting).toHaveAttribute('aria-pressed', 'true')
+  await main.getByRole('button', { name: /^筛选/ }).click()
+  await expect(rows).toHaveText([/Patch A/])
+  await expect(external).toHaveValue('feedback')
+  await expect(main.getByLabel('我的评审筛选')).toHaveValue('awaiting_review')
+})
