@@ -118,10 +118,10 @@ func (s service) status(ctx context.Context) ([]SourceStatus, error) {
 				status.Status = "error"
 			case status.RefreshQueued:
 				status.Status = "queued"
-			case state.lastSuccessAt != "":
-				status.Status = "synced"
 			case !src.discoveryEnabled:
 				status.Status = "disabled"
+			case state.lastSuccessAt != "":
+				status.Status = "synced"
 			}
 		}
 		status.DiscoveryCoverage = discoveryCoverage(status, now, s.settings.discoveryInterval)

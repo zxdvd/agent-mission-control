@@ -29,14 +29,25 @@ const deploymentFilters: Option[] = [['', '全部'], ['confirmed', '已确认部
 const filterKeys = ['project', 'q', ...filterFields.map(([field]) => field), 'deployment']
 const clearedFilters = Object.fromEntries([...filterKeys, 'view'].map(key => [key, '']))
 
-const mergeStatesByView = new Map([
-  ['open', ['open']], ['ready', ['open']], ['unrequested', ['open']], ['feedback', ['open']], ['pending', ['open']],
-  ['merged', ['merged']], ['unconfirmed', ['merged']], ['unknown', ['open', 'unknown']],
-])
+const freshOpen = { merge: ['open'], freshness: ['fresh'] }
+const facetValuesByView: Record<string, Record<string, string[]>> = {
+  open: { merge: ['open'] },
+  ready: freshOpen,
+  unrequested: { ...freshOpen, review: ['not_requested', 'unrequested'] },
+  feedback: { ...freshOpen, review: ['feedback'] },
+  pending: { ...freshOpen, review: ['pending'] },
+  merged: { merge: ['merged'] },
+  unconfirmed: { merge: ['merged'], freshness: ['fresh'], deployment: ['unconfirmed'] },
+  unknown: { merge: ['open', 'unknown'] },
+  sync: { freshness: ['issues', 'stale', 'initial'] },
+  rollback: { deployment: ['rolled_back', 'rollback'] },
+}
+const viewFacets = ['merge', 'review', 'deployment', 'freshness']
 
-function viewAllowsMerge(view: string, merge: string) {
-  if (!merge || merge === 'all') return true
-  return mergeStatesByView.get(view)?.includes(merge) ?? true
+function viewAllowsFacet(view: string, key: string, value: string, scope: string) {
+  if (!value || value === 'all') return true
+  const allowed = view === 'open' && scope === 'review' && key === 'freshness' ? ['fresh'] : facetValuesByView[view]?.[key]
+  return allowed?.includes(value) ?? true
 }
 
 function withScope(params: URLSearchParams, scope: string) {
@@ -71,11 +82,14 @@ export function Delivery() {
   const { query, navigate, open, refresh, notify, replaceQuery } = useApp()
   const scope = query.get('scope') || (query.get('hidden') === 'true' ? 'hidden' : query.get('audience')) || 'mine'
   const defaultView = scope === 'mine' || scope === 'review' ? 'open' : 'all'
+  const incompatible = (view: string) => viewFacets.filter(key => !viewAllowsFacet(view, key, query.get(key) || '', scope))
   const merge = query.get('merge') || ''
   const selectedView = query.get('view') || ''
-  const mergeView = merge === 'open' || merge === 'merged' ? merge : ''
-  const fallbackView = mergeView || (viewAllowsMerge(defaultView, merge) ? defaultView : 'all')
-  const view = selectedView && viewAllowsMerge(selectedView, merge) ? selectedView : fallbackView
+  const deployment = query.get('deployment') || ''
+  const preferredView = merge === 'open' || merge === 'merged' ? merge
+    : deployment && deployment !== 'all' ? 'all' : defaultView
+  const fallbackView = incompatible(preferredView).length ? 'all' : preferredView
+  const view = selectedView && !incompatible(selectedView).length ? selectedView : fallbackView
   const sort = query.get('sort') || 'attention'
   const environment = deliveryEnvironment(query)
   const deploymentLabel = environment === 'production' ? '生产部署' : `${environment} 部署`
@@ -101,11 +115,11 @@ export function Delivery() {
 
   function changeView(nextView: string) {
     const view = nextView || defaultView
-    change(viewAllowsMerge(view, merge) ? { view } : { view, merge: '' })
+    change({ view, ...Object.fromEntries(incompatible(view).map(key => [key, ''])) })
   }
 
-  function changeMerge(nextMerge: string) {
-    change(viewAllowsMerge(selectedView, nextMerge) ? { merge: nextMerge } : { view: '', merge: nextMerge })
+  function changeFacet(key: string, value: string) {
+    change(viewAllowsFacet(selectedView, key, value, scope) ? { [key]: value } : { view: '', [key]: value })
   }
 
   useEffect(() => { setSearch(searchQuery) }, [searchQuery])
@@ -289,7 +303,7 @@ export function Delivery() {
     </div>
     {advanced ? <div className="advanced-filters">
       {fields.map(([key, label, options]) => <label key={key}><span>{label}</span><select className="details-field" aria-label={`${label}筛选`} value={query.get(key) || ''}
-        onChange={event => key === 'merge' ? changeMerge(event.target.value) : change({ [key]: event.target.value })}><Options values={options} /></select></label>)}
+        onChange={event => changeFacet(key, event.target.value)}><Options values={options} /></select></label>)}
       <div className="advanced-actions"><button className="btn small ghost" onClick={clearFilters}>清除条件</button></div>
       <State error={repoOptions.error} retry={repoOptions.reload} />
     </div> : active.length > 0 && <div className="active-filters">

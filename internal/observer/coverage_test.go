@@ -134,3 +134,24 @@ func TestDiscoveryWindowDoesNotReuseUnboundedOrDifferentScope(t *testing.T) {
 	}
 	verify("confirmed")
 }
+
+func TestWatchOnlyStatusRetainsLastSuccessfulListCheck(t *testing.T) {
+	t.Setenv("PMC_GITLAB_URL", "https://gitlab.example.test")
+	t.Setenv("PMC_GITLAB_USER", "reviewer")
+	t.Setenv("PMC_GITLAB_DISCOVERY", "false")
+	handler, db, _ := testObserverService(t)
+	service := loadService(db)
+	checked := timestamp(time.Now())
+	if _, err := db.Exec("INSERT INTO observer_discovery(source_key,checked_at,last_success_at) VALUES (?,?,?)",
+		service.sources[0].key(service.settings.history), checked, checked); err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Items []SourceStatus
+	}
+	request(t, handler, http.MethodGet, "/discovery", "", http.StatusOK, &response)
+	source := response.Items[0]
+	if source.DiscoveryEnabled || source.Status != "disabled" || source.LastSuccessAt != checked || source.DiscoveryCoverage != "partial" {
+		t.Fatalf("watch-only source with a previous success: %+v", source)
+	}
+}
