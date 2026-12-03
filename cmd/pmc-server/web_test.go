@@ -128,13 +128,15 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 			t.Fatalf("cross-origin %s %s: status %d", request.method, request.path, res.Code)
 		}
 	}
-	worker := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/manager/chat/messages", strings.NewReader(`{"request_id":"worker","text":"Create a record"}`))
-	worker.Header.Set("Authorization", "Bearer test-token")
-	worker.Header.Set(execution.Header, "worker-execution-context")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, worker)
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "operator_required") {
-		t.Fatalf("execution-context client reached operator chat: %d %s", response.Code, response.Body.String())
+	for _, path := range []string{"messages", "attentions/AT_test/advice"} {
+		worker := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/manager/chat/"+path, strings.NewReader(`{"request_id":"worker","text":"Create a record"}`))
+		worker.Header.Set("Authorization", "Bearer test-token")
+		worker.Header.Set(execution.Header, "worker-execution-context")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, worker)
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "operator_required") {
+			t.Fatalf("execution-context client reached operator chat: %d %s", response.Code, response.Body.String())
+		}
 	}
 }
 

@@ -125,3 +125,21 @@ test('creating a responsibility in the browser makes its outcome available in th
     expect.objectContaining({ title, outcome: '完成登记并在 CLI 与详情中共享' }),
   ]))
 })
+
+test('single-question advice leaves the human draft and original Work decision intact', async ({ page, request }) => {
+  const work = await seed(request, '/work', { title: '样册用色', outcome: '样册交印' })
+  const question = await seed(request, '/attentions', { target_type: 'work', target_id: work.id, question: '选石青还是琥珀？', recommendation: '石青' })
+  await connect(page, '#/overview/attention/' + question.id)
+  const detail = page.getByRole('dialog')
+  const answer = detail.getByLabel('你的回复')
+  await answer.fill('琥珀')
+  await detail.getByRole('button', { name: '就本题询问 Manager' }).click()
+  await expect(detail.getByText('建议用石青。')).toBeVisible()
+  await expect(answer).toHaveValue('琥珀')
+  await detail.getByRole('button', { name: '记录回复' }).click()
+  await expect(detail.getByText('已记录的回复')).toBeVisible()
+  await expect(detail.getByText('琥珀', { exact: true })).toBeVisible()
+  await expect(detail.getByRole('button', { name: '就本题询问 Manager' })).toHaveCount(0)
+  const saved = await (await request.get('/api/v1/work/' + work.id, { headers })).json()
+  expect(saved.progress.latest.filter((f: { id: string }) => f.id === question.id)).toHaveLength(1)
+})

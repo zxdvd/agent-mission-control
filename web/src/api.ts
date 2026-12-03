@@ -80,7 +80,9 @@ function sessionProof() {
   return sharedSession && /^[0-9a-f]{32}$/.test(sharedSession) ? sharedSession : ''
 }
 
-async function request<T>(path: string, init: RequestInit, proof: string, token = '') {
+type APIRequestInit = RequestInit & { timeoutMs?: number }
+
+async function request<T>(path: string, { timeoutMs = 20_000, ...init }: APIRequestInit, proof: string, token = '') {
   if (!path.startsWith('/') || path.startsWith('//')) {
     throw new Error('API 路径必须以 / 开头')
   }
@@ -100,7 +102,7 @@ async function request<T>(path: string, init: RequestInit, proof: string, token 
   if (token) headers.set('Authorization', 'Bearer ' + token)
   else headers.delete('Authorization')
 
-  const timeout = AbortSignal.timeout(20_000)
+  const timeout = AbortSignal.timeout(timeoutMs)
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
   let response: Response
   try {
@@ -186,7 +188,7 @@ async function upgradeLegacySession() {
 
 const migration = upgradeLegacySession()
 
-async function authorizedRequest<T>(path: string, init: RequestInit, promptForToken: boolean): Promise<T> {
+async function authorizedRequest<T>(path: string, init: APIRequestInit, promptForToken: boolean): Promise<T> {
   await migration
   synchronizeSession()
   const scope = sessionRequests.signal
@@ -209,7 +211,7 @@ async function authorizedRequest<T>(path: string, init: RequestInit, promptForTo
   }
 }
 
-export function api<T = Row>(path: string, init: RequestInit = {}): Promise<T> {
+export function api<T = Row>(path: string, init: APIRequestInit = {}): Promise<T> {
   return authorizedRequest<T>(path, init, true)
 }
 

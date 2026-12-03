@@ -18,12 +18,13 @@ import (
 const maxMessageRunes = 8000
 
 type Service struct {
-	db     *sql.DB
-	config Config
-	domain http.Handler
-	start  sync.Once
-	wake   chan struct{}
-	done   chan struct{}
+	db      *sql.DB
+	config  Config
+	domain  http.Handler
+	start   sync.Once
+	preview sync.Mutex
+	wake    chan struct{}
+	done    chan struct{}
 }
 
 func New(db *sql.DB, config Config) *Service {

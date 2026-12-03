@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, APIError, Icon, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
@@ -169,6 +169,33 @@ export function BatchDecisions({ rows, loading, onSaved }: { rows: Row[]; loadin
   </form>
 }
 
+// Mounted inside the decision form keyed by the question ID and revision.
+function QuestionAdvice({ row, reload }: { row: Row; reload(): void }) {
+  const action = useAction()
+  const [reply, setReply] = useState('')
+  const pending = useRef<AbortController | null>(null)
+  useEffect(() => () => pending.current?.abort(), [])
+  function ask() {
+    void action.perform(async () => {
+      const controller = new AbortController()
+      pending.current = controller
+      const advice = await api<{ reply: string }>('/manager/chat/attentions/' + encodeURIComponent(row.id) + '/advice', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expected_revision: row.revision }), signal: controller.signal, timeoutMs: 65_000,
+      })
+      setReply(advice.reply)
+    })
+  }
+  return <div>
+    {reply ? <div className="note overview-long-text" role="status"><strong>Manager 建议</strong><p>{reply}</p></div> :
+      <button className="btn small" type="button" disabled={action.busy || action.conflict} onClick={ask}>
+        {action.busy ? '正在询问 Manager…' : '就本题询问 Manager'}
+      </button>}
+    <ErrorLine message={action.error} />
+    {action.conflict && <button type="button" className="link" onClick={reload}>重新读取问题</button>}
+  </div>
+}
+
 function OneDecision({ row, reload }: { row: Row; reload(): void }) {
   const { refresh, notify } = useApp()
   const [draft, setDraft] = useState<Draft>({ state: 'resolved', text: '', revision: row.revision })
@@ -185,6 +212,7 @@ function OneDecision({ row, reload }: { row: Row; reload(): void }) {
   }
   return <DetailSection title="记录决定">
     <form className="overview-record-form" onSubmit={submit}>
+      {row.target_type === 'work' && <QuestionAdvice row={row} reload={reload} />}
       <DecisionEditor value={draft} onChange={setDraft} />
       <ErrorLine message={action.error} />
       <div className="overview-form-actions">

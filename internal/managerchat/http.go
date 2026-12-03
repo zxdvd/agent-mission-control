@@ -17,6 +17,7 @@ import (
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 
 func (s *Service) Register(router chi.Router) {
+	router.Post("/manager/chat/attentions/{id}/advice", s.attentionAdvice)
 	router.Get("/manager/chat", s.history)
 	router.Get("/manager/chat/unread", s.unread)
 	router.Post("/manager/chat/unread/{id}/read", s.readUnread)

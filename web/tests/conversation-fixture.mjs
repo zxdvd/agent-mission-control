@@ -12,6 +12,9 @@ function domainAction(name, args) {
 function decision(input) {
   if (input.message.detail_work_id) {
     const id = input.message.detail_work_id
+    if (input.facts?.question && input.current_work_id === id && !input.message.allow_dispatch) {
+      return { kind: 'reply', reply: '建议用' + input.facts.recommendation + '。' }
+    }
     if (input.current_focus?.id !== id || input.current_work_id !== id ||
       input.facts.focus?.id !== id || input.facts.work.some(row => row.id !== id) ||
       (input.history ?? []).some(turn => turn.focus?.id !== id)) throw new Error('Mixed Work detail context')

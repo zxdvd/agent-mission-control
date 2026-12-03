@@ -70,6 +70,10 @@ func TestPersonalDigestAndQuotedReplies(t *testing.T) {
 	call(t, api, "PUT", path, map[string]any{"enabled": true, "revision": 1}, 200)
 	turn("q1", "Which option?")
 	att := question("Choose a release date")
+	preview := post("/manager/chat/attentions/"+att+"/advice", map[string]int{"expected_revision": 1}, 200)
+	if preview["reply"] != "A different topic" {
+		t.Fatalf("expected private advice: %v", preview)
+	}
 	closed := question("Superseded")
 	call(t, router, "PATCH", "/attentions/"+closed, map[string]any{"state": "resolved", "answer": "Already done", "expected_revision": 1}, 200)
 	update("progress", "routine progress")
@@ -103,7 +107,7 @@ func TestPersonalDigestAndQuotedReplies(t *testing.T) {
 			t.Errorf("card missing %s", value)
 		}
 	}
-	for _, value := range []string{"old history", "routine progress", "Superseded", "Already done"} {
+	for _, value := range []string{"old history", "routine progress", "Superseded", "Already done", "A different topic"} {
 		if strings.Contains(card.text, value) {
 			t.Errorf("card contained %s", value)
 		}

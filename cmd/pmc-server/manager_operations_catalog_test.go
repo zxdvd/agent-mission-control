@@ -38,7 +38,7 @@ func TestManagerOperationsCoverWorkspaceRoutes(t *testing.T) {
 	for _, route := range []string{
 		"GET /manager/chat", "GET /manager/chat/unread", "POST /manager/chat/unread/{id}/read",
 		"POST /manager/chat/messages", "GET /manager/chat/messages/{id}", "POST /manager/chat/messages/{id}/retry",
-		"POST /checkpoint",
+		"POST /manager/chat/attentions/{id}/advice", "POST /checkpoint",
 	} {
 		delete(registered, route)
 	}
