@@ -27,3 +27,12 @@ At the end of a PMC-managed run, checkpoint once after confirming the writes. De
 pmc checkpoint --summary 'Verified cache reads against the compatibility fallback' \
   --next 'Recheck external CI and investigate failures if present' --after 30m --json
 ```
+
+When the same log line maps to different functions across revisions, the Work result and checkpoint can open with the same sentence.
+
+```bash
+summary='We reproduced the warning locally, but the emitting function is unknown until we identify the deployed revision.'
+pmc update add --kind result --summary "$summary" --json
+pmc checkpoint --summary "$summary" \
+  --next 'Identify the build that emitted the warning, map the line in its revision, then investigate what triggered it.' --json
+```
