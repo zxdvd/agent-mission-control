@@ -29,7 +29,7 @@ func TestGerritWatchScopeFollowsExactConfiguredChange(t *testing.T) {
 	t.Setenv("PMC_GERRIT_USER", "tester")
 	t.Setenv("PMC_GERRIT_TRANSPORT", "ssh")
 	t.Setenv("PMC_GERRIT_SSH_ALIAS", "fixture-gerrit")
-	t.Setenv("PMC_SSH_BIN", "/bin/true")
+	t.Setenv("PMC_SSH_BIN", "true")
 	t.Setenv("PMC_GERRIT_PROJECTS", "team/service,another/service")
 	scope := loadSource("gerrit").gerritWatchScope()
 	if !WatchesGerritChange(uri, key, "team/service", scope) {
