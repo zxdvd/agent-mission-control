@@ -161,11 +161,6 @@ func TestProactiveReviewSilentOnMissingEvidenceOrArrangements(t *testing.T) {
 			request(t, f.router, "POST", "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"prompt":"人工已接手验收"}`, f.work), "", 202)
 			f.merge(t)
 		}},
-		{"verification-on-other-delivery", func(t *testing.T, f *mergeSuggestionFixture) {
-			other := request(t, f.router, "POST", "/artifacts", fmt.Sprintf(`{"uri":"https://example.invalid/receipt","work_id":%q,"relation":"covers"}`, f.work), "", 201)["id"].(string)
-			request(t, f.router, "POST", "/verifications", fmt.Sprintf(`{"kind":"acceptance","target_refs":[%q],"verdict":"pending","summary":"正在验收"}`, other), "", 201)
-			f.merge(t)
-		}},
 		{"new-plan-on-merged-artifact", func(t *testing.T, f *mergeSuggestionFixture) {
 			f.merge(t)
 			request(t, f.router, "POST", "/updates", fmt.Sprintf(`{"target_type":"artifact","target_id":%q,"kind":"decision","summary":"排进周五验收"}`, f.artifact), "", 201)
@@ -193,6 +188,35 @@ func TestProactiveReviewSilentOnMissingEvidenceOrArrangements(t *testing.T) {
 				t.Fatalf("unexpected %v", got)
 			}
 		})
+	}
+}
+
+func TestProactiveReviewKeepsWaitAfterSiblingActivity(t *testing.T) {
+	f := seedReviewWork(t, filepath.Join(t.TempDir(), "review.db"))
+	const siblingURI = "https://gitlab.example.invalid/team/demo/-/merge_requests/72"
+	sibling := request(t, f.router, "POST", "/artifacts", fmt.Sprintf(`{"uri":%q,"work_id":%q,"relation":"produces"}`, siblingURI, f.work), "", 201)["id"].(string)
+	earlier := time.Now().Add(-time.Hour).UTC()
+	setSCMDetail(t, f.db, sibling, earlier, fmt.Sprintf(`{"provider":"gitlab","merge":"merged","merged_at":%q}`, earlier.Format(time.RFC3339Nano)))
+	f.wait(t)
+	f.merge(t)
+	original := f.suggestions(t)
+	if len(original) != 1 || original[0].(map[string]any)["schedule_id"] != f.schedule || original[0].(map[string]any)["artifact_id"] != f.artifact {
+		t.Fatalf("expected the awaited merge, got %v", original)
+	}
+	request(t, f.router, "POST", "/updates", fmt.Sprintf(
+		`{"target_type":"artifact","target_id":%q,"kind":"decision","summary":"Check sibling in QA"}`, sibling), "", 201)
+	if got := f.suggestions(t); !reflect.DeepEqual(got, original) {
+		t.Fatalf("sibling decision displaced the original suggestion: %v", got)
+	}
+	qa := request(t, f.router, "POST", "/verifications", fmt.Sprintf(
+		`{"kind":"acceptance","target_refs":[%q],"source_work":%q,"subject":{"uri":%q},"environment":"qa","verdict":"passed","summary":"Sibling QA passed"}`,
+		sibling, f.work, siblingURI), "", 201)
+	if got := f.suggestions(t); !reflect.DeepEqual(got, original) {
+		t.Fatalf("sibling QA displaced the original suggestion: %v", got)
+	}
+	request(t, f.router, "POST", "/verifications/"+qa["id"].(string)+"/targets/"+f.artifact, `{}`, "", 200)
+	if got := f.suggestions(t); len(got) != 0 {
+		t.Fatalf("verification explicitly covers the awaited artifact: %v", got)
 	}
 }
 

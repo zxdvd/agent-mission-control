@@ -79,7 +79,7 @@ func readProactiveReview(ctx context.Context, db *sql.DB) ([]mergeSuggestion, er
 		if err != nil || handoff.After(armed) {
 			continue
 		}
-		arranged, err := workArrangedSinceWait(ctx, tx, c.work, c.schedule, c.pending, c.armedAt)
+		arranged, err := workArrangedSinceWait(ctx, tx, c.work, c.schedule, c.pending, c.armedAt, proof)
 		if err != nil {
 			return nil, err
 		}
@@ -97,29 +97,26 @@ func readProactiveReview(ctx context.Context, db *sql.DB) ([]mergeSuggestion, er
 
 // A later arrangement may predate the merge itself. Compare to the immutable
 // arm receipt. When an operator has added evidence, prefer silence to parsing it.
-func workArrangedSinceWait(ctx context.Context, tx *sql.Tx, work, schedule, pending, armed string) (bool, error) {
+func workArrangedSinceWait(ctx context.Context, tx *sql.Tx, work, schedule, pending, armed string, receipt mergeReceipt) (bool, error) {
 	var arranged bool
-	err := tx.QueryRowContext(ctx, `WITH work_artifacts AS (
-		SELECT a.id,a.uri FROM artifact_links l JOIN artifacts a ON a.id=l.artifact_id
-		WHERE l.work_id=?1 AND l.relation IN ('produces','covers')
-	) SELECT EXISTS(
-		SELECT 1 FROM schedules WHERE id<>?2 AND ((target_kind='work' AND target=?1) OR (target_kind='artifact' AND target IN (SELECT id FROM work_artifacts)))
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM schedules WHERE id<>?2 AND ((target_kind='work' AND target=?1) OR (target_kind='artifact' AND target=?6))
 		  AND (state IN ('active','paused') OR coalesce(julianday(updated_at)>=julianday(?4),1))
-		UNION ALL SELECT 1 FROM pending_events WHERE id<>?3 AND (scope='work:'||?1 OR (target_kind='work' AND target=?1) OR (target_kind='artifact' AND target IN (SELECT id FROM work_artifacts)))
+		UNION ALL SELECT 1 FROM pending_events WHERE id<>?3 AND (scope='work:'||?1 OR (target_kind='work' AND target=?1) OR (target_kind='artifact' AND target=?6))
 		  AND (state IN ('queued','claimed','parked') OR coalesce(julianday(updated_at)>=julianday(?4),1))
-		UNION ALL SELECT 1 FROM runs r WHERE (scope='work:'||?1 OR (target_kind='work' AND target=?1) OR (target_kind='artifact' AND target IN (SELECT id FROM work_artifacts)))
+		UNION ALL SELECT 1 FROM runs r WHERE (scope='work:'||?1 OR (target_kind='work' AND target=?1) OR (target_kind='artifact' AND target=?6))
 		  AND NOT (profile=?5 AND status='finished' AND EXISTS(SELECT 1 FROM run_inputs i WHERE i.run_id=r.id AND i.pending_id=?3))
 		  AND (status IN ('starting','running','unknown','queued') OR needs_review OR manual_hold OR coalesce(julianday(updated_at)>=julianday(?4),1))
 		UNION ALL SELECT 1 FROM updates WHERE ((target_type='work' AND target_id=?1)
-			OR (target_type='artifact' AND target_id IN (SELECT id FROM work_artifacts))) AND coalesce(julianday(created_at)>=julianday(?4),1)
+			OR (target_type='artifact' AND target_id=?6)) AND coalesce(julianday(created_at)>=julianday(?4),1)
 		UNION ALL SELECT 1 FROM attentions WHERE ((target_type='work' AND target_id=?1)
-			OR (target_type='artifact' AND target_id IN (SELECT id FROM work_artifacts))) AND (state='open' OR coalesce(julianday(updated_at)>=julianday(?4),1))
+			OR (target_type='artifact' AND target_id=?6)) AND (state='open' OR coalesce(julianday(updated_at)>=julianday(?4),1))
 		UNION ALL SELECT 1 FROM work_dependencies d LEFT JOIN work_items dep ON dep.id=d.target
 		  WHERE d.work_id=?1 AND coalesce(dep.status,'')<>'done'
 		UNION ALL SELECT 1 FROM plan_entries WHERE ((target_type='work' AND target_id=?1)
-			OR (target_type='artifact' AND target_id IN (SELECT id FROM work_artifacts))) AND coalesce(julianday(updated_at)>=julianday(?4),1)
-		UNION ALL SELECT 1 FROM verifications v WHERE (source_work=?1 OR subject_artifact_id IN (SELECT id FROM work_artifacts) OR subject_uri IN (SELECT uri FROM work_artifacts) OR EXISTS(
-			SELECT 1 FROM verification_targets t WHERE t.verification_id=v.id AND ((t.target_kind='work' AND t.target_id=?1) OR (t.target_kind='artifact' AND t.target_id IN (SELECT id FROM work_artifacts)))))
+			OR (target_type='artifact' AND target_id=?6)) AND coalesce(julianday(updated_at)>=julianday(?4),1)
+		UNION ALL SELECT 1 FROM verifications v WHERE (subject_artifact_id=?6 OR subject_uri=?7 OR EXISTS(
+			SELECT 1 FROM verification_targets t WHERE t.verification_id=v.id AND ((t.target_kind='work' AND t.target_id=?1) OR (t.target_kind='artifact' AND t.target_id=?6))))
 		  AND (coalesce(julianday(created_at)>=julianday(?4),1) OR coalesce(julianday(observed_at)>=julianday(?4),1)
 		       OR ((verdict NOT IN ('passed','failed','confirmed','approved','rejected','rolled_back','withdrawn','cancelled')
 		            OR coalesce(json_extract(details_json,'$.next_action'),'')<>'')
@@ -128,6 +125,6 @@ func workArrangedSinceWait(ctx context.Context, tx *sql.Tx, work, schedule, pend
 		             AND NOT EXISTS(SELECT 1 FROM verification_targets old WHERE old.verification_id=v.id AND NOT EXISTS(
 		               SELECT 1 FROM verification_targets replacement WHERE replacement.verification_id=next.id
 		                 AND replacement.target_kind=old.target_kind AND replacement.target_id=old.target_id)))))
-	)`, work, schedule, pending, armed, platform.MergeCheckProfile).Scan(&arranged)
+	)`, work, schedule, pending, armed, platform.MergeCheckProfile, receipt.artifact, receipt.uri).Scan(&arranged)
 	return arranged, err
 }
