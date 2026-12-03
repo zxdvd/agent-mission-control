@@ -44,11 +44,11 @@ const conversationJSONSchema = `{
     "kind":{"type":"string","enum":["reply","clarify","hold","create_project","create_work","update_work","continue_work","domain_action"]},
     "reply":{"type":"string"},"work_id":{"type":"string"},"title":{"type":"string"},
     "outcome":{"type":"string"},"instruction":{"type":"string"},"resume":{"type":"boolean"},
-    "require_prior_session":{"type":"boolean"},"change_model":{"type":"boolean"},"model_preset":{"type":"string"},"model":{"type":"string"},
+    "require_prior_session":{"type":"boolean"},"change_model":{"type":"boolean"},"model_role":{"type":"string"},"model_preset":{"type":"string"},"model":{"type":"string"},
     "model_effort":{"type":"string"},"model_reason":{"type":"string"},
     "operation_name":{"type":"string"},"operation_args":{"type":"string"}
   },
-  "required":["kind","reply","work_id","title","outcome","instruction","resume","require_prior_session","change_model","model_preset","model","model_effort","model_reason","operation_name","operation_args"]
+  "required":["kind","reply","work_id","title","outcome","instruction","resume","require_prior_session","change_model","model_role","model_preset","model","model_effort","model_reason","operation_name","operation_args"]
 }`
 
 func decideWithCodex(ctx context.Context, message nativeRequest) (string, error) {

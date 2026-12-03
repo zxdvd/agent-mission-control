@@ -543,3 +543,20 @@ func TestWorkerDirectoryClarifiesBeforeChangingWork(t *testing.T) {
 		t.Fatal("unsupported directory affected an existing Run", revised, err)
 	}
 }
+
+func TestNamedPurposeAndLegacyReviewerOnManagerDelegation(t *testing.T) {
+	db, router := actionFixture(t)
+	actionJSON(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[{"id":"small","model":"fixture-small","profile":"codex"},{"id":"large","model":"fixture-large","profile":"codex"}],"roles":[{"id":"copy-desk","preset_id":"small"}]}`, "", 200)
+	for _, test := range []struct{ purpose, suggestedPurpose, want string }{{"reviewer", "", "large"}, {"copy-desk", "", "small"}, {"", "copy-desk", "small"}} {
+		input := managerchat.ReasoningInput{TurnID: test.purpose + "-" + test.suggestedPurpose, Message: managerchat.Request{ModelRole: test.purpose}}
+		decision := managerchat.Decision{Kind: managerchat.CreateWorkDecision, Title: "Read draft", Instruction: "Read the draft", ModelPreset: "large", ModelRole: test.suggestedPurpose}
+		links, err := actionCommit(t, db, input, decision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := actionJSON(t, router, "GET", "/runs/"+links.RunID, "", "", 200)
+		if selection, _ := saved["model_selection"].(map[string]any); selection["preset_id"] != test.want || selection["model_role"] != test.purpose+test.suggestedPurpose {
+			t.Fatal(saved)
+		}
+	}
+}

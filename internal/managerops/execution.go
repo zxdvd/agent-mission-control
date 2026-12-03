@@ -7,7 +7,7 @@ func executionOperations() []Operation {
 		"target_kind": executionTarget, "target": reference("$target_kind"), "project_id": reference("project"),
 		"role": option("", "worker", "manager"), "profile": option("", "codex", "dsh"), "session_id": reference("session"),
 		"cwd":        described(stringField, "Absolute execution-host working directory"),
-		"model_role": option("", "reviewer"), "model_locked": boolField,
+		"model_role": described(stringField, "A model purpose from the current model settings"), "model_locked": boolField,
 	})
 	run := merge(dispatch, "", map[string]Field{"prompt": required(stringField), "urgent": boolField, "independent": boolField})
 	schedule := merge(dispatch, "skill at after every cron timezone", map[string]Field{"state": option("active", "paused", "cancelled")})
@@ -56,6 +56,9 @@ func executionOperations() []Operation {
 			Body: payload(map[string]Field{
 				"revision": required(revision), "guidance": stringField, "presets": array(modelPreset),
 				"defaults": object(fields("manager worker reviewer")),
+				"roles": described(array(object(map[string]Field{
+					"id": required(stringField), "preset_id": required(stringField), "description": stringField,
+				})), "Replace custom model purposes. Include the revision of the list read and preserve other entries when editing one"),
 			})},
 	}
 }

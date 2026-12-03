@@ -27,7 +27,7 @@ func ApplyAction(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision
 		utf8.RuneCountInString(decision.Outcome) > maxMessageRunes || strings.ContainsRune(decision.Outcome, 0) {
 		return Links{}, &Failure{Code: "invalid_action", Message: "工作标题或执行要求超出支持范围。"}
 	}
-	if decision.ChangeModel && input.Message.ModelPreset == "" && input.Message.Model == "" && decision.ModelPreset == "" && decision.Model == "" {
+	if decision.ChangeModel && input.Message.ModelRole == "" && decision.ModelRole == "" && input.Message.ModelPreset == "" && input.Message.Model == "" && decision.ModelPreset == "" && decision.Model == "" {
 		return Links{}, &Failure{Code: "model_choice_required", Message: "请指明这次使用的模型或预设。"}
 	}
 	switch decision.Kind {
@@ -290,7 +290,12 @@ func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decisi
 	d.ModelPreset, d.Model, d.ModelEffort = message.ModelPreset, message.Model, message.ModelEffort
 	d.ModelRole, d.ModelReason, d.ModelLocked = message.ModelRole, message.ModelReason, message.ModelLocked
 	explicitModel := message.ModelPreset != "" || message.Model != ""
-	if !explicitModel {
+	if !explicitModel && d.ModelRole == "" {
+		d.ModelRole = strings.TrimSpace(decision.ModelRole)
+	}
+	// Before custom purposes, a reviewer request could refine its default with
+	// a concrete model proposed by the Manager.
+	if !explicitModel && (d.ModelRole == "" || d.ModelRole == "reviewer") {
 		d.ModelPreset, d.Model, d.ModelEffort = decision.ModelPreset, decision.Model, decision.ModelEffort
 		if d.Model != "" {
 			policy, err := execution.CurrentModelPolicy(ctx, tx)

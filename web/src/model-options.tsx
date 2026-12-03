@@ -11,10 +11,12 @@ export const modelRoles = ['manager', 'worker', 'reviewer'] as const
 export type ModelRole = typeof modelRoles[number]
 export type ModelProfile = 'codex' | 'dsh'
 export type ModelPreset = { id: string; profile: ModelProfile; model: string; effort?: string }
+export type CustomModelRole = { id: string; preset_id: string; description?: string }
 export type ModelSettingsData = {
   revision: number
   guidance: string
   presets: ModelPreset[]
+  roles: CustomModelRole[]
   defaults: Partial<Record<ModelRole, string>>
 }
 
@@ -39,14 +41,14 @@ export type ModelDraft = {
   model_effort: string
   model_reason: string
   model_locked: boolean
-  model_role: '' | 'reviewer'
+  model_role: string
 }
 
 export function modelDraftFrom(record?: Partial<ModelDraft>): ModelDraft {
   return {
     model_preset: record?.model_preset ?? '', model: record?.model ?? '', model_effort: record?.model_effort ?? '',
     model_reason: record?.model_reason ?? '', model_locked: record?.model_locked ?? false,
-    model_role: record?.model_role === 'reviewer' ? 'reviewer' : '',
+    model_role: record?.model_role ?? '',
   }
 }
 
@@ -61,6 +63,10 @@ export function ModelOptions({ draft, change, settings, profile, disabled }: {
   profile: ModelProfile; disabled: boolean
 }) {
   const presets = settings.data?.presets ?? []
+  const purposes = [
+    ...modelRoles.map(id => ({ id, label: modelRoleLabels[id] })),
+    ...(settings.data?.roles ?? []).map(role => ({ id: role.id, label: role.description ? `${role.id} · ${role.description}` : role.id })),
+  ]
   const showPreset = presets.length > 0 || Boolean(draft.model_preset)
   const showNative = Boolean(draft.model || (settings.data && presets.length === 0))
   const efforts = modelEfforts[profile]
@@ -71,8 +77,10 @@ export function ModelOptions({ draft, change, settings, profile, disabled }: {
     <div className="model-settings-fields">
       <label className="model-field"><span>模型用途</span>
         <select aria-label="模型用途" value={draft.model_role} disabled={disabled}
-          onChange={event => change({ ...draft, model_role: event.target.value === 'reviewer' ? 'reviewer' : '' })}>
-          <option value="">沿用执行角色</option><option value="reviewer">独立评审</option>
+          onChange={event => change({ ...draft, model_role: event.target.value })}>
+          <option value="">沿用执行角色</option>
+          {draft.model_role && !purposes.some(role => role.id === draft.model_role) && <option value={draft.model_role}>{draft.model_role}（用途不可用）</option>}
+          {purposes.map(role => <option key={role.id} value={role.id}>{role.label}</option>)}
         </select>
       </label>
       {showPreset && <label className="model-field"><span>模型预设</span>

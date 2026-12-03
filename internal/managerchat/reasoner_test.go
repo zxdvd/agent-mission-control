@@ -50,7 +50,7 @@ func TestNativeConversationAppliesExecutionModelCatalogBeforeInference(t *testin
 	chatRequest(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[
 		{"id":"fast","profile":"dsh","model":"deepseek-flash","effort":"low"},
 		{"id":"deep","profile":"dsh","model":"deepseek-v4-pro","effort":"max"}
-	],"defaults":{"manager":"fast","reviewer":"deep"}}`, 200, nil)
+	],"defaults":{"manager":"fast","reviewer":"deep"},"roles":[{"id":"night-reader","preset_id":"fast"},{"id":"copy-desk","preset_id":"deep"}]}`, 200, nil)
 	chatRequest(t, router, "POST", "/runs", `{"target_kind":"manager","target":"default","profile":"dsh","model":"unlisted-company-model","model_effort":"max","prompt":"Summarize"}`, 400, nil)
 	reasoner := managerchat.NewNativeReasoner(db)
 	for _, test := range []struct {
@@ -59,6 +59,7 @@ func TestNativeConversationAppliesExecutionModelCatalogBeforeInference(t *testin
 	}{
 		{"unlisted name", managerchat.Request{Profile: "dsh", Model: "unlisted-company-model", ModelEffort: "max"}},
 		{"unlisted effort", managerchat.Request{Profile: "dsh", Model: "deepseek-v4-pro", ModelEffort: "high"}},
+		{"unknown role with explicit model", managerchat.Request{ModelRole: "unregistered", Profile: "dsh", Model: "deepseek-flash", ModelEffort: "low"}},
 		{"incompatible preset", managerchat.Request{Profile: "codex", ModelPreset: "deep"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -77,6 +78,8 @@ func TestNativeConversationAppliesExecutionModelCatalogBeforeInference(t *testin
 		request       managerchat.Request
 		model, effort string
 	}{
+		{"registered purpose", managerchat.Request{ModelRole: "night-reader"}, "deepseek-flash", "low"},
+		{"other registered purpose", managerchat.Request{ModelRole: "copy-desk"}, "deepseek-v4-pro", "max"},
 		{"manager default", managerchat.Request{}, "deepseek-flash", "low"},
 		{"reviewer default", managerchat.Request{ModelRole: "reviewer"}, "deepseek-v4-pro", "max"},
 		{"explicit preset", managerchat.Request{ModelRole: "reviewer", ModelPreset: "fast"}, "deepseek-flash", "low"},

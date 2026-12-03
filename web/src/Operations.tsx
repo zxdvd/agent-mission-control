@@ -640,10 +640,11 @@ export function RunDetail({ id }: { id: string }) {
   const historical: HistoricalRunReview | undefined = run.historical_review
   const visibleRunError = run.status === 'queued' && waitLabel ? undefined : run.error
   const runtimeFacts: [string, ReactNode][] = [
-    ['已解析模型', model?.model ? <>{model.preset_id ? `${model.preset_id} · ` : ''}<code>{model.model}</code>{model.effort ? ` · ${model.effort}` : ''}{model.locked ? ' · 已锁定' : ''}</> : '沿用 Runtime 默认配置'],
+    ['已解析模型', model?.model ? <>{model.preset_id ? `${model.preset_id} · ` : ''}<code>{model.model}</code>{model.effort ? ` · ${model.effort}` : ''}{model.locked ? ' · 已锁定' : ''}</> : '未记录具体模型选择'],
     ['实际使用模型', '未知（Runtime 未报告）'],
   ]
   if (model) {
+    if (model.model_role) runtimeFacts.push(['请求的模型用途', model.model_role])
     runtimeFacts.push(['模型选择来源', modelSelectionSources[model.source] ?? model.source], ['模型选择理由', model.reason])
     if (model.selected_by_run_id) runtimeFacts.push(['选择来源 Run', <button className="link mono" type="button"
       onClick={() => open('run', model.selected_by_run_id)}>{model.selected_by_run_id}</button>])

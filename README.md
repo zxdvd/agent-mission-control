@@ -255,6 +255,8 @@ pmc run dispatch --work WORK_ID --model-preset review --model-role reviewer \
   --model-reason 'Review the release diff' --model-locked --prompt 'Review the release changes'
 ```
 
+Register reusable model purposes in the existing model settings, or send `roles: [{"id":"copy-desk","preset_id":"review"}]` with the current revision to `pmc settings models update --input -`. Submitting `roles` replaces the custom list. Omitting it preserves the list when editing presets, guidance or the three built-in defaults. Use `--model-role ID` to request the bound preset. Read the accepted purpose and selected parameters from the Run’s `model_selection`; runtime usage requires separate evidence.
+
 Choose a per-run preset under **执行选项** in Manager Chat or in the execution and schedule forms. An explicit selection wins over a compatible role default. Use `--model-reason` to preserve why you chose it. A lock requires a concrete preset or native model. A locked Manager selection applies to child dispatches and schedules created using its active execution context. An accepted Run retains its selection. A resumed session uses its pinned model and effort. Start a new session to change either. A schedule with an explicit model keeps that selection. A schedule without a concrete selection resolves the role default when each occurrence is admitted.
 
 When switching a schedule from a native model to a preset, pass `--model= --model-effort= --model-preset PRESET_ID` together to `pmc schedule update`. When switching to a native model, pass `--model-preset=` with the native options. Use `--expected-revision` with the current schedule revision.

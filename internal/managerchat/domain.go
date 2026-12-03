@@ -285,6 +285,9 @@ func (s *Service) completeDomainBody(ctx context.Context, current job, operation
 			return nil, err
 		}
 		if _, explicit := fields["revision"]; !explicit {
+			if fields["roles"] != nil {
+				return nil, errors.New("replacing model purposes requires the revision of the list being edited")
+			}
 			fields["revision"] = saved["revision"]
 		}
 		if operation.Name == "update_runtime_concurrency" {

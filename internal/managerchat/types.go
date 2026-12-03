@@ -128,6 +128,7 @@ type Decision struct {
 	Resume       bool              `json:"resume,omitempty"`
 	ChangeModel  bool              `json:"change_model,omitempty"`
 	ModelPreset  string            `json:"model_preset,omitempty"`
+	ModelRole    string            `json:"model_role,omitempty"`
 	Model        string            `json:"model,omitempty"`
 	ModelEffort  string            `json:"model_effort,omitempty"`
 	ModelReason  string            `json:"model_reason,omitempty"`

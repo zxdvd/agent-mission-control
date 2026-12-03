@@ -216,6 +216,7 @@ func carryChatWorkBinding(request *Dispatch, prior Run, changeModel bool) (model
 		copy := *selection
 		copy.Locked = copy.Locked || request.ModelLocked
 		copy.Source = "work_continuation"
+		copy.ModelRole = request.ModelRole
 		if request.ModelReason != "" {
 			copy.Reason = request.ModelReason
 		}

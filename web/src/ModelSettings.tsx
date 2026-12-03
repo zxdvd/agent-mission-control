@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { modelEfforts, modelProfileLabels, modelRoleLabels, modelRoles, modelSettingsPath, presetLabel, useModelSettings } from './model-options'
-import type { ModelPreset, ModelProfile, ModelSettingsData } from './model-options'
+import type { CustomModelRole, ModelPreset, ModelProfile, ModelSettingsData } from './model-options'
 import { textError } from './operations-ui'
 import { APIError, Icon, State, useApp, write } from './shared'
 import './model-settings.css'
@@ -46,7 +46,7 @@ function ModelSettingsEditor({ current, reload }: { current: ModelSettingsData; 
       refresh()
       notify(`已保存${label}`)
     } catch (cause) {
-      const conflict = cause instanceof APIError && cause.status === 409
+      const conflict = cause instanceof APIError && cause.code === 'revision_conflict'
       setError({ section, conflict, message: conflict ? '模型设置已由其他会话修改。读取最新设置后可重新编辑。' : textError(cause) })
     } finally {
       setSaving(undefined)
@@ -71,6 +71,11 @@ function ModelSettingsEditor({ current, reload }: { current: ModelSettingsData; 
 
   function changePreset(index: number, updated: Partial<ModelPreset>) {
     change('presets', fields.presets.map((preset, row) => row === index ? { ...preset, ...updated } : preset))
+  }
+
+  const roles = fields.roles ?? []
+  function changeRole(index: number, updated: Partial<CustomModelRole>) {
+    change('roles', roles.map((role, row) => row === index ? { ...role, ...updated } : role))
   }
 
   return <>
@@ -132,6 +137,30 @@ function ModelSettingsEditor({ current, reload }: { current: ModelSettingsData; 
           </label>)}
         </div>
         {sectionActions('defaults', '角色默认预设')}
+      </form>
+    </details>
+    <details className="panel-row model-settings-section">
+      <summary>自定义模型用途</summary>
+      <form className="model-settings-form" onSubmit={event => void save(event, 'roles', '模型用途')}>
+        {roles.map((role, index) => <fieldset className="model-preset" key={index} disabled={Boolean(saving)}>
+          <legend>{role.id || '新用途'}</legend>
+          <div className="model-settings-fields">
+            <label className="model-field"><span>用途 ID</span><input required maxLength={64} pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]*" value={role.id}
+              onChange={event => changeRole(index, { id: event.target.value })} /></label>
+            <label className="model-field"><span>绑定预设</span><select required value={role.preset_id}
+              onChange={event => changeRole(index, { preset_id: event.target.value })}>
+              <option value="">选择预设</option>
+              {baseline.presets.map(preset => <option key={preset.id} value={preset.id}>{presetLabel(preset)}</option>)}
+            </select></label>
+            <label className="model-field"><span>用途说明（可选）</span><input maxLength={512} value={role.description ?? ''}
+              onChange={event => changeRole(index, { description: event.target.value })} /></label>
+          </div>
+          <button className="link" type="button" onClick={() => change('roles', roles.filter((_, row) => index !== row))}>移除此用途</button>
+        </fieldset>)}
+        <button className="btn small" type="button" disabled={Boolean(saving) || !baseline.presets.length}
+          onClick={() => change('roles', [...roles, { id: '', preset_id: '' }])}>添加模型用途</button>
+        {!baseline.presets.length && <p className="source-note">先保存一个模型预设，再绑定用途。</p>}
+        {sectionActions('roles', '模型用途')}
       </form>
     </details>
   </>

@@ -1,6 +1,7 @@
 package execution_test
 
 import (
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,18 +113,23 @@ func TestActiveModelLockPersistsAcrossPolicyEditsAndDelegations(t *testing.T) {
 		token = string(raw)
 		return err == nil && len(token) == 64 && request(t, router, "GET", "/runs/"+parent, "", "", 200)["status"] == "running"
 	})
-	request(t, router, "PATCH", "/settings/models", `{"revision":1,"presets":[{"id":"fast","profile":"codex","model":"fixture-fast","effort":"low"}],"defaults":{"worker":"fast"}}`, "", 200)
+	request(t, router, "PATCH", "/settings/models", `{"revision":1,"presets":[{"id":"fast","profile":"codex","model":"fixture-fast","effort":"low"}],"defaults":{"worker":"fast"},"roles":[{"id":"night-reader","preset_id":"fast"}]}`, "", 200)
 	session := request(t, router, "GET", "/runs/"+parent, "", "", 200)["session_id"].(string)
 	pinned := projectCWDRequest(t, router, "POST", "/runs", map[string]any{
-		"role": "manager", "session_id": session, "prompt": "Resume the original session",
+		"role": "manager", "session_id": session, "model_role": "night-reader", "prompt": "Resume the original session",
 	}, 202)
-	if model := pinned["model_selection"].(map[string]any); model["model"] != "fixture-deep" || model["source"] != "pinned_session" {
+	if model := pinned["model_selection"].(map[string]any); model["model"] != "fixture-deep" || model["source"] != "pinned_session" || model["model_role"] != "night-reader" {
 		t.Fatalf("pinned session selected a new model: %v", pinned)
 	}
 	projectCWDRequest(t, router, "POST", "/runs", map[string]any{
 		"role": "manager", "profile": "codex", "session_id": session, "model_preset": "fast", "prompt": "Replace pinned model",
 	}, 409)
 	child := request(t, router, "POST", "/runs", `{"model_role":"reviewer","prompt":"Check parent evidence"}`, token, 202)
+	namedChild := request(t, router, "POST", "/runs", `{"model_role":"night-reader","prompt":"Review under lock"}`, token, 202)
+	locked := namedChild["model_selection"].(map[string]any)
+	if locked["preset_id"] != "deep" || locked["model_role"] != "night-reader" || locked["source"] != "inherited_lock" {
+		t.Fatal(locked)
+	}
 	selection := child["model_selection"].(map[string]any)
 	if selection["model"] != "fixture-deep" || selection["effort"] != "high" || selection["locked"] != true ||
 		selection["source"] != "inherited_lock" || selection["selected_by_run_id"] != parent {
@@ -167,4 +173,59 @@ func TestAutomaticArtifactFollowupKeepsTheModelSelectedAtObservation(t *testing.
 		}
 		return true
 	})
+}
+
+func TestNamedModelPurposeIsSnapshottedAtDispatch(t *testing.T) {
+	_, router, _ := projectCWDRouter(t)
+	request(t, router, "PATCH", "/settings/models", `{"revision":0,
+		"presets":[{"id":"first","profile":"codex","model":"fixture-first"},{"id":"second","profile":"dsh","model":"fixture-second"}],
+		"roles":[{"id":"copy-desk","preset_id":"first"},{"id":"night-reader","preset_id":"second"}]}`, "", 200)
+	run := request(t, router, "POST", "/runs", `{"model_role":"copy-desk","prompt":"Read original"}`, "", 202)
+	request(t, router, "PATCH", "/settings/models", `{"revision":1,"roles":[{"id":"copy-desk","preset_id":"second"},{"id":"night-reader","preset_id":"first"}]}`, "", 200)
+	next := request(t, router, "POST", "/runs", `{"model_role":"copy-desk","prompt":"Read next"}`, "", 202)
+	for _, tc := range []struct{ id, preset string }{{run["id"].(string), "first"}, {next["id"].(string), "second"}} {
+		got := request(t, router, "GET", "/runs/"+tc.id, "", "", 200)
+		sel := got["model_selection"].(map[string]any)
+		if sel["preset_id"] != tc.preset || sel["model_role"] != "copy-desk" || got["role"] != "worker" {
+			t.Fatal(got)
+		}
+	}
+	request(t, router, "POST", "/runs", `{"model_role":"missing","model_preset":"first","prompt":"Unknown purpose"}`, "", 400)
+	request(t, router, "POST", "/runs", `{"model_role":"copy-desk","profile":"codex","prompt":"Wrong profile"}`, "", 400)
+	request(t, router, "POST", "/schedules", `{"model_role":"missing","after":"1h","prompt":"Unknown purpose"}`, "", 400)
+	request(t, router, "POST", "/schedules", `{"model_role":"night-reader","profile":"codex","after":"1h","prompt":"Read later"}`, "", 201)
+	request(t, router, "PATCH", "/settings/models", `{"revision":2,"roles":[]}`, "", 409)
+	request(t, router, "PATCH", "/settings/models", `{"revision":2,"roles":[{"id":"night-reader","preset_id":"second"}]}`, "", 409)
+}
+
+func TestUnlockingScheduleRevalidatesItsNamedPurpose(t *testing.T) {
+	_, router, _ := projectCWDRouter(t)
+	request(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[{"id":"fast","profile":"codex","model":"fixture-fast"}],"roles":[{"id":"night-reader","preset_id":"fast"}]}`, "", 200)
+	saved := request(t, router, "POST", "/schedules", `{"model_role":"night-reader","model_locked":true,"after":"1h","prompt":"Read later"}`, "", 201)
+	request(t, router, "PATCH", "/settings/models", `{"revision":1,"roles":[]}`, "", 200)
+	request(t, router, "PATCH", "/schedules/"+saved["id"].(string), `{"revision":1,"model_locked":false}`, "", 400)
+}
+
+func TestNamedPurposeOnLegacySessionKeepsModelUnknown(t *testing.T) {
+	db, router, work := priorCodexWork(t)
+	request(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[{"id":"fast","profile":"codex","model":"fixture-fast"}],"roles":[{"id":"copy-desk","preset_id":"fast"}]}`, "", 200)
+	d := execution.Dispatch{Target: work, Prompt: "Use the original thread"}
+	d.ModelRole = "copy-desk"
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	run, err := execution.QueueChatWorkInPriorSession(t.Context(), tx, "named-purpose", d, "", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got := request(t, router, "GET", "/runs/"+run.ID, "", "", 200)
+	selected, _ := got["model_selection"].(map[string]any)
+	if got["session_id"] != "S" || selected["model_role"] != "copy-desk" || selected["source"] != "pinned_session" || selected["model"] != nil {
+		t.Fatal(got)
+	}
 }

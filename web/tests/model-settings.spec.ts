@@ -224,3 +224,41 @@ test('a saved Schedule can clear its model selection and lock independently of i
     expect(restored.ok(), await restored.text()).toBeTruthy()
   }
 })
+
+test('saves a named model purpose and dispatches it through the existing Run form', async ({ page, request }) => {
+  const path = '/api/v1/settings/models'
+  const original = await (await request.get(path, { headers })).json()
+  const preset = { id: 'reader-preset', model: 'fixture-reader', profile: 'codex' }
+  const configured = await request.patch(path, { headers, data: {
+    revision: original.revision, presets: [...original.presets, preset],
+  } })
+  expect(configured.ok(), await configured.text()).toBeTruthy()
+
+  try {
+    await connect(page)
+    await page.getByText('自定义模型用途', { exact: true }).click()
+    await page.getByRole('button', { name: '添加模型用途' }).click()
+    await page.getByLabel('用途 ID').fill('night-reader')
+    await page.getByLabel('绑定预设').selectOption(preset.id)
+    const save = page.getByRole('button', { name: '保存模型用途' })
+    await save.click()
+    await expect(save).toBeDisabled()
+
+    await page.goto('/#/activity/create/run?target_kind=manager')
+    const form = page.getByRole('dialog', { name: '派发执行' })
+    await form.getByRole('textbox', { name: '指令' }).fill('Read the saved context')
+    await form.getByRole('textbox', { name: 'Manager 标识' }).fill('named-purpose-fixture')
+    await form.getByText('运行选项', { exact: true }).click()
+    await form.getByText('模型选项', { exact: true }).click()
+    await form.getByLabel('模型用途', { exact: true }).selectOption('night-reader')
+    await form.getByRole('button', { name: '提交执行' }).click()
+    const detail = page.getByRole('dialog', { name: '执行详情' })
+    await expect(detail.getByText('night-reader', { exact: true })).toBeVisible()
+    await expect(detail.getByText(preset.model, { exact: true })).toBeVisible()
+    await expect(detail.getByText('未知（Runtime 未报告）', { exact: true })).toBeVisible()
+  } finally {
+    const latest = await (await request.get(path, { headers })).json()
+    const restored = await request.patch(path, { headers, data: { ...original, revision: latest.revision } })
+    expect(restored.ok(), await restored.text()).toBeTruthy()
+  }
+})

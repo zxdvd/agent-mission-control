@@ -136,7 +136,7 @@ func TestModelPolicyMigrationKeepsLegacyQueuedRun(t *testing.T) {
 	}
 	_, router := modelPolicyFixture(t, path)
 	row := request(t, router, "GET", "/runs/R_legacy", "", "", 200)
-	if row["status"] != "queued" || row["prompt"] != "Existing instruction" || row["model_preset"] != nil || row["model"] != nil {
+	if row["status"] != "queued" || row["prompt"] != "Existing instruction" || row["model_selection"] != nil || row["model_role"] != nil || row["model_preset"] != nil || row["model"] != nil {
 		t.Fatalf("upgrading changed the pre-policy Run: %v", row)
 	}
 }
@@ -151,4 +151,18 @@ func modelPolicyFixture(t *testing.T, path string) (*sql.DB, http.Handler) {
 	router := chi.NewRouter()
 	execution.Register(router, db)
 	return db, router
+}
+
+func TestLegacyModelSettingsEditPreservesCustomPurposes(t *testing.T) {
+	_, router := modelPolicyFixture(t, filepath.Join(t.TempDir(), "policy.db"))
+	request(t, router, "PATCH", "/settings/models", `{"revision":0,
+		"presets":[{"id":"small","profile":"codex","model":"fixture-small"}],
+		"roles":[{"id":"copy-desk","preset_id":"small"},{"id":"night-reader","preset_id":"small"}]}`, "", 200)
+	request(t, router, "PATCH", "/settings/models", `{"revision":1,"defaults":{"reviewer":"small"}}`, "", 200)
+	current := request(t, router, "GET", "/settings/models", "", "", 200)
+	roles := current["roles"].([]any)
+	if len(roles) != 2 || roles[1].(map[string]any)["id"] != "night-reader" {
+		t.Fatal(current)
+	}
+	request(t, router, "PATCH", "/settings/models", `{"revision":2,"presets":[],"defaults":{}}`, "", 400)
 }

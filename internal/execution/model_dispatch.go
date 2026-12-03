@@ -11,6 +11,7 @@ import (
 // ModelSelection records the arguments selected for an execution. It is not
 // evidence that the provider served the requested model.
 type ModelSelection struct {
+	ModelRole       string `json:"model_role,omitempty"`
 	PresetID        string `json:"preset_id,omitempty"`
 	Profile         string `json:"profile"`
 	Model           string `json:"model,omitempty"`
@@ -41,9 +42,6 @@ func (r *modelRequest) normalize() error {
 	}
 	if r.Model == "" && r.ModelEffort != "" {
 		return invalid("model_effort requires model")
-	}
-	if r.ModelRole != "" && r.ModelRole != "reviewer" {
-		return invalid("model_role must be reviewer")
 	}
 	if len(r.ModelReason) > 512 || strings.ContainsRune(r.ModelReason, 0) {
 		return invalid("model_reason must be at most 512 bytes and contain no NUL")
@@ -145,6 +143,13 @@ func resolveDispatchModel(ctx context.Context, q queryer, d *Dispatch, authority
 	if err := d.modelRequest.normalize(); err != nil {
 		return err
 	}
+	policy, err := CurrentModelPolicy(ctx, q)
+	if err != nil {
+		return err
+	}
+	if err = policy.ValidateModelRole(d.ModelRole); err != nil {
+		return err
+	}
 	var pinned *ModelSelection
 	if d.SessionID != "" {
 		var err error
@@ -167,9 +172,13 @@ func resolveDispatchModel(ctx context.Context, q queryer, d *Dispatch, authority
 			}
 			selection.Locked = selection.Locked || d.ModelLocked
 			d.model = &selection
+		} else if d.ModelRole != "" {
+			// A purpose on a resumed legacy session records the request without
+			// filling in model parameters the original session never recorded.
+			d.model = &ModelSelection{Profile: d.Profile, Source: "pinned_session", Reason: d.ModelReason}
 		}
 	default:
-		if err := resolvePolicyModel(ctx, q, d, explicitProfile); err != nil {
+		if err := resolvePolicyModel(policy, d, explicitProfile); err != nil {
 			return err
 		}
 	}
@@ -179,17 +188,17 @@ func resolveDispatchModel(ctx context.Context, q queryer, d *Dispatch, authority
 	if d.ModelLocked && (d.model == nil || d.model.Model == "") {
 		return invalid("model_locked requires a concrete selected model")
 	}
+	if d.model != nil {
+		d.model.ModelRole = d.ModelRole
+	}
 	if d.model != nil && authority.runID != "" {
 		d.model.SelectedByRunID = authority.runID
 	}
 	return nil
 }
 
-func resolvePolicyModel(ctx context.Context, q queryer, d *Dispatch, explicitProfile string) error {
-	policy, err := CurrentModelPolicy(ctx, q)
-	if err != nil {
-		return err
-	}
+func resolvePolicyModel(policy ModelPolicy, d *Dispatch, explicitProfile string) error {
+	var err error
 	purpose := d.Role
 	if d.ModelRole != "" {
 		purpose = d.ModelRole
@@ -231,13 +240,16 @@ func configureScheduleModel(ctx context.Context, q queryer, s *Schedule, previou
 		return nil
 	}
 	changed := created || s.ModelPreset != previous.ModelPreset || s.Model != previous.Model ||
-		s.ModelEffort != previous.ModelEffort || s.SessionID != previous.SessionID || s.Profile != previous.Profile
+		s.ModelEffort != previous.ModelEffort || s.ModelRole != previous.ModelRole || s.SessionID != previous.SessionID || s.Profile != previous.Profile
 	authority := change.modelAuthority
 	if s.State != "active" && !changed && s.modelRequest == previous.modelRequest {
 		return nil
 	}
 	if !changed && previous.model != nil && authority.locked == nil {
-		if change.ModelReason != nil || change.ModelLocked != nil {
+		if change.ModelReason == nil && change.ModelLocked == nil {
+			return nil
+		}
+		if s.ModelLocked || s.modelRequest.concrete() || s.SessionID != "" {
 			selection := *previous.model
 			if change.ModelReason != nil {
 				selection.Reason = s.ModelReason
@@ -246,17 +258,20 @@ func configureScheduleModel(ctx context.Context, q queryer, s *Schedule, previou
 				selection.Locked = s.ModelLocked
 			}
 			s.model, s.ModelSelection = &selection, &selection
-			if !s.ModelLocked && !s.modelRequest.concrete() && s.SessionID == "" {
-				s.model, s.ModelSelection = nil, nil
-			}
+			return nil
 		}
-		return nil
 	}
 	if !changed && authority.locked != nil && previous.model != nil &&
 		(previous.model.Profile != authority.locked.Profile || !sameExecutionModel(previous.model, authority.locked)) {
 		return lockedModelConflict()
 	}
 	if !s.modelRequest.concrete() && !s.ModelLocked && s.SessionID == "" && authority.locked == nil {
+		if s.ModelRole != "" {
+			candidate := s.Dispatch
+			if err := resolveDispatchModel(ctx, q, &candidate, authority, declaredProfile); err != nil {
+				return err
+			}
+		}
 		s.model, s.ModelSelection = nil, nil
 		return nil
 	}

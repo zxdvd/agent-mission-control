@@ -256,3 +256,30 @@ func TestQuotedConfirmationSelectsItsOwnPreview(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerReplacesCustomPurposesOnlyAtTheReadRevision(t *testing.T) {
+	_, chat, router := openChat(t, filepath.Join(t.TempDir(), "model-settings.db"), managerchat.Config{
+		Reasoner: reasonerFunc(func(_ context.Context, input managerchat.ReasoningInput) (managerchat.Decision, error) {
+			body := `{"roles":[{"id":"copy-desk","preset_id":"p"}]}`
+			if input.Message.Text == "Save at the revision I read" {
+				body = `{"revision":1,"roles":[{"id":"copy-desk","preset_id":"p"}]}`
+			}
+			return domainDecision("update_model_settings", nil, nil, body), nil
+		}),
+	})
+	chatRequest(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[{"id":"p","profile":"codex","model":"fixture"}]}`, 200, nil)
+	chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
+	runningChat(t, chat)
+	for _, test := range []struct {
+		text  string
+		count int
+	}{{"Save without a revision", 0}, {"Save at the revision I read", 1}} {
+		turn := sendTurn(t, router, fmt.Sprintf("roles-%d", test.count), test.text)
+		waitTurn(t, router, turn.ID, "answered")
+		var settings struct{ Roles []struct{ ID string } }
+		chatRequest(t, router, "GET", "/settings/models", "", 200, &settings)
+		if len(settings.Roles) != test.count || (test.count == 1 && settings.Roles[0].ID != "copy-desk") {
+			t.Fatal(settings)
+		}
+	}
+}

@@ -2,7 +2,7 @@ package cli
 
 var settingsCommands = []command{
 	{name: "settings models get", description: "Read model preferences, presets, and defaults by role.", method: "GET", path: "/settings/models"},
-	{name: "settings models update", description: "Update model policy using the revision from the last read. Use --input for presets and role defaults.",
+	{name: "settings models update", description: "Update model policy using the revision from the last read. Use --input for presets, role defaults, and custom roles.",
 		method: "PATCH", path: "/settings/models", input: true,
 		options: []option{number("revision", "Expected revision from settings models get"), field("guidance", "Model preferences in natural language. Use --guidance= to clear")},
 		example: "pmc settings models update --revision 0 --guidance 'Use a stronger model for independent review' --json"},

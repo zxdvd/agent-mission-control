@@ -43,7 +43,21 @@ type ModelDefaults struct {
 	Reviewer string `json:"reviewer,omitempty"`
 }
 
+type ModelRole struct {
+	ID          string `json:"id"`
+	PresetID    string `json:"preset_id"`
+	Description string `json:"description,omitempty"`
+}
+
+// The saved bindings extend the original defaults JSON. HTTP clients still edit
+// defaults and custom roles independently using the same policy revision.
+type savedModelBindings struct {
+	ModelDefaults
+	Roles []ModelRole `json:"roles,omitempty"`
+}
+
 type ModelPolicy struct {
+	Roles    []ModelRole   `json:"roles"`
 	Revision int           `json:"revision"`
 	Guidance string        `json:"guidance"`
 	Presets  []ModelPreset `json:"presets"`
@@ -51,6 +65,7 @@ type ModelPolicy struct {
 }
 
 type modelPolicyChange struct {
+	Roles    *[]ModelRole   `json:"roles"`
 	Revision *int           `json:"revision"`
 	Guidance *string        `json:"guidance"`
 	Presets  *[]ModelPreset `json:"presets"`
@@ -60,7 +75,7 @@ type modelPolicyChange struct {
 // CurrentModelPolicy returns registered choices and operator guidance separately.
 // Guidance never adds an available model or changes a runtime binding.
 func CurrentModelPolicy(ctx context.Context, q queryer) (ModelPolicy, error) {
-	policy := ModelPolicy{Presets: []ModelPreset{}}
+	policy := ModelPolicy{Presets: []ModelPreset{}, Roles: []ModelRole{}}
 	var presets, defaults string
 	err := q.QueryRowContext(ctx, `SELECT revision,guidance,presets_json,defaults_json
 		FROM execution_model_policy WHERE singleton=1`).Scan(&policy.Revision, &policy.Guidance, &presets, &defaults)
@@ -73,7 +88,9 @@ func CurrentModelPolicy(ctx context.Context, q queryer) (ModelPolicy, error) {
 	if err = json.Unmarshal([]byte(presets), &policy.Presets); err != nil {
 		return ModelPolicy{}, err
 	}
-	err = json.Unmarshal([]byte(defaults), &policy.Defaults)
+	bindings := savedModelBindings{Roles: policy.Roles}
+	err = json.Unmarshal([]byte(defaults), &bindings)
+	policy.Defaults, policy.Roles = bindings.ModelDefaults, bindings.Roles
 	return policy, err
 }
 
@@ -122,6 +139,19 @@ func (p ModelPolicy) validate() error {
 			return err
 		}
 	}
+	usedRoles := make(map[string]bool)
+	for _, role := range p.Roles {
+		if !presetIDPattern.MatchString(role.ID) || builtinModelRole(role.ID) || usedRoles[role.ID] {
+			return invalid("custom model role IDs must be valid unique identifiers distinct from built-in roles")
+		}
+		usedRoles[role.ID] = true
+		if !ids[role.PresetID] {
+			return invalid("each model role must refer to a configured preset")
+		}
+		if strings.ContainsRune(role.Description, 0) || utf8.RuneCountInString(role.Description) > 512 {
+			return invalid("model role description must contain at most 512 characters and no NUL")
+		}
+	}
 	for _, id := range []string{p.Defaults.Manager, p.Defaults.Worker, p.Defaults.Reviewer} {
 		if id != "" && !ids[id] {
 			return invalid("each model default must refer to a configured preset")
@@ -130,18 +160,39 @@ func (p ModelPolicy) validate() error {
 	return nil
 }
 
+func builtinModelRole(role string) bool {
+	return role == "manager" || role == "worker" || role == "reviewer"
+}
+
+func (p ModelPolicy) rolePreset(role string) (string, bool) {
+	switch role {
+	case "manager":
+		return p.Defaults.Manager, true
+	case "worker":
+		return p.Defaults.Worker, true
+	case "reviewer":
+		return p.Defaults.Reviewer, true
+	}
+	for _, custom := range p.Roles {
+		if custom.ID == role {
+			return custom.PresetID, true
+		}
+	}
+	return "", false
+}
+
+func (p ModelPolicy) ValidateModelRole(role string) error {
+	if _, ok := p.rolePreset(role); role != "" && !ok {
+		return invalid("model_role is not registered")
+	}
+	return nil
+}
+
 // ResolvePreset selects an explicit preset or a compatible role default.
 func (p ModelPolicy) ResolvePreset(profile, purpose, requested string) (ModelPreset, error) {
 	selected := requested
 	if selected == "" {
-		switch purpose {
-		case "manager":
-			selected = p.Defaults.Manager
-		case "worker":
-			selected = p.Defaults.Worker
-		case "reviewer":
-			selected = p.Defaults.Reviewer
-		}
+		selected, _ = p.rolePreset(purpose)
 	}
 	if selected == "" {
 		return ModelPreset{}, nil
@@ -153,7 +204,7 @@ func (p ModelPolicy) ResolvePreset(profile, purpose, requested string) (ModelPre
 		if profile == "" || preset.Profile == profile {
 			return preset, nil
 		}
-		if requested != "" {
+		if requested != "" || !builtinModelRole(purpose) {
 			return ModelPreset{}, invalid("model preset belongs to a different runtime profile")
 		}
 		return ModelPreset{}, nil
@@ -175,6 +226,33 @@ func (p ModelPolicy) ResolveModel(profile, model, effort string) (ModelPreset, e
 		}
 	}
 	return ModelPreset{}, invalid("model and effort do not match a configured choice for this runtime; choose a preset")
+}
+
+// Active schedules without a frozen selection resolve their purpose at due time.
+func (p ModelPolicy) checkScheduledRoles(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT json_extract(model_request,'$.model_role'),profile
+		FROM schedules WHERE state='active' AND model_selection=''
+		AND json_extract(model_request,'$.model_role') IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var role, profile string
+		if err := rows.Scan(&role, &profile); err != nil {
+			return err
+		}
+		if role == "" || builtinModelRole(role) {
+			continue
+		}
+		if err := p.ValidateModelRole(role); err != nil {
+			return conflict("an active schedule still uses model role " + role)
+		}
+		if _, err := p.ResolvePreset(profile, role, ""); err != nil {
+			return conflict("model role " + role + " must remain compatible with its active schedule")
+		}
+	}
+	return rows.Err()
 }
 
 type modelPolicyConflict struct{ current ModelPolicy }
@@ -203,17 +281,25 @@ func writeModelPolicy(ctx context.Context, db *sql.DB, change modelPolicyChange)
 		if change.Defaults != nil {
 			next.Defaults = *change.Defaults
 		}
+		if change.Roles != nil {
+			next.Roles = *change.Roles
+		}
 		if err := next.validate(); err != nil {
 			return ModelPolicy{}, err
 		}
-		if next.Guidance == current.Guidance && next.Defaults == current.Defaults && slices.Equal(next.Presets, current.Presets) {
+		if next.Guidance == current.Guidance && next.Defaults == current.Defaults && slices.Equal(next.Presets, current.Presets) && slices.Equal(next.Roles, current.Roles) {
 			return current, nil
+		}
+		if len(current.Roles) > 0 && (!slices.Equal(next.Roles, current.Roles) || !slices.Equal(next.Presets, current.Presets)) {
+			if err := next.checkScheduledRoles(ctx, tx); err != nil {
+				return ModelPolicy{}, err
+			}
 		}
 		next.Revision++
 		_, err = tx.ExecContext(ctx, `INSERT INTO execution_model_policy(singleton,revision,guidance,presets_json,defaults_json)
 			VALUES(1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,
 			guidance=excluded.guidance,presets_json=excluded.presets_json,defaults_json=excluded.defaults_json`,
-			next.Revision, next.Guidance, marshal(next.Presets), marshal(next.Defaults))
+			next.Revision, next.Guidance, marshal(next.Presets), marshal(savedModelBindings{ModelDefaults: next.Defaults, Roles: next.Roles}))
 		return next, err
 	})
 }

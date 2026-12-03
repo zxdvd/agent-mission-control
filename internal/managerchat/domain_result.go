@@ -19,7 +19,7 @@ func containsPrivateValue(value string) bool {
 }
 
 func requestSecureForm(request Request) string {
-	values := []string{request.Text, request.ProjectID, request.CWD, request.ModelPreset, request.Model, request.ModelEffort, request.ModelReason}
+	values := []string{request.Text, request.ProjectID, request.CWD, request.ModelRole, request.ModelPreset, request.Model, request.ModelEffort, request.ModelReason}
 	if request.Focus != nil {
 		values = append(values, request.Focus.ID)
 	}

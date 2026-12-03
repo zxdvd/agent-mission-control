@@ -19,7 +19,7 @@ func changedFieldsReceipt(current job, operation string, body []byte, result jso
 	case "update_model_settings":
 		fields = []receiptField{
 			{"guidance", "Model guidance", "模型使用偏好"}, {"presets", "Model presets", "模型预设"},
-			{"defaults", "Role defaults", "角色默认预设"},
+			{"defaults", "Role defaults", "角色默认预设"}, {"roles", "Custom model purposes", "自定义模型用途"},
 		}
 	case "update_runtime_concurrency":
 		fields = []receiptField{{"work", "Work slots", "普通执行槽"}, {"urgent", "Urgent slots", "紧急执行槽"}}
