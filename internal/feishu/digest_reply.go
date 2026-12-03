@@ -42,16 +42,38 @@ func (b *Bridge) receiveDigestReply(ctx context.Context, tx *sql.Tx, current bin
 		FROM feishu_digests d JOIN feishu_bindings b ON d.binding_id=b.id
 		WHERE b.app_id=? AND b.chat_id=? AND d.message_id<>'' AND d.message_id IN (?,?)
 		ORDER BY (d.message_id=?) DESC LIMIT 1`, current.ID, b.appID, msg.ChatID, msg.ParentID, msg.RootID, msg.ParentID).Scan(&raw, &active)
+	var unknown bool
 	if errors.Is(err, sql.ErrNoRows) {
-		// A card can be visible in Feishu before its HTTP receipt reaches SQLite.
-		// Let Feishu redeliver the quote instead of dispatching it to the wrong Run.
+		// Feishu may have shown a card before its receipt reached SQLite. Retry the
+		// incoming quote while that receipt can still arrive.
 		var inFlight bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feishu_digests d JOIN feishu_bindings b ON b.id=d.binding_id
-            WHERE b.id=? AND b.digest_since=d.generation AND d.first_attempt_at<>'' AND d.message_id='' AND NOT d.abandoned)`, current.ID).Scan(&inFlight)
-		if inFlight && err == nil {
-			err = errors.New("awaiting Feishu card receipt")
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feishu_digests
+   WHERE binding_id=? AND first_attempt_at<>'' AND message_id='' AND NOT abandoned),
+   EXISTS(SELECT 1 FROM feishu_digests d JOIN feishu_bindings b ON b.id=d.binding_id
+   WHERE b.app_id=? AND b.chat_id=? AND d.abandoned AND d.first_attempt_at<>'' AND d.message_id='' AND NOT d.confirmed_rejection)`, current.ID, b.appID, msg.ChatID).Scan(&inFlight, &unknown)
+		if err != nil {
+			return false, err
 		}
-		return false, err
+		if inFlight {
+			return false, errors.New("awaiting Feishu card receipt")
+		}
+		if !unknown {
+			return false, nil
+		}
+		// A known ordinary parent is still safe to delegate. For an unrecognized
+		// parent in this chat we cannot infer the provider's message ID from a UUID.
+		parent := msg.ParentID
+		if parent == "" {
+			parent = msg.RootID
+		}
+		var known bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feishu_inbox i JOIN feishu_bindings b ON b.id=i.binding_id
+   WHERE b.app_id=? AND b.chat_id=? AND i.message_id=?)
+   OR EXISTS(SELECT 1 FROM feishu_outbox o JOIN feishu_inbox i USING(app_id,message_id) JOIN feishu_bindings b ON b.id=i.binding_id
+   WHERE b.app_id=? AND b.chat_id=? AND o.reply_id=? AND o.sent_at<>'')`, b.appID, msg.ChatID, parent, b.appID, msg.ChatID, parent).Scan(&known)
+		if err != nil || known {
+			return false, err
+		}
 	}
 	if err != nil {
 		return false, err
@@ -60,6 +82,9 @@ func (b *Bridge) receiveDigestReply(ctx context.Context, tx *sql.Tx, current bin
 		return true, err
 	}
 	reply := func(text string) (bool, error) { return true, b.addReply(ctx, tx, msg.ID, "result", text, now) }
+	if unknown {
+		return reply("无法核对此引用的原消息。请在工作台处理原事项。如需新派工，请直接发一条消息。")
+	}
 	if !active {
 		return reply("此卡片的提醒绑定已停用，请使用当前群的新卡片。")
 	}

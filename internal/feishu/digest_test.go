@@ -2,13 +2,17 @@ package feishu_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/feishu"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 	"github.com/zxdvd/agent-mission-control/internal/mission"
@@ -194,5 +198,233 @@ func TestDigestBoundedWindowsAndSwitchingGroups(t *testing.T) {
 	var request managerchat.Request
 	if err := json.Unmarshal([]byte(payload), &request); err != nil || request.Focus == nil || request.Focus.Kind != "update" {
 		t.Fatalf("single quote lost its source: %+v %v", request, err)
+	}
+}
+
+func startReminderGroup(t *testing.T, bridge *feishu.Bridge, api http.Handler, group string) string {
+	t.Helper()
+	pair(t, bridge, api, group, "pair-"+group)
+	binding := items(t, api, "/feishu/bindings")[0].(map[string]any)["id"].(string)
+	call(t, api, "PUT", "/feishu/bindings/"+binding+"/digest", map[string]any{"enabled": true, "revision": 1}, 200)
+	return binding
+}
+
+func digestDomain(t *testing.T, db *sql.DB) (http.Handler, string) {
+	t.Helper()
+	router := chi.NewRouter()
+	ledger.Register(router, db)
+	mission.Register(router, db)
+	work := call(t, router, "POST", "/work", map[string]string{"title": "Delivery"}, 201)["id"].(string)
+	return router, work
+}
+
+func digestQuestion(t *testing.T, router http.Handler, work, text string) string {
+	t.Helper()
+	return call(t, router, "POST", "/attentions", map[string]string{"target_type": "work", "target_id": work, "question": text}, 201)["id"].(string)
+}
+
+func tickDigest(t *testing.T, bridge *feishu.Bridge, at time.Time) {
+	t.Helper()
+	if err := feishu.DeliverDigest(bridge, t.Context(), at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Commit an assembled card at the same durable boundary used by older servers.
+func freezeDigest(t *testing.T, db *sql.DB, at time.Time) {
+	t.Helper()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := feishu.PrepareDigest(t.Context(), tx, "app", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreparedDigestAfterBindingSwitch(t *testing.T) {
+	wire := &transportFixture{appID: "app"}
+	db, bridge, api := openBridge(t, filepath.Join(t.TempDir(), "switch.db"), wire)
+	defer db.Close()
+	router, work := digestDomain(t, db)
+	startReminderGroup(t, bridge, api, "old")
+	digestQuestion(t, router, work, "Only old group")
+	at := time.Now().Add(6 * time.Minute)
+	freezeDigest(t, db, at)
+	startReminderGroup(t, bridge, api, "new")
+	digestQuestion(t, router, work, "Only new group")
+	tickDigest(t, bridge, at.Add(time.Minute))
+	cards := wire.recorded("new")
+	if len(wire.recorded("old")) != 0 || len(cards) != 1 || !strings.Contains(cards[0].text, "Only new group") || strings.Contains(cards[0].text, "Only old group") {
+		t.Fatalf("wrong destination or payload: %v, %v", wire.recorded("old"), cards)
+	}
+}
+
+func TestPreparedDigestAfterHumanAnswer(t *testing.T) {
+	wire := &transportFixture{appID: "app"}
+	db, bridge, api := openBridge(t, filepath.Join(t.TempDir(), "digest.db"), wire)
+	defer db.Close()
+	router, work := digestDomain(t, db)
+	startReminderGroup(t, bridge, api, "group")
+	old := digestQuestion(t, router, work, "Already answered")
+	live := digestQuestion(t, router, work, "Still pending")
+	call(t, router, "POST", "/updates", map[string]string{"kind": "result", "summary": "Keep this result"}, 201)
+	freezeDigest(t, db, time.Now().Add(6*time.Minute))
+	call(t, router, "PATCH", "/attentions/"+old, map[string]any{"state": "resolved", "answer": "Done", "expected_revision": 1}, 200)
+	tickDigest(t, bridge, time.Now().Add(7*time.Minute))
+	if got := len(wire.recorded("group")); got != 1 {
+		t.Fatalf("sent %d cards, want 1", got)
+	}
+	card := wire.recorded("group")[0]
+	if strings.Contains(card.text, "Already answered") || !strings.Contains(card.text, "Still pending") || !strings.Contains(card.text, "Keep this result") {
+		t.Fatalf("stale or missing item in mixed card: %s", card.text)
+	}
+	msg := event("decide", "group", "1 决定 Yes")
+	msg.ParentID = "om_card_" + card.uuid
+	receive(t, bridge, msg)
+	if got := call(t, router, "GET", "/attentions/"+live, nil, 200); got["answer"] != "Yes" {
+		t.Fatalf("renumbered quote: %v", got)
+	}
+}
+
+func TestDigestRetryAfterRestart(t *testing.T) {
+	for _, change := range []string{"unchanged", "answered", "revised", "switched"} {
+		t.Run(change, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "restart.db")
+			wire := &transportFixture{appID: "app", failOnce: "first"}
+			db, bridge, api := openBridge(t, path, wire)
+			router, work := digestDomain(t, db)
+			binding := startReminderGroup(t, bridge, api, "first")
+			id := digestQuestion(t, router, work, "Original question")
+			result := call(t, router, "POST", "/updates", map[string]string{"kind": "result", "summary": "Independent result"}, 201)["id"].(string)
+			at := time.Now().Add(6 * time.Minute)
+			tickDigest(t, bridge, at)
+			calls := wire.recorded("first")
+			if len(calls) != 1 {
+				t.Fatalf("expected one uncertain send, got %v", calls)
+			}
+			original := calls[0]
+			// Replay the same queued occurrence while delivery is uncertain.
+			for range 2 {
+				if _, err := db.Exec("INSERT OR IGNORE INTO feishu_digest_pending(binding_id,kind,source) VALUES(?,'update',?)", binding, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch change {
+			case "answered":
+				call(t, router, "PATCH", "/attentions/"+id, map[string]any{"state": "resolved", "answer": "Recorded", "expected_revision": 1}, 200)
+			case "revised":
+				call(t, router, "PATCH", "/attentions/"+id, map[string]any{"question": "Revised question", "expected_revision": 1}, 200)
+			case "switched":
+				startReminderGroup(t, bridge, api, "second")
+				digestQuestion(t, router, work, "New group only")
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			db, bridge, _ = openBridge(t, path, wire)
+			defer db.Close()
+			tickDigest(t, bridge, at.Add(2*time.Second))
+			if change == "answered" || change == "revised" {
+				// A replay can also reach the pending table after the uncertain card was retired.
+				if _, err := db.Exec("INSERT OR IGNORE INTO feishu_digest_pending(binding_id,kind,source) VALUES(?,'update',?)", binding, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tickDigest(t, bridge, at.Add(10*time.Minute))
+			after := wire.recorded("first")
+			var receipt string
+			var attempts int
+			if err := db.QueryRow("SELECT message_id,attempts FROM feishu_digests WHERE uuid=?", original.uuid).Scan(&receipt, &attempts); err != nil {
+				t.Fatal(err)
+			}
+			if change == "unchanged" {
+				if len(after) != 2 || after[1] != original || receipt != "om_card_"+original.uuid || attempts != 2 {
+					t.Fatalf("retry changed identity or content: %v / %q / %d", after, receipt, attempts)
+				}
+				return
+			}
+			if attempts != 1 || receipt != "" {
+				t.Fatalf("obsolete original retried or marked delivered: %d / %q", attempts, receipt)
+			}
+			quote := event("uncertain", "first", "2 继续跟进")
+			quote.ParentID = "om_card_" + original.uuid
+			receive(t, bridge, quote)
+			var delegated int
+			if err := db.QueryRow("SELECT count(*) FROM feishu_inbox WHERE message_id=? AND pending_id IS NOT NULL", quote.ID).Scan(&delegated); err != nil || delegated != 0 {
+				t.Fatalf("uncertain quote created a Manager dispatch: %d, %v", delegated, err)
+			}
+			if change == "answered" {
+				var hint string
+				if err := db.QueryRow("SELECT text FROM feishu_outbox WHERE message_id=?", quote.ID).Scan(&hint); err != nil || !strings.Contains(hint, "无法核对") {
+					t.Fatalf("ambiguous quote feedback: %q / %v", hint, err)
+				}
+				plain := event("new-job", "first", "New work")
+				receive(t, bridge, plain)
+				ordinaryQuote := event("known-quote", "first", "Follow up")
+				ordinaryQuote.ParentID = plain.ID
+				receive(t, bridge, ordinaryQuote)
+				var dispatched int
+				if err := db.QueryRow("SELECT count(*) FROM feishu_inbox WHERE message_id IN (?,?) AND pending_id IS NOT NULL", plain.ID, ordinaryQuote.ID).Scan(&dispatched); err != nil || dispatched != 2 {
+					t.Fatalf("ordinary group dispatches: %d / %v", dispatched, err)
+				}
+			}
+			if change == "revised" {
+				if len(after) != 2 || after[1].uuid == original.uuid || !strings.Contains(after[1].text, "Revised question") || strings.Contains(after[1].text, "Independent result") {
+					t.Fatalf("new revision mixed with a replay: %v", after)
+				}
+			} else if len(after) != 1 {
+				t.Fatalf("obsolete or duplicate notification: %+v", after)
+			}
+			if change == "switched" {
+				newGroup := wire.recorded("second")
+				if len(newGroup) != 1 || !strings.Contains(newGroup[0].text, "New group only") || strings.Contains(newGroup[0].text, "Original question") || strings.Contains(newGroup[0].text, "Independent result") {
+					t.Fatalf("wrong binding payload: %+v", newGroup)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenArtifactQuestionSurvivesIdentityMerge(t *testing.T) {
+	wire := &transportFixture{appID: "app"}
+	db, bridge, api := openBridge(t, filepath.Join(t.TempDir(), "merge.db"), wire)
+	defer db.Close()
+	router, _ := digestDomain(t, db)
+	startReminderGroup(t, bridge, api, "group")
+	artifact := func(uri string) string {
+		return call(t, router, "POST", "/artifacts", map[string]string{"uri": uri}, 201)["id"].(string)
+	}
+	old := artifact("https://example.org/old/item")
+	current := artifact("https://example.org/new/item")
+	id := call(t, router, "POST", "/attentions", map[string]string{"target_type": "artifact", "target_id": old, "question": "Choose owner"}, 201)["id"].(string)
+	at := time.Now().Add(6 * time.Minute)
+	freezeDigest(t, db, at)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := mission.RepointArtifact(t.Context(), tx, old, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	tickDigest(t, bridge, at)
+	tickDigest(t, bridge, at.Add(6*time.Minute))
+	cards := wire.recorded("group")
+	if len(cards) != 1 {
+		t.Fatalf("open question after merge: got %d cards", len(cards))
+	}
+	msg := event("answer", "group", "决定 Sam")
+	msg.ParentID = "om_card_" + cards[0].uuid
+	receive(t, bridge, msg)
+	if got := call(t, router, "GET", "/attentions/"+id, nil, 200); got["answer"] != "Sam" || got["target_id"] != current {
+		t.Fatalf("incorrect target or frozen revision: %v", got)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
@@ -79,6 +80,19 @@ func digestCard(items []digestItem) (string, error) {
 	return string(raw), err
 }
 
+// A queue replay can arrive after a mixed card was retired with no receipt.
+// Only the same fact in this binding generation is covered by that attempt.
+func attemptedWithoutReceipt(ctx context.Context, tx *sql.Tx, binding, generation string, item digestItem) (bool, error) {
+	var exists bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+  SELECT 1 FROM feishu_digests d, json_each(d.items) j
+  WHERE d.binding_id=? AND d.generation=? AND d.abandoned AND d.first_attempt_at<>'' AND d.message_id='' AND NOT d.confirmed_rejection
+   AND j.value->>'$.Kind'=? AND j.value->>'$.Source'=? AND j.value->>'$.Revision'=?
+   AND j.value->>'$.Work'=? AND j.value->>'$.Label'=? AND j.value->>'$.Detail'=?)`,
+		binding, generation, item.Kind, item.Source, item.Revision, item.Work, item.Label, item.Detail).Scan(&exists)
+	return exists, err
+}
+
 func prepareDigest(ctx context.Context, tx *sql.Tx, app string, at time.Time) error {
 	var binding, generation string
 	err := tx.QueryRowContext(ctx, `SELECT id,digest_since FROM feishu_bindings b WHERE app_id=? AND enabled AND unbound_at=''
@@ -112,7 +126,13 @@ func prepareDigest(ctx context.Context, tx *sql.Tx, app string, at time.Time) er
 		}
 		i.Detail = managerchat.NotificationExcerpt(i.Detail, 320)
 		i.Title = managerchat.NotificationExcerpt(i.Title, 72)
-		items = append(items, i)
+		covered, err := attemptedWithoutReceipt(ctx, tx, binding, generation, i)
+		if err != nil {
+			return err
+		}
+		if !covered {
+			items = append(items, i)
+		}
 		keys = append(keys, seq)
 	}
 	if err := rows.Err(); err != nil {
@@ -127,68 +147,136 @@ func prepareDigest(ctx context.Context, tx *sql.Tx, app string, at time.Time) er
 		if _, err = tx.ExecContext(ctx, `INSERT INTO feishu_digests(uuid,binding_id,generation,items,next_attempt_at) VALUES(?,?,?,?,?)`, id, binding, generation, string(raw), stamp(at)); err != nil {
 			return err
 		}
-		for _, seq := range keys {
-			if _, err = tx.ExecContext(ctx, "DELETE FROM feishu_digest_pending WHERE seq=?", seq); err != nil {
-				return err
-			}
+	}
+	for _, seq := range keys {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM feishu_digest_pending WHERE seq=?", seq); err != nil {
+			return err
 		}
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE feishu_bindings SET digest_due=? WHERE id=?", stamp(at.Add(digestInterval)), binding)
 	return err
 }
 
-func (b *Bridge) deliverDigest(ctx context.Context, at time.Time) error {
-	b.delivery.Lock()
-	defer b.delivery.Unlock()
-	_, err := inTx(ctx, b.db, func(tx *sql.Tx) (struct{}, error) { return struct{}{}, prepareDigest(ctx, tx, b.appID, at) })
-	if err != nil {
-		return err
+type digestAttempt struct {
+	uuid, binding, chat, card string
+}
+
+// currentDigestItems refreshes an unused snapshot. After an attempt, retain
+// only entries whose original payload and reply target are still valid.
+func currentDigestItems(ctx context.Context, tx *sql.Tx, binding string, items []digestItem, attempted bool) ([]digestItem, error) {
+	valid := make([]digestItem, 0, len(items))
+	for _, item := range items {
+		current := item
+		err := tx.QueryRowContext(ctx, `SELECT f.revision,f.work_id,COALESCE(w.title,''),f.priority,f.label,f.detail
+			FROM feishu_digest_sources f LEFT JOIN work_items w ON w.id=f.work_id WHERE f.kind=? AND f.source=?`, item.Kind, item.Source).Scan(&current.Revision, &current.Work, &current.Title, &current.Priority, &current.Label, &current.Detail)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		current.Title = managerchat.NotificationExcerpt(current.Title, 72)
+		current.Detail = managerchat.NotificationExcerpt(current.Detail, 320)
+		if attempted {
+			if current.Kind == "attention" && current.Revision != item.Revision {
+				// An artifact merge can advance an open question without a new queue event.
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO feishu_digest_pending(binding_id,kind,source) VALUES(?,?,?)`, binding, item.Kind, item.Source); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			// Display title edits and unrelated Work revisions leave the reply target intact.
+			current.Title = item.Title
+			if item.Kind == "work" {
+				current.Revision = item.Revision
+			}
+			if current != item {
+				continue
+			}
+		}
+		valid = append(valid, current)
+		// An occurrence of this same current fact is already covered by the snapshot.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM feishu_digest_pending WHERE binding_id=? AND kind=? AND source=?`, binding, item.Kind, item.Source); err != nil {
+			return nil, err
+		}
 	}
-	var uuid, chat, raw, first, binding string
+	return valid, nil
+}
+
+// claimDigest validates the frozen reply targets and records the attempt together.
+// A change committed after this boundary cannot recall an in-flight request.
+func claimDigest(ctx context.Context, tx *sql.Tx, app string, at time.Time) (*digestAttempt, error) {
+	var send digestAttempt
+	var raw, first string
 	var attempts int
-	err = b.db.QueryRowContext(ctx, `SELECT d.uuid,b.chat_id,d.items,d.first_attempt_at,d.attempts,b.id FROM feishu_digests d
+	err := tx.QueryRowContext(ctx, `SELECT d.uuid,b.chat_id,d.items,d.first_attempt_at,d.attempts,b.id FROM feishu_digests d
 		JOIN feishu_bindings b ON b.id=d.binding_id AND b.digest_since=d.generation
-		WHERE b.app_id=? AND b.enabled AND b.unbound_at='' AND d.message_id='' AND NOT d.abandoned AND d.next_attempt_at<=?
-		ORDER BY d.next_attempt_at LIMIT 1`, b.appID, stamp(at)).Scan(&uuid, &chat, &raw, &first, &attempts, &binding)
+		WHERE b.app_id=? AND b.id IN (SELECT id FROM feishu_digest_group) AND d.message_id='' AND NOT d.abandoned AND d.next_attempt_at<=?
+		ORDER BY d.next_attempt_at LIMIT 1`, app, stamp(at)).Scan(&send.uuid, &send.chat, &raw, &first, &attempts, &send.binding)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
-	}
-	if first != "" && first <= stamp(at.Add(-replyWindow)) {
-		_, err = b.db.ExecContext(ctx, "UPDATE feishu_digests SET abandoned=1 WHERE uuid=?", uuid)
-		return err
+		return nil, err
 	}
 	var items []digestItem
 	if err = json.Unmarshal([]byte(raw), &items); err != nil {
-		return err
+		return nil, err
 	}
-	card, err := digestCard(items)
+	valid, err := currentDigestItems(ctx, tx, send.binding, items, first != "")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = b.db.ExecContext(ctx, `UPDATE feishu_digests SET attempts=attempts+1,next_attempt_at=?,
-		first_attempt_at=CASE WHEN first_attempt_at='' THEN ? ELSE first_attempt_at END WHERE uuid=?`, stamp(at.Add(time.Second<<min(attempts, 8))), stamp(at), uuid)
+	if len(valid) == 0 || first != "" && (len(valid) != len(items) || first <= stamp(at.Add(-replyWindow))) {
+		// A transport error can mean that the original card is already visible.
+		// Preserve its UUID and numbering. Only a transport receipt proves delivery.
+		_, err = tx.ExecContext(ctx, "UPDATE feishu_digests SET abandoned=1 WHERE uuid=?", send.uuid)
+		return nil, err
+	}
+	if first == "" && !slices.Equal(valid, items) {
+		data, err := json.Marshal(valid)
+		if err != nil {
+			return nil, err
+		}
+		raw = string(data)
+	}
+	send.card, err = digestCard(valid)
 	if err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE feishu_digests SET items=?,attempts=attempts+1,next_attempt_at=?,
+		first_attempt_at=CASE WHEN first_attempt_at='' THEN ? ELSE first_attempt_at END WHERE uuid=?`, raw, stamp(at.Add(time.Second<<min(attempts, 8))), stamp(at), send.uuid)
+	return &send, err
+}
+
+func (b *Bridge) deliverDigest(ctx context.Context, at time.Time) error {
+	b.delivery.Lock()
+	defer b.delivery.Unlock()
+	send, err := inTx(ctx, b.db, func(tx *sql.Tx) (*digestAttempt, error) {
+		if err := prepareDigest(ctx, tx, b.appID, at); err != nil {
+			return nil, err
+		}
+		return claimDigest(ctx, tx, b.appID, at)
+	})
+	if err != nil || send == nil {
 		return err
 	}
 	call, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	message, sendErr := b.transport.SendCard(call, chat, card, uuid)
+	message, sendErr := b.transport.SendCard(call, send.chat, send.card, send.uuid)
 	if sendErr != nil || message == "" {
 		if permanentDeliveryError(sendErr) {
-			_, err = b.db.ExecContext(ctx, "UPDATE feishu_digests SET abandoned=1 WHERE uuid=?", uuid)
+			_, err = b.db.ExecContext(ctx, "UPDATE feishu_digests SET abandoned=1,confirmed_rejection=(attempts=1) WHERE uuid=?", send.uuid)
 		}
 		return err
 	}
 	commit, finish := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer finish()
 	_, err = inTx(commit, b.db, func(tx *sql.Tx) (struct{}, error) {
-		if _, err := tx.ExecContext(commit, "UPDATE feishu_digests SET message_id=? WHERE uuid=?", message, uuid); err != nil {
+		if _, err := tx.ExecContext(commit, "UPDATE feishu_digests SET message_id=? WHERE uuid=?", message, send.uuid); err != nil {
 			return struct{}{}, err
 		}
-		_, err := tx.ExecContext(commit, "UPDATE feishu_bindings SET digest_due=? WHERE id=?", stamp(at.Add(digestInterval)), binding)
+		_, err := tx.ExecContext(commit, "UPDATE feishu_bindings SET digest_due=? WHERE id=?", stamp(at.Add(digestInterval)), send.binding)
 		return struct{}{}, err
 	})
 	return err
