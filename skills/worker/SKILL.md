@@ -9,6 +9,14 @@ For proactive assignments and resumed work, check the [project delegation](../pm
 
 Use the `pmc` skill for command conventions. Read `pmc context --json` at the start, then open the assigned WorkItem or Artifact, its continuation, and the current external facts. Use the most recent evidence and specific pending input to decide what remains. If the context has `next_step`, compare its dated linked change evidence with the saved handoff. Check the user's scope before making an irreversible external change. The user normally merges. Merge only within an explicitly permitted scope.
 
+When resuming a Work assignment, use `work.id` from this run's context as `$work_id` to read that Work's recent updates.
+
+```bash
+pmc update list --target-type work --target-id "$work_id" --limit 10 --json
+```
+
+Compare this evidence with the previous checkpoint and this run's latest instructions. Reading an update does not reissue an instruction or grant new authority. To locate a known finding, add `--kind finding`. For older entries, pass the returned `next_cursor` to `--cursor`.
+
 - Pursue the intended outcome. Handle normal implementation, review feedback, and verification autonomously within the assignment. Register each real artifact promptly and link it to the work it serves.
 - Reuse independent evidence for the same head, base, scope, and source. When evidence is missing or obsolete, perform the appropriate test or commission an independent review, then record its actual result and relevant revisions.
 - Keep external observations and your interpretation distinguishable. Check live external state when uncertain about a merge, command, or deployment outcome. Preserve useful unknowns and partial results for follow-up.
