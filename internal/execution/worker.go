@@ -717,16 +717,17 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 			return empty, recordRunFailure(ctx, tx, r, "failed", e.channelError, true)
 		}
 		if t.ExitCode == nil || *t.ExitCode != 0 || !e.completed || e.failed || e.nativeID == "" {
-			errReason = "Process ended without confirmed successful Harness completion"
-			if required != "" {
-				switch {
-				case e.missingThread == required:
-					errReason = "Codex could not find the original thread history in its session store"
-				case e.nativeID == "":
-					errReason = "Codex ended without reporting the required original thread"
-				default:
-					errReason = "Codex reported the original thread but did not confirm successful completion"
-				}
+			switch {
+			case required != "" && e.missingThread == required:
+				errReason = "Codex could not find the original thread history in its session store"
+			case required != "" && e.nativeID == "":
+				errReason = "Codex ended without reporting the required original thread"
+			case e.codexFailure != "":
+				errReason = e.codexFailure
+			case required != "":
+				errReason = "Codex reported the original thread but did not confirm successful completion"
+			default:
+				errReason = "Process ended without confirmed successful Harness completion"
 			}
 			if t.ExitCode != nil {
 				errReason = fmt.Sprintf("%s (exit %d)", errReason, *t.ExitCode)

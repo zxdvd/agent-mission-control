@@ -375,9 +375,10 @@ func (c runtimeConfig) prepare(ctx context.Context, plan launchPlan, policy *Mod
 	evidence := shellQuote(filepath.Join(dir, "evidence.jsonl"))
 	start := shellQuote(filepath.Join(dir, "started"))
 	script.WriteString("mkfifo -- " + fifo + " || exit 125\n")
-	script.WriteString("printf 1 > " + start + " || exit 125\n")
+	script.WriteString("capture() {\n")
 	if plan.requiredNativeID == "" {
-		script.WriteString(`awk '/"type"[[:space:]]*:[[:space:]]*"(thread.started|turn.completed|turn.failed|session|final)"/ { print >> evidence; fflush(evidence) } { print; fflush() }' evidence=` + evidence + " < " + fifo + " &\n")
+		script.WriteString(`awk '/"type"[[:space:]]*:[[:space:]]*"(thread.started|turn.completed|turn.failed|session|final)"/ { print >> evidence; fflush(evidence) } { print; fflush() }' evidence="$1"
+`)
 	} else {
 		// Read one complete line at a time. Some awk implementations buffer a
 		// pipe until it fills, hiding short startup reports from live attempts.
@@ -385,22 +386,38 @@ func (c runtimeConfig) prepare(ctx context.Context, plan launchPlan, policy *Mod
   case "$line" in
     *'"thread.started"'*|*'"turn.completed"'*|*'"turn.failed"'*)
       if printf '%s\n' "$line" | grep -Eq '"type"[[:space:]]*:[[:space:]]*"(thread[.]started|turn[.](completed|failed))"'; then
-        printf '%s\n' "$line" >> ` + evidence + `
+        printf '%s\n' "$line" >> "$1"
       fi ;;
     ` + shellQuote("Error: thread/resume: thread/resume failed: no rollout found for thread id "+plan.requiredNativeID+" (code -32600)") + `)
-      printf '%s\n' "$line" >> ` + evidence + ` ;;
+      printf '%s\n' "$line" >> "$1" ;;
   esac
   printf '%s\n' "$line"
-done < ` + fifo + " &\n")
+done
+`)
 	}
+	script.WriteString("}\n")
+	output := fifo + " 2>&1"
+	cleanup := fifo
+	marker := "1"
+	if r.Role == "worker" && r.Profile == "codex" {
+		marker = codexStdoutMarker
+		errFIFO := shellQuote(filepath.Join(dir, "stderr.fifo"))
+		errEvidence := shellQuote(filepath.Join(dir, "stderr-evidence.jsonl"))
+		script.WriteString("mkfifo -- " + errFIFO + " || exit 125\n")
+		script.WriteString("capture " + errEvidence + " < " + errFIFO + " >&2 &\n")
+		output = fifo + " 2> " + errFIFO
+		cleanup += " " + errFIFO
+	}
+	script.WriteString("printf %s " + shellQuote(marker) + " > " + start + " || exit 125\n")
+	script.WriteString("capture " + evidence + " < " + fifo + " &\n")
 	for i, arg := range args {
 		if i != 0 {
 			script.WriteByte(' ')
 		}
 		script.WriteString(shellQuote(arg))
 	}
-	script.WriteString(" > " + fifo + " 2>&1\n")
-	script.WriteString("status=$?\nwait\nrm -f -- " + fifo + "\nexit \"$status\"\n")
+	script.WriteString(" > " + output + "\n")
+	script.WriteString("status=$?\nwait\nrm -f -- " + cleanup + "\nexit \"$status\"\n")
 	if err := os.WriteFile(path, []byte(script.String()), 0600); err != nil {
 		return "", err
 	}
@@ -419,11 +436,15 @@ func (c runtimeConfig) launch(ctx context.Context, r Run, script string) (termin
 	return terminal, err
 }
 
+// Older launch scripts recorded combined stdout and stderr under a "1" marker.
+const codexStdoutMarker = "codex-json-stdout"
+
 type runtimeEvidence struct {
 	nativeID           string
 	conflictingThreads bool
 	missingThread      string
 	channelError       string
+	codexFailure       string
 	started            bool
 	completed          bool
 	failed             bool
@@ -431,26 +452,36 @@ type runtimeEvidence struct {
 
 func (c runtimeConfig) evidence(r Run) runtimeEvidence {
 	dir := attemptPath(c, r)
-	_, err := os.Stat(filepath.Join(dir, "started"))
+	marker, err := os.ReadFile(filepath.Join(dir, "started"))
 	evidence := runtimeEvidence{started: err == nil}
-	file, err := os.Open(filepath.Join(dir, "evidence.jsonl"))
+	workerJSON := r.Profile == "codex" && r.Role == "worker" && string(marker) == codexStdoutMarker
+	if workerJSON {
+		evidence.readEvents(filepath.Join(dir, "stderr-evidence.jsonl"), r.Profile, false)
+	}
+	evidence.readEvents(filepath.Join(dir, "evidence.jsonl"), r.Profile, workerJSON)
+	return evidence
+}
+
+func (evidence *runtimeEvidence) readEvents(path, profile string, codexStdout bool) {
+	file, err := os.Open(path)
 	if err != nil {
-		return evidence
+		return
 	}
 	defer file.Close()
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
 	for scanner.Scan() {
 		var event struct {
-			Type      string `json:"type"`
-			ThreadID  string `json:"thread_id"`
-			SessionID string `json:"sessionId"`
+			Error     json.RawMessage `json:"error"`
+			Type      string          `json:"type"`
+			ThreadID  string          `json:"thread_id"`
+			SessionID string          `json:"sessionId"`
 			Reason    struct {
 				Kind string `json:"kind"`
 			} `json:"reason"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
-			if r.Profile == "codex" {
+			if profile == "codex" {
 				line, found := strings.CutPrefix(scanner.Text(), "Error: thread/resume: thread/resume failed: no rollout found for thread id ")
 				if thread, ok := strings.CutSuffix(line, " (code -32600)"); found && ok {
 					evidence.missingThread = thread
@@ -460,30 +491,32 @@ func (c runtimeConfig) evidence(r Run) runtimeEvidence {
 		}
 		switch event.Type {
 		case "thread.started":
-			if r.Profile == "codex" {
+			if profile == "codex" {
 				if evidence.nativeID != "" && event.ThreadID != evidence.nativeID {
 					evidence.conflictingThreads = true
 				}
 				evidence.nativeID = event.ThreadID
 			}
 		case "session":
-			if r.Profile == "dsh" {
+			if profile == "dsh" {
 				evidence.nativeID = event.SessionID
 			}
 		case "turn.completed":
-			if r.Profile == "codex" {
+			if profile == "codex" {
 				evidence.completed = true
 			}
 		case "turn.failed":
-			if r.Profile == "codex" {
+			if profile == "codex" {
 				evidence.failed = true
+				if codexStdout {
+					evidence.codexFailure = codexFailureReason(event.Error)
+				}
 			}
 		case "final":
-			if r.Profile == "dsh" {
+			if profile == "dsh" {
 				evidence.completed = event.Reason.Kind == "completed"
 				evidence.failed = !evidence.completed
 			}
 		}
 	}
-	return evidence
 }
