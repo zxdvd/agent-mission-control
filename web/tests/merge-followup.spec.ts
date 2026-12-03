@@ -388,6 +388,7 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     await expect(row.getByRole('button', { name: /移除产物关系/ })).toHaveCount(0)
     await workDetail.getByRole('button', { name: '产物与证据', exact: true }).click()
     await expect(waitButton).toBeEnabled()
+    await row.getByText('证据与关系', { exact: true }).click()
     await expect(row.getByRole('button', { name: /移除产物关系/ })).toBeVisible()
     const create = page.waitForResponse(response => response.url().endsWith('/api/v1/schedules') && response.request().method() === 'POST')
     await waitButton.click()

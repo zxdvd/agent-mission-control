@@ -69,13 +69,13 @@ export function Tag({ children, color = '', icon, title }: { children: ReactNode
   return <span className={`tag ${color}`.trim()} title={title}>{icon && <Icon name={icon} size="sm" />}{children}</span>
 }
 
-export function ReviewNext({ artifact }: { artifact: Artifact }) {
+export function ReviewNext({ artifact, compact = false }: { artifact: Artifact; compact?: boolean }) {
   const d = artifact.delivery
   if (d.merge !== 'open') return null
   const steps: Record<string, string> = {
     merge_conflict: '合并冲突', rebase_required: '需要 rebase', changes_requested: '评审要求修改', unresolved_discussion: '行内讨论待处理',
-    waiting_review: artifact.kind === 'gerrit_change' ? '等人评审（Code-Review）' : '等人评审',
-    waiting_checks: artifact.kind === 'gerrit_change' ? '等必需检查（Verified）' : '等必需检查',
+    waiting_review: !compact && artifact.kind === 'gerrit_change' ? '等人评审（Code-Review）' : '等人评审',
+    waiting_checks: !compact && artifact.kind === 'gerrit_change' ? '等必需检查（Verified）' : '等必需检查',
     ci_in_progress: 'CI 运行中', ci_failed: 'CI 未通过', ready: '已满足合并条件', unknown: '提交条件待同步',
   }
   const personal: Record<string, string> = { review_satisfied: '外部评审已满足', reviewed: '我已审过此版本', re_review: '新版本待我重审', awaiting_review: '当前版本待我评审' }
@@ -118,6 +118,19 @@ export function DeliveryLabel({ artifact: a, field }: { artifact: Artifact; fiel
         {optionLabel(deploymentVerdicts, facts.deployment)}
       </Tag>
   }
+}
+
+export function observedApplicability(item: Verification, artifact?: Artifact) {
+  if (item.applicability !== 'current') return item.applicability
+  if (artifact?.delivery.freshness === 'stale') return 'stale'
+  if (artifact?.delivery.freshness !== 'fresh') return 'unknown'
+  const baseMatches = (item.kind === 'production_check' && !item.subject.base_revision) ||
+    (artifact.snapshot.base_revision || '') === (item.subject.base_revision || '')
+  return artifact.snapshot.revision === item.subject.revision && baseMatches ? 'current' : 'historical'
+}
+
+export function applicabilityLabel(applicability?: string) {
+  return ({ current: '当前版本适用', historical: '旧版本证据', stale: '历史证据 · 待核对', partial: '范围有限', different_subject: '关联参考', superseded: '已被替代', unknown: '适用性未确认' })[applicability ?? '']
 }
 
 export function formatDate(value?: string) {

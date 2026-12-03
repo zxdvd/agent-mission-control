@@ -2,8 +2,8 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
-import { artifactRef, DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
-import type { Artifact } from './delivery-ui'
+import { applicabilityLabel, observedApplicability, artifactRef, platformName, DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
+import type { Artifact, Verification } from './delivery-ui'
 import { isMergeWait, mergeFollowupPending, Pagination, requestID, RunTag, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
 import { retainedInputLabel, workDisplayName, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
@@ -571,6 +571,14 @@ function workArtifactName(link: Row, artifact?: Artifact) {
   return number + ' · ' + title
 }
 
+function shortRevision(revision: string) {
+  return /^[a-f0-9]{40,64}$/i.test(revision) ? revision.slice(0, 8) : revision
+}
+
+function relationDescription(link: Row) {
+  return [relations[link.relation as keyof typeof relations] ?? link.relation, link.note].filter(Boolean).join(' · ')
+}
+
 function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boolean }) {
   const { open, setDetailTab } = useApp()
   const mutation = useMutation({ showServerConflict: true })
@@ -625,7 +633,7 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
   }
   if (overview && !links.length) return null
   return <Section title="关联产物">
-    {links.length ? <div className="panel">
+    {links.length ? <div className={overview ? 'panel' : 'work-evidence-list'}>
       <State loading={facts.loading && !facts.data} error={facts.error} retry={facts.reload} empty={facts.data && !visibleIDs.length && '本页暂无产物'} />
       {visibleIDs.map(id => {
         const relationships = groups.get(id)
@@ -648,27 +656,11 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
         const mergeWait = artifactWaits?.find(mergeFollowupPending) ?? liveWait ?? artifactWaits?.find(schedule => schedule.state === 'completed')
         const showWait = artifact && (artifact.kind === 'gitlab_mr' || artifact.kind === 'gerrit_change') && !artifact.hidden && artifact.management_mode === 'tracked'
 
-        return <div className="panel-row planning-artifact-row" key={id}>
-          <div className="row planning-wrap">
-            <div className="platform-icon"><Icon name="git" size="sm" /></div>
-            <div className="grow"><TargetLink kind="artifact" id={link.artifact_id}>{name}</TargetLink>
-            </div>
-            {artifact?.observation_supported && merge && merge !== 'unknown' && <DeliveryLabel artifact={artifact} field="merge" />}
-            {href && <a className="external-link" aria-label={`打开原链接 · ${name}`} title="打开原链接" href={href} target="_blank" rel="noreferrer"><Icon name="external" size="sm" /></a>}
-          </div>
-          {!overview && relationships.map(relation => <div className="row small muted" key={relation.relation}>
-            <span className="grow">{[relations[relation.relation as keyof typeof relations] ?? relation.relation, relation.note].filter(Boolean).join(' · ')}</span>
-            <button type="button" className="iconbtn" aria-label={`移除产物关系 ${name} · ${relations[relation.relation as keyof typeof relations] ?? relation.relation}`} disabled={mutation.busy} onClick={() => {
-              const path = endpoint(`${linksPath}/${segment(id)}`, { relation: relation.relation })
-              void mutation.mutate(() => write('DELETE', path), '已移除产物关系')
-            }}><Icon name="x" size="sm" /></button>
-          </div>)}
-          {overview && artifact && (blocked || needsReview) && <ReviewNext artifact={artifact} />}
-          {showDeployment && artifact && <div className="small">{artifact.delivery.environment} <DeliveryLabel artifact={artifact} field="deployment" /></div>}
-          {!overview && artifact && <div className="work-delivery" aria-label="产物交付状态">
-            {artifact.observation_supported && <span className="row">独立审查 <DeliveryLabel artifact={artifact} field="verification" /></span>}
-            <ReviewNext artifact={artifact} /><Freshness artifact={artifact} />
-          </div>}
+        const title = <TargetLink kind="artifact" id={id}>{name}</TargetLink>
+        const mergeLabel = artifact?.observation_supported && merge && merge !== 'unknown' && <DeliveryLabel artifact={artifact} field="merge" />
+        const original = href && <a className="external-link" aria-label={`打开原链接 · ${name}`} title="打开原链接" href={href} target="_blank" rel="noreferrer"><Icon name="external" size="sm" /></a>
+        const release = showDeployment && artifact && <div className="small">{artifact.delivery.environment} <DeliveryLabel artifact={artifact} field="deployment" /></div>
+        const followup = <>
           {showWait && mergeWait && <TargetLink kind="schedule" id={mergeWait.id}>
             {mergeWait.state === 'active' && mergeWait.timing_kind === 'gitlab_merged' ? '已安排合入后核对' : whenDue(mergeWait)}
           </TargetLink>}
@@ -676,7 +668,59 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
             (artifact.kind === 'gerrit_change' && !artifact.delivery.gerrit_watch_baseline
               ? <div className="source-note">登记合入等待需要 Gerrit Watch 确认当前开放的补丁集。</div>
               : <button className="link" type="button" disabled={mutation.busy || !waits.data} onClick={() => waitForMerge(artifact)}>合入后核对工作</button>)}
-          {!overview && <ArtifactEvidence id={id} name={name} />}
+        </>
+        if (overview) return <div className="panel-row planning-artifact-row" key={id}>
+          <div className="row planning-wrap">
+            <div className="platform-icon"><Icon name="git" size="sm" /></div>
+            <div className="grow">{title}</div>{mergeLabel}{original}
+          </div>
+          {artifact && (blocked || needsReview) && <ReviewNext artifact={artifact} />}
+          {release}{followup}
+        </div>
+
+        const humanEvidenceID = work.progress?.next_owner === 'human' ? work.progress.next_evidence_id : undefined
+        const stageAlerts: Row[] = (work.progress?.stages ?? []).filter((fact: Row) => fact.target === id &&
+          (['failed', 'withdrawn', 'rolled_back'].includes(fact.verdict) || fact.id === humanEvidenceID))
+        const stageShowsRelease = stageAlerts.some(fact => fact.kind === 'deployment' && fact.environment === artifact?.delivery.environment && fact.verdict === deployment)
+        const relationSummary = relationships.filter(relation => relationships.length > 1 || relation.relation !== 'produces' || relation.note)
+        return <div className="planning-artifact-row work-evidence-row" key={id}>
+          <div className="row planning-wrap">{title}{original}{mergeLabel}
+            {artifact && !artifact.observation_supported && <span className="small muted">手工记录</span>}
+          </div>
+          {artifact?.observation_supported && <>
+            <div className="work-evidence-source">
+              <strong>{platformName(artifact)}</strong><ReviewNext artifact={artifact} compact />
+              {artifact.delivery.freshness === 'fresh'
+                ? artifact.observed_at && <time className="tiny muted" dateTime={artifact.observed_at} title={displayDate(artifact.observed_at, true)}>{relative(artifact.observed_at)}确认</time>
+                : <Freshness artifact={artifact} />}
+            </div>
+            <div className="row small"><span>PMC 独立审查</span><DeliveryLabel artifact={artifact} field="verification" /></div>
+          </>}
+          {!stageShowsRelease && release}
+          {stageAlerts.map(fact => <div key={fact.id} className="small">
+            <TargetLink kind="verification" id={fact.id}>{[fact.environment, fact.kind === 'acceptance' ? '验收记录' : '发布记录',
+              optionLabel(fact.kind === 'deployment' ? deploymentVerdicts : verificationVerdicts, fact.verdict)].filter(Boolean).join(' · ')}</TargetLink>
+            <div className="tiny muted">
+              <time dateTime={fact.recorded_at}>{displayDate(fact.recorded_at, true)}</time>
+              {fact.revision && <span title={fact.revision}> · 版本 {shortRevision(fact.revision)}</span>}
+              {fact.base_revision && <span title={fact.base_revision}> · 基线 {shortRevision(fact.base_revision)}</span>}
+              {fact.scope && <span> · 范围 {fact.scope}</span>}
+            </div>
+            {fact.id === humanEvidenceID && <div>人工下一步 · {work.progress.next_action}</div>}
+          </div>)}
+          {relationSummary.length > 0 && <div className="small muted">{relationSummary.map(relationDescription).join('、')}</div>}
+          <div className="work-evidence-actions">
+            {followup}
+            <ArtifactEvidence id={id} name={name} artifact={artifact}>
+              {relationships.map(relation => <div className="row" key={relation.relation}>
+                <span className="grow">{relationDescription(relation)}</span>
+                <button type="button" className="link" aria-label={`移除产物关系 ${name} · ${relations[relation.relation as keyof typeof relations] ?? relation.relation}`} disabled={mutation.busy} onClick={() => {
+                  const path = endpoint(`${linksPath}/${segment(id)}`, { relation: relation.relation })
+                  void mutation.mutate(() => write('DELETE', path), '已移除产物关系')
+                }}>解除关联</button>
+              </div>)}
+            </ArtifactEvidence>
+          </div>
         </div>
       })}
       {overview ? ids.length > preview.length && <button type="button" className="link panel-row" onClick={() => setDetailTab('verification')}>查看全部 {ids.length} 项产物</button>
@@ -726,28 +770,35 @@ function WorkDependencies({ work }: { work: Row }) {
   </Section>
 }
 
-function VerificationRows({ target, workEvidence = false }: { target: string; workEvidence?: boolean }) {
+function VerificationRows({ target, artifact, workEvidence = false }: { target: string; artifact?: Artifact; workEvidence?: boolean }) {
   const { open } = useApp()
   const [cursor, setCursor] = useState('')
   const path = endpoint('/verifications', { target, cursor })
-  const data = useData(path, signal => list(path, signal))
+  const data = useData(path, signal => api<{ items: Verification[]; next_cursor?: string }>(path, { signal }))
   if (workEvidence && data.data && !data.data.items.length && !data.error) return null
   const rows = <div className="panel">
       <State loading={data.loading && !data.data} error={data.error} empty={data.data?.items.length === 0 && '暂无关联验证记录'} retry={data.reload} />
       {data.data?.items.map(item => <button key={item.id} type="button" className="panel-row row planning-button-row" onClick={() => open('verification', item.id)}>
         <Icon name="shield" /><span className="grow planning-row-primary"><strong>{item.summary || '查看验证记录'}</strong>{item.subject?.revision && <span className="block tiny muted">{item.subject.revision}</span>}</span>
-        {item.applicability && <span className="tag">{item.applicability === 'historical' ? '历史证据' : item.applicability === 'current' ? '当前版本' : '适用范围待核对'}</span>}
+        {!workEvidence && item.verdict && <span className="small">记录结论 · {optionLabel(item.kind === 'deployment' ? deploymentVerdicts : verificationVerdicts, item.verdict)}</span>}
+        {item.applicability && <span className="tag">{applicabilityLabel(observedApplicability(item, artifact)) || '适用范围待核对'}</span>}
         <Icon name="chevron" size="sm" />
       </button>)}
       <Pages cursor={cursor} next={data.data?.next_cursor} choose={setCursor} />
     </div>
   return workEvidence ? <Section title="工作验证记录">{rows}</Section> : rows
 }
-function ArtifactEvidence({ id, name }: { id: string; name: string }) {
+function ArtifactEvidence({ id, name, artifact, children }: { id: string; name: string; artifact?: Artifact; children: ReactNode }) {
   const [expanded, setExpanded] = useState(false)
   return <details className="planning-evidence-details" onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary aria-label={`查看验证记录 · ${name}`}>验证记录</summary>
-    {expanded && <VerificationRows target={id} />}
+    <summary aria-label={`证据与关系 · ${name}`}>证据与关系</summary>
+    <div className="work-evidence-body">
+      {artifact?.kind === 'gerrit_change' && artifact.delivery.review_steps?.some(step => step === 'waiting_review' || step === 'waiting_checks') &&
+        <ReviewNext artifact={artifact} />}
+      {artifact && !artifact.observation_supported && <span className="small muted">不支持自动观察</span>}
+      {children}
+      {expanded && <VerificationRows target={id} artifact={artifact} />}
+    </div>
   </details>
 }
 function WorkHistory({ work }: { work: Row }) {

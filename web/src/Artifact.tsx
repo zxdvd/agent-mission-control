@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
 import {
-  artifactRef, ReviewNext, deliveryEnvironment, DeliveryLabel, deploymentVerdicts, errorText, externalLabels, externalURL,
+  applicabilityLabel, observedApplicability, artifactRef, ReviewNext, deliveryEnvironment, DeliveryLabel, deploymentVerdicts, errorText, externalLabels, externalURL,
   Facts, formatDate, Freshness, independenceOptions, optionLabel, Options, platformName,
   relations, Section, Tag, verificationKinds, verificationVerdicts,
 } from './delivery-ui'
@@ -389,19 +389,6 @@ function EvidenceList({ artifact }: { artifact: Artifact }) {
 
 function verdictLabel(item: Verification) {
   return optionLabel(item.kind === 'deployment' ? deploymentVerdicts : verificationVerdicts, item.verdict)
-}
-
-function observedApplicability(item: Verification, artifact?: Artifact) {
-  if (item.applicability !== 'current') return item.applicability
-  if (artifact?.delivery.freshness === 'stale') return 'stale'
-  if (artifact?.delivery.freshness !== 'fresh') return 'unknown'
-  const baseMatches = (item.kind === 'production_check' && !item.subject.base_revision) ||
-    (artifact.snapshot.base_revision || '') === (item.subject.base_revision || '')
-  return artifact.snapshot.revision === item.subject.revision && baseMatches ? 'current' : 'historical'
-}
-
-function applicabilityLabel(applicability?: string) {
-  return ({ current: '当前版本适用', historical: '旧版本证据', stale: '历史证据 · 待核对', partial: '范围有限', different_subject: '关联参考', superseded: '已被替代', unknown: '适用性未确认' })[applicability ?? '']
 }
 
 function EvidenceRow({ item, artifact }: { item: Verification; artifact: Artifact }) {
