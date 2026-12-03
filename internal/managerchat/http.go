@@ -55,7 +55,7 @@ func (s *Service) history(w http.ResponseWriter, r *http.Request) {
 		}
 		before = sequence
 	}
-	result, err := loadPage(r.Context(), s.db, before, limit, query.Get("detail_work_id"))
+	result, err := loadPage(r.Context(), s.db, before, limit, query.Get("detail_work_id"), s.config.ExpressionPreferences != nil && query.Get("include_display") == "true")
 	if err != nil {
 		chatError(w, err)
 		return

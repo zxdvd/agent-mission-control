@@ -24,25 +24,8 @@ func LockDatabase(path string) (string, func() error, error) {
 	if err := os.MkdirAll(filepath.Dir(absolute), 0700); err != nil {
 		return "", nil, err
 	}
-	if _, err := os.Lstat(absolute); err == nil {
-		absolute, err = filepath.EvalSymlinks(absolute)
-		if err != nil {
-			return "", nil, err
-		}
-		info, err := os.Stat(absolute)
-		if err != nil {
-			return "", nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return "", nil, errors.New("database path must be a regular file")
-		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		dir, err := filepath.EvalSymlinks(filepath.Dir(absolute))
-		if err != nil {
-			return "", nil, err
-		}
-		absolute = filepath.Join(dir, filepath.Base(absolute))
-	} else {
+	absolute, err = CanonicalDatabasePath(absolute)
+	if err != nil {
 		return "", nil, err
 	}
 	guard := flock.New(absolute+".lock", flock.SetPermissions(0600))
@@ -127,4 +110,38 @@ func markRestoredBackup(ctx context.Context, path string) error {
 		return errors.New("could not checkpoint restored backup")
 	}
 	return copy.Close()
+}
+
+// CanonicalDatabasePath returns the workspace identity used for database locks
+// and host-managed sidecars. Looking up preferences never creates a database.
+func CanonicalDatabasePath(path string) (string, error) {
+	if path == "" || path == ":memory:" {
+		return "", errors.New("a local database file path is required")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(absolute); err == nil {
+		absolute, err = filepath.EvalSymlinks(absolute)
+		if err != nil {
+			return "", err
+		}
+		info, err := os.Stat(absolute)
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			return "", errors.New("database path must be a regular file")
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		dir, err := filepath.EvalSymlinks(filepath.Dir(absolute))
+		if err != nil {
+			return "", err
+		}
+		absolute = filepath.Join(dir, filepath.Base(absolute))
+	} else {
+		return "", err
+	}
+	return absolute, nil
 }

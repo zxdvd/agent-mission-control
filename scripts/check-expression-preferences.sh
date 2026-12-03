@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Two real OS privilege levels on a disposable Linux host with passwordless sudo.
+# Server and model fixture stay unprivileged. No provider or Feishu connection.
+set -euo pipefail
+server=$(realpath bin/pmc-server)
+scratch=$(mktemp -d)
+protected=$(sudo -n mktemp -d /etc/pmc-preferences-test.XXXXXXXX)
+mkdir -p "$scratch/home"
+export HOME="$scratch/home" PMC_API_TOKEN= PMC_FEISHU_APP_ID= PMC_FEISHU_APP_SECRET=
+pid=
+cleanup() {
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+    sudo -n rm -rf -- "$protected"
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+sudo -n chgrp "$(id -gn)" "$protected"
+sudo -n chmod 0750 "$protected"
+db="$scratch/work.db"
+export PMC_RUNTIME_DISABLED=1 PMC_DSH_BIN="$scratch/dsh"
+export PMC_TEST_DSH_CONFIG="$(realpath internal/managerchat/testdata/dsh-conversation.sh)"
+cat > "$PMC_DSH_BIN" <<'MODEL'
+#!/bin/sh
+case "$*" in *--dump-config*) exec "$PMC_TEST_DSH_CONFIG" "$@";; esac
+# A fresh process per request. Fail if a previous Work supplies the preference.
+jq -er '
+ (.user | fromjson) as $u |
+ if $u.expression_preference then
+    if (.system | contains($u.expression_preference)) or $u.original_reply != "Original." then error("wrong presentation input") else $u.expression_preference end
+ elif ($u.history|length)==0 then "Original." else error("unexpected conversation history") end |
+ {kind:"reply",reply:.} | tojson | @json | "PMC_CONVERSATION "+.
+'
+MODEL
+chmod 0700 "$PMC_DSH_BIN"
+admin() { sudo -n "$server" preferences "$1" --dir "$protected" --db "$db" "${@:2}"; }
+start() {
+    : > "$scratch/server.log"
+    setpriv --no-new-privs "$server" --listen 127.0.0.1:0 --db "$db" "$@" > "$scratch/server.log" 2>&1 &
+    pid=$!
+    local addr
+    for _ in {1..80}; do
+        addr=$(jq -r 'select(.msg=="server listening")|.address' "$scratch/server.log")
+        if [[ -n $addr ]]; then base="http://$addr/api/v1"; return; fi
+        kill -0 "$pid"; sleep .1
+    done
+    cat "$scratch/server.log" >&2; return 1
+}
+stop() { kill "$pid"; wait "$pid"; pid=; }
+ask() {
+    local work turn result
+    work=$(curl -fsS -H 'Content-Type: application/json' -d '{"title":"Synthetic review"}' "$base/work" | jq -er .id)
+    turn=$(jq -nc --arg w "$work" '{detail_work_id:$w,request_id:$w,profile:"dsh",text:"Summarize."}' |
+        curl -fsS -H 'Content-Type: application/json' -d @- "$base/manager/chat/messages" | jq -er .id)
+    for _ in {1..100}; do
+        result=$(curl -fsS "$base/manager/chat?detail_work_id=$work&include_display=true")
+        if jq -e --arg id "$turn" --arg want "$1" 'any(.items[]; .id==$id and .state=="answered" and .reply=="Original." and (.display_reply // .reply)==$want)' <<< "$result" >/dev/null; then
+            python3 - "$db" "$turn" <<'CHECK'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    assert db.execute("select detail from feishu_digest_chat where source=?", (sys.argv[2],)).fetchone() == ("Original.",)
+    assert db.execute("select (select count(*) from runs) + (select count(*) from pending_events)").fetchone() == (0,)
+CHECK
+            return
+        fi
+        if jq -e 'any(.items[]; .state=="failed")' <<< "$result" >/dev/null; then break; fi
+        sleep .1
+    done
+    echo "$result" >&2; return 1
+}
+rev=$(printf '%s' 'Lead with the outcome.' | admin set --expect new | jq -er .revision)
+setpriv --no-new-privs "$server" preferences check --dir "$protected" --db "$db" | jq -e '.text=="Lead with the outcome."' >/dev/null
+if "$server" preferences clear --dir "$protected" --db "$db" --expect "$rev"; then exit 1; fi
+start --expression-preferences-dir "$protected"
+ask 'Lead with the outcome.'
+rev=$(printf '%s' 'Lead with the risk.' | admin set --expect "$rev" | jq -er .revision)
+ask 'Lead with the risk.'
+stop
+start
+ask 'Original.'
+stop
+start --expression-preferences-dir "$protected"
+ask 'Lead with the risk.'
+admin clear --expect "$rev" | jq -e '.text==""' >/dev/null
+ask 'Original.'
+echo 'Protected host CLI and fresh Work conversations passed.'

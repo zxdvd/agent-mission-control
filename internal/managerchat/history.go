@@ -25,7 +25,7 @@ func loadReasoningHistory(ctx context.Context, q reader, before int64, text, det
 	turns := make([]Turn, 0, batchSize)
 	budget := recentHistoryBudget
 	for {
-		batch, err := listTurns(ctx, q, before, batchSize, detailWork)
+		batch, err := listTurns(ctx, q, before, batchSize, detailWork, turnFields)
 		if err != nil {
 			return nil, err
 		}

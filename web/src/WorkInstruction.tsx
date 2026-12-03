@@ -16,7 +16,7 @@ type WorkerReceipt = {
   selected_model?: string
   selection_source?: string
 }
-type DetailTurn = ManagerTurn & { worker?: WorkerReceipt; disposition?: string }
+type DetailTurn = ManagerTurn & { display_reply?: string; worker?: WorkerReceipt; disposition?: string }
 
 type InstructionAction = 'ask' | 'execute' | 'resume'
 type Draft = { text: string; attempt?: { id: string; action: InstructionAction }; sending?: boolean; error?: string }
@@ -51,7 +51,7 @@ export function WorkInstruction({ workID, visible }: { workID: string; visible: 
   const draft = drafts.get(workID)
   const text = draft?.text ?? ''
   const sending = draft?.sending
-  const path = '/manager/chat?' + new URLSearchParams({ detail_work_id: workID, limit: '1' })
+  const path = '/manager/chat?' + new URLSearchParams({ detail_work_id: workID, limit: '1', include_display: 'true' })
   const { data, error: readError, reload } = useData<DetailPage>(path, signal => api(path, { signal }), visible, receiptRefreshAfter)
   const turn = data?.items[0]
   const pending = turn && turnNeedsReply(turn)
@@ -92,7 +92,7 @@ export function WorkInstruction({ workID, visible }: { workID: string; visible: 
     {turn && <div role="status">
       <strong>本条指令回执{pending && ' · Manager 处理中'}</strong>
       <div className="small muted truncate" title={turn.text}>{turn.text}</div>
-      {turn.error ? <p>{turn.error.message}</p> : turn.reply && <RichText value={worker ? turn.reply.split('\n')[0] : turn.reply} />}
+      {turn.error ? <p>{turn.error.message}</p> : turn.reply && <RichText value={worker ? turn.reply.split('\n')[0] : turn.display_reply || turn.reply} />}
       {worker && runID && <div className="small">
         <button type="button" className="link" onClick={() => open('run', runID)}>{runLabel} · {
           active && !worker.started ? '已安排' : runInfo(worker)[0]

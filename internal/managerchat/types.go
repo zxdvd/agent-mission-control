@@ -62,6 +62,7 @@ type Failure struct {
 func (failure Failure) Error() string { return failure.Message }
 
 type Turn struct {
+	DisplayReply   string         `json:"display_reply,omitempty"`
 	Worker         *workerReceipt `json:"worker,omitempty"`
 	ID             string         `json:"id"`
 	Sequence       int64          `json:"sequence"`
@@ -91,8 +92,15 @@ type Turn struct {
 	attempt int64
 }
 
+type ReplyPresentation struct {
+	Question   string `json:"current_question"`
+	Preference string `json:"expression_preference"`
+	Reply      string `json:"original_reply"`
+}
+
 type ReasoningInput struct {
-	ArtifactForWork json.RawMessage `json:"artifact_for_work,omitempty"`
+	Presentation    *ReplyPresentation `json:"-"`
+	ArtifactForWork json.RawMessage    `json:"artifact_for_work,omitempty"`
 
 	TurnID        string          `json:"turn_id"`
 	Message       Request         `json:"message"`
@@ -117,6 +125,8 @@ const (
 )
 
 type Decision struct {
+	displayReply string
+
 	RequirePriorSession bool `json:"require_prior_session,omitempty"`
 
 	Kind         DecisionKind      `json:"kind"`
@@ -153,9 +163,10 @@ type Reasoner interface {
 }
 
 type Config struct {
-	Reasoner     Reasoner
-	ResolveFocus func(context.Context, *sql.DB, Request, *Reference) (*Reference, error)
-	LoadFacts    func(context.Context, *sql.DB, ReasoningInput) (json.RawMessage, error)
-	ApplyAction  func(context.Context, *sql.Tx, ReasoningInput, Decision) (Links, error)
-	Hold         bool
+	ExpressionPreferences func() string
+	Reasoner              Reasoner
+	ResolveFocus          func(context.Context, *sql.DB, Request, *Reference) (*Reference, error)
+	LoadFacts             func(context.Context, *sql.DB, ReasoningInput) (json.RawMessage, error)
+	ApplyAction           func(context.Context, *sql.Tx, ReasoningInput, Decision) (Links, error)
+	Hold                  bool
 }

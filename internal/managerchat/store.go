@@ -60,7 +60,14 @@ type reader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-const turnFields = `SELECT t.sequence,t.attempt,t.id,t.request_id,t.text,t.state,t.reply,t.decision,
+const DisplayReplyMigration = `-- +goose Up
+ALTER TABLE manager_chat_turns ADD COLUMN display_reply TEXT NOT NULL DEFAULT '';
+`
+
+const turnPrefix = `SELECT t.sequence,t.attempt,t.id,t.request_id,t.text,t.state,t.reply,`
+const turnFields = turnPrefix + "''" + turnSuffix
+const detailDisplayFields = turnPrefix + "t.display_reply" + turnSuffix
+const turnSuffix = `,t.decision,
     t.disposition,t.focus_json,t.error_code,t.error_message,COALESCE(p.id,''),COALESCE(p.title,''),t.work_id,t.run_id,t.blocking_run_id,
     COALESCE(w.title,''),COALESCE(w.status,''),COALESCE(r.status,''),
     CASE WHEN json_valid(r.checkpoint) THEN COALESCE(json_extract(r.checkpoint,'$.summary'),'') ELSE '' END,
@@ -75,7 +82,7 @@ func scanTurn(row scanner) (Turn, error) {
 	var focus, code, message, action string
 	var confirmationPending sql.NullBool
 	err := row.Scan(&turn.Sequence, &turn.attempt, &turn.ID, &turn.RequestID, &turn.Text,
-		&turn.State, &turn.Reply, &turn.Decision, &turn.Disposition, &focus, &code, &message, &turn.ProjectID, &turn.ProjectTitle,
+		&turn.State, &turn.Reply, &turn.DisplayReply, &turn.Decision, &turn.Disposition, &focus, &code, &message, &turn.ProjectID, &turn.ProjectTitle,
 		&turn.WorkID, &turn.RunID, &turn.BlockingRunID, &turn.WorkTitle, &turn.WorkStatus,
 		&turn.RunStatus, &turn.RunSummary, &turn.RunError, &turn.RunNeedsReview, &turn.CreatedAt, &turn.UpdatedAt,
 		&action, &confirmationPending)
@@ -105,8 +112,8 @@ const DetailWorkMigration = `-- +goose Up
 CREATE INDEX manager_chat_detail_sequence ON manager_chat_turns(` + detailWorkSQL + `, sequence DESC);
 `
 
-func listTurns(ctx context.Context, q reader, before int64, limit int, detailWork string) ([]Turn, error) {
-	rows, err := q.QueryContext(ctx, turnFields+` WHERE t.sequence<? AND `+detailWorkSQL+`=? ORDER BY t.sequence DESC LIMIT ?`, before, detailWork, limit)
+func listTurns(ctx context.Context, q reader, before int64, limit int, detailWork, fields string) ([]Turn, error) {
+	rows, err := q.QueryContext(ctx, fields+` WHERE t.sequence<? AND `+detailWorkSQL+`=? ORDER BY t.sequence DESC LIMIT ?`, before, detailWork, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -166,9 +173,13 @@ type conversationPage struct {
 	FactsError *Failure        `json:"facts_error,omitempty"`
 }
 
-func loadPage(ctx context.Context, db *sql.DB, before int64, limit int, detailWork string) (conversationPage, error) {
+func loadPage(ctx context.Context, db *sql.DB, before int64, limit int, detailWork string, includeDisplay bool) (conversationPage, error) {
 	return transaction(ctx, db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (conversationPage, error) {
-		items, err := listTurns(ctx, tx, before, limit+1, detailWork)
+		fields := turnFields
+		if includeDisplay && detailWork != "" {
+			fields = detailDisplayFields
+		}
+		items, err := listTurns(ctx, tx, before, limit+1, detailWork, fields)
 		if err != nil {
 			return conversationPage{}, err
 		}

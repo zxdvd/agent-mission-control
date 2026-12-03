@@ -165,6 +165,29 @@ Web integration settings are stored next to the database in `<database>.integrat
 
 To check a backup, start the server with `--db` pointing at a copy of the backup. The restored database carries a marker that holds automatic runtime dispatch. Read `pmc doctor`, inspect pending inputs and runs, and reconcile external work. Restart with `--resume-runtime` after reconciliation.
 
+## Work reply preferences
+
+The host administrator can publish one page of Markdown about how to present Work answers. On a new Work, **询问 Manager** answers normally, then makes one optional tool-free wording pass. The current question takes priority. Only the Work display gets this version. Conversation history, decisions, model selection, execution and notification summaries use the original answer. Chat messages never update the preference file.
+
+Enable this only on a host where the existing runtimes cannot administer PMC or write to its preferences store. Use a separate root-owned directory per workspace, readable by the existing server group. The path must be absolute, free of symbolic links and have root-owned ancestors protected against runtime writes. On macOS use the physical path under `/private/etc`. The server must already run without root privileges. Running these commands as the administrator requires no change to Manager or Worker identities.
+
+```sh
+# Use your trusted installed binary, workspace database, and existing server group.
+server_group=pmc
+db=/srv/pmc/workspace.db
+prefs=/etc/pmc-reply-preferences-workspace
+sudo install -d -m 0750 -o root -g "$server_group" "$prefs"
+sudo /usr/local/bin/pmc-server preferences show --db "$db" --dir "$prefs"
+printf '%s\n' 'Lead with the conclusion and then give the evidence.' |
+  sudo /usr/local/bin/pmc-server preferences set --db "$db" --dir "$prefs" --expect new
+```
+
+Run `pmc-server preferences check --db "$db" --dir "$prefs"` as the existing service account, then add `--expression-preferences-dir "$prefs"` to the usual server command and restart once. Future questions read the current publication automatically. Use the revision from `show` with `set --expect REV` to revise or `clear --expect REV` to forget it. A stale revision fails. Published text is limited to 8 KiB. Store wording preferences only.
+
+The check verifies the server's file access. A full-access child running under the same account can read what its parent can read. If runners must be unable to read these files, the existing runner sandbox must hide this directory. Leave the feature off on a shared unrestricted host, or if a runner can elevate, change the service binary or alter startup options. A failed read or wording pass falls back to the original answer.
+
+To roll back, remove the flag and restart this version. Original answers reappear and the publication is preserved. Back up the protected directory separately from the SQLite backup. Files are keyed by the physical database path; for a relocated workspace, read the saved text and republish for the new path. This release appends a display column. An older binary requires a compatible pre-upgrade database backup.
+
 ## Project follow-up drafts
 
 Open a project, choose **编辑项目 → 主动跟进 → 自动准备工作草稿**, and save. Or run `pmc project update PROJECT_ID --followup-mode draft`. Existing projects start with follow-up off. Enabling it covers existing and newly imported open Work in that project. The running server checks without an open browser. It submits at most one Work per project per minute to the configured Manager model, using the project goal and context, the Work text and its latest saved updates. Model usage follows the configured provider.

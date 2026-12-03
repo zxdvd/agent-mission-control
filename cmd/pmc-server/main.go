@@ -37,6 +37,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "preferences" {
+		return managePreferences(args[1:], os.Stdin, os.Stdout)
+	}
 	if len(args) > 0 && args[0] == "backup" {
 		return backup(ctx, args[1:])
 	}
@@ -44,11 +47,13 @@ func run(ctx context.Context, args []string) error {
 	listen := flags.String("listen", envOr("PMC_LISTEN", "127.0.0.1:8080"), "HTTP listen address")
 	database := flags.String("db", defaultDatabase(), "SQLite database path")
 	webDir := flags.String("web-dir", os.Getenv("PMC_WEB_DIR"), "compiled web directory (default: web/dist when present)")
+	prefDir := flags.String("expression-preferences-dir", "", "protected host directory for read-only Work reply preferences")
 	resume := flags.Bool("resume-runtime", false, "enable normal scheduling after verifying a restored backup")
 	showVersion := flags.Bool("version", false, "print the server build version")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: pmc-server [options]")
 		fmt.Fprintln(flags.Output(), "       pmc-server backup --db FILE --output FILE")
+		fmt.Fprintln(flags.Output(), "       pmc-server preferences show|set|clear|check --dir DIR --db FILE [--expect REV]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -65,7 +70,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return serve(ctx, *listen, *database, *resume, site)
+	return serve(ctx, *listen, *database, *resume, site, *prefDir)
 }
 
 func backup(ctx context.Context, args []string) error {
@@ -85,7 +90,7 @@ func backup(ctx context.Context, args []string) error {
 	return nil
 }
 
-func serve(ctx context.Context, listen, database string, resume bool, site *webUI) error {
+func serve(ctx context.Context, listen, database string, resume bool, site *webUI, prefDir string) error {
 	token := os.Getenv("PMC_API_TOKEN")
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -108,7 +113,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		mission.ProjectFollowupMigration, execution.RetiredObservationMigration, feishu.PrivateChatMigration,
 		platform.WorkIdentifierMigration, feishu.PrivateWorkerProfileMigration, execution.GitLabMergeWaitMigration,
 		execution.GitLabMergeWaitRevisionMigration, execution.GerritMergeWaitMigration, mission.ProjectWorkGroupsMigration,
-		managerchat.DetailWorkMigration, execution.NativeReceiptMigration, feishu.DigestSourcesMigration)
+		managerchat.DetailWorkMigration, execution.NativeReceiptMigration, feishu.DigestSourcesMigration, managerchat.DisplayReplyMigration)
 	if err != nil {
 		return err
 	}
@@ -159,7 +164,8 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 	}
 	bridge := feishu.New(db, transport)
 	chat := managerchat.New(db, managerchat.Config{
-		Reasoner: managerchat.NewNativeReasoner(db), ResolveFocus: managerchat.ResolveFocus,
+		ExpressionPreferences: replyPreferences(prefDir, path),
+		Reasoner:              managerchat.NewNativeReasoner(db), ResolveFocus: managerchat.ResolveFocus,
 		LoadFacts: managerchat.WithRunReplyFacts(feishu.OriginalRunReplies), ApplyAction: managerchat.ApplyAction, Hold: restorePending,
 	})
 	bridge.SetAcknowledgment(os.Getenv("PMC_FEISHU_ACK_EMOJI"))

@@ -204,3 +204,18 @@ test('A queued replacement and its blocking Run each open the corresponding deta
   await openRun(page, receipt.getByRole('button', { name: /本条安排的执行/ }), replacement.id)
   await openRun(page, receipt.getByRole('button', { name: /阻塞执行/ }), prior.id)
 })
+
+test('Work asks for the optional display wording and shows it on the original card', async ({ page, request }) => {
+  const work = await workAPI(request).post('/work', { title: '表达偏好验收' })
+  await page.route(url => url.pathname.endsWith('/manager/chat') && url.searchParams.get('detail_work_id') === work.id, route => {
+    const display = new URL(route.request().url()).searchParams.get('include_display') === 'true'
+    return route.fulfill({ json: { items: [{
+      id: 'MC_wording', state: 'answered', text: '请简述', reply: '原始事实答复',
+      display_reply: display ? '先给结论的答复' : undefined,
+    }] } })
+  })
+  await connect(page, '/#/work/work/' + work.id)
+  const card = page.getByRole('region', { name: '补充指令' })
+  await expect(card.getByText('先给结论的答复', { exact: true })).toBeVisible()
+  await expect(card.getByText('原始事实答复', { exact: true })).toHaveCount(0)
+})

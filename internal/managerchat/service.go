@@ -199,6 +199,7 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 			return true, s.finishHandoff(ctx, current, ActionReceipt{Name: "secure_settings", Form: requestSecureForm(Request{Text: field})})
 		}
 	}
+	decision.displayReply = s.displayReply(reasonCtx, input.Message, decision)
 	if err := s.finish(ctx, current, input, decision); err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "action_failed", "The conversation action could not be saved."))
 	}
@@ -297,9 +298,9 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 			}
 			focusJSON = string(raw)
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state=?,reply=?,decision=?,disposition=?,
+		_, err := tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state=?,reply=?,display_reply=?,decision=?,disposition=?,
 			focus_json=?,project_id=NULLIF(?,''),work_id=?,run_id=?,blocking_run_id=?,updated_at=? WHERE id=? AND state='thinking' AND attempt=?`,
-			state, reply, kind, links.Disposition, focusJSON, links.ProjectID, links.WorkID,
+			state, reply, decision.displayReply, kind, links.Disposition, focusJSON, links.ProjectID, links.WorkID,
 			links.RunID, links.BlockingRunID, now(), current.TurnID, current.Attempt)
 		return struct{}{}, err
 	})
