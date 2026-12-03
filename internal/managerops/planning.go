@@ -57,6 +57,14 @@ func planningOperations() []Operation {
 			Body: payload(merge(missionEdit, "", map[string]Field{"title": required(stringField)}))},
 		{Name: "update_mission", Description: "Edit a project, goal or service, including status and project directory", Method: patch, Route: "/missions/{id}", Path: recordPath("mission"),
 			Body: payload(merge(missionEdit, "", map[string]Field{"expected_revision": revision}))},
+		{Name: "list_project_work_groups", Description: "Read a project's existing categories and the current location of each Work", Method: get,
+			Route: "/missions/{id}/work-groups", Path: recordPath("project")},
+		{Name: "create_project_work_group", Description: "Create one explicitly requested category in a project; parent_id is an existing top-level category ID", Method: post,
+			Route: "/missions/{id}/work-groups", Path: recordPath("project"), Body: payload(map[string]Field{"title": required(stringField), "parent_id": stringField})},
+		{Name: "move_work_group", Description: "Move one existing Work within its own project. Supply an existing group_id or a path of one or two names; an empty path moves it directly under the project.", Method: patch,
+			Route: "/work/{id}/group", Path: recordPath("work"), Body: payload(map[string]Field{
+				"path": array(stringField), "group_id": stringField, "project_id": reference("project"), "expected_group_id": stringField,
+			})},
 		{Name: "list_plans", Description: "List plans by period, window or current status", Method: get, Route: "/plans", Query: merge(planned, "status scope period_start period_end", map[string]Field{
 			"window": option("week", "month", "half"), "current": boolField,
 		})},

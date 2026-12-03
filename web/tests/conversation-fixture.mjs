@@ -15,6 +15,24 @@ function decision(input) {
   const gerritWait = input.message.text.match(/^请在 Gerrit CR (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)
   if (gerritWait) return domainAction('create_schedule', { body: { target_kind: 'work', target: gerritWait[2], when_gerrit_merged: gerritWait[1] } })
   switch (input.message.text) {
+    case '这个项目怎么整理？先给一条可应用的建议。': {
+      if (!input.operation_result) return domainAction('list_project_work_groups', { path: { id: input.current_focus.id } })
+      const { work, groups } = input.operation_result.result
+      const item = work.find(row => row.title === '私聊收发')
+      const major = groups.find(row => row.title === '飞书接入' && !row.parent_id)
+      const minor = groups.find(row => row.title === '连接配置' && row.parent_id === major.id)
+      return { kind: 'reply', reply: `建议将「${item.title}」(${item.id}) 移到 ${major.title} → ${minor.title}。` }
+    }
+    case '应用刚才那一条归类建议。': {
+      const id = input.history.at(-1).reply.match(/\((W_[\w-]+)\)/)?.[1]
+      if (!id) throw new Error('Missing Work ID in the previous suggestion')
+      return domainAction('move_work_group', { path: { id }, body: { path: ['飞书接入', '连接配置'] } })
+    }
+    case '把私聊收发移到飞书接入→连接配置':
+      return domainAction('move_work_group', { path: { id: '私聊收发' }, body: { path: ['飞书接入', '连接配置'] } })
+    case '这条移回项目':
+      if (input.current_focus?.kind !== 'work') throw new Error('Missing original Work selection')
+      return domainAction('move_work_group', { path: { id: input.current_focus.id }, body: { path: [] } })
     case '查看刚打开的交接清单。':
       return { kind: 'reply', reply: input.facts.work.find(row => row.id === input.current_focus.id).outcome }
     case '我接着补一句：南库回执已封存。':

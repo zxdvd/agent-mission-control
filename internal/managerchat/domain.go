@@ -143,7 +143,7 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 	if s.domain == nil {
 		return s.rejectDomain(ctx, current, action, "Workspace actions are currently unavailable.", "工作区操作暂不可用。", "")
 	}
-	resolved, refs, err := resolveOperation(reasonCtx, s.db, operation, call)
+	resolved, refs, err := resolveOperation(reasonCtx, s.db, operation, call, input)
 	action.Refs = refs
 	var missing *missingDomainReference
 	if errors.As(err, &missing) {
@@ -387,8 +387,8 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 		result = filterPrivateResult(result)
 	}
 	action.Refs = collectDomainResultReferences(operation, result, action.Refs)
-	if !mutating && summary != nil {
-		if selected := workReadFocus(summary.Call, result, current.Request.Text); selected != nil {
+	if summary != nil {
+		if selected := verifiedWorkFocus(summary.Call, result, current.Request.Text); selected != nil {
 			if current.focus == nil || *current.focus != *selected {
 				// The detail result supplies the new card. The earlier facts describe the old focus.
 				summary.Reasoning.Facts = nil
@@ -403,7 +403,9 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 				summary.Reasoning.CurrentWorkID, summary.Reasoning.CurrentRunID = "", ""
 			}
 		}
-		action.Continuation = domainContinuation(operation, summary.Call, result)
+		if !mutating {
+			action.Continuation = domainContinuation(operation, summary.Call, result)
+		}
 	}
 	reply := summarizeDomain(current, action, operation, result, response.truncated)
 	if fields := changedFieldsReceipt(current, operation.Name, body, result); fields != "" {
@@ -504,6 +506,9 @@ func (s *Service) rejectDomain(ctx context.Context, current job, action ActionRe
 }
 
 func (s *Service) rejectMissingDomain(ctx context.Context, current job, action ActionReceipt, missing *missingDomainReference) error {
+	if missing.Kind == "work_group" {
+		return s.rejectDomain(ctx, current, action, "Which existing category should this Work move to?", "请指明要移入的已有分类，或说明要移回项目直属。", "")
+	}
 	if len(missing.Matches) < 2 {
 		return s.rejectDomain(ctx, current, action, "I could not find that workspace record. Provide its name or ID.", "未找到对应的工作区记录。请提供名称或 ID。", "")
 	}

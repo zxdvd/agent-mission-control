@@ -201,6 +201,62 @@ func TestFollowupAcrossImportedProjects(t *testing.T) {
 	}
 }
 
+func TestProjectGroupRoundTripPreservesDraftEligibility(t *testing.T) {
+	db := draftDB(t)
+	draftProject(t, db, "M_draft")
+	draftWork(t, db, "M_draft", "W_unassigned")
+	draftExec(t, db, `UPDATE missions SET followup_mode='draft' WHERE id='M_draft'`)
+	draftExec(t, db, mission.ProjectWorkGroupsMigration)
+	router := chi.NewRouter()
+	mission.Register(router, db)
+	call := func(method, path, body string, status int) string {
+		t.Helper()
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(body)))
+		var result struct{ ID string }
+		if response.Code != status || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.ID == "" {
+			t.Fatalf("%s %s: %d %s", method, path, response.Code, response.Body.String())
+		}
+		return result.ID
+	}
+	groups := "/missions/M_draft/work-groups"
+	major := call("POST", groups, `{"title":"试点"}`, 201)
+	minor := call("POST", groups, fmt.Sprintf(`{"title":"记录","parent_id":%q}`, major), 201)
+	candidate := func() projectDraft {
+		t.Helper()
+		tx, err := db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		// Exercise the selector used for both discovery and the pre-save check.
+		found, err := eligibleDraft(t.Context(), tx, "M_draft", "")
+		if err != nil || found.work != "W_unassigned" {
+			t.Fatalf("discovery: %+v %v", found, err)
+		}
+		byID, err := eligibleDraft(t.Context(), tx, found.project, found.work)
+		if err != nil || byID != found {
+			t.Fatalf("pre-save: %+v %v", byID, err)
+		}
+		return found
+	}
+	before := candidate()
+	for _, dest := range []struct{ body, id string }{
+		{fmt.Sprintf(`{"group_id":%q}`, minor), minor}, {`{"path":[]}`, ""},
+	} {
+		call("PATCH", "/work/W_unassigned/group", dest.body, 200)
+		if got := draftText(t, db, `SELECT coalesce((SELECT group_id FROM work_group_memberships WHERE work_id='W_unassigned'),'')`); got != dest.id {
+			t.Fatalf("membership: %q", got)
+		}
+		if candidate() != before {
+			t.Fatal("grouping changed the eligible Work, revision or draft material")
+		}
+	}
+	if got := draftText(t, db, `SELECT (SELECT count(*) FROM runs)+(SELECT count(*) FROM updates)+(SELECT count(*) FROM pending_events)`); got != "0" {
+		t.Fatal("moving the card produced work or a draft")
+	}
+}
+
 func TestFollowupRevalidatesBeforeSaving(t *testing.T) {
 	for _, change := range []string{
 		`UPDATE missions SET followup_mode='off',revision=revision+1`,

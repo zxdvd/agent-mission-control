@@ -8,6 +8,7 @@ import { isMergeWait, mergeFollowupPending, Pagination, requestID, RunTag, runTi
 import { retainedInputLabel, workDisplayName, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
 import { RichText, safeExternal } from './RichText'
+import { ProjectWorkGroups } from './ProjectWorkGroups'
 import './planning.css'
 
 type Page = { items: Row[]; next_cursor?: string }
@@ -925,7 +926,7 @@ export function MissionDetail({ id }: DetailProps) {
   const [cursor, setCursor] = useState('')
   const [childCursor, setChildCursor] = useState('')
   const workPath = endpoint('/work', { mission_id: id, cursor })
-  const work = useData(workPath, signal => list(workPath, signal))
+  const work = useData(workPath, signal => list(workPath, signal), Boolean(data.data && data.data.kind !== 'project'))
   const childPath = endpoint('/missions', { parent_id: id, cursor: childCursor })
   const children = useData(childPath, signal => list(childPath, signal))
   const mission = data.data
@@ -963,11 +964,11 @@ export function MissionDetail({ id }: DetailProps) {
       </div>
       {mission.success_criteria && <Section title="成功标准"><RichText value={mission.success_criteria} /></Section>}
       {mission.context_md && <Section title="背景"><RichText value={mission.context_md} /></Section>}
-      <Section title="关联工作"><div className="panel">
+      <Section title="关联工作">{isProject ? <ProjectWorkGroups key={id} project={id} WorkLink={WorkItemLink} /> : <div className="panel">
         <State error={work.error} loading={work.loading && !work.data} empty={work.data?.items.length === 0 && '暂无关联工作'} retry={work.reload} />
         {work.data?.items.map(item => <WorkItemLink item={item} key={item.id} />)}
         <Pages cursor={cursor} next={work.data?.next_cursor} choose={setCursor} />
-      </div>
+      </div>}
         <div className="planning-detail-actions"><button type="button" className="link" onClick={() => navigate('work', new URLSearchParams({ mission_id: id }))}>筛选此{kindLabel}的工作</button></div>
       </Section>
       {(children.error || childCursor || Boolean(children.data?.items.length)) && <Section title="下级目标"><div className="panel">

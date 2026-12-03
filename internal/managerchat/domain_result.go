@@ -265,6 +265,9 @@ func collectDomainResultReferences(operation managerops.Operation, data json.Raw
 }
 
 func domainResponseKind(route string) string {
+	if route == "/missions/{id}/work-groups" {
+		return "" // Categories have no standalone mission detail.
+	}
 	switch strings.Split(strings.TrimPrefix(route, "/"), "/")[0] {
 	case "missions":
 		return "mission"
@@ -315,6 +318,20 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 		intro = localizedDomain(current, "Here’s the current PMC result.", "以下是 PMC 的当前查询结果。")
 	}
 	switch operation.Name {
+	case "move_work_group":
+		var moved struct {
+			ID    string
+			Title string
+			Path  []string `json:"group_path"`
+		}
+		if json.Unmarshal(data, &moved) == nil && moved.ID != "" && moved.Path != nil {
+			location := strings.Join(moved.Path, " → ")
+			if location == "" {
+				location = localizedDomain(current, "project root", "项目直属")
+			}
+			return localizedDomain(current, fmt.Sprintf("%s (%s) is now under %s.", moved.Title, moved.ID, location),
+				fmt.Sprintf("「%s」(%s) 的归属已保存为 %s。", moved.Title, moved.ID, location))
+		}
 	case "create_schedule":
 		row, _ := payload.(map[string]any)
 		timing, _ := row["timing_kind"].(string)

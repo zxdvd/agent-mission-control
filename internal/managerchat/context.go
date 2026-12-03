@@ -121,11 +121,20 @@ func workspaceLinkReference(locator string) Reference {
 	return Reference{Kind: parts[1], ID: parts[2]}
 }
 
-// A resolved request identifies the intended target. Only a matching detail response
-// confirms the Work that was read. One operand of a comparison is not a new selection.
-func workReadFocus(call managerops.Input, result json.RawMessage, message string) *Reference {
+func messageNamesWork(text, id string) bool {
+	for _, locator := range contextLocators.FindAllString(text, -1) {
+		if locator == id || workspaceLinkReference(strings.TrimRight(locator, ".,!?;:)]}")) == (Reference{Kind: "work", ID: id}) {
+			return true
+		}
+	}
+	return false
+}
+
+// Persist the Work identified by both the operation and its result. A named
+// operand of a multi-Work comparison is not a new selection.
+func verifiedWorkFocus(call managerops.Input, result json.RawMessage, message string) *Reference {
 	var work struct{ ID string }
-	if call.Name != "get_work" || json.Unmarshal(result, &work) != nil || work.ID == "" || work.ID != call.Path["id"] {
+	if (call.Name != "get_work" && call.Name != "move_work_group") || json.Unmarshal(result, &work) != nil || work.ID == "" || work.ID != call.Path["id"] {
 		return nil
 	}
 	for _, locator := range contextLocators.FindAllString(message, -1) {

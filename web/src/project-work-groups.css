@@ -1,0 +1,9 @@
+.project-work-groups { display: grid; gap: .65rem; }
+.project-work-groups h4, .project-work-branch summary { margin: 0; padding-block: .4rem; font-weight: 600; }
+.project-work-branch summary { cursor: pointer; overflow-wrap: anywhere; }
+.project-work-branch .project-work-branch { margin-inline-start: 1rem; }
+.project-work-groups > .link { justify-self: start; }
+.project-work-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .45rem; }
+.project-work-groups form { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding-block: .4rem; }
+.project-work-row form { grid-column: 1 / -1; }
+.project-work-groups label, .project-work-groups select, .project-work-groups input { max-width: 100%; }

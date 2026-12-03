@@ -54,7 +54,7 @@ func resolveDomainReference(ctx context.Context, q factQueries, kind, value stri
 	return resolveScopedDomainReference(ctx, q, kind, value, "")
 }
 
-func resolveScopedDomainReference(ctx context.Context, q factQueries, kind, value, parentPlanID string) (ActionReference, error) {
+func resolveScopedDomainReference(ctx context.Context, q factQueries, kind, value, parentID string) (ActionReference, error) {
 	value = strings.TrimSpace(value)
 	reference := ActionReference{Kind: kind}
 	record, ok := domainRecords[kind]
@@ -76,9 +76,16 @@ func resolveScopedDomainReference(ctx context.Context, q factQueries, kind, valu
 	}
 	selectRecord := "SELECT id," + record.label + " FROM " + record.table
 	condition, args := record.condition, []any{value}
-	if kind == "plan_entry" && parentPlanID != "" {
-		condition += " AND plan_id=?"
-		args = append(args, parentPlanID)
+	if parentID != "" {
+		switch kind {
+		case "plan_entry":
+			condition += " AND plan_id=?"
+		case "work":
+			condition += " AND mission_id=?"
+		default:
+			return reference, managerops.ErrInvalidInput
+		}
+		args = append(args, parentID)
 	}
 	err := q.QueryRowContext(ctx, selectRecord+" WHERE id=?"+condition, args...).Scan(&reference.ID, &reference.Label)
 	if err == nil {
@@ -181,7 +188,7 @@ func operationVersions(ctx context.Context, q reader, refs []ActionReference) ([
 
 // resolveOperation takes the same record identifiers as Web forms. Names are
 // accepted only when their exact match identifies one canonical record.
-func resolveOperation(ctx context.Context, q factQueries, operation managerops.Operation, call managerops.Input) (managerops.Input, []ActionReference, error) {
+func resolveOperation(ctx context.Context, q factQueries, operation managerops.Operation, call managerops.Input, input ReasoningInput) (managerops.Input, []ActionReference, error) {
 	var refs []ActionReference
 	var root any
 	if operation.Body != nil && len(call.Body) > 0 {
@@ -195,6 +202,11 @@ func resolveOperation(ctx context.Context, q factQueries, operation managerops.O
 		}
 	}
 	body, _ := root.(map[string]any)
+	if operation.Name == "move_work_group" && body != nil {
+		if err := prepareWorkGroupMove(ctx, q, call, body, input); err != nil {
+			return call, nil, err
+		}
+	}
 	resolveMap := func(values map[string]string, fields map[string]managerops.Field, target *ActionReference) error {
 		keys := sortedDomainKeys(fields)
 		if fields["id"].Reference == "plan" && fields["entryID"].Reference == "plan_entry" {

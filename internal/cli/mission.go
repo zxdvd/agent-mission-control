@@ -47,6 +47,12 @@ var attentionFields = []option{
 }
 
 var missionCommands = []command{
+	{name: "project groups", description: "List project categories and their Work.", method: "GET", path: "/missions/{id}/work-groups", args: "id"},
+	{name: "project add-group", description: "Create a project category.", method: "POST", path: "/missions/{id}/work-groups", args: "id", input: true,
+		options: []option{field("title", "Category name"), field("parent-id", "Top-level category ID for a subcategory")}},
+	{name: "work group", description: "Move an existing Work into a category, or use an empty path to move it back to the project.", method: "PATCH", path: "/work/{id}/group", args: "id", input: true,
+		options: []option{field("group-id", "Destination category ID"), repeated("path", "path", "Category path segment, in order"), field("project-id", "Expected project"), field("expected-group-id", "Previously observed category ID")}},
+
 	{name: "project create", description: "Record a project and its default working directory.", method: "POST", path: "/missions", project: true,
 		input: true, options: projectFields, example: "pmc project create --title 'Mobile build' --default-cwd /Users/me/mobile"},
 	{name: "project list", description: "List project records and their default working directories.", method: "GET", path: "/missions", project: true,

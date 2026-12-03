@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,74 @@ func TestWorkRunUsesOwningProjectDefaultCWD(t *testing.T) {
 		return request(t, router, "GET", "/runs/"+run, "", "", 200)["status"] == "running"
 	})
 	assertProjectLaunchCWD(t, root, run, cwd)
+}
+
+// The directory probe uses the same resolver as dispatch, but rolls back the
+// queued input so the original Run and its receipts are the only persisted ones.
+func TestProjectGroupRoundTripPreservesExecutedWork(t *testing.T) {
+	db, router, root := projectCWDRouter(t)
+	if _, err := db.Exec(mission.ProjectWorkGroupsMigration); err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path string, body map[string]any, status int) map[string]any {
+		t.Helper()
+		return projectCWDRequest(t, router, method, path, body, status)
+	}
+	cwd := filepath.Join(root, "project-checkout")
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := call("POST", "/missions", map[string]any{"kind": "project", "title": "验收项目", "default_cwd": cwd}, 201)["id"].(string)
+	work := call("POST", "/work", map[string]any{"title": "已有交付", "mission_id": project}, 201)["id"].(string)
+	const uri = "https://gitlab.example.invalid/archive/-/merge_requests/41"
+	artifact := call("POST", "/artifacts", map[string]any{"title": "原交付", "uri": uri, "work_id": work, "relation": "produces"}, 201)["id"].(string)
+	run := call("POST", "/runs", map[string]any{"target_kind": "work", "target": work, "prompt": "合成执行"}, 202)["id"].(string)
+	groups := "/missions/" + project + "/work-groups"
+	major := call("POST", groups, map[string]any{"title": "接入"}, 201)["id"]
+	minor := call("POST", groups, map[string]any{"title": "连接配置", "parent_id": major}, 201)["id"]
+	detail := "/work/" + work
+	originalRun := call("GET", "/runs/"+run, nil, 200)
+	originalList := call("GET", "/work?mission_id="+project, nil, 200)["items"].([]any)
+	if len(originalList) != 1 || originalList[0].(map[string]any)["id"] != work || originalRun["cwd"] != cwd || originalRun["target"] != work {
+		t.Fatalf("unexpected initial Work or Run: %v %v", originalList, originalRun)
+	}
+	check := func(wantGroup any) {
+		t.Helper()
+		list := call("GET", "/work?mission_id="+project, nil, 200)["items"]
+		card := call("GET", detail, nil, 200)
+		tree := call("GET", groups, nil, 200)["work"].([]any)
+		links := card["artifacts"].([]any)
+		if !reflect.DeepEqual(list, originalList) || card["id"] != work || card["mission_id"] != project ||
+			len(tree) != 1 || tree[0].(map[string]any)["id"] != work || tree[0].(map[string]any)["group_id"] != wantGroup {
+			t.Fatalf("project membership or original Work link changed: %v %v %v", list, card, tree)
+		}
+		if len(links) != 1 || links[0].(map[string]any)["artifact_id"] != artifact || links[0].(map[string]any)["relation"] != "produces" ||
+			call("GET", "/artifacts/"+artifact, nil, 200)["uri"] != uri || !reflect.DeepEqual(call("GET", "/runs/"+run, nil, 200), originalRun) {
+			t.Fatal("original Run or delivery link changed")
+		}
+		var runs, artifacts int
+		if err := db.QueryRow("SELECT (SELECT count(*) FROM runs),(SELECT count(*) FROM artifacts)").Scan(&runs, &artifacts); err != nil || runs != 1 || artifacts != 1 {
+			t.Fatalf("persisted Run/artifact counts: %d/%d: %v", runs, artifacts, err)
+		}
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := execution.Queue(t.Context(), tx, "cwd-probe", "fixture", "work", work, json.RawMessage(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		var inherited string
+		err = tx.QueryRow(`SELECT p.cwd FROM pending_events p JOIN events e ON e.id=p.event_id WHERE e.source_key='cwd-probe'`).Scan(&inherited)
+		if err != nil || inherited != cwd {
+			t.Fatalf("new input inherited %q, want %q: %v", inherited, cwd, err)
+		}
+	}
+	check("")
+	call("PATCH", detail+"/group", map[string]any{"group_id": minor}, 200)
+	check(minor)
+	call("PATCH", detail+"/group", map[string]any{"path": []string{}}, 200)
+	check("")
 }
 
 func TestArtifactRunUsesAuthoritativeWorkOwnership(t *testing.T) {
