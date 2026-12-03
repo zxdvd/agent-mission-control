@@ -15,8 +15,8 @@ These probes establish what a server adapter can observe at a process boundary. 
 Use an isolated HC session and scratch directories. In an interactive terminal, detach from the fixture with Ctrl+Backslash before sending input.
 
 ```sh
-probe=$(mktemp -d)
-export HC_SESSION=pmc-probe
+probe=$(mktemp -d "${TMPDIR:-/tmp}/pmc-probe-XXXXXXXX")
+export HC_SESSION="${probe##*/}"
 export XDG_CONFIG_HOME="$probe/config" XDG_STATE_HOME="$probe/state" XDG_RUNTIME_DIR="$probe/run"
 mkdir -m 700 "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
 hc run --bg --json --no-parent --name fixture --label pmc.run_id=probe -- sh -c 'echo ready; read line; exit 7'
@@ -44,6 +44,12 @@ dsh --profile headless --json --session-id "$session" 'Reply ready again'
 An HC terminal address identifies a process. Each harness supplies its own native conversation identifier. A process exit is separate from a PMC checkpoint and from completion of a business responsibility. DSH background-job survival across SDK turns and paid model behavior require separate validation.
 
 ## PMC dispatch and checkpoint
+
+Run synthetic Work only on an isolated instance. A notification-bound instance can send its Run results to a real group.
+
+1. Use the private HC session and XDG directories above. Start from a clean environment with a scratch working directory, a private `PMC_RUNTIME_DIR` and a private `CODEX_HOME` or `DSH_HOME`. Leave `PMC_SERVER` unset and set `PMC_FEISHU_ENABLED=0`. Start `pmc-server --listen 127.0.0.1:0 --db "$probe/pmc.db"` with a new database and no existing `pmc.db.integrations.json` sidecar. Saved integration settings take precedence over the environment.
+2. Set `url` to `http://` plus the address in the startup log. Before creating any Work, run `pmc --server "$url" feishu status --json` and require `enabled: false` and `bindings: 0`. Use that same `--server "$url"` for every operator CLI call.
+3. The CI smoke test disables automatic runs, and the browser tests use harness fixtures. For local native acceptance, use real HC and the target harness, then verify the native session ID and checkpoint for the same Run. Once test Runs settle, stop this PMC process and run `hc server stop` in its original HC/XDG environment.
 
 A real HC terminal launched the Codex CLI with a private Codex home and a loopback Responses API fixture. The fixture returned a shell tool call. The real Codex shell ran the built PMC CLI to fetch its assigned inputs and submit a checkpoint to the running server. With access to the PMC endpoint, the saved run ended in `finished`, with the tool's checkpoint summary and the observed session ID.
 
