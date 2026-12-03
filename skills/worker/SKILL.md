@@ -21,7 +21,7 @@ pmc update add --target-type work --target-id "$work_id" --kind result \
   --summary 'Recorded the verified compatibility test result.' --evidence-ref "$verification_id" --json
 ```
 
-At the end of a PMC-managed run, checkpoint once after confirming the writes. Describe actual results and the remaining reason for a continuation. Machine context supplies the run identity. Include each unprocessed input with `--unprocessed` so it stays available. If running manually, record the work, evidence, and any future schedule with the ordinary CLI commands.
+At the end of a PMC-managed run, checkpoint once after confirming the writes. Describe actual results and the remaining reason for a continuation. Machine context supplies the run identity. On a direct Work assignment, use `--work-followup none` only when the whole Work has no remaining responsibility. Omit it if only this run is finished or the outcome is uncertain. A merged reference alone cannot establish that the Work is finished. Include each unprocessed input with `--unprocessed` so it stays available. If running manually, record the work, evidence, and any future schedule with the ordinary CLI commands.
 
 ```bash
 pmc checkpoint --summary 'Verified cache reads against the compatibility fallback' \

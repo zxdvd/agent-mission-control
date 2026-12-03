@@ -218,6 +218,9 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	command := shellQuote(cli)
 	contextCommand := "    " + command + " context"
 	checkpointCommand := "    " + command + " checkpoint --summary 'actual result'"
+	if run.Role == "worker" && run.TargetKind == "work" {
+		checkpointCommand += "\n\nAdd --work-followup none only if the whole Work has no remaining responsibility. Omit it if only this run has finished or the outcome is uncertain."
+	}
 	if run.Attempt > 1 {
 		return "Only record the outcome of the original PMC execution task. Do not perform it again. Read the current context:\n\n" +
 			contextCommand + "\n\nVerify known results, then record what actually happened or identify unprocessed work:\n\n" + checkpointCommand

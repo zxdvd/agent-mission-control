@@ -1,13 +1,23 @@
 package platform
 
+// A Run's corrected Work receipt covers its own earlier reports and handoff writes.
+// Compare the checkpoint write time, not the later time when the process settled.
+func coveredByWorkReceiptSQL(workID, actor, at string) string {
+	return `EXISTS (SELECT 1 FROM runs writer WHERE writer.id=` + actor + ` AND writer.target_kind='work' AND writer.target=` + workID + `
+		AND CASE WHEN json_valid(writer.checkpoint) THEN json_extract(writer.checkpoint,'$.work_followup')='none' END
+		AND rtrim(` + at + `,'Z')<=rtrim((SELECT created_at FROM activity WHERE object_id=writer.id AND kind='run.checkpoint' ORDER BY id DESC LIMIT 1),'Z'))`
+}
+
 // WorkProgressFactsSQL selects the dated facts used to resolve the current stage handoff.
 // workID is a SQL expression from the caller.
 func WorkProgressFactsSQL(workID string) string {
-	return `SELECT 'update',id,summary,created_at,'','',kind IN ('result','decision','progress') FROM updates WHERE target_type='work' AND target_id=` + workID + ` AND NOT (actor='manager-followup' AND kind='finding')
+	return `SELECT 'update',id,summary,created_at,'','',kind IN ('result','decision','progress')
+		AND NOT (kind IN ('result','progress') AND actor=run_id AND ` + coveredByWorkReceiptSQL("updates.target_id", "updates.actor", "updates.created_at") + `)
+		FROM updates WHERE target_type='work' AND target_id=` + workID + ` AND NOT (actor='manager-followup' AND kind='finding')
 		UNION ALL SELECT 'attention',id,question||' → '||answer,resolved_at,'','',1 FROM attentions
 		  WHERE target_type='work' AND target_id=` + workID + ` AND state='resolved' AND answer<>'' AND resolved_at IS NOT NULL
 		UNION ALL SELECT 'run',id,json_extract(checkpoint,'$.summary'),updated_at,coalesce(json_extract(checkpoint,'$.next'),''),
-		  CASE WHEN profile='` + MergeCheckProfile + `' THEN profile ELSE '' END, profile<>'` + MergeCheckProfile + `'
+		  CASE WHEN profile='` + MergeCheckProfile + `' THEN profile ELSE '' END, profile<>'` + MergeCheckProfile + `' AND coalesce(json_extract(checkpoint,'$.work_followup'),'')<>'none'
 		  FROM runs WHERE (scope='work:'||` + workID + ` OR (target_kind='work' AND target=` + workID + `)) AND json_valid(checkpoint)
 		  AND json_extract(checkpoint,'$.summary') IS NOT NULL`
 }
@@ -44,6 +54,7 @@ func CurrentStageHandoffSQL(workID, stageAt string) string {
 	return `NOT EXISTS(WITH history(kind,id,summary,recorded_at,next,source,advances) AS (` + WorkProgressFactsSQL(workID) + `)
 		SELECT 1 FROM history WHERE advances AND recorded_at>` + stageAt + `)
 		AND NOT EXISTS(SELECT 1 FROM activity WHERE object_id=` + workID + ` AND kind='` + WorkHandoffSaved + `' AND created_at>` + stageAt + `
+			AND NOT ` + coveredByWorkReceiptSQL("activity.object_id", "activity.actor", "activity.created_at") + `
 			AND id>coalesce((SELECT min(id) FROM activity WHERE object_id=` + workID + ` AND kind='work.created'),0))`
 }
 
@@ -51,7 +62,10 @@ func CurrentStageHandoffSQL(workID, stageAt string) string {
 // its merge check. Its copy of next is not an independent Work instruction.
 var WorkCandidateSQL = WorkOperationalSQL + `, work_handoffs AS NOT MATERIALIZED (
  SELECT d.*, trim(item.continuation_md, char(9)||char(10)||char(13)||' ') AS saved_next,
-  receipt.id IS NOT NULL AS merge_receipt,
+  coalesce(receipt.profile='` + MergeCheckProfile + `',0) AS merge_receipt,
+  CASE WHEN json_extract(receipt.checkpoint,'$.work_followup')='none'
+   AND (item.updated_at<=receipt.created_at OR EXISTS(SELECT 1 FROM continuations c WHERE c.run_id=receipt.id AND c.updated_at=item.updated_at))
+   THEN receipt.created_at END AS no_followup_since,
   item.continuation_md='无需后续' AND (
    json_extract(receipt.checkpoint,'$.next')=item.continuation_md
    OR EXISTS(SELECT 1 FROM continuations c JOIN runs r ON r.id=c.run_id
@@ -65,8 +79,9 @@ var WorkCandidateSQL = WorkOperationalSQL + `, work_handoffs AS NOT MATERIALIZED
  LEFT JOIN runs receipt ON receipt.id=(
    SELECT r.id FROM runs r WHERE r.scope='work:'||d.id OR (r.target_kind='work' AND r.target=d.id)
    ORDER BY r.created_at DESC,r.id DESC LIMIT 1)
-   AND receipt.target_kind='work' AND receipt.target=d.id AND receipt.profile='` + MergeCheckProfile + `' AND receipt.status='finished'
-   AND CASE WHEN json_valid(receipt.checkpoint) THEN json_type(receipt.checkpoint,'$.summary')='text' END
+   AND receipt.target_kind='work' AND receipt.target=d.id AND receipt.status='finished'
+   AND CASE WHEN json_valid(receipt.checkpoint) THEN json_type(receipt.checkpoint,'$.summary')='text'
+    AND (receipt.profile='` + MergeCheckProfile + `' OR (receipt.role='worker' AND receipt.scope='work:'||d.id AND json_extract(receipt.checkpoint,'$.work_followup')='none')) END
  LEFT JOIN verifications stage ON stage.id=(
    WITH scoped AS (` + WorkStageRowsSQL("d.id") + `),
    latest AS (SELECT * FROM scoped WHERE n=1 ORDER BY observed_at DESC,target_id,id LIMIT 1)
@@ -74,6 +89,10 @@ var WorkCandidateSQL = WorkOperationalSQL + `, work_handoffs AS NOT MATERIALIZED
  WHERE d.business_status='open'
 ), unarranged_work AS (
  SELECT w.id FROM work_handoffs w WHERE w.manual_start='' AND w.reason='unarranged' AND w.saved_next=''
+  AND (w.no_followup_since IS NULL OR EXISTS(
+    WITH history(kind,id,summary,recorded_at,next,source,advances) AS (` + WorkProgressFactsSQL("w.id") + `)
+    SELECT 1 FROM history WHERE advances AND recorded_at>w.no_followup_since)
+    OR EXISTS(SELECT 1 FROM (` + WorkStageRowsSQL("w.id") + `) WHERE n=1 AND verdict='failed'))
   AND NOT w.merge_receipt AND w.stage_next='' AND w.id NOT IN (` + committedPlanWorkSQL + `)
   AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope='work:'||w.id OR (r.target_kind='work' AND r.target=w.id))
      AND (r.manual_hold OR r.needs_review OR r.status IN ('queued','starting','running','unknown')))

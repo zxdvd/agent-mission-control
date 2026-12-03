@@ -324,7 +324,7 @@ func TestFollowupRejectsActionsAndBacksOff(t *testing.T) {
 func TestProjectDraftPreservesFinishedChecksAndManualStarts(t *testing.T) {
 	db := draftDB(t)
 	draftProject(t, db, "M_scope")
-	for _, id := range []string{"W_checked", "W_started", "W_unknown", "W_new", "W_submitted"} {
+	for _, id := range []string{"W_checked", "W_started", "W_unknown", "W_new", "W_submitted", "W_audit", "W_failed"} {
 		draftWork(t, db, "M_scope", id)
 	}
 	draftExec(t, db, "UPDATE missions SET followup_mode='draft'")
@@ -334,10 +334,15 @@ func TestProjectDraftPreservesFinishedChecksAndManualStarts(t *testing.T) {
 	}
 	record("W_checked", platform.MergeCheckProfile)
 	record("W_unknown", "codex")
+	for _, id := range []string{"W_audit", "W_failed"} {
+		record(id, "codex")
+		draftExec(t, db, `UPDATE runs SET checkpoint='{"summary":"Audit complete","work_followup":"none"}' WHERE target=?`, id)
+	}
+	draftExec(t, db, `UPDATE runs SET status='failed' WHERE target='W_failed'`)
 	draftExec(t, db, "UPDATE work_items SET phase='review',continuation_md='评审通过后验证发布' WHERE id='W_submitted'")
 	draftExec(t, db, "INSERT INTO activity(kind,object_id,summary,created_at) VALUES('work.started','W_started','开始','2026-01-01')")
 	var called []string
-	for range 4 {
+	for range 5 {
 		err := followupOnce(t.Context(), db, func(_ context.Context, input ReasoningInput) (Decision, error) {
 			var material struct{ Title string }
 			if err := json.Unmarshal(input.Facts, &material); err != nil {
@@ -354,10 +359,10 @@ func TestProjectDraftPreservesFinishedChecksAndManualStarts(t *testing.T) {
 		}
 		draftExec(t, db, "UPDATE missions SET followup_after=''")
 	}
-	if !slices.Equal(called, []string{"W_new", "W_unknown"}) {
+	if !slices.Equal(called, []string{"W_failed", "W_new", "W_unknown"}) {
 		t.Fatalf("model calls: %v", called)
 	}
-	if saved := draftText(t, db, "SELECT group_concat(target_id) FROM updates WHERE actor='manager-followup'"); saved != "W_unknown" {
+	if saved := draftText(t, db, "SELECT group_concat(target_id) FROM (SELECT target_id FROM updates WHERE actor='manager-followup' ORDER BY target_id)"); saved != "W_failed,W_unknown" {
 		t.Fatalf("drafts saved on %s", saved)
 	}
 }

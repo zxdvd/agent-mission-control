@@ -111,12 +111,13 @@ type Session struct {
 }
 
 type checkpoint struct {
-	Summary     string   `json:"summary"`
-	Next        string   `json:"next,omitempty"`
-	After       string   `json:"after,omitempty"`
-	Immediate   bool     `json:"immediate,omitempty"`
-	Unprocessed []string `json:"unprocessed,omitempty"`
-	Replace     bool     `json:"replace,omitempty"`
+	Summary      string   `json:"summary"`
+	Next         string   `json:"next,omitempty"`
+	WorkFollowup string   `json:"work_followup,omitempty"`
+	After        string   `json:"after,omitempty"`
+	Immediate    bool     `json:"immediate,omitempty"`
+	Unprocessed  []string `json:"unprocessed,omitempty"`
+	Replace      bool     `json:"replace,omitempty"`
 }
 
 const timestamp = "2006-01-02T15:04:05.000000000Z"

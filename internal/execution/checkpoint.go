@@ -17,6 +17,13 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 	if cp.Summary == "" {
 		return Run{}, invalid("summary is required")
 	}
+	if cp.WorkFollowup != "" && cp.WorkFollowup != "none" {
+		return Run{}, invalid("work_followup must be none or omitted")
+	}
+	noWorkFollowup := cp.WorkFollowup == "none"
+	if noWorkFollowup && (cp.Next != "" || cp.Immediate || cp.After != "" || len(cp.Unprocessed) != 0) {
+		return Run{}, invalid("work_followup none conflicts with continuation instructions or unprocessed inputs")
+	}
 	if cp.Immediate && cp.After != "" {
 		return Run{}, invalid("choose immediate or after")
 	}
@@ -42,6 +49,25 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		if len(r.Checkpoint) != 0 && !replace {
 			return Run{}, conflict("checkpoint already exists; use replace to amend it")
 		}
+		writeContinuation := true
+		if noWorkFollowup {
+			if r.Role != "worker" || r.TargetKind != "work" || r.scope != "work:"+r.Target {
+				return Run{}, invalid("work_followup requires a Worker directly assigned to the Work")
+			}
+			writeContinuation = false
+			if replace && len(r.Checkpoint) != 0 {
+				var changed bool
+				err := tx.QueryRowContext(ctx, `SELECT updated_at>?, EXISTS (
+				SELECT 1 FROM continuations c WHERE c.scope=? AND c.run_id=? AND c.updated_at=w.updated_at
+			) FROM work_items w WHERE id=?`, r.CreatedAt, continuationScope(r), r.ID, r.Target).Scan(&changed, &writeContinuation)
+				if err != nil {
+					return Run{}, err
+				}
+				if changed && !writeContinuation {
+					return Run{}, conflict("Work changed since this execution was requested")
+				}
+			}
+		}
 		for _, id := range cp.Unprocessed {
 			var exists string
 			err := tx.QueryRowContext(ctx, "SELECT pending_id FROM run_inputs WHERE run_id=? AND pending_id=?", r.ID, id).Scan(&exists)
@@ -54,10 +80,18 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		}
 		now := time.Now()
 		nowText := stamp(now)
-		var followup, scheduleID, pendingID string
+		var scheduleID, pendingID string
 		if r.HandoffSchedule != "" {
-			if _, err := tx.ExecContext(ctx, "UPDATE schedules SET state='cancelled',revision=revision+1,updated_at=? WHERE id=?", nowText, r.HandoffSchedule); err != nil {
+			// Checkpoint schedules are created at revision 1. A subsequent edit
+			// belongs to its author and survives an attempted withdrawal.
+			res, err := tx.ExecContext(ctx, "UPDATE schedules SET state='cancelled',revision=revision+1,updated_at=? WHERE id=? AND revision=1", nowText, r.HandoffSchedule)
+			if err != nil {
 				return Run{}, err
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return Run{}, err
+			} else if n == 0 {
+				return Run{}, conflict("checkpoint schedule changed since it was created")
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE schedule_id=? AND state='queued'", nowText, r.HandoffSchedule); err != nil {
 				return Run{}, err
@@ -68,7 +102,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 				return Run{}, err
 			}
 		}
-		if cp.After != "" || cp.Immediate {
+		if cp.After != "" || cp.Immediate || noWorkFollowup {
 			if r.TargetKind == "artifact" {
 				current, err := dispatchScope(ctx, tx, r.Dispatch, r.ID)
 				if err != nil {
@@ -121,19 +155,23 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 				return Run{}, err
 			}
 		}
-		if cp.Next != "" {
-			followup = cp.Next
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO continuations(scope,text,run_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET text=excluded.text,run_id=excluded.run_id,updated_at=excluded.updated_at`, continuationScope(r), followup, r.ID, nowText); err != nil {
-			return Run{}, err
-		}
-		if strings.HasPrefix(r.scope, "work:") {
-			workID := strings.TrimPrefix(r.scope, "work:")
-			if _, err := tx.ExecContext(ctx, "UPDATE work_items SET continuation_md=?,revision=revision+1,updated_at=? WHERE id=?", followup, nowText, workID); err != nil {
+		// A Work-level receipt leaves independent instructions intact. Replacement
+		// may withdraw an earlier handoff only while this Run still owns it.
+		if writeContinuation {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO continuations(scope,text,run_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET text=excluded.text,run_id=excluded.run_id,updated_at=excluded.updated_at`, continuationScope(r), cp.Next, r.ID, nowText); err != nil {
 				return Run{}, err
 			}
-			if err := platform.Activity(ctx, tx, platform.WorkHandoffSaved, workID, "Saved Work handoff"); err != nil {
-				return Run{}, err
+			if strings.HasPrefix(r.scope, "work:") {
+				workID := strings.TrimPrefix(r.scope, "work:")
+				if _, err := tx.ExecContext(ctx, "UPDATE work_items SET continuation_md=?,revision=revision+1,updated_at=? WHERE id=?", cp.Next, nowText, workID); err != nil {
+					return Run{}, err
+				}
+				// A negative Work receipt cannot supersede a stage owner's explicit action.
+				if !noWorkFollowup {
+					if err := platform.Activity(platform.WithActor(ctx, r.ID), tx, platform.WorkHandoffSaved, workID, "Saved Work handoff"); err != nil {
+						return Run{}, err
+					}
+				}
 			}
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE runs SET checkpoint=?,handoff_schedule=?,handoff_pending=?,updated_at=? WHERE id=?", payload, scheduleID, pendingID, nowText, r.ID); err != nil {

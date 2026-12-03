@@ -77,6 +77,7 @@ var executionCommands = []command{
 		example: "pmc feishu unbind BINDING_ID --revision REVISION"},
 	{name: "checkpoint", description: "Record this execution's handoff and optionally schedule a continuation.", method: "POST", path: "/checkpoint", input: true,
 		options: []option{field("summary", "This execution's observed results"), field("next", "Continuation instructions. Use --after or --immediate to schedule them"),
+			field("work-followup", "Use none only when the assigned Work has no remaining follow-up"),
 			field("after", "Schedule a continuation after this duration"), toggle("immediate", "Request an immediate continuation"),
 			toggle("replace", "Replace this execution's earlier checkpoint"), repeated("unprocessed", "unprocessed", "Pending input left unprocessed")},
 		example: "pmc checkpoint --summary 'Checked the service' --next 'Recheck availability' --after 10m"},
