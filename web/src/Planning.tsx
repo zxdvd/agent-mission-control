@@ -82,6 +82,7 @@ function StateTag({ value, options }: { value: string; options: Choices }) {
   return <span className={`tag ${item.color ?? ''}`}>{item.title}</span>
 }
 function WorkOperationalTag({ work }: { work: Row }) {
+  if (work.manual_started_at && work.operational === 'other') return <span className="tag">我已开工</span>
   return <StateTag value={work.operational_reason === 'parked' ? 'parked' : work.operational} options={operationalStatuses} />
 }
 function TargetLink({ kind, id, children }: { kind: string; id: string; children?: ReactNode }) {
@@ -862,6 +863,9 @@ export function WorkDetail({ id }: DetailProps) {
         const status = event.target.value
         void mutation.mutate(() => write('PATCH', path, { status, expected_revision: work.revision }), '已更新工作状态')
       }}><Options values={workStates} /></select>}
+      {work.manual_started_at ? <span className="tag">我已开工</span> : work.status === 'open' && work.operational !== 'running' &&
+        <button type="button" className="btn" disabled={mutation.busy} onClick={() =>
+          void mutation.mutate(() => write('PATCH', path, { start_work: true, expected_revision: work.revision }), '已在原工作上开工')}>开始工作</button>}
       {work.phase && <span className="tag">{work.phase}</span>}{work.priority && <span className="tag">优先级 · {work.priority}</span>}
       {work.updated_at && <time className="tiny muted" title={displayDate(work.updated_at, true)}>{relative(work.updated_at)}更新</time>}
     </div>

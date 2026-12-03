@@ -30,6 +30,10 @@ test('overview handoff opens the current work and its linked CR', async ({ page,
 
 test('overview lists reach records past the first hundred and retain batch selections while paging', async ({ page, request }) => {
   test.setTimeout(60_000)
+  const today = new Date().toISOString().slice(0, 10)
+  const plan = await request.post('/api/v1/plans', { headers, data: { title: '跨页计划', period_start: today, period_end: today } })
+  expect(plan.ok()).toBeTruthy()
+  const { id: planID } = await plan.json()
   const seed = async (index: number) => {
     const suffix = index.toString().padStart(3, '0')
     const rows = [
@@ -40,6 +44,13 @@ test('overview lists reach records past the first hundred and retain batch selec
     await Promise.all(rows.map(async ([path, data]) => {
       const response = await request.post('/api/v1' + path, { data, headers })
       expect(response.ok(), await response.text()).toBeTruthy()
+      if (path === '/work') {
+        const { id } = await response.json()
+        const entry = await request.post('/api/v1/plans/' + planID + '/entries', { headers, data: {
+          target_type: 'work', target_id: id, status: 'committed',
+        } })
+        expect(entry.ok(), await entry.text()).toBeTruthy()
+      }
     }))
   }
   await seed(0)
@@ -62,10 +73,16 @@ test('overview lists reach records past the first hundred and retain batch selec
   await expect(page.getByRole('button', { name: '提交 2 项决定' })).toBeVisible()
   await page.getByRole('button', { name: '关闭批量记录' }).click()
 
-  const oldestWork = page.getByRole('region', { name: '首页工作视图' }).getByRole('button', { name: /分页工作 000/ })
-  await expect(oldestWork).toHaveCount(0)
-  for (let index = 0; index < 4; index++) await page.getByRole('button', { name: '显示更多工作' }).click()
-  await expect(oldestWork).toBeVisible()
+  const stream = page.getByRole('region', { name: '当前工作列表' })
+  const targetWork = stream.getByRole('button', { name: /分页工作 104/ })
+  await expect(targetWork).toHaveCount(0)
+  await expect(stream.getByRole('button', { name: /显示更多/ })).toHaveCount(0)
+  await stream.focus()
+  await expect.poll(async () => {
+    await page.keyboard.press('End')
+    return targetWork.count()
+  }, { timeout: 15000 }).toBe(1)
+  await expect(targetWork).toBeVisible()
 
   await page.goto('/#/overview?homeScope=mine&homeDelivery=all')
   // Equal attention ranks use artifact IDs as a tie-breaker, independently of seed order.

@@ -15,6 +15,7 @@ import (
 )
 
 type Work struct {
+	ManualStartedAt   string         `json:"manual_started_at,omitempty"`
 	ID                string         `json:"id"`
 	MissionID         string         `json:"mission_id"`
 	ParentID          string         `json:"parent_id"`
@@ -53,6 +54,7 @@ type workDelivery struct {
 }
 
 type workInput struct {
+	StartWork        bool    `json:"start_work"`
 	ID               string  `json:"id"`
 	ExpectedRevision *int    `json:"expected_revision"`
 	MissionID        *string `json:"mission_id"`
@@ -93,7 +95,7 @@ func scanWork(row rowScanner, includeOperational bool) (Work, error) {
 	var work Work
 	fields := []any{&work.ID, &work.MissionID, &work.ParentID, &work.Title, &work.Outcome, &work.Acceptance,
 		&work.Status, &work.Phase, &work.Priority, &work.Context, &work.Continuation, &work.RuntimeBinding,
-		&work.Health, &work.HealthReason, &work.HealthUpdatedAt, &work.CancelReason, &work.Revision, &work.CreatedAt, &work.UpdatedAt}
+		&work.Health, &work.HealthReason, &work.HealthUpdatedAt, &work.CancelReason, &work.Revision, &work.CreatedAt, &work.UpdatedAt, &work.ManualStartedAt}
 	if includeOperational {
 		fields = append(fields, &work.Operational, &work.OperationalReason, &work.NextDueAt)
 	}
@@ -106,7 +108,7 @@ func getWork(ctx context.Context, db queryer, id string) (Work, error) {
 	if err != nil {
 		return Work{}, err
 	}
-	return scanWork(db.QueryRowContext(ctx, "SELECT "+workColumns+" FROM work_items WHERE id=?", id), false)
+	return scanWork(db.QueryRowContext(ctx, "SELECT "+workColumns+", "+platform.ManualStartSQL+" FROM work_items w WHERE w.id=?", id), false)
 }
 
 func (s service) listWork(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +120,7 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	query := platform.WorkOperationalSQL + "SELECT " + workColumns + `,
+		(SELECT manual_start FROM categorized WHERE categorized.id=work_items.id),
 		(SELECT state FROM categorized WHERE categorized.id=work_items.id),
 		(SELECT reason FROM categorized WHERE categorized.id=work_items.id),
 		(SELECT next_due_at FROM categorized WHERE categorized.id=work_items.id)
@@ -315,7 +318,22 @@ func saveWorkInTx(ctx context.Context, tx *sql.Tx, id string, in workInput) (Wor
 	if err != nil {
 		return Work{}, err
 	}
+	// An explicit human start has its own lifetime; ordinary edits cannot start or renew it.
+	if in.StartWork && (creating || before.Status != "open" || after.Status != "open") {
+		return Work{}, invalid("manual start requires an existing open Work")
+	}
 	time := now()
+	if in.StartWork && before.ManualStartedAt == "" {
+		after.ManualStartedAt = time
+		_, err = tx.ExecContext(ctx, `INSERT INTO activity(kind,object_id,summary,actor,created_at)
+   VALUES('work.started',?,'Manually started work',?,?)`, id, platform.Actor(ctx), time)
+	} else if before.ManualStartedAt != "" && after.Status != "open" {
+		after.ManualStartedAt = ""
+		err = platform.Activity(ctx, tx, "work.start_ended", id, "Manual work ended")
+	}
+	if err != nil {
+		return Work{}, err
+	}
 	if creating {
 		after.ID, after.Revision, after.CreatedAt, after.UpdatedAt = platform.ID("W"), 1, time, time
 		_, err = tx.ExecContext(ctx, `INSERT INTO work_items (id,mission_id,parent_id,title,outcome,acceptance_md,status,phase,priority,context_md,continuation_md,runtime_binding,health,health_reason,health_updated_at,cancel_reason,revision,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -414,7 +432,7 @@ func prepareWork(ctx context.Context, tx *sql.Tx, w Work, in workInput) (Work, e
 }
 
 func sameWork(a, b Work) bool {
-	return a.MissionID == b.MissionID && a.ParentID == b.ParentID && a.Title == b.Title && a.Outcome == b.Outcome &&
+	return a.ManualStartedAt == b.ManualStartedAt && a.MissionID == b.MissionID && a.ParentID == b.ParentID && a.Title == b.Title && a.Outcome == b.Outcome &&
 		a.Acceptance == b.Acceptance && a.Status == b.Status && a.Phase == b.Phase && a.Priority == b.Priority &&
 		a.Context == b.Context && a.Continuation == b.Continuation && a.RuntimeBinding == b.RuntimeBinding &&
 		a.Health == b.Health && a.HealthReason == b.HealthReason && a.CancelReason == b.CancelReason

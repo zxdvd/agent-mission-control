@@ -7,7 +7,7 @@ func overviewOperations() []Operation {
 		{Name: "get_overview", Description: "Read the current workspace overview", Method: get, Route: "/overview", Query: map[string]Field{"limit": page["limit"]}},
 		{Name: "get_proactive_review", Description: "Read current evidence-backed suggestions for explicitly awaited GitLab merges", Method: get, Route: "/overview/proactive-review"},
 		{Name: "get_work_desk", Description: "Read operational work queues and attention counts", Method: get, Route: "/overview/desk", Query: map[string]Field{
-			"state": operationalState, "limit": page["limit"], "offset": intField,
+			"state": option("all", "current", "running", "waiting", "queued", "reconcile", "other"), "limit": page["limit"], "offset": intField,
 			"focus_offset": described(intField, "Offset into committed entries in active weekly plans"),
 		}},
 		{Name: "get_navigation_counts", Description: "Read open items and other workspace navigation counts", Method: get, Route: "/navigation/counts"},

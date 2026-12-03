@@ -2,13 +2,17 @@ package platform
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
 )
 
 type deskWork struct {
+	Band         string        `json:"band,omitempty"`
 	ID           string        `json:"id"`
 	Title        string        `json:"title"`
 	MissionID    string        `json:"mission_id"`
@@ -53,6 +57,7 @@ const PlanWindowSQL = `CASE WHEN scope IN ('week','month','half') THEN scope
 	WHEN julianday(period_end)-julianday(period_start)<31 THEN 'month' ELSE 'half' END`
 
 type deskPage struct {
+	OrderVersion   string         `json:"order_version"`
 	Items          []deskWork     `json:"items"`
 	Resume         []deskResume   `json:"resume"`
 	Counts         map[string]int `json:"counts"`
@@ -85,7 +90,7 @@ func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	switch state {
 	case "", "all":
 		state = "all"
-	case "running", "waiting", "queued", "reconcile", "other":
+	case "current", "running", "waiting", "queued", "reconcile", "other":
 	default:
 		Error(w, http.StatusBadRequest, "invalid_state", "invalid work desk state")
 		return
@@ -110,7 +115,7 @@ func deskOffset(raw string) (int, bool) {
 func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focusOffset int, includeResume bool) (deskPage, error) {
 	result := deskPage{
 		Items: []deskWork{}, Focus: []deskFocus{}, Resume: []deskResume{},
-		Counts: map[string]int{"all": 0, "running": 0, "waiting": 0, "queued": 0, "reconcile": 0, "other": 0},
+		Counts: map[string]int{"current": 0, "all": 0, "running": 0, "waiting": 0, "queued": 0, "reconcile": 0, "other": 0},
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -118,47 +123,44 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focu
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, WorkOperationalSQL+`SELECT state, count(*) FROM categorized WHERE business_status='open' GROUP BY state`)
-	if err != nil {
-		return result, err
-	}
-	for rows.Next() {
-		var category string
-		var n int
-		if err := rows.Scan(&category, &n); err != nil {
-			rows.Close()
-			return result, err
-		}
-		result.Counts[category] = n
-		result.Counts["all"] += n
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return result, err
-	}
-	rows.Close()
-	rows, err = tx.QueryContext(ctx, WorkOperationalSQL+`
-		SELECT id, title, mission_id, mission_title, continuation, state, reason, next_due_at, run_error
-		FROM categorized WHERE business_status='open' AND (? = 'all' OR state = ?)
-		ORDER BY CASE state WHEN 'reconcile' THEN 0 WHEN 'queued' THEN 1 WHEN 'other' THEN 2 WHEN 'waiting' THEN 3 ELSE 4 END,
-			updated_at DESC, id DESC LIMIT ? OFFSET ?`, state, state, limit, offset)
+	// Counts, the membership version and the page all come from one ordered scan.
+	// Only the requested page is retained and enriched with Work evidence below.
+	order := sha256.New()
+	rows, err := tx.QueryContext(ctx, deskOrderSQL+`
+  SELECT id, title, mission_id, mission_title, continuation, state,
+   CASE WHEN band='human' AND attention THEN 'attention' WHEN band='human' THEN 'reconcile'
+    WHEN band='running' AND manual_start<>'' AND reason<>'run' THEN 'manual'
+    WHEN band='scheduled' AND reason='unarranged' THEN 'plan' ELSE reason END,
+   next_due_at, run_error, band FROM desk_order ORDER BY `+deskSortSQL)
 	if err != nil {
 		return result, err
 	}
 	for rows.Next() {
 		var row deskWork
 		if err := rows.Scan(&row.ID, &row.Title, &row.MissionID, &row.MissionTitle, &row.Continuation,
-			&row.State, &row.Reason, &row.NextDueAt, &row.RunError); err != nil {
+			&row.State, &row.Reason, &row.NextDueAt, &row.RunError, &row.Band); err != nil {
 			rows.Close()
 			return result, err
 		}
-		result.Items = append(result.Items, row)
+		result.Counts[row.State]++
+		result.Counts["all"]++
+		if row.Band != "" {
+			result.Counts["current"]++
+		}
+		if state != "all" && state != row.State && !(state == "current" && row.Band != "") {
+			continue
+		}
+		io.WriteString(order, row.ID+":"+row.Band+"\n")
+		if result.Counts[state] > offset && len(result.Items) < limit {
+			result.Items = append(result.Items, row)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		return result, err
 	}
 	rows.Close()
+	result.OrderVersion = hex.EncodeToString(order.Sum(nil))
 	if len(result.Items) > 0 && offset+len(result.Items) < result.Counts[state] {
 		result.NextOffset = offset + len(result.Items)
 	}
@@ -186,10 +188,16 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focu
 	return result, tx.Commit()
 }
 
+// ManualStartSQL reads an explicit start on Work w until it leaves open status.
+const ManualStartSQL = `coalesce((SELECT CASE WHEN kind='work.started' THEN created_at END FROM activity
+ WHERE object_id=w.id AND kind IN ('work.started','work.start_ended') ORDER BY id DESC LIMIT 1),'')`
+
 // WorkOperationalSQL derives the current execution state independently of business status.
 var WorkOperationalSQL = `WITH facts AS (
 	SELECT w.id, w.title, w.status AS business_status, w.mission_id, coalesce(m.title,'') AS mission_title,
-		substr(w.continuation_md,1,240) AS continuation, w.updated_at,
+		substr(w.continuation_md,1,240) AS continuation, w.updated_at, w.created_at,
+		` + ManualStartSQL + ` AS manual_start,
+		coalesce(nullif(r.started_at,''),r.created_at,'') AS run_since,
 		coalesce((SELECT min(nullif(s.next_due_at,'')) FROM schedules s
 			WHERE s.target_kind='work' AND s.target=w.id AND s.state='active'),'') AS next_due_at,
 		EXISTS(SELECT 1 FROM schedules s WHERE s.target_kind='work' AND s.target=w.id AND s.state='active') AS scheduled,
@@ -227,6 +235,25 @@ var WorkOperationalSQL = `WITH facts AS (
 		ELSE 'other' END AS state
 	FROM reasoned
 ) `
+
+// Only recorded obligations, execution and arrangements belong on the current desk.
+var deskOrderSQL = WorkOperationalSQL + `, open_work AS MATERIALIZED (
+ SELECT * FROM categorized WHERE business_status='open'
+), desk_order AS MATERIALIZED (
+ SELECT *, CASE
+  WHEN attention OR id IN (SELECT q.target FROM runs q WHERE q.target_kind='work'
+   AND ` + RunLocationSQL("q") + `='' AND ` + RunReconcileSQL + `) THEN 'human'
+  WHEN manual_start<>'' OR reason='run' THEN 'running'
+  WHEN state='queued' OR reason IN ('schedule','external') OR id IN (
+   SELECT e.target_id FROM plan_entries e JOIN plans p ON p.id=e.plan_id WHERE e.target_type='work'
+    AND e.status='committed' AND p.status='active'
+    AND date('now') BETWEEN p.period_start AND p.period_end) THEN 'scheduled'
+  ELSE '' END AS band FROM open_work
+) `
+
+const deskSortSQL = `CASE band WHEN 'human' THEN 0 WHEN 'running' THEN 1 WHEN 'scheduled' THEN 2 ELSE 3 END,
+ CASE WHEN band='running' THEN coalesce(nullif(manual_start,''),nullif(run_since,''),created_at)
+ ELSE created_at END, id`
 
 func readDeskFocus(ctx context.Context, tx *sql.Tx, result *deskPage, offset int) error {
 	rows, err := tx.QueryContext(ctx, `

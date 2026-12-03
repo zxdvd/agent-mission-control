@@ -42,7 +42,7 @@ func ledgerOperations() []Operation {
 		{Name: "create_work", Description: "Record a work item with its desired outcome and instructions", Method: post, Route: "/work",
 			Body: payload(merge(workEdit, "", map[string]Field{"title": required(stringField)}))},
 		{Name: "update_work", Description: "Edit work, move it to another project, update instructions or change status", Method: patch, Route: "/work/{id}", Path: recordPath("work"),
-			Body: payload(merge(workEdit, "", map[string]Field{"expected_revision": revision}))},
+			Body: payload(merge(workEdit, "", map[string]Field{"start_work": {Type: "boolean", Description: "Record a personal start only when the operator explicitly asks to start this Work."}, "expected_revision": revision}))},
 		{Name: "batch_update_work", Description: "Apply a separate edit to each identified work item", Method: post, Route: "/work/bulk",
 			Body: batch(merge(workEdit, "", map[string]Field{"id": required(reference("work")), "expected_revision": revision}))},
 		{Name: "link_work_artifact", Description: "Link an artifact to work with a relationship and note", Method: post, Route: "/work/{id}/artifacts/{artifactID}", Path: artifactLink,

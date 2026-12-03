@@ -237,7 +237,7 @@ const activityLabels: Record<string, string> = {
   'schedule.gerrit_merged': 'Gerrit CR 合入后核对', 'schedule.gerrit_merge_armed': '登记 Gerrit CR 合入核对',
   'schedule.gerrit_merge_before_arm': 'Gerrit CR 登记时已合入',
   'schedule.updated': '安排已更新', 'work.created': '创建工作', 'work.updated': '更新工作',
-  'work.continuation_saved': '保存工作交接',
+  'work.continuation_saved': '保存工作交接', 'work.started': '手动开工', 'work.start_ended': '结束手动开工',
   'plan.updated': '更新计划', 'plan.entry.updated': '调整计划条目',
 }
 

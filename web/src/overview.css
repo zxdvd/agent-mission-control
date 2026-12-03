@@ -53,3 +53,8 @@
   .overview-target-fields { grid-template-columns: 1fr; }
   .overview-page .decision-inline-label { white-space: normal; }
 }
+
+.home-work-scroll { max-height: 56dvh; overflow-y: auto; overflow-anchor: none; }
+.home-work-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.home-work-band { margin: 0; padding: 8px; font-size: 13px; }
+.home-work-sentinel { height: 1px; }

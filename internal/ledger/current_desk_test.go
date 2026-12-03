@@ -1,0 +1,97 @@
+package ledger_test
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+func TestCurrentDeskOrdersAllRecordsBeforePagingAndOnlyExplicitlyStartsOriginalWork(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "desk.db")
+	handler, db := openApp(t, path)
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	create := func(title string) string {
+		return request(t, app, "POST", "/work", fmt.Sprintf(`{"title":%q}`, title), 201)["id"].(string)
+	}
+	patch := func(id, body string) { request(t, app, "PATCH", "/work/"+id, body, 200) }
+	var scheduled []string
+	for i := 0; i < 13; i++ {
+		id := create(fmt.Sprintf("arranged %02d", i))
+		request(t, app, "POST", "/schedules", fmt.Sprintf(`{"target_kind":"work","target":%q,"after":"24h","prompt":"check result"}`, id), 201)
+		scheduled = append(scheduled, id)
+	}
+	// Equal timestamps must use a deterministic tie-breaker across page boundaries.
+	if _, err := db.Exec("UPDATE work_items SET created_at='2025-01-01T00:00:00Z'"); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(scheduled)
+	running := create("human started")
+	patch(running, `{"start_work":true,"expected_revision":1}`)
+	worker := create("active execution")
+	if _, err := db.Exec(`INSERT INTO runs (id,target_kind,target,scope,role,status,created_at,updated_at)
+ VALUES('R_test','work',?,'work:'||?,'worker','running','2025-02-01','2025-02-01')`, worker, worker); err != nil {
+		t.Fatal(err)
+	}
+	decide := create("needs decision")
+	request(t, app, "POST", "/attentions", fmt.Sprintf(`{"target_type":"work","target_id":%q,"question":"Proceed?"}`, decide), 201)
+	request(t, app, "POST", "/schedules", fmt.Sprintf(`{"target_kind":"work","target":%q,"after":"48h","prompt":"later"}`, decide), 201)
+	read := func() ([]string, string) {
+		var ids []string
+		var version string
+		for offset := 0; ; {
+			page := request(t, app, "GET", fmt.Sprintf("/overview/desk?state=current&offset=%d&limit=4", offset), "", 200)
+			v := page["order_version"].(string)
+			if version != "" && v != version {
+				t.Fatal("order drift without a write")
+			}
+			version = v
+			for _, item := range page["items"].([]any) {
+				ids = append(ids, item.(map[string]any)["id"].(string))
+			}
+			if next, ok := page["next_offset"]; ok {
+				offset = int(next.(float64))
+			} else {
+				break
+			}
+		}
+		return ids, version
+	}
+	want := append([]string{decide, worker, running}, scheduled...)
+	ids, version := read()
+	if !slices.Equal(ids, want) {
+		t.Fatalf("order across pages %v, want %v", ids, want)
+	}
+	var old string
+	for i := 0; i < 10; i++ {
+		old = create(fmt.Sprintf("ordinary %d", i))
+		patch(old, `{"context_md":"refreshed import","continuation_md":"historical notes"}`)
+	}
+	artifact := request(t, app, "POST", "/artifacts", `{"title":"imported evidence","uri":"https://example.invalid/note"}`, 201)["id"].(string)
+	request(t, app, "POST", "/work/"+old+"/artifacts/"+artifact, `{"relation":"reference"}`, 200)
+	patch(scheduled[2], `{"context_md":"updated by sync"}`)
+	if ids, v := read(); !slices.Equal(ids, want) || v != version {
+		t.Fatalf("ordinary edits promoted work: %v", ids)
+	}
+	patch(old, `{"start_work":true}`)
+	patch(old, `{"start_work":true}`)
+	want = slices.Insert(want, 3, old)
+	if ids, _ := read(); !slices.Equal(ids, want) {
+		t.Fatalf("explicit start did not join running on original ID: %v", ids)
+	}
+	var starts, runs int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM activity WHERE object_id=? AND kind='work.started'),(SELECT count(*) FROM runs WHERE target=?)`, old, old).Scan(&starts, &runs); err != nil || starts != 1 || runs != 0 {
+		t.Fatalf("start facts %d, runs %d, err %v", starts, runs, err)
+	}
+	patch(old, `{"status":"paused"}`)
+	patch(old, `{"status":"open"}`)
+	if ids, _ := read(); slices.Contains(ids, old) {
+		t.Fatal("old manual start survived a pause")
+	}
+}
