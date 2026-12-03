@@ -624,8 +624,12 @@ export function Overview() {
             <button type="button" id="overview-work-tab" role="tab" aria-selected={!isDelivery} className={'home-desk-tab ' + (!isDelivery ? 'on' : '')} onClick={() => showWork(work)}>当前工作</button>
             <button type="button" id="overview-delivery-tab" role="tab" aria-selected={isDelivery} className={'home-desk-tab ' + (isDelivery ? 'on' : '')} onClick={() => showDelivery('mine', 'all')}>代码交付</button>
           </div> : <h2 id="overview-work-tab">当前工作</h2>}
-          {isDelivery ? <DeskLink page="delivery" query={params({ audience: scope, view })}>打开代码交付</DeskLink>
-            : <DeskLink page="work" query={work === 'all' ? params({ status: 'open' }) : params({ status: 'open', operational: work })}>工作列表</DeskLink>}
+          {isDelivery ? <DeskLink page="delivery" query={params({ audience: scope, view })}>打开代码交付</DeskLink> : <div className="row">
+            <DeskLink page="work" query={work === 'all' ? params({ status: 'open' }) : params({ status: 'open', operational: work })}>
+              {work === 'all' ? '开放工作列表' : '筛选工作列表'}
+            </DeskLink>
+            <DeskLink page="work">全部工作</DeskLink>
+          </div>}
         </div>
         {isDelivery ? <DeliveryDesk result={delivery} summary={summary.error ? undefined : summary.data?.[scope]} scope={scope} view={view}
           show={showDelivery} expanded={expanded} expand={expand} collapse={collapse} /> :
