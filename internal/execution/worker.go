@@ -17,12 +17,13 @@ import (
 )
 
 type queuedInput struct {
-	id, event, artifact, schedule, preferredRun, scope, kind string
-	revision, size                                           int
+	id, event, artifact, schedule, preferredRun, scope, kind, requiredNativeID string
+	revision, size                                                             int
 	Dispatch
 }
 
-const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload),e.kind,p.project_id,p.model_selection`
+const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload),e.kind,p.project_id,p.model_selection,
+	CASE WHEN e.kind IN ` + chatInputKindsSQL + ` THEN COALESCE(json_extract(e.payload,'$.required_native_id'),'') ELSE '' END`
 
 // A direct Artifact run may have started under the former placement of an
 // Artifact. Its process still owns that input until it settles or is reviewed.
@@ -59,7 +60,7 @@ var pendingScopeFree = `NOT EXISTS (SELECT 1 FROM runs r WHERE ` + blocksScopeOn
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput
 	var model string
-	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind, &p.ProjectID, &model)
+	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind, &p.ProjectID, &model, &p.requiredNativeID)
 	if err == nil {
 		p.model, err = parseModelSelection(model)
 	}
@@ -67,9 +68,10 @@ func scanQueued(s scanner) (queuedInput, error) {
 }
 
 type launchPlan struct {
-	run     Run
-	session Session
-	token   string
+	run              Run
+	session          Session
+	token            string
+	requiredNativeID string
 }
 
 func token() (string, error) {
@@ -313,7 +315,18 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		if d.CWD == "" {
 			d.CWD = cfg.cwd
 		}
-		if d.SessionID != "" {
+		if live.requiredNativeID != "" {
+			if live.preferredRun != "" && r.ID != live.preferredRun {
+				return empty, nil
+			}
+			s, err = checkedChatSession(ctx, tx, cfg, d, live.requiredNativeID)
+			if _, _, blocked := ChatWorkError(err); blocked {
+				return empty, nil
+			}
+			if err != nil {
+				return empty, err
+			}
+		} else if d.SessionID != "" {
 			s, err = getSession(ctx, tx, d.SessionID)
 			if err != nil {
 				return empty, err
@@ -434,7 +447,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			return empty, err
 		}
 		r, err = getRun(ctx, tx, r.ID)
-		return launchPlan{r, s, secret}, err
+		return launchPlan{r, s, secret, live.requiredNativeID}, err
 	})
 }
 
@@ -463,7 +476,7 @@ func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launc
 		}
 		policy = &settings
 	}
-	script, preparationErr := cfg.prepare(ctx, r, plan.session, plan.token, policy)
+	script, preparationErr := cfg.prepare(ctx, plan, policy)
 	// Stop confirmation shares this lock with the last admission check and
 	// the HC call. No older attempt can launch after its stop was confirmed.
 	defer lockRunMutation(r.ID)()
@@ -481,6 +494,16 @@ func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launc
 	}
 	if preparationErr != nil {
 		return failRun(ctx, db, r, "failed", "Runtime preparation failed: "+preparationErr.Error(), true)
+	}
+	if plan.requiredNativeID != "" {
+		waiting, err := chatSessionWait(ctx, db, cfg, latest.Dispatch, plan.requiredNativeID)
+		if err != nil || waiting != nil {
+			_ = os.Remove(script)
+			if err != nil {
+				return err
+			}
+			return failRun(ctx, db, r, "failed", waiting.Message, true)
+		}
 	}
 	var currentInputs int
 	if err := db.QueryRowContext(ctx, "SELECT count(*)"+pendingJoin+`
@@ -596,6 +619,34 @@ func checkRunning(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	return nil
 }
 
+// RequiredChatNativeIDForRun reads the accepted constraint even after the input
+// has been claimed, settled or queued for another attempt.
+func RequiredChatNativeIDForRun(ctx context.Context, q queryer, runID, scope string) (string, error) {
+	return scanString(q.QueryRowContext(ctx, `SELECT COALESCE((SELECT json_extract(e.payload,'$.required_native_id')
+		FROM pending_events p JOIN events e ON e.id=p.event_id
+		WHERE p.scope=? AND e.kind IN `+chatInputKindsSQL+` AND json_extract(e.payload,'$.required_native_id')<>''
+		AND (p.preferred_run=? OR EXISTS(SELECT 1 FROM run_inputs i WHERE i.run_id=? AND i.pending_id=p.id))
+		LIMIT 1),'')`, scope, runID, runID))
+}
+
+// observeRequiredThread saves only the current attempt's native startup report.
+func observeRequiredThread(ctx context.Context, tx *sql.Tx, r Run, evidence runtimeEvidence) (required string, mismatch bool, err error) {
+	if r.TargetKind != "work" || r.Role != "worker" || r.Profile != "codex" {
+		return "", false, nil
+	}
+	required, err = RequiredChatNativeIDForRun(ctx, tx, r.ID, r.scope)
+	if err != nil || required == "" || (evidence.nativeID == "" && !evidence.conflictingThreads) {
+		return required, false, err
+	}
+	reported := evidence.nativeID
+	if evidence.conflictingThreads {
+		reported = ""
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE run_contexts SET reported_native_id=?
+		WHERE run_id=? AND attempt=? AND reported_native_id<>?`, reported, r.ID, r.Attempt, reported)
+	return required, reported != required, err
+}
+
 func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Run, t terminal, e runtimeEvidence) (launchPlan, error) {
 	errReason := ""
 	var inactive bool
@@ -608,7 +659,21 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 		if r.Attempt != stale.Attempt || r.ManualHold || (r.Status != "starting" && r.Status != "running" && r.Status != "unknown") {
 			return empty, nil
 		}
+		required, mismatch, err := observeRequiredThread(ctx, tx, r, e)
+		if err != nil {
+			return empty, err
+		}
+		if mismatch {
+			inactive = t.State == "finished"
+			errReason = "Codex reported a different native thread from the one required by this Work"
+			return empty, nil
+		}
 		s, err := getSession(ctx, tx, r.SessionID)
+		if required != "" && (errors.Is(err, sql.ErrNoRows) || (err == nil && s.NativeID != required)) {
+			inactive = t.State == "finished"
+			errReason = "The registered Session for the required original thread is missing or has changed"
+			return empty, nil
+		}
 		if err != nil {
 			return empty, err
 		}
@@ -653,6 +718,16 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 		}
 		if t.ExitCode == nil || *t.ExitCode != 0 || !e.completed || e.failed || e.nativeID == "" {
 			errReason = "Process ended without confirmed successful Harness completion"
+			if required != "" {
+				switch {
+				case e.missingThread == required:
+					errReason = "Codex could not find the original thread history in its session store"
+				case e.nativeID == "":
+					errReason = "Codex ended without reporting the required original thread"
+				default:
+					errReason = "Codex reported the original thread but did not confirm successful completion"
+				}
+			}
 			if t.ExitCode != nil {
 				errReason = fmt.Sprintf("%s (exit %d)", errReason, *t.ExitCode)
 			}
@@ -687,7 +762,7 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 			return empty, err
 		}
 		next, err := getRun(ctx, tx, r.ID)
-		return launchPlan{next, s, secret}, err
+		return launchPlan{next, s, secret, required}, err
 	})
 	if err != nil || errReason == "" {
 		return plan, err

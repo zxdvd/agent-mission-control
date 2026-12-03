@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/platform"
@@ -32,18 +33,47 @@ const ownsChatInputSQL = `EXISTS(SELECT 1 FROM pending_events p JOIN events e ON
 // QueueChatWork creates a distinct worker Run and fixed source input for one
 // accepted chat action inside the caller's transaction.
 func QueueChatWork(ctx context.Context, tx *sql.Tx, turnID string, request Dispatch, priorRun string, changeModel, revised bool) (Run, error) {
+	return queueChatWork(ctx, tx, turnID, request, priorRun, changeModel, revised, false)
+}
+
+// QueueChatWorkInPriorSession accepts the instruction only for the original Work's registered native thread.
+func QueueChatWorkInPriorSession(ctx context.Context, tx *sql.Tx, turnID string, request Dispatch, priorRun string, changeModel, revised bool) (Run, error) {
+	return queueChatWork(ctx, tx, turnID, request, priorRun, changeModel, revised, true)
+}
+
+func queueChatWork(ctx context.Context, tx *sql.Tx, turnID string, request Dispatch, priorRun string, changeModel, revised, requirePriorSession bool) (Run, error) {
 	request.TargetKind, request.Role, request.ProjectID = "work", "worker", ""
 	if turnID == "" || request.Target == "" {
 		return Run{}, invalid("chat work requires a turn and Work ID")
 	}
-	prior, err := priorChatWorkBinding(ctx, tx, request.Target, priorRun)
+	prior, err := priorChatWorkBinding(ctx, tx, request.Target, priorRun, requirePriorSession)
 	if err != nil {
 		return Run{}, err
+	}
+	if requirePriorSession {
+		if prior.ID == "" {
+			return Run{}, conflict("原 Work 没有已完成的 Worker 执行可供续用")
+		}
+		if prior.SessionID == "" {
+			return Run{}, conflict("原 Work 最近完成的执行未登记会话")
+		}
+		if prior.LocationReason != "" {
+			return Run{}, conflict("原执行的主机或工作目录在此处不可用")
+		}
+		request.SessionID = prior.SessionID
 	}
 	authority, chosen := carryChatWorkBinding(&request, prior, changeModel)
 	d, err := prepareDispatch(ctx, tx, request, authority, chosen)
 	if err != nil {
 		return Run{}, err
+	}
+	var requiredNativeID string
+	if requirePriorSession {
+		session, err := checkedChatSession(ctx, tx, loadRuntime(), d, "")
+		if err != nil {
+			return Run{}, err
+		}
+		requiredNativeID = session.NativeID
 	}
 	if d.Profile == "" {
 		// A worker's prespecified binding or policy choice wins. For a
@@ -60,7 +90,8 @@ func QueueChatWork(ctx context.Context, tx *sql.Tx, turnID string, request Dispa
 	if revised {
 		kind = chatRevisionInput
 	}
-	event, created, err := insertEvent(ctx, tx, "manager-chat:"+turnID, kind, "", marshal(d), true, now)
+	payload := marshal(chatWorkInputPayload{d, requiredNativeID})
+	event, created, err := insertEvent(ctx, tx, "manager-chat:"+turnID, kind, "", payload, true, now)
 	if err != nil {
 		return Run{}, err
 	}
@@ -76,16 +107,84 @@ func QueueChatWork(ctx context.Context, tx *sql.Tx, turnID string, request Dispa
 	return run, err
 }
 
-func priorChatWorkBinding(ctx context.Context, tx *sql.Tx, workID, hint string) (Run, error) {
+type chatWorkInputPayload struct {
+	Dispatch
+	RequiredNativeID string `json:"required_native_id,omitempty"`
+}
+
+// ChatRunSessionWait reports why an accepted strict continuation cannot currently launch.
+func ChatRunSessionWait(ctx context.Context, q queryer, runID, requiredNativeID string) (*QueueStatus, error) {
+	run, err := getRun(ctx, q, runID)
+	if err != nil {
+		return nil, err
+	}
+	return chatSessionWait(ctx, q, loadRuntime(), run.Dispatch, requiredNativeID)
+}
+
+func chatSessionWait(ctx context.Context, q queryer, cfg runtimeConfig, d Dispatch, requiredNativeID string) (*QueueStatus, error) {
+	if requiredNativeID == "" {
+		return nil, nil
+	}
+	_, err := checkedChatSession(ctx, q, cfg, d, requiredNativeID)
+	if _, message, ok := ChatWorkError(err); ok {
+		return &QueueStatus{Code: "runtime_unavailable", Message: message}, nil
+	}
+	return nil, err
+}
+
+func priorChatWorkBinding(ctx context.Context, tx *sql.Tx, workID, hint string, finishedOnly bool) (Run, error) {
 	// A continued assignment can keep its accepted runtime and checkout
 	// through refresh. A stale hint from another Work cannot transfer them.
 	run, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
-		WHERE target_kind='work' AND target=? AND scope=? AND role='worker' AND profile<>?
-		ORDER BY created_at DESC,(id=?) DESC,id DESC LIMIT 1`, workID, scopeFor("work", workID), platform.MergeCheckProfile, hint))
+		WHERE target_kind='work' AND target=? AND scope=? AND role='worker' AND profile<>? AND (NOT ? OR status='finished')
+		ORDER BY CASE WHEN ? THEN ended_at ELSE created_at END DESC,created_at DESC,(id=?) DESC,id DESC LIMIT 1`, workID, scopeFor("work", workID), platform.MergeCheckProfile, finishedOnly, finishedOnly, hint))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, nil
 	}
 	return run, err
+}
+
+// Codex resume accepts thread names as well as UUIDs. An unknown name can start a new thread.
+var codexThreadUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func checkedChatSession(ctx context.Context, q queryer, cfg runtimeConfig, d Dispatch, requiredNativeID string) (Session, error) {
+	s, err := getSession(ctx, q, d.SessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s, conflict("原 Work 的会话登记已找不到")
+	}
+	if err != nil {
+		return s, err
+	}
+	switch {
+	case s.Profile != "codex" || s.Harness != "codex" || d.Profile != "codex":
+		return s, conflict("目前只有 Codex 支持严格沿用原生线程")
+	case s.Paused:
+		return s, conflict("原会话已暂停")
+	case s.Host == "" || s.Host != cfg.host:
+		return s, conflict("原会话与当前执行主机不匹配")
+	case s.StoreRef != cfg.store(d.Profile):
+		return s, conflict("原会话与当前原生存储位置不匹配")
+	case s.CWD == "" || s.CWD != d.CWD:
+		return s, conflict("原会话与执行工作目录不匹配")
+	case s.NativeID == "":
+		return s, conflict("缺少可用的原生线程回报")
+	case !codexThreadUUID.MatchString(s.NativeID):
+		return s, conflict("原生线程登记缺少完整的 Codex UUID，无法严格续用")
+	case requiredNativeID != "" && s.NativeID != requiredNativeID:
+		return s, conflict("会话登记的原生线程已变更")
+	}
+	var review bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=? AND (needs_review OR status='unknown'))`, s.ID).Scan(&review); err != nil {
+		return s, err
+	}
+	if review {
+		return s, conflict("原会话有执行仍待核对")
+	}
+	model, err := pinnedModel(ctx, q, s.ID)
+	if err == nil && !sameExecutionModel(d.model, model) {
+		return s, conflict("原会话与本次执行的模型或推理强度不匹配")
+	}
+	return s, err
 }
 
 func carryChatWorkBinding(request *Dispatch, prior Run, changeModel bool) (modelAuthority, bool) {
@@ -278,7 +377,11 @@ func settleChatWorkStop(ctx context.Context, db *sql.DB, run Run, terminal termi
 		}
 		// A checkpoint written before the steering transaction and positive
 		// natural completion can still settle its original fixed inputs.
-		if terminal.ExitCode != nil && *terminal.ExitCode == 0 && evidence.completed &&
+		_, mismatch, err := observeRequiredThread(ctx, tx, current, evidence)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if !mismatch && terminal.ExitCode != nil && *terminal.ExitCode == 0 && evidence.completed &&
 			!evidence.failed && evidence.nativeID != "" && len(current.Checkpoint) != 0 {
 			return struct{}{}, finishRun(ctx, tx, current, terminal.Address, current.SubmittedAt, current.StartedAt, now)
 		}

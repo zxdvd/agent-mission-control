@@ -37,7 +37,7 @@ func TestLaunchHonorsOperatorPermissionOverrides(t *testing.T) {
 			}
 			cfg := runtimeConfig{codex: harness, dsh: harness, hc: "/bin/sh", cli: "/bin/sh", dir: root}
 			run := Run{ID: "R_permissions", Attempt: 1, Dispatch: Dispatch{Profile: test.profile, CWD: root, Role: "worker", Prompt: "Fixture"}}
-			path, err := cfg.prepare(t.Context(), run, Session{NativeID: "fixture-session"}, "fixture-token", nil)
+			path, err := cfg.prepare(t.Context(), launchPlan{run: run, session: Session{NativeID: "fixture-session"}, token: "fixture-token"}, nil)
 			if test.wantError != "" {
 				if path != "" || err == nil || !strings.Contains(err.Error(), test.wantError) {
 					t.Fatalf("invalid runtime settings prepared %q: %v", path, err)

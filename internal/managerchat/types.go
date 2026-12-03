@@ -16,8 +16,10 @@ type Reference struct {
 }
 
 type Request struct {
-	DetailWorkID  string     `json:"detail_work_id,omitempty"`
-	AllowDispatch bool       `json:"allow_dispatch,omitempty"`
+	DetailWorkID        string `json:"detail_work_id,omitempty"`
+	AllowDispatch       bool   `json:"allow_dispatch,omitempty"`
+	RequirePriorSession bool   `json:"require_prior_session,omitempty"`
+
 	ReplyToTurn   string     `json:"reply_to_turn,omitempty"`
 	RequestID     string     `json:"request_id"`
 	Text          string     `json:"text"`
@@ -115,6 +117,8 @@ const (
 )
 
 type Decision struct {
+	RequirePriorSession bool `json:"require_prior_session,omitempty"`
+
 	Kind         DecisionKind      `json:"kind"`
 	Reply        string            `json:"reply"`
 	WorkID       string            `json:"work_id,omitempty"`

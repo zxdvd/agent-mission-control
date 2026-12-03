@@ -262,7 +262,11 @@ func managerModelInstructions(command string, policy *ModelPolicy, selection *Mo
 	return text
 }
 
-func (c runtimeConfig) prepare(ctx context.Context, r Run, s Session, token string, policy *ModelPolicy) (string, error) {
+func (c runtimeConfig) prepare(ctx context.Context, plan launchPlan, policy *ModelPolicy) (string, error) {
+	r, s, token := plan.run, plan.session, plan.token
+	if plan.requiredNativeID != "" && (r.Profile != "codex" || s.NativeID != plan.requiredNativeID) {
+		return "", errors.New("the original Codex thread is no longer selected")
+	}
 	programs, reason := c.available(r.Profile)
 	if reason != "" {
 		return "", errors.New(reason)
@@ -369,7 +373,23 @@ func (c runtimeConfig) prepare(ctx context.Context, r Run, s Session, token stri
 	start := shellQuote(filepath.Join(dir, "started"))
 	script.WriteString("mkfifo -- " + fifo + " || exit 125\n")
 	script.WriteString("printf 1 > " + start + " || exit 125\n")
-	script.WriteString(`awk '/"type"[[:space:]]*:[[:space:]]*"(thread.started|turn.completed|turn.failed|session|final)"/ { print >> evidence; fflush(evidence) } { print; fflush() }' evidence=` + evidence + " < " + fifo + " &\n")
+	if plan.requiredNativeID == "" {
+		script.WriteString(`awk '/"type"[[:space:]]*:[[:space:]]*"(thread.started|turn.completed|turn.failed|session|final)"/ { print >> evidence; fflush(evidence) } { print; fflush() }' evidence=` + evidence + " < " + fifo + " &\n")
+	} else {
+		// Read one complete line at a time. Some awk implementations buffer a
+		// pipe until it fills, hiding short startup reports from live attempts.
+		script.WriteString(`while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    *'"thread.started"'*|*'"turn.completed"'*|*'"turn.failed"'*)
+      if printf '%s\n' "$line" | grep -Eq '"type"[[:space:]]*:[[:space:]]*"(thread[.]started|turn[.](completed|failed))"'; then
+        printf '%s\n' "$line" >> ` + evidence + `
+      fi ;;
+    ` + shellQuote("Error: thread/resume: thread/resume failed: no rollout found for thread id "+plan.requiredNativeID+" (code -32600)") + `)
+      printf '%s\n' "$line" >> ` + evidence + ` ;;
+  esac
+  printf '%s\n' "$line"
+done < ` + fifo + " &\n")
+	}
 	for i, arg := range args {
 		if i != 0 {
 			script.WriteByte(' ')
@@ -397,11 +417,13 @@ func (c runtimeConfig) launch(ctx context.Context, r Run, script string) (termin
 }
 
 type runtimeEvidence struct {
-	nativeID     string
-	channelError string
-	started      bool
-	completed    bool
-	failed       bool
+	nativeID           string
+	conflictingThreads bool
+	missingThread      string
+	channelError       string
+	started            bool
+	completed          bool
+	failed             bool
 }
 
 func (c runtimeConfig) evidence(r Run) runtimeEvidence {
@@ -425,11 +447,20 @@ func (c runtimeConfig) evidence(r Run) runtimeEvidence {
 			} `json:"reason"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			if r.Profile == "codex" {
+				line, found := strings.CutPrefix(scanner.Text(), "Error: thread/resume: thread/resume failed: no rollout found for thread id ")
+				if thread, ok := strings.CutSuffix(line, " (code -32600)"); found && ok {
+					evidence.missingThread = thread
+				}
+			}
 			continue
 		}
 		switch event.Type {
 		case "thread.started":
 			if r.Profile == "codex" {
+				if evidence.nativeID != "" && event.ThreadID != evidence.nativeID {
+					evidence.conflictingThreads = true
+				}
 				evidence.nativeID = event.ThreadID
 			}
 		case "session":

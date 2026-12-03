@@ -209,6 +209,9 @@ func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 			return links, nil
 		case !replace && (run.Status == "queued" || run.Status == "starting" || run.Status == "running"):
 			links.BlockingRunID, links.Disposition, links.Message = run.ID, "already_arranged", "原工作已有排队或正在运行的执行，没有重复派发。"
+			if decision.RequirePriorSession && input.Message.DetailWorkID != "" {
+				links.Message = "原工作已有执行，本次严格续用指令未派发。请核对已有执行。"
+			}
 			return links, nil
 		}
 	}
@@ -302,7 +305,11 @@ func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decisi
 	if d.ModelReason == "" {
 		d.ModelReason = decision.ModelReason
 	}
-	run, err := execution.QueueChatWork(ctx, tx, input.TurnID, d, input.CurrentRunID, explicitModel || decision.ChangeModel && (d.ModelPreset != "" || d.Model != ""), revised)
+	queue := execution.QueueChatWork
+	if message.DetailWorkID != "" && decision.RequirePriorSession {
+		queue = execution.QueueChatWorkInPriorSession
+	}
+	run, err := queue(ctx, tx, input.TurnID, d, input.CurrentRunID, explicitModel || decision.ChangeModel && (d.ModelPreset != "" || d.Model != ""), revised)
 	if err != nil {
 		if code, message, ok := execution.ChatWorkError(err); ok {
 			return execution.Run{}, &Failure{Code: code, Message: message}

@@ -146,3 +146,9 @@ UPDATE pending_events
 SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END
 WHERE state IN ('claimed','queued','parked') AND event_id IN (SELECT id FROM events WHERE retired);
 `
+
+// NativeReceiptMigration keeps the thread reported by a strict continuation's harness attempt.
+const NativeReceiptMigration = `-- +goose Up
+ALTER TABLE run_contexts ADD COLUMN reported_native_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX run_contexts_attempt_idx ON run_contexts(run_id,attempt);
+`

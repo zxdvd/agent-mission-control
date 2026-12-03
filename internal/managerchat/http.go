@@ -115,6 +115,9 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateRequest(request Request) error {
+	if request.RequirePriorSession && (request.DetailWorkID == "" || !request.AllowDispatch) {
+		return errors.New("Requiring a prior Session needs an authorized Work detail dispatch.")
+	}
 	if request.DetailWorkID != "" {
 		if !requestIDPattern.MatchString(request.DetailWorkID) || request.Focus != nil || request.ReplyToTurn != "" || request.ConfirmTurnID != "" || request.Independent {
 			return errors.New("Work detail requires one explicit Work ID.")

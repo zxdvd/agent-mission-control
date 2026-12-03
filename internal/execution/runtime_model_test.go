@@ -34,7 +34,7 @@ func TestCodexReceivesSelectedModelAndEffortOnFreshAndResumedTurns(t *testing.T)
 			if turn.reminder {
 				run.Attempt = 2
 			}
-			path, err := cfg.prepare(t.Context(), run, Session{NativeID: turn.session}, "fixture-token", policy)
+			path, err := cfg.prepare(t.Context(), launchPlan{run: run, session: Session{NativeID: turn.session}, token: "fixture-token"}, policy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,7 +108,7 @@ exit 0
 	cfg := runtimeConfig{dsh: harness, hc: "/bin/sh", cli: "/bin/sh", dir: root}
 	run := Run{ID: "R_dsh_fixture", Attempt: 1, Dispatch: Dispatch{Profile: "dsh", CWD: root, Role: "manager", Prompt: "Delegated task"}}
 	run.ModelSelection = &ModelSelection{PresetID: "deep", Profile: "dsh", Model: "deepseek-v4-pro", Effort: "max", Source: "explicit_preset"}
-	path, err := cfg.prepare(t.Context(), run, Session{NativeID: "existing-dsh-session"}, "fixture-token", nil)
+	path, err := cfg.prepare(t.Context(), launchPlan{run: run, session: Session{NativeID: "existing-dsh-session"}, token: "fixture-token"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ exit 0
 		}
 	}
 	run.ModelSelection.Effort = ""
-	path, err = cfg.prepare(t.Context(), run, Session{}, "fixture-token", nil)
+	path, err = cfg.prepare(t.Context(), launchPlan{run: run, session: Session{}, token: "fixture-token"}, nil)
 	if err != nil {
 		t.Fatalf("model-only selection should retain a native default effort: %v", err)
 	}
@@ -161,7 +161,7 @@ exit 0
 		t.Fatalf("model-only launch lost the configured native effort: %s (%v)", raw, err)
 	}
 	run.ModelSelection.Model = "not-in-the-native-catalog"
-	if _, err := cfg.prepare(t.Context(), run, Session{}, "fixture-token", nil); err == nil || !strings.Contains(err.Error(), "DSH catalog") {
+	if _, err := cfg.prepare(t.Context(), launchPlan{run: run, session: Session{}, token: "fixture-token"}, nil); err == nil || !strings.Contains(err.Error(), "DSH catalog") {
 		t.Fatalf("unrecognized DSH model should fail preparation: %v", err)
 	}
 }
@@ -177,7 +177,7 @@ func TestInstalledDSHWorkPreflightsTheConfiguredModel(t *testing.T) {
 	cfg := runtimeConfig{dsh: binary, hc: "/bin/sh", cli: "/bin/sh", dir: root}
 	run := Run{ID: "R_installed_dsh", Attempt: 1, Dispatch: Dispatch{Profile: "dsh", CWD: root, Role: "worker", Prompt: "Fixture"}}
 	run.ModelSelection = &ModelSelection{Profile: "dsh", Model: "deepseek-v4-pro", Effort: "max", Source: "explicit_model"}
-	if _, err := cfg.prepare(t.Context(), run, Session{}, "fixture-token", nil); err != nil {
+	if _, err := cfg.prepare(t.Context(), launchPlan{run: run, session: Session{}, token: "fixture-token"}, nil); err != nil {
 		t.Fatalf("installed DSH rejected a known model and effort in preparation: %v", err)
 	}
 }

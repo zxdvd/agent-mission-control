@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 	"strings"
@@ -134,6 +135,16 @@ func annotateRunStatus(ctx context.Context, q queryer, s queueSnapshot, r *Run) 
 	case r.ManualHold:
 		r.Waiting = &QueueStatus{Code: "manual_hold", RunID: r.ID}
 	case r.Status == "queued":
+		if r.TargetKind == "work" && r.SessionID != "" {
+			pin, err := RequiredChatNativeIDForRun(ctx, q, r.ID, r.scope)
+			if err != nil {
+				return err
+			}
+			r.Waiting, err = chatSessionWait(ctx, q, s.cfg, r.Dispatch, pin)
+			if err != nil || r.Waiting != nil {
+				return err
+			}
+		}
 		waiting, err := s.waiting(ctx, q, r.Dispatch, r.scope, "", r.ID, false)
 		r.Waiting = waiting
 		return err
@@ -158,6 +169,20 @@ func annotatePending(ctx context.Context, db *sql.DB, items []Pending, gerritWat
 			var err error
 			now := time.Now()
 			mergeCheck := isMergeInput(p.Kind)
+			if (p.Kind == chatWorkInput || p.Kind == chatRevisionInput) && p.dispatch.SessionID != "" {
+				var input chatWorkInputPayload
+				if err := json.Unmarshal(p.Payload, &input); err != nil {
+					return err
+				}
+				input.Dispatch.model = p.ModelSelection
+				p.Waiting, err = chatSessionWait(ctx, db, s.cfg, input.Dispatch, input.RequiredNativeID)
+				if err != nil {
+					return err
+				}
+				if p.Waiting != nil {
+					continue
+				}
+			}
 			if mergeCheck {
 				var confirmed bool
 				_, confirmed, err = readMergeReceipt(ctx, db, p.ID, p.Kind, gerritWatch)

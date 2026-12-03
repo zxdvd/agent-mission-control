@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func TestDetailWorkEnforcesTargetAndPermissionBeforeActions(t *testing.T) {
 	})
 	chatRequest(t, router, "POST", "/work", `{"title":"A"}`, 201, &a)
 	chatRequest(t, router, "POST", "/work", `{"title":"B"}`, 201, &b)
-	calls["question"] = managerchat.Decision{Kind: managerchat.ContinueWorkDecision, WorkID: a.ID}
+	calls["question"] = managerchat.Decision{Kind: managerchat.ContinueWorkDecision, WorkID: a.ID, RequirePriorSession: true}
 	calls[b.ID] = managerchat.Decision{Kind: managerchat.ContinueWorkDecision, WorkID: b.ID}
 	calls["create"] = managerchat.Decision{Kind: managerchat.CreateWorkDecision, Title: "unexpected", Instruction: "unexpected"}
 	calls["domain"] = managerchat.Decision{Kind: managerchat.DomainDecision, Operation: &managerops.Input{Name: "create_work"}}
@@ -34,6 +35,9 @@ func TestDetailWorkEnforcesTargetAndPermissionBeforeActions(t *testing.T) {
 	runningChat(t, chat)
 	chatRequest(t, router, "POST", "/manager/chat/messages", `{"request_id":"missing","detail_work_id":"W_missing","text":"question"}`, 404, nil)
 	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"confirmation","detail_work_id":%q,"text":"yes","confirm_turn_id":"other"}`, a.ID), 400, nil)
+
+	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"ask-only","detail_work_id":%q,"require_prior_session":true,"text":"question"}`, a.ID), 400, nil)
+	chatRequest(t, router, "POST", "/manager/chat/messages", `{"request_id":"out-of-scope","require_prior_session":true,"text":"question"}`, 400, nil)
 
 	for _, text := range []string{"question", b.ID, "create", "domain", "execute"} {
 		body, _ := json.Marshal(managerchat.Request{RequestID: "detail-" + text, Text: text, DetailWorkID: a.ID, AllowDispatch: text != "question"})
@@ -104,6 +108,12 @@ func checkDetailRuntime(t *testing.T, db *sql.DB, router http.Handler, work, run
 	check("", "fixture-small", "role_default")
 	exec(`UPDATE runs SET status='finished' WHERE id=?`, run)
 	check("reused", "fixture-small", "role_default")
+	// Import a strict input and historical settlement with no native startup
+	// report. Neither the selected session nor settlement confirms reuse.
+	exec(`UPDATE events SET payload=json_set(payload,'$.required_native_id','fixture-native')
+		WHERE id IN (SELECT event_id FROM pending_events WHERE preferred_run=?)`, run)
+	exec(`UPDATE pending_events SET session_id='S' WHERE preferred_run=?`, run)
+	check("", "fixture-small", "role_default")
 	exec(`UPDATE runs SET attempt=2 WHERE id=?`, run)
 	check("", "fixture-small", "role_default")
 }
@@ -116,6 +126,7 @@ func TestDetailContinuationPinsTheRegisteredSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const threadID = "01973185-6b18-7f08-b81d-7737fa845b0f"
 	const instruction = "请在原卡继续核对，必须沿用上次的 Codex 会话，禁止新开。"
 	facts := make(chan json.RawMessage, 1)
 	db, chat, router := openChat(t, filepath.Join(root, "pmc.db"), managerchat.Config{
@@ -130,7 +141,7 @@ func TestDetailContinuationPinsTheRegisteredSession(t *testing.T) {
 	var work struct{ ID string }
 	chatRequest(t, router, "POST", "/work", `{"title":"合成核对卡"}`, 201, &work)
 	_, err = db.Exec(`INSERT INTO sessions(id,harness,host,cwd,profile,store_ref,native_id,created_at,updated_at)
-		VALUES('Ssn_fixture','codex',?,?,'codex',?,'native-fixture','01','01')`, host, root, store)
+		VALUES('Ssn_fixture','codex',?,?,'codex',?,?,'01','01')`, host, root, store, threadID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,5 +191,48 @@ func TestDetailContinuationPinsTheRegisteredSession(t *testing.T) {
 	chatRequest(t, router, "GET", "/runs/"+turn.RunID, "", 200, &run)
 	if run.Status != "queued" || run.SessionID != "Ssn_fixture" {
 		t.Fatalf("strict continuation queued with wrong binding: %+v", run)
+	}
+	fixtureDir, start := chatWorkerFixture(t, db)
+	report := filepath.Join(fixtureDir, "native-report")
+	harness := "#!/bin/sh\ncat \"$CHAT_FIXTURE_DIR/native-report\"\n"
+	if err := os.WriteFile(os.Getenv("PMC_CODEX_BIN"), []byte(harness), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const matched = `{"type":"thread.started","thread_id":"` + threadID + `"}`
+	const other = `{"type":"thread.started","thread_id":"different-thread"}`
+	const completed = `{"type":"turn.completed"}`
+	writeReport := func(events ...string) {
+		t.Helper()
+		if err := os.WriteFile(report, []byte(strings.Join(events, "\n")+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() managerchat.Turn {
+		t.Helper()
+		var page struct{ Items []managerchat.Turn }
+		chatRequest(t, router, "GET", "/manager/chat?detail_work_id="+work.ID, "", 200, &page)
+		return page.Items[0]
+	}
+	queued := read()
+	if queued.Worker == nil || !queued.Worker.RequiresPriorSession || queued.Worker.SessionMode != "" {
+		t.Fatalf("queued detail describes a native result: %+v", queued.Worker)
+	}
+	writeReport(matched, completed)
+	stop := start()
+	waitAction(t, func() bool {
+		w := read().Worker
+		return w.Status == "running" && w.SessionMode == "reused"
+	})
+	stop()
+	// The checkpoint reminder is a new attempt. Two conflicting native
+	// reports cannot confirm reuse, even when the last one names the target.
+	writeReport(other, matched, completed)
+	fixtureMarker(t, fixtureDir, "natural-t-"+strings.ToLower(turn.RunID))
+	stop = start()
+	defer stop()
+	waitAction(t, func() bool { return read().RunStatus == "failed" })
+	failed := read()
+	if failed.Worker.SessionMode != "" || !strings.Contains(failed.RunError, "different native thread") {
+		t.Fatalf("conflicting reminder receipt: %s, %+v", failed.RunError, failed.Worker)
 	}
 }
