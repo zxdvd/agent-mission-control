@@ -236,6 +236,10 @@ var WorkOperationalSQL = `WITH facts AS (
 	FROM reasoned
 ) `
 
+const committedPlanWorkSQL = `SELECT e.target_id FROM plan_entries e JOIN plans p ON p.id=e.plan_id WHERE e.target_type='work'
+    AND e.status='committed' AND p.status='active'
+    AND date('now') BETWEEN p.period_start AND p.period_end`
+
 // Only recorded obligations, execution and arrangements belong on the current desk.
 var deskOrderSQL = WorkOperationalSQL + `, open_work AS MATERIALIZED (
  SELECT * FROM categorized WHERE business_status='open'
@@ -245,9 +249,7 @@ var deskOrderSQL = WorkOperationalSQL + `, open_work AS MATERIALIZED (
    AND ` + RunLocationSQL("q") + `='' AND ` + RunReconcileSQL + `) THEN 'human'
   WHEN manual_start<>'' OR reason='run' THEN 'running'
   WHEN state='queued' OR reason IN ('schedule','external') OR id IN (
-   SELECT e.target_id FROM plan_entries e JOIN plans p ON p.id=e.plan_id WHERE e.target_type='work'
-    AND e.status='committed' AND p.status='active'
-    AND date('now') BETWEEN p.period_start AND p.period_end) THEN 'scheduled'
+   ` + committedPlanWorkSQL + `) THEN 'scheduled'
   ELSE '' END AS band FROM open_work
 ) `
 

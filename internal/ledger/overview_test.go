@@ -543,3 +543,162 @@ func TestOverviewOmitsListConfirmedTerminalChangesWhileWatchIsPending(t *testing
 		t.Fatalf("unexpected active artifacts while detail is pending: %+v", artifacts)
 	}
 }
+
+func TestDeskResumesOriginalActionsBeforeLimitingEvidence(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "resume.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	create := func(title, next string) string {
+		return request(t, app, "POST", "/work", fmt.Sprintf(
+			`{"title":%q,"continuation_md":%q}`, title, next), 201)["id"].(string)
+	}
+	run := func(work, profile, next string) {
+		t.Helper()
+		at := time.Now().UTC().Format(time.RFC3339Nano)
+		id := "R_" + work + profile
+		if _, err := db.Exec(`INSERT INTO runs(id,target_kind,target,scope,role,profile,status,checkpoint,created_at,updated_at)
+			VALUES(?,'work',?,'work:'||?,'worker',?,'finished',json_object('summary','核对完成','next',?),?,?)`,
+			id, work, work, profile, next, at, at); err != nil {
+			t.Fatal(err)
+		}
+		if profile != platform.MergeCheckProfile {
+			if _, err := db.Exec("INSERT INTO continuations(scope,text,run_id,updated_at) VALUES('work:'||?,?,?,?)", work, next, id, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	release := create("发布", "发布后无需后续")
+	run(release, "codex", "发布后无需后续")
+	mr := createMR(t, app, 702, release)
+	observe(t, db, mr, ledger.Observation{Snapshot: json.RawMessage(`{"provider":"gitlab","merge":"merged"}`)})
+	run(release, platform.MergeCheckProfile, "发布后无需后续")
+	accept := create("灰度验收", "")
+	const action = "由发布负责人核对灰度采样"
+	request(t, app, "POST", "/verifications", fmt.Sprintf(
+		`{"kind":"acceptance","target_refs":[%q],"environment":"canary","summary":"样本已备好","verdict":"pending","observed_at":%q,"details":{"next_owner":"human","next_action":%q}}`,
+		accept, time.Now().AddDate(0, 0, -20).UTC().Format(time.RFC3339Nano), action), 201)
+	run(accept, platform.MergeCheckProfile, "")
+	request(t, app, "POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"finding","summary":"补核对记录的链接"}`, accept), 201)
+	echo := create("旧只读回执", "无需后续")
+	run(echo, platform.MergeCheckProfile, "无需后续")
+	for i := 0; i < 8; i++ {
+		only := create(fmt.Sprintf("旧核对 %d", i), "")
+		run(only, platform.MergeCheckProfile, "")
+		request(t, app, "POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"finding","summary":"补历史链接"}`, only), 201)
+	}
+	terminal := create("已交接", "无需后续")
+	run(terminal, "codex", "无需后续")
+	rows := request(t, app, "GET", "/overview/desk", "", 200)["resume"].([]any)
+	got := map[string]any{}
+	for _, value := range rows {
+		row := value.(map[string]any)
+		got[row["id"].(string)] = row["continuation"]
+		if row["id"] == release && row["next_step"] != nil {
+			t.Fatalf("merge evidence displaced the release action: %v", row)
+		}
+	}
+	if len(got) != 2 || got[release] != "发布后无需后续" || got[accept] != action {
+		t.Fatalf("expected original release and acceptance actions, got %v", got)
+	}
+	request(t, app, "PATCH", "/work/"+accept, `{"continuation_md":"先进行小流量发布"}`, 200)
+	var displayed string
+	for _, value := range request(t, app, "GET", "/overview/desk", "", 200)["resume"].([]any) {
+		row := value.(map[string]any)
+		if row["id"] == accept {
+			displayed = row["continuation"].(string)
+		}
+	}
+	if displayed != "先进行小流量发布" {
+		t.Fatalf("new action on original Work: %q", displayed)
+	}
+	progress := request(t, app, "GET", "/work/"+accept, "", 200)["progress"].(map[string]any)
+	if progress["next_action"] == action {
+		t.Fatalf("detail still prioritizes old acceptance: %v", progress)
+	}
+	detail := request(t, app, "GET", "/work/"+terminal, "", 200)
+	if detail["status"] != "open" || detail["continuation_md"] != "无需后续" {
+		t.Fatal(detail)
+	}
+}
+
+func TestUnarrangedPaginatesOnlyWorkStillNeedingAnArrangement(t *testing.T) {
+	app, db := openApp(t, filepath.Join(t.TempDir(), "unarranged.db"))
+	defer db.Close()
+	create := func(title string) string {
+		return request(t, app, "POST", "/work", fmt.Sprintf(`{"title":%q}`, title), 201)["id"].(string)
+	}
+	untouched := create("待处理的导入责任")
+	unknown := create("普通执行结束，仍未安排")
+	record := func(id, profile string) {
+		t.Helper()
+		at := time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := db.Exec(`INSERT INTO runs(id,target_kind,target,scope,role,profile,status,checkpoint,created_at,updated_at)
+		 VALUES(?,'work',?,'work:'||?,'worker',?,'finished','{"summary":"无需后续"}',?,?)`, "R_"+id, id, id, profile, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(unknown, "codex")
+	receipt := create("已核对的合入")
+	record(receipt, platform.MergeCheckProfile)
+	started := create("已手动开工")
+	request(t, app, "PATCH", "/work/"+started, `{"start_work":true}`, 200)
+	assigned := create("有独立验收人")
+	request(t, app, "POST", "/verifications", fmt.Sprintf(`{"kind":"acceptance","target_refs":[%q],"environment":"qa","summary":"等待抽样","verdict":"pending","details":{"next_owner":"human","next_action":"检查样本"}}`, assigned), 201)
+	submitted := create("等待评审和发布验证")
+	request(t, app, "PATCH", "/work/"+submitted, `{"phase":"review","continuation_md":"评审通过后验证发布"}`, 200)
+	detail := request(t, app, "GET", "/work/"+submitted, "", 200)
+	if detail["operational"] != "other" || detail["operational_reason"] != "unarranged" {
+		t.Fatalf("operational view changed: %v", detail)
+	}
+	path := "/work?unarranged=true&limit=1"
+	var got []string
+	for {
+		page := request(t, app, "GET", path, "", 200)
+		for _, raw := range page["items"].([]any) {
+			got = append(got, raw.(map[string]any)["id"].(string))
+		}
+		cursor, _ := page["next_cursor"].(string)
+		if cursor == "" {
+			break
+		}
+		path = "/work?unarranged=true&limit=1&cursor=" + url.QueryEscape(cursor)
+	}
+	if len(got) != 2 || got[0] != unknown || got[1] != untouched {
+		t.Fatalf("unarranged Work pages: %v", got)
+	}
+	if all := request(t, app, "GET", "/work", "", 200)["items"].([]any); len(all) != 6 {
+		t.Fatalf("full list: %v", all)
+	}
+}
+
+func TestResumeOrderIgnoresPassiveActivityOnAnOlderHandoff(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "rank.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	var ids []string
+	for i := range 4 {
+		id := request(t, app, "POST", "/work", fmt.Sprintf(`{"title":"合成交接 %d","continuation_md":"核对发布批次 %d"}`, i, i), 201)["id"].(string)
+		ids = append(ids, id)
+		if _, err := db.Exec("UPDATE activity SET created_at=? WHERE kind=? AND object_id=?", time.Now().Add(time.Duration(i-24)*time.Hour).UTC().Format(time.RFC3339Nano), platform.WorkHandoffSaved, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change := createMR(t, app, 701, ids[0])
+	now := time.Now().UTC()
+	observe(t, db, change, ledger.Observation{ObservedAt: now.Add(-time.Minute).Format(time.RFC3339Nano), Snapshot: json.RawMessage(`{"merge":"open"}`)})
+	observe(t, db, change, ledger.Observation{ObservedAt: now.Format(time.RFC3339Nano), Snapshot: json.RawMessage(`{"merge":"merged"}`)})
+	request(t, app, "POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"finding","summary":"补历史记录"}`, ids[0]), 201)
+	rows := request(t, app, "GET", "/overview/desk", "", 200)["resume"].([]any)
+	if len(rows) != 3 {
+		t.Fatal(rows)
+	}
+	for i, raw := range rows {
+		if got := raw.(map[string]any)["id"]; got != ids[3-i] {
+			t.Fatalf("expected original handoff order, got %v", rows)
+		}
+	}
+}

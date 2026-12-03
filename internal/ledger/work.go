@@ -119,7 +119,11 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	q := r.URL.Query()
-	query := platform.WorkOperationalSQL + "SELECT " + workColumns + `,
+	workSQL := platform.WorkOperationalSQL
+	if q.Get("unarranged") == "true" {
+		workSQL = platform.WorkCandidateSQL
+	}
+	query := workSQL + "SELECT " + workColumns + `,
 		(SELECT manual_start FROM categorized WHERE categorized.id=work_items.id),
 		(SELECT state FROM categorized WHERE categorized.id=work_items.id),
 		(SELECT reason FROM categorized WHERE categorized.id=work_items.id),
@@ -151,10 +155,7 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 		query += " AND EXISTS(SELECT 1 FROM work_items w WHERE w.id=work_items.id AND " + match + ")"
 	}
 	if q.Get("unarranged") == "true" {
-		query += ` AND status='open' AND continuation_md=''
-			AND NOT EXISTS(SELECT 1 FROM schedules s WHERE s.target_kind='work' AND s.target=work_items.id AND s.state='active')
-			AND NOT EXISTS(SELECT 1 FROM pending_events p WHERE p.target_kind='work' AND p.target=work_items.id AND p.state IN ('queued','claimed','parked'))
-			AND NOT EXISTS(SELECT 1 FROM runs r WHERE r.target_kind='work' AND r.target=work_items.id AND (r.status IN ('queued','starting','running','unknown') OR r.needs_review))`
+		query += " AND id IN (SELECT id FROM unarranged_work)"
 	}
 	if p.id != "" {
 		query += " AND (created_at,id)<(?,?)"

@@ -71,7 +71,12 @@ uri=https://example.invalid/reports/smoke-check
 artifact=$(pmc artifact add "$uri" --work "$work" | jq -er .id)
 duplicate=$(pmc artifact add "$uri" --work "$work" | jq -er .id)
 test "$artifact" = "$duplicate"
-pmc work update "$work" --expected-revision 1 --phase review | jq -e '.phase == "review"' >/dev/null
+pmc work list --unarranged | jq -e --arg work "$work" 'any(.items[]; .id == $work)' >/dev/null
+pmc work update "$work" --expected-revision 1 --phase review --continuation-md 'Verify the release after review' | jq -e '.phase == "review"' >/dev/null
+
+pmc work get "$work" | jq -e '.operational == "other" and .operational_reason == "unarranged"' >/dev/null
+pmc work list --unarranged | jq -e --arg work "$work" 'all(.items[]; .id != $work)' >/dev/null
+pmc overview desk | jq -e --arg work "$work" 'any(.resume[]; .id == $work and .continuation == "Verify the release after review")' >/dev/null
 
 pmc overview >"$scratch/overview.json" &
 overview_pid=$!

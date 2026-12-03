@@ -320,3 +320,44 @@ func TestFollowupRejectsActionsAndBacksOff(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestProjectDraftPreservesFinishedChecksAndManualStarts(t *testing.T) {
+	db := draftDB(t)
+	draftProject(t, db, "M_scope")
+	for _, id := range []string{"W_checked", "W_started", "W_unknown", "W_new", "W_submitted"} {
+		draftWork(t, db, "M_scope", id)
+	}
+	draftExec(t, db, "UPDATE missions SET followup_mode='draft'")
+	record := func(id, profile string) {
+		draftExec(t, db, `INSERT INTO runs(id,target_kind,target,scope,role,profile,status,checkpoint,created_at,updated_at)
+		 VALUES(?,'work',?,'work:'||?,'worker',?,'finished','{"summary":"检查结束"}','','')`, "R_"+id, id, id, profile)
+	}
+	record("W_checked", platform.MergeCheckProfile)
+	record("W_unknown", "codex")
+	draftExec(t, db, "UPDATE work_items SET phase='review',continuation_md='评审通过后验证发布' WHERE id='W_submitted'")
+	draftExec(t, db, "INSERT INTO activity(kind,object_id,summary,created_at) VALUES('work.started','W_started','开始','2026-01-01')")
+	var called []string
+	for range 4 {
+		err := followupOnce(t.Context(), db, func(_ context.Context, input ReasoningInput) (Decision, error) {
+			var material struct{ Title string }
+			if err := json.Unmarshal(input.Facts, &material); err != nil {
+				t.Fatal(err)
+			}
+			called = append(called, material.Title)
+			if material.Title == "W_new" {
+				record("W_new", platform.MergeCheckProfile)
+			}
+			return Decision{Kind: ReplyDecision, Reply: "准备好的材料", Instruction: "核对样本"}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		draftExec(t, db, "UPDATE missions SET followup_after=''")
+	}
+	if !slices.Equal(called, []string{"W_new", "W_unknown"}) {
+		t.Fatalf("model calls: %v", called)
+	}
+	if saved := draftText(t, db, "SELECT group_concat(target_id) FROM updates WHERE actor='manager-followup'"); saved != "W_unknown" {
+		t.Fatalf("drafts saved on %s", saved)
+	}
+}

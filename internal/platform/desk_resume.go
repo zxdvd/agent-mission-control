@@ -7,12 +7,13 @@ import (
 )
 
 type deskResume struct {
-	ID           string          `json:"id"`
-	Title        string          `json:"title"`
-	Continuation string          `json:"continuation"`
-	Reason       string          `json:"reason"`
-	Evidence     *resumeEvidence `json:"evidence,omitempty"`
-	NextStep     *WorkNextStep   `json:"next_step,omitempty"`
+	compareLifecycle bool
+	ID               string          `json:"id"`
+	Title            string          `json:"title"`
+	Continuation     string          `json:"continuation"`
+	Reason           string          `json:"reason"`
+	Evidence         *resumeEvidence `json:"evidence,omitempty"`
+	NextStep         *WorkNextStep   `json:"next_step,omitempty"`
 }
 
 type resumeEvidence struct {
@@ -26,10 +27,11 @@ type resumeEvidence struct {
 }
 
 func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
-	rows, err := tx.QueryContext(ctx, WorkOperationalSQL+`
+	rows, err := tx.QueryContext(ctx, WorkCandidateSQL+`
 		, resumable AS MATERIALIZED (
-			SELECT id, title, trim(continuation, char(9)||char(10)||char(13)||' ') AS continuation, reason, updated_at
-			FROM categorized WHERE business_status='open' AND NOT attention AND state NOT IN ('running','queued')
+			SELECT id, title, reason, updated_at, merge_receipt, ended_handoff, stage_next, handoff_at, stage_at, created_at,
+				CASE WHEN stage_next<>'' THEN stage_next WHEN ended_handoff THEN '' ELSE saved_next END AS continuation
+			FROM work_handoffs WHERE NOT attention AND manual_start='' AND state NOT IN ('running','queued')
 		), work_artifacts AS MATERIALIZED (
 			SELECT l.work_id, l.artifact_id FROM resumable w JOIN artifact_links l ON l.work_id=w.id
 			JOIN artifacts a ON a.id=l.artifact_id WHERE a.hidden=0
@@ -84,11 +86,12 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 			FROM resumable w JOIN work_artifacts l ON l.work_id=w.id JOIN artifacts a ON a.id=l.artifact_id
 			WHERE w.continuation<>'' AND a.kind IN ('gitlab_mr','gerrit_change')
 		), ranked AS (
-			SELECT *, row_number() OVER (PARTITION BY work_id
+			SELECT *, max(CASE WHEN kind='verification' THEN recorded_at END) OVER (PARTITION BY work_id) AS verified_at,
+				row_number() OVER (PARTITION BY work_id
 				ORDER BY julianday(recorded_at) DESC, recorded_at DESC, id DESC, fact) AS position
 			FROM evidence
 		)
-		SELECT w.id, substr(w.title,1,240), w.continuation, w.reason,
+		SELECT w.id, substr(w.title,1,240), substr(w.continuation,1,240), w.reason, w.stage_next='' AND NOT w.merge_receipt,
 			coalesce(e.kind,''), coalesce(e.id,''), coalesce(substr(e.summary,1,240),''), coalesce(e.fact,''),
 			coalesce(e.value,''), coalesce(e.recorded_at,''),
 			coalesce(e.kind='artifact' AND e.recorded_at>w.updated_at AND e.recorded_at > CASE w.reason
@@ -99,8 +102,11 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 			END AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.scope='work:'||w.id AND r.updated_at>=e.recorded_at)
 			AND NOT EXISTS (SELECT 1 FROM pending_events p WHERE p.scope='work:'||w.id AND p.updated_at>=e.recorded_at), 0)
 		FROM resumable w LEFT JOIN ranked e ON e.work_id=w.id AND e.position=1
-		WHERE w.continuation<>'' OR e.id IS NOT NULL
-		ORDER BY julianday(e.recorded_at) DESC, w.continuation<>'' DESC, julianday(w.updated_at) DESC, w.id DESC
+		WHERE w.continuation<>'' OR (e.id IS NOT NULL AND (
+			w.reason IN ('schedule','reconcile','parked') OR (NOT w.ended_handoff AND NOT w.merge_receipt
+				AND (w.reason='external' OR e.verified_at IS NOT NULL))))
+		ORDER BY julianday(CASE WHEN w.stage_next<>'' THEN w.stage_at WHEN w.continuation<>'' THEN w.handoff_at
+				ELSE coalesce(e.verified_at,w.created_at) END) DESC, w.id DESC
 		LIMIT 3`, MergeCheckProfile)
 	if err != nil {
 		return nil, err
@@ -110,7 +116,7 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 	for rows.Next() {
 		var row deskResume
 		var evidence resumeEvidence
-		if err := rows.Scan(&row.ID, &row.Title, &row.Continuation, &row.Reason,
+		if err := rows.Scan(&row.ID, &row.Title, &row.Continuation, &row.Reason, &row.compareLifecycle,
 			&evidence.Kind, &evidence.ID, &evidence.Summary, &evidence.Fact, &evidence.Value,
 			&evidence.RecordedAt, &evidence.ChangedWhileWaiting); err != nil {
 			return nil, err
@@ -128,6 +134,9 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 		return nil, err
 	}
 	for i := range items {
+		if !items[i].compareLifecycle {
+			continue
+		}
 		items[i].NextStep, err = ReadWorkNextStep(ctx, tx, items[i].ID, items[i].Continuation)
 		if err != nil {
 			return nil, err

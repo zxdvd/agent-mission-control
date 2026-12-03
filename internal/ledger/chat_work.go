@@ -11,16 +11,6 @@ func ReadChatWork(ctx context.Context, tx *sql.Tx, id string) (Work, error) {
 	return getWork(ctx, tx, id)
 }
 
-// HasDraftHandoff checks the work card's current next action for an open,
-// otherwise unarranged draft candidate.
-func HasDraftHandoff(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
-	progress, err := readWorkProgress(ctx, tx, Work{ID: id, Status: "open"})
-	if err != nil {
-		return false, err
-	}
-	return progress.NextAction != "", nil
-}
-
 // LinkChatArtifact records that a new Work item refers to an existing artifact.
 func LinkChatArtifact(ctx context.Context, tx *sql.Tx, workID, artifactID string) error {
 	return changeLink(ctx, tx, workID, artifactID, "reference", "", false)

@@ -126,39 +126,20 @@ func reserveDraft(ctx context.Context, db *sql.DB) (projectDraft, error) {
 // Re-run this selection before saving. Human edits, new evidence, new
 // arrangements or revocation of the project delegation invalidate the draft.
 func eligibleDraft(ctx context.Context, tx *sql.Tx, project, work string) (projectDraft, error) {
-	rows, err := tx.QueryContext(ctx, platform.WorkOperationalSQL+`
+	var id string
+	err := tx.QueryRowContext(ctx, platform.WorkCandidateSQL+`
 		SELECT w.id
-		FROM missions m JOIN work_items w ON w.mission_id=m.id JOIN reasoned c ON c.id=w.id
+		FROM missions m JOIN work_items w ON w.mission_id=m.id
 		WHERE m.id=? AND m.followup_mode='draft' AND m.status IN ('active','open') AND (?='' OR w.id=?)
-		AND w.status='open' AND w.health<>'blocked' AND trim(w.continuation_md)='' AND c.reason='unarranged'
+		AND w.health<>'blocked' AND EXISTS (SELECT 1 FROM unarranged_work c WHERE c.id=w.id)
 		AND NOT EXISTS (SELECT 1 FROM updates u WHERE u.target_type='work' AND u.target_id=w.id AND u.actor='manager-followup' AND u.kind='finding')
-		AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope='work:'||w.id OR (r.target_kind='work' AND r.target=w.id))
-			AND (r.manual_hold OR r.needs_review OR r.status IN ('queued','starting','running','unknown')))
-		AND NOT EXISTS (SELECT 1 FROM pending_events p WHERE p.scope='work:'||w.id AND p.state IN ('queued','claimed','parked'))
 		AND NOT EXISTS (SELECT 1 FROM work_dependencies d LEFT JOIN work_items dependency ON dependency.id=d.target
 			WHERE d.work_id=w.id AND coalesce(dependency.status,'')<>'done')
-		ORDER BY (w.id<=m.followup_cursor),w.id`, project, work, work)
+		ORDER BY (w.id<=m.followup_cursor),w.id LIMIT 1`, project, work, work).Scan(&id)
 	if err != nil {
 		return projectDraft{}, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return projectDraft{}, err
-		}
-		hasHandoff, err := ledger.HasDraftHandoff(ctx, tx, id)
-		if err != nil {
-			return projectDraft{}, err
-		}
-		if !hasHandoff {
-			return readProjectDraft(ctx, tx, id)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return projectDraft{}, err
-	}
-	return projectDraft{}, sql.ErrNoRows
+	return readProjectDraft(ctx, tx, id)
 }
 
 func readProjectDraft(ctx context.Context, tx *sql.Tx, work string) (projectDraft, error) {
