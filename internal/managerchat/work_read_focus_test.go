@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -85,6 +86,10 @@ func TestWorkDetailReadBecomesSavedAndInheritedFocus(t *testing.T) {
 		{"compare", "比较 " + south.ID + " 和 " + north.ID, "completed", south.ID},
 		{"list-one", "只列出缺少详情的测试对照", "completed", south.ID},
 		{"compare-links", "比较 https://pmc.example.invalid/#/work/work/" + south.ID + " 和 " + north.ID, "completed", south.ID},
+		{"comparison-by-description", "保留当前南库这张工作。只读另一张同名的北库原卡作为对照，下一句仍记南库。", "completed", south.ID},
+		{"keep-selection", "去北库看看上一批发了什么，继续留在原卡", "completed", south.ID},
+		{"comparison-by-id", "只读 " + north.ID + " 作参考，仍在原卡继续", "completed", south.ID},
+		{"comparison-by-link", "Read https://pmc.example.invalid/#/work/work/" + north.ID + " for comparison. Keep the current card.", "completed", south.ID},
 		{"choose", "换回北库，请读原卡", "completed", north.ID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,7 +104,7 @@ func TestWorkDetailReadBecomesSavedAndInheritedFocus(t *testing.T) {
 			if tc.name == "list-one" && (len(turn.Action.Refs) != 1 || turn.Action.Refs[0].ID != noDetails.ID) {
 				t.Fatalf("expected one unselected listing, got %+v", turn.Action)
 			}
-			if tc.name == "choose" && (len(turn.Action.Refs) != 1 || turn.Action.Refs[0].ID != north.ID) {
+			if (tc.name == "choose" || tc.name == "keep-selection" || strings.HasPrefix(tc.name, "comparison-by-")) && (len(turn.Action.Refs) != 1 || turn.Action.Refs[0].ID != north.ID) {
 				t.Fatalf("read a different Work: %+v", turn.Action)
 			}
 			var reloaded page

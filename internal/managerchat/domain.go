@@ -393,7 +393,11 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 				// The detail result supplies the new card. The earlier facts describe the old focus.
 				summary.Reasoning.Facts = nil
 			}
-			current.focus = selected
+			// The summary is about the returned record. A reference-only read
+			// keeps the original selection for the next conversation turn.
+			if summary.Call.Name != "get_work" || !comparisonRead.MatchString(current.Request.Text) {
+				current.focus = selected
+			}
 			summary.Reasoning.CurrentFocus = selected
 			if !retainsWorkAssignment(selected, summary.Reasoning.CurrentWorkID) {
 				summary.Reasoning.CurrentWorkID, summary.Reasoning.CurrentRunID = "", ""

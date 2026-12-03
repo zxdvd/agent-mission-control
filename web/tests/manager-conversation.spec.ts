@@ -41,7 +41,7 @@ test('a normal chat reply is shared across the full and floating views and survi
   expect(posts).toBe(1)
 })
 
-test('a saved detail read opens the same Work after refresh and a fresh session uses its delivery link', async ({ page, browser, request }) => {
+test('a reference read keeps later notes on the selected Work and an explicit switch changes the selection', async ({ page, browser, request }) => {
   const northMR = 'https://gitlab.example.invalid/north/paper/-/merge_requests/41'
   const southCR = 'https://gerrit.example.invalid/c/south/paper/+/73'
   async function seed(outcome: string, uri: string) {
@@ -63,8 +63,39 @@ test('a saved detail read opens the same Work after refresh and a fresh session 
     return id
   }
   const north = await seed('复核北库封存样单', northMR)
-  await seed('复核南库扫码回执', southCR)
+  const south = await seed('复核南库扫码回执', southCR)
   await connect(page)
+  const comparison = '保留当前南库这张工作。只读另一张同名的北库原卡作为对照，下一句仍记南库。'
+  async function ask(view: Page, text: string, expected: string) {
+    await view.getByRole('textbox', { name: 'Manager 消息' }).fill(text)
+    await view.getByRole('button', { name: '发送消息', exact: true }).click()
+    await expect(view.getByRole('article', { name: text, exact: true }).last()).toContainText(expected)
+  }
+  await ask(page, comparison, '复核北库封存样单')
+  await page.reload()
+  const get = async (path: string) => {
+    const response = await request.get('/api/v1' + path, { headers })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return response.json()
+  }
+  const kept = await get('/manager/chat')
+  expect(kept.current_focus).toEqual({ kind: 'work', id: south })
+  const receipt = kept.items.find((item: { text: string }) => item.text === comparison)
+  expect(receipt.action.refs).toContainEqual(expect.objectContaining({ kind: 'work', id: north }))
+  const resumed = await browser.newContext({ baseURL: new URL(page.url()).origin })
+  try {
+    const next = await resumed.newPage()
+    await connect(next)
+    await ask(next, '这张原来交付的 MR/CR 是哪个？', southCR)
+    await ask(next, '我接着补一句：南库回执已封存。', '南库回执已封存。 (U_')
+  } finally {
+    await resumed.close()
+  }
+  const notes = async (id: string) => (await get('/updates?target_type=work&target_id=' + id)).items.map((row: { summary: string }) => row.summary)
+  expect(await notes(south)).toEqual(['南库回执已封存。'])
+  expect(await notes(north)).toEqual([])
+  for (const id of [south, north]) expect((await get('/runs?target_kind=work&target=' + id)).items).toHaveLength(0)
+  expect((await get('/work?q=' + encodeURIComponent('同名交接清单'))).items.map((row: {id: string}) => row.id).sort()).toEqual([south, north].sort())
   const query = '换回北库那张交接清单，读一下原卡。'
   await page.getByRole('textbox', { name: 'Manager 消息' }).fill(query)
   await page.getByRole('button', { name: '发送消息', exact: true }).click()
@@ -82,7 +113,7 @@ test('a saved detail read opens the same Work after refresh and a fresh session 
     const followup = '这张原来交付的 MR/CR 是哪个？'
     await next.getByRole('textbox', { name: 'Manager 消息' }).fill(followup)
     await next.getByRole('button', { name: '发送消息', exact: true }).click()
-    const reply = next.getByRole('article', { name: followup, exact: true })
+    const reply = next.getByRole('article', { name: followup, exact: true }).last()
     await expect(reply).toContainText(northMR)
     await expect(reply).not.toContainText(southCR)
   } finally {

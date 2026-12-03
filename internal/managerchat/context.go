@@ -30,6 +30,13 @@ const contextIDPattern = `(?:A|W|R|V)[_-][A-Za-z0-9][A-Za-z0-9_-]{0,95}`
 var contextLocators = regexp.MustCompile(`https?://[^\s\p{Z}<>"'，。！？；、）】]+|\b` + contextIDPattern + `\b`)
 var contextFullID = regexp.MustCompile(`^` + contextIDPattern + `$`)
 
+// An explicit reference-only qualifier applies to the read, including any ID
+// or link in it. The operand remains available in facts and the action receipt.
+var comparisonRead = regexp.MustCompile(`(?i)` +
+	`(?:[作做](?:为|个)?|[仅只]供|用[作于]|[仅只](?:是|做)?|只读)(?:对照|对比|比较|参[考照])` +
+	`|(?:别|不要|不)切换(?:当前|原来)?(?:工作|卡片|焦点)|(?:仍|继续)留在(?:原卡|当前这张)` +
+	`|\b(?:for (?:comparison|reference)|as a (?:comparison|reference)|keep (?:the |my )?(?:current|original) (?:work|card|focus))\b`)
+
 var contextEntityKinds = map[byte]string{'A': "artifact", 'W': "work", 'R': "run", 'V': "verification"}
 
 type factQueries interface {
@@ -147,13 +154,13 @@ func ResolveFocus(ctx context.Context, db *sql.DB, request Request, previous *Re
 	if err != nil {
 		return nil, err
 	}
-	return chooseFocus(ctx, db, request.Focus, previous, refs)
+	return chooseFocus(ctx, db, request, previous, refs)
 }
 
-func chooseFocus(ctx context.Context, q factQueries, drawer, previous *Reference, refs messageReferences) (*Reference, error) {
+func chooseFocus(ctx context.Context, q factQueries, request Request, previous *Reference, refs messageReferences) (*Reference, error) {
 	var anchor *Reference
-	if drawer != nil {
-		canonical, err := canonicalReference(ctx, q, *drawer)
+	if request.Focus != nil {
+		canonical, err := canonicalReference(ctx, q, *request.Focus)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, &Failure{Code: "invalid_focus", Message: "The selected workspace record could not be found"}
 		}
@@ -168,7 +175,7 @@ func chooseFocus(ctx context.Context, q factQueries, drawer, previous *Reference
 			candidates = append(candidates, ref)
 		}
 	}
-	if len(candidates) == 1 && len(refs.Missing) == 0 {
+	if len(candidates) == 1 && len(refs.Missing) == 0 && !comparisonRead.MatchString(request.Text) {
 		return &candidates[0], nil
 	}
 	if anchor != nil || previous == nil {
@@ -354,7 +361,7 @@ func loadFacts(ctx context.Context, db *sql.DB, input ReasoningInput, read RunRe
 	if err != nil {
 		return nil, err
 	}
-	facts.Focus, err = chooseFocus(ctx, tx, input.Message.Focus, input.CurrentFocus, facts.References)
+	facts.Focus, err = chooseFocus(ctx, tx, input.Message, input.CurrentFocus, facts.References)
 	if err != nil {
 		return nil, err
 	}

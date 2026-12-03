@@ -17,13 +17,16 @@ function decision(input) {
   switch (input.message.text) {
     case '查看刚打开的交接清单。':
       return { kind: 'reply', reply: input.facts.work.find(row => row.id === input.current_focus.id).outcome }
+    case '我接着补一句：南库回执已封存。':
+      return domainAction('create_update', { body: { target_type: 'work', target_id: input.current_focus.id, kind: 'progress', summary: '南库回执已封存。' } })
+    case '保留当前南库这张工作。只读另一张同名的北库原卡作为对照，下一句仍记南库。':
     case '换回北库那张交接清单，读一下原卡。': {
       if (!input.operation_result) {
         const north = input.facts.work.find(work => work.outcome === '复核北库封存样单')
         return domainAction('get_work', { path: { id: north.id } })
       }
       const work = input.operation_result.result
-      if (work.id !== input.current_focus?.id) throw new Error('Detail result and summary focus disagree')
+      if (input.message.text.startsWith('换回') && work.id !== input.current_focus?.id) throw new Error('Explicit switch lost the selected Work')
       return { kind: 'reply', reply: work.outcome }
     }
     case '这张原来交付的 MR/CR 是哪个？': {
