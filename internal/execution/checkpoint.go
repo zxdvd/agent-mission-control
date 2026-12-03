@@ -112,12 +112,11 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 					return Run{}, conflict("artifact's primary responsibility changed during this execution")
 				}
 			}
-			var eligible int
-			if err := tx.QueryRowContext(ctx, "SELECT count(*)"+pendingJoin+`
-				JOIN run_inputs i ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed' AND NOT e.retired`, r.ID).Scan(&eligible); err != nil {
+			eligible, err := hasClaimedInput(ctx, tx, r.ID)
+			if err != nil {
 				return Run{}, err
 			}
-			if eligible == 0 {
+			if !eligible {
 				return Run{}, conflict("this execution's inputs were revoked")
 			}
 			if cp.Immediate {
@@ -182,4 +181,11 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		}
 		return getRun(ctx, tx, r.ID)
 	})
+}
+
+func hasClaimedInput(ctx context.Context, tx *sql.Tx, runID string) (bool, error) {
+	var eligible bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1`+pendingJoin+`
+  JOIN run_inputs i ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed' AND NOT e.retired)`, runID).Scan(&eligible)
+	return eligible, err
 }

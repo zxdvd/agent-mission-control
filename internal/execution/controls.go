@@ -3,6 +3,9 @@ package execution
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
 	"sync"
 
 	"github.com/zxdvd/agent-mission-control/internal/platform"
@@ -45,8 +48,10 @@ func lockRunMutation(id string) func() {
 }
 
 type reconcileRequest struct {
-	ConfirmedInactive bool `json:"confirmed_inactive"`
-	Retry             bool `json:"retry"`
+	ConfirmedInactive    bool            `json:"confirmed_inactive"`
+	Retry                bool            `json:"retry"`
+	KeepScheduleID       json.RawMessage `json:"keep_schedule_id"`
+	KeepScheduleRevision json.RawMessage `json:"keep_schedule_revision"`
 }
 
 func attemptMayBeActive(run Run) bool {
@@ -239,6 +244,66 @@ func closeCancelledAttempt(ctx context.Context, tx *sql.Tx, run Run) (Run, error
 	return getRun(ctx, tx, run.ID)
 }
 
+func validateHandoffToKeep(ctx context.Context, tx *sql.Tx, run Run, body reconcileRequest) error {
+	var scheduleID string
+	var revision int
+	if json.Unmarshal(body.KeepScheduleID, &scheduleID) != nil || scheduleID == "" || json.Unmarshal(body.KeepScheduleRevision, &revision) != nil || revision < 1 || body.Retry {
+		return invalid("keeping a handoff requires its schedule ID and positive revision, without retry")
+	}
+	if !body.ConfirmedInactive || run.Role != "manager" || run.Status != "failed" || run.EndedAt == "" || run.ManualHold {
+		return conflict("keeping a handoff requires a confirmed, stopped, failed Manager execution outside manual control")
+	}
+	if run.HandoffSchedule != scheduleID {
+		return conflict("this schedule is not the execution's checkpoint handoff")
+	}
+	s, err := getSchedule(ctx, tx, run.HandoffSchedule)
+	if errors.Is(err, sql.ErrNoRows) {
+		return conflict("the checkpoint schedule is missing")
+	}
+	if err != nil {
+		return err
+	}
+	if s.Revision != revision || s.State != "active" || s.NextDueAt == "" {
+		return conflict("the checkpoint schedule changed or is no longer active; read it again")
+	}
+	if s.Role != run.Role || s.TargetKind != run.TargetKind || s.Target != run.Target || s.ProjectID != run.ProjectID {
+		return conflict("the checkpoint schedule no longer belongs to the same Manager responsibility")
+	}
+	if err := validateSelectedProject(ctx, tx, s.ProjectID); err != nil {
+		return err
+	}
+	if err := normalizeDispatch(ctx, tx, &s.Dispatch, false); err != nil {
+		return err
+	}
+	if run.NeedsReview {
+		eligible, err := hasClaimedInput(ctx, tx, run.ID)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			return conflict("the failed execution's inputs have been withdrawn")
+		}
+	}
+	cfg := loadRuntime()
+	if err := resolveDispatchCWD(ctx, tx, &s.Dispatch); err != nil {
+		return err
+	}
+	s.CWD = effectiveCWD(s.CWD, cfg.cwd)
+	if stat, err := os.Stat(s.CWD); err != nil || !stat.IsDir() {
+		return conflict("the schedule's working directory is unavailable")
+	}
+	if s.SessionID != "" {
+		_, available, err := compatibleSession(ctx, tx, cfg, s.Dispatch)
+		if err != nil {
+			return err
+		}
+		if !available {
+			return conflict("the schedule's session is paused or incompatible")
+		}
+	}
+	return nil
+}
+
 func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequest) (Run, error) {
 	defer lockRunMutation(id)()
 	return record(ctx, db, func(tx *sql.Tx) (Run, error) {
@@ -248,6 +313,12 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 		}
 		if err != nil {
 			return Run{}, err
+		}
+		keepHandoff := body.KeepScheduleID != nil || body.KeepScheduleRevision != nil
+		if keepHandoff {
+			if err := validateHandoffToKeep(ctx, tx, run, body); err != nil {
+				return Run{}, err
+			}
 		}
 		active := attemptMayBeActive(run)
 		if !active && !run.NeedsReview && !body.Retry {
@@ -287,6 +358,11 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 		}
 
 		pendingState, preferred := "parked", id
+		if keepHandoff {
+			// The schedule owns the continuation. Keep the captured inputs in history
+			// without offering them as a second retry from the archived Run.
+			preferred = ""
+		}
 		if body.Retry {
 			if err := cancelSupersededParkedInputs(ctx, tx, id, now); err != nil {
 				return Run{}, err
@@ -316,8 +392,10 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 		if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET preferred_run='',updated_at=? WHERE state='queued' AND preferred_run=?", now, id); err != nil {
 			return Run{}, err
 		}
-		if err := disarmHandoffs(ctx, tx, run, now); err != nil {
-			return Run{}, err
+		if !keepHandoff {
+			if err := disarmHandoffs(ctx, tx, run, now); err != nil {
+				return Run{}, err
+			}
 		}
 		if run.ManualHold {
 			if err := setManualHold(ctx, tx, run, false, now); err != nil {
@@ -334,6 +412,9 @@ func reconcileRun(ctx context.Context, db *sql.DB, id string, body reconcileRequ
 			if body.Retry {
 				message = "Confirmed the inactive execution and requeued its unhandled input"
 			}
+		}
+		if keepHandoff {
+			message += " and kept checkpoint schedule " + run.HandoffSchedule
 		}
 		if err := platform.Activity(ctx, tx, "run.reconciled", id, message); err != nil {
 			return Run{}, err

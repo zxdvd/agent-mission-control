@@ -250,6 +250,18 @@ func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
 	return true, nil
 }
 
+func compatibleSession(ctx context.Context, tx *sql.Tx, cfg runtimeConfig, d Dispatch) (Session, bool, error) {
+	s, err := getSession(ctx, tx, d.SessionID)
+	if err != nil {
+		return s, false, err
+	}
+	if s.Host != cfg.host || s.Harness != d.Profile || s.CWD != d.CWD || s.StoreRef != cfg.store(d.Profile) || s.Paused {
+		return s, false, nil
+	}
+	pinned, err := pinnedModel(ctx, tx, d.SessionID)
+	return s, err == nil && sameExecutionModel(d.model, pinned), err
+}
+
 func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedInput) (launchPlan, error) {
 	return record(ctx, db, func(tx *sql.Tx) (launchPlan, error) {
 		var empty launchPlan
@@ -327,15 +339,9 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 				return empty, err
 			}
 		} else if d.SessionID != "" {
-			s, err = getSession(ctx, tx, d.SessionID)
-			if err != nil {
-				return empty, err
-			}
-			if s.Host != cfg.host || s.Harness != d.Profile || s.CWD != d.CWD || s.StoreRef != cfg.store(d.Profile) || s.Paused {
-				return empty, nil
-			}
-			pinned, err := pinnedModel(ctx, tx, d.SessionID)
-			if err != nil || !sameExecutionModel(d.model, pinned) {
+			var available bool
+			s, available, err = compatibleSession(ctx, tx, cfg, d)
+			if err != nil || !available {
 				return empty, err
 			}
 		} else if live.kind != chatRevisionInput {

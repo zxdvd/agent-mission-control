@@ -23,6 +23,17 @@ pmc schedule add --role manager --manager periodic-sweep --every 30m \
   --skill manager --request-id periodic-manager-sweep --json
 ```
 
+For a bounded batch, replay each authorized Worker assignment with the same request ID and payload after a lost response or Manager restart. Read its Run receipt before dispatching the remaining units. Finish the batch with `pmc checkpoint --summary … --next … --after …` when a timed follow-up is needed.
+
+If the Manager failed, check its process exit, Worker results, original pending inputs and `handoff_schedule_id`. When the saved schedule is still the intended next action, read its current revision and use:
+
+```bash
+pmc run reconcile "$run_id" --confirmed-inactive \
+  --keep-schedule-id "$schedule_id" --keep-schedule-revision "$revision" --json
+```
+
+This parks the failed batch's inputs and leaves the schedule responsible for continuation. On a conflict, reread the Run and schedule. If recovery calls for retrying the original inputs instead, verify exit and outstanding work before using `pmc run reconcile "$run_id" --confirmed-inactive --retry`. An empty schedule list alone does not authorize creating another follow-up.
+
 ## Maintain rolling plans
 
 Use a Mission for a long-term goal, project, or service. Use dated plans for a small set of current results across Missions. Keep candidates and deferred ideas visible, record major changes with a reason, and link carried-over entries to the earlier plan. Move effort when real outcomes, constraints or value change. Keep unfinished durable responsibilities visible when the planning window closes.

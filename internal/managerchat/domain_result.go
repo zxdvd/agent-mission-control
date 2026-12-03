@@ -137,10 +137,17 @@ func previewDomainReply(current job, action ActionReceipt, call managerops.Input
 		english, chinese = "Cancel this queued run or stop its active attempt?", "确认取消这条排队记录，或停止仍在执行的任务？"
 	case "reconcile_run":
 		english, chinese = "Confirm only after you verify that the previous runtime attempt has stopped.", "请先确认上一次运行确实已停止，再提交核对结果。"
-		var body struct{ Retry bool }
+		var body struct {
+			Retry                bool
+			KeepScheduleID       string `json:"keep_schedule_id"`
+			KeepScheduleRevision int    `json:"keep_schedule_revision"`
+		}
 		if json.Unmarshal(call.Body, &body) == nil && body.Retry {
 			english += " This will also requeue the unprocessed input."
 			chinese += " 确认后也会将未处理的输入重新入队。"
+		} else if body.KeepScheduleID != "" {
+			english += fmt.Sprintf(" Keep schedule %s at revision %d and park the original inputs.", body.KeepScheduleID, body.KeepScheduleRevision)
+			chinese += fmt.Sprintf(" 保留安排 %s（版本 %d），并停放原执行的输入。", body.KeepScheduleID, body.KeepScheduleRevision)
 		}
 	case "cancel_schedule":
 		english, chinese = "Cancel this schedule and prevent future dispatches?", "确认取消这项安排并停止后续调度？"
