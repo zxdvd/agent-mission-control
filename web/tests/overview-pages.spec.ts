@@ -63,6 +63,7 @@ test('overview lists reach records past the first hundred and retain batch selec
 
   const oldestQuestion = page.getByRole('button', { name: '分页问题 000，查看详情' })
   await expect(oldestQuestion).toHaveCount(0)
+  await page.getByRole('button', { name: '展开待回答问题及操作' }).click()
   await page.getByRole('button', { name: '批量记录', exact: true }).click()
   const latest = page.getByRole('checkbox', { name: '分页问题 104' })
   await latest.check()

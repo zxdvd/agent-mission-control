@@ -126,7 +126,8 @@ function Pages({ cursor, next, choose }: { cursor: string; next?: string; choose
   </div>
 }
 const workTabs = [
-  ['all', '全部'], ['open', '开放'], ...Object.entries(operations).map(([key, item]) => [`op:${key}`, item.title] as const),
+  ['all', '全部'], ['open', '开放'], ['unarranged', '待安排'],
+  ...Object.entries(operations).map(([key, item]) => [`op:${key}`, key === 'other' ? '其他' : item.title] as const),
   ['done', '已完成'], ['paused', '暂停'], ['backlog', '候选'], ['cancelled', '已取消'],
 ] as const
 
@@ -134,19 +135,22 @@ export function Work() {
   const { query, open } = useApp()
   const choose = useFilters('work')
   const status = query.get('status') ?? ''
-  const operation = query.get('operational') ?? ''
+  const unarranged = query.get('unarranged') === 'true'
+  const operation = unarranged ? '' : query.get('operational') ?? ''
   const cursor = query.get('cursor') ?? ''
   const search = query.get('q') ?? ''
   const mission = query.get('mission_id') ?? ''
-  const path = endpoint('/work', { status: operation ? 'open' : status, operational: operation, q: search, mission_id: mission, cursor, limit: '40' })
+  const path = endpoint('/work', { unarranged: unarranged ? 'true' : undefined, status: operation ? 'open' : status,
+    operational: operation, q: search, mission_id: mission, cursor, limit: '40' })
   const loadingWork = useData(path, signal => list(path, signal))
   const missions = useData('work-mission-labels', signal => listAll('/missions?view=summary', signal))
   const missionTitles = new Map(missions.data?.map(item => [item.id, item.title]))
   const items = loadingWork.data?.items ?? []
-  const selected = operation ? `op:${operation}` : status || 'all'
+  const selected = unarranged ? 'unarranged' : operation ? `op:${operation}` : status || 'all'
   function chooseTab(value: string) {
-    if (value.startsWith('op:')) choose({ status: 'open', operational: value.slice(3) })
-    else choose({ status: value === 'all' ? '' : value, operational: '' })
+    if (value === 'unarranged') choose({ unarranged: 'true', status: '', operational: '' })
+    else if (value.startsWith('op:')) choose({ unarranged: '', status: 'open', operational: value.slice(3) })
+    else choose({ unarranged: '', status: value === 'all' ? '' : value, operational: '' })
   }
   const error = loadingWork.error
   const loading = loadingWork.loading

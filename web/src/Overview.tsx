@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api, APIError, Icon, useApp, useData } from './shared'
 import type { Row } from './shared'
@@ -9,6 +9,7 @@ import { safeExternal } from './RichText'
 import type { Artifact, Coverage, DeliveryScope } from './delivery-ui'
 import { retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import { useDeskStream } from './overview-work'
+import { resultGroups, resultPreview } from './overview-results'
 import type { WorkRow, WorkState } from './overview-work'
 import './overview.css'
 
@@ -160,9 +161,15 @@ function readAttentions(max: number, signal?: AbortSignal) {
   return readPages<Row>('/attentions', { state: 'open' }, max, signal)
 }
 
-function AttentionSection({ count }: { count?: number }) {
+function DeskWithQuestions({ count, heading, children }: { count?: number; heading: ReactNode; children: ReactNode }) {
   const { open, notify } = useApp()
   const [limit, setLimit] = useState(4)
+  const [expanded, setExpanded] = useState(false)
+  const panel = useRef<HTMLDivElement>(null)
+  const panelID = useId()
+  useEffect(() => {
+    if (expanded) panel.current?.focus()
+  }, [expanded])
   const [batchOpen, setBatchOpen] = useState(false)
   const [copying, setCopying] = useState(false)
   const list = useData('overview-attentions:' + limit, (signal) => readAttentions(limit, signal))
@@ -194,37 +201,59 @@ function AttentionSection({ count }: { count?: number }) {
     }
   }
 
-  return <HomeSection title="待回答问题" count={list.error ? undefined : count} countAction={list.data?.next_cursor && !list.error ? () => setLimit(limit + 32) : undefined}
-    className="home-decisions" action={rows.length > 0 || batchOpen ? <>
-    {rows.length > 0 && <button type="button" className="home-copy" onClick={copyQuestions} disabled={copying}>
-      <Icon name="copy" size="sm" />{copying ? '正在复制…' : count === 1 ? '复制问题给 Manager' : '复制全部问题给 Manager'}
-    </button>}
-    {(batchOpen || (count ?? rows.length) > 1) && <button type="button" className="home-copy" aria-expanded={batchOpen} onClick={() => setBatchOpen(!batchOpen)}>
-      <Icon name={batchOpen ? 'x' : 'check'} size="sm" />{batchOpen ? '关闭批量记录' : '批量记录'}
-    </button>}
-  </> : undefined}>
-    {!list.data ? <LoadNote {...list} /> : rows.length > 0 ? <div className="decision-list">
-      {rows.map((row) => <button type="button" key={row.id} className="decision-row" aria-label={row.question + '，查看详情'} onClick={() => open('attention', row.id)}>
-        <span className="dec-icon"><Icon name="chat" size="sm" /></span>
-        <span className="decision-main"><span className="decision-title">{row.question}</span>
-          {row.context && <span className="decision-context" title={row.context}>{row.context}</span>}
-        </span>
-        <span className="decision-recommend">{row.recommendation && <><span className="decision-inline-label">建议</span>{row.recommendation}</>}</span>
-        <Icon name="chevron" size="sm" />
-      </button>)}
-      {(list.data.next_cursor || limit > 4) && <div className="decision-more">
-        <span>{count === undefined ? '显示 ' + rows.length + ' 项' : rows.length >= count ? '全部 ' + rows.length + ' 项' : '显示 ' + rows.length + ' / ' + count + ' 项'}</span>
-        <div className="row">
-          {limit > 4 && !batchOpen && <button type="button" onClick={() => setLimit(4)}>收起列表</button>}
-          {list.data.next_cursor && <button type="button" onClick={() => setLimit(limit + 32)}>
-            显示更多问题 <Icon name="down" size="sm" />
-          </button>}
-        </div>
-      </div>}
-    </div> : <div className="quiet-empty"><Icon name="checkcircle" size="sm" />当前没有待回答的问题</div>}
-    {list.data && list.error && <LoadNote {...list} />}
-    {batchOpen && <BatchDecisions rows={rows} loading={list.loading && !list.data} onSaved={() => setBatchOpen(false)} />}
-  </HomeSection>
+  const exactTotal = list.data?.next_cursor ? count && count > rows.length ? count : undefined : rows.length
+  const total = exactTotal ?? `≥ ${rows.length}`
+  return <>
+    <div className="home-desk-head overview-heading">
+      {heading}
+      <section className="overview-attention-summary" aria-label="待回答问题">
+        {list.error ? <button className="link" title={list.error} onClick={reload}>待回答读取失败 · 重试</button>
+          : !list.data ? <span role="status">正在读取待回答问题…</span>
+          : rows.length ? <>
+            <button className="overview-question-toggle" aria-expanded={expanded} aria-controls={panelID}
+              aria-label={expanded ? '收起待回答问题及操作' : '展开待回答问题及操作'} onClick={() => setExpanded(!expanded)}>
+              待回答 {total} <Icon name="down" size="sm" />
+            </button>
+            {!expanded && <button className="overview-first-question" aria-label={rows[0].question + '，查看详情'}
+              title={rows[0].question} onClick={() => open('attention', rows[0].id)}>{rows[0].question}</button>}
+          </> : <span>待回答 0</span>}
+      </section>
+    </div>
+    {children}
+    <div id={panelID} ref={panel} tabIndex={-1} hidden={!expanded || (!rows.length && !batchOpen)}>
+      {(expanded || batchOpen) && <HomeSection title="全部待回答问题" count={list.error ? undefined : exactTotal} countAction={list.data?.next_cursor && !list.error ? () => setLimit(limit + 32) : undefined}
+        className="home-decisions" action={rows.length > 0 || batchOpen ? <>
+        {rows.length > 0 && <button type="button" className="home-copy" onClick={copyQuestions} disabled={copying}>
+          <Icon name="copy" size="sm" />{copying ? '正在复制…' : exactTotal === 1 ? '复制问题给 Manager' : '复制全部问题给 Manager'}
+        </button>}
+        {(batchOpen || (exactTotal ?? rows.length) > 1) && <button type="button" className="home-copy" aria-expanded={batchOpen} onClick={() => setBatchOpen(!batchOpen)}>
+          <Icon name={batchOpen ? 'x' : 'check'} size="sm" />{batchOpen ? '关闭批量记录' : '批量记录'}
+        </button>}
+      </> : undefined}>
+        {!list.data ? <LoadNote {...list} /> : rows.length > 0 ? <div className="decision-list">
+          {rows.map((row) => <button type="button" key={row.id} className="decision-row" aria-label={row.question + '，查看详情'} onClick={() => open('attention', row.id)}>
+            <span className="dec-icon"><Icon name="chat" size="sm" /></span>
+            <span className="decision-main"><span className="decision-title">{row.question}</span>
+              {row.context && <span className="decision-context" title={row.context}>{row.context}</span>}
+            </span>
+            <span className="decision-recommend">{row.recommendation && <><span className="decision-inline-label">建议</span>{row.recommendation}</>}</span>
+            <Icon name="chevron" size="sm" />
+          </button>)}
+          {(list.data.next_cursor || limit > 4) && <div className="decision-more">
+            <span>{exactTotal === undefined ? '显示 ' + rows.length + ' 项' : rows.length >= exactTotal ? '全部 ' + rows.length + ' 项' : '显示 ' + rows.length + ' / ' + exactTotal + ' 项'}</span>
+            <div className="row">
+              {limit > 4 && !batchOpen && <button type="button" onClick={() => setLimit(4)}>收起列表</button>}
+              {list.data.next_cursor && <button type="button" onClick={() => setLimit(limit + 32)}>
+                显示更多问题 <Icon name="down" size="sm" />
+              </button>}
+            </div>
+          </div>}
+        </div> : <div className="quiet-empty"><Icon name="checkcircle" size="sm" />当前没有待回答的问题</div>}
+        {list.data && list.error && <LoadNote {...list} />}
+        {batchOpen && <BatchDecisions rows={rows} loading={list.loading && !list.data} onSaved={() => setBatchOpen(false)} />}
+      </HomeSection>}
+    </div>
+  </>
 }
 
 function actionCount(count: number, coverage: Coverage, requireConfirmedZero = false) {
@@ -266,7 +295,7 @@ function WorkFact({ item }: { item: WorkRow }) {
   const next: Record<string, string> = {
     manual: '正在手动推进',
     plan: '已承诺的计划条目',
-    run: '本轮执行中',
+    run: '等待本轮执行结果',
     reconcile: '核对上轮执行与外部事实',
     queued_run: /automatic runtime is disabled|Herdr Core executable is unavailable|runtime profile is unsupported|harness executable is unavailable|harness path cannot be resolved/i.test(item.run_error || '')
       ? '待执行环境 · 请求已保留' : '执行请求已保留',
@@ -433,14 +462,24 @@ function HomeRail({ desk, highlights, showFocus }: { desk: ViewResult<Desk>; hig
   return <aside className="home-rail">
     <HomeSection title="近期重要成果" className="home-rail-section" action={<DeskLink page="activity" query={params({ tab: 'results' })}>全部成果</DeskLink>}>
       <div className="home-rail-list">
-        {!highlights.data || highlights.error ? <LoadNote {...highlights} /> : highlights.data.items.length ? highlights.data.items.map((row) =>
-          <button type="button" className="home-result" key={row.id} onClick={() => row.kind === 'work.completed' ? open('work', row.target_id) : open('update', row.id)}>
-            <span className="home-result-icon"><Icon name="spark" size="sm" /></span>
-            <span className="home-result-main"><span className="home-result-title">{row.summary}</span>
-              {(row.completion_note || row.actor) && <span className="home-result-desc">{[row.completion_note, row.actor].filter(Boolean).join(' · ')}</span>}
-            </span>
-            <span className="home-result-time">{timeText(row.created_at)}</span>
-          </button>) : <div className="home-quiet">暂无重要成果</div>}
+        {!highlights.data || highlights.error ? <LoadNote {...highlights} /> : highlights.data.items.length ? resultGroups(highlights.data.items).map(group => {
+          const patch = group.rows.length > 1 ? group.patches[0] : undefined
+          const label = patch && `CR ${patch.change} · PS ${patch.number}`
+          return <div key={group.rows[0].id} role={label ? 'group' : undefined} aria-label={label} className="overview-result-group">
+            {label && <h3>{label}</h3>}
+            {group.rows.map(row => {
+              const preview = resultPreview(row)
+              return <button type="button" className="home-result" key={row.id}
+                onClick={() => row.kind === 'work.completed' ? open('work', row.target_id) : open('update', row.id)}>
+                <span className="home-result-icon"><Icon name="spark" size="sm" /></span>
+                <span className="home-result-main"><span className="home-result-title">{preview.first}</span>
+                  {preview.notes.map(note => <span key={note} className="home-result-desc">{note}</span>)}
+                </span>
+                <time className="home-result-time" dateTime={row.created_at}>{timeText(row.created_at)}</time>
+              </button>
+            })}
+          </div>
+        }) : <div className="home-quiet">暂无重要成果</div>}
       </div>
     </HomeSection>
     <HomeSection title="本周已承诺条目" className="home-rail-section" count={focusCount}
@@ -586,30 +625,30 @@ export function Overview() {
 
   return <>
     <h1 className="overview-sr">工作总览</h1>
-    <AttentionSection count={desk.error ? undefined : desk.data?.attention_count} />
-    <HumanDelivery summary={summary} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
-    <VerificationSuggestions rows={review.error ? undefined : review.data?.items} />
-    <ResumeSection rows={desk.data?.resume} />
     <div className="home-desk-layout">
       <section className="home-section home-desk" aria-label="首页工作视图">
-        <div className="home-desk-head">
-          {isDelivery ? <div role="tablist" className="home-desk-tabs" aria-label="首页工作视图">
+        <DeskWithQuestions count={desk.error ? undefined : desk.data?.attention_count} heading={isDelivery ? <div role="tablist" className="home-desk-tabs" aria-label="首页工作视图">
             <button type="button" id="overview-work-tab" role="tab" aria-selected={!isDelivery} className={'home-desk-tab ' + (!isDelivery ? 'on' : '')} onClick={() => showWork(work)}>当前工作</button>
             <button type="button" id="overview-delivery-tab" role="tab" aria-selected={isDelivery} className={'home-desk-tab ' + (isDelivery ? 'on' : '')} onClick={() => showDelivery('mine', 'all')}>代码交付</button>
-          </div> : <h2 id="overview-work-tab">当前工作</h2>}
-          {isDelivery ? <DeskLink page="delivery" query={params({ audience: scope, view })}>打开代码交付</DeskLink> : <div className="row">
-            <DeskLink page="work" query={work === 'all' ? params({ status: 'open' }) : params({ status: 'open', operational: work })}>
-              {work === 'all' ? '开放工作列表' : '筛选工作列表'}
-            </DeskLink>
-            <DeskLink page="work">全部工作</DeskLink>
-          </div>}
-        </div>
-        {isDelivery ? <DeliveryDesk result={delivery} summary={summary.error ? undefined : summary.data?.[scope]} scope={scope} view={view}
-          show={showDelivery} expanded={expanded} expand={expand} collapse={collapse} /> :
-          <WorkDesk key={authRevision + ':' + work} current={work} filter={showWork} />}
+          </div> : <h2 id="overview-work-tab">当前工作</h2>}>
+          {isDelivery ? <DeliveryDesk result={delivery} summary={summary.error ? undefined : summary.data?.[scope]} scope={scope} view={view}
+            show={showDelivery} expanded={expanded} expand={expand} collapse={collapse} /> :
+            <WorkDesk key={authRevision + ':' + work} current={work} filter={showWork} />}
+          <div className="overview-work-links">
+            {isDelivery ? <DeskLink page="delivery" query={params({ audience: scope, view })}>打开代码交付</DeskLink> : <div className="row">
+              <DeskLink page="work" query={work === 'all' ? params({ status: 'open' }) : params({ status: 'open', operational: work })}>
+                {work === 'all' ? '开放工作列表' : '筛选工作列表'}
+              </DeskLink>
+              <DeskLink page="work">全部工作</DeskLink>
+            </div>}
+          </div>
+        </DeskWithQuestions>
       </section>
       <HomeRail desk={desk} highlights={highlights} showFocus={showFocus} />
     </div>
+    <HumanDelivery summary={summary} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
+    <VerificationSuggestions rows={review.error ? undefined : review.data?.items} />
+    <ResumeSection rows={desk.data?.resume} />
     <OpsFooter desk={desk} summary={summary} />
   </>
 }

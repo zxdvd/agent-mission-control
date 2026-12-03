@@ -45,6 +45,7 @@ test('a verification suggestion shows its evidence and opens the original Work u
   await expect(section).not.toContainText('批准')
   await info.attach('overview-suggestion', { body: await section.screenshot(), contentType: 'image/png' })
   await page.setViewportSize({ width: 390, height: 844 })
+  await section.scrollIntoViewIfNeeded()
   await expect(row.getByRole('link')).toBeInViewport()
   await expect(row.getByRole('button')).toBeInViewport()
   await info.attach('overview-suggestion-mobile', { body: await section.screenshot(), contentType: 'image/png' })
