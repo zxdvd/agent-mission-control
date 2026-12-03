@@ -56,6 +56,8 @@ func TestGerritRESTMergeEvidenceRequiresCurrentDetail(t *testing.T) {
 		fields        map[string]any
 		wantProof     bool
 		identityError bool
+		wantBranch    string
+		wantAttested  bool
 	}{
 		{name: "submitted", wantProof: true},
 		{name: "missing submitted", fields: map[string]any{"submitted": nil}},
@@ -70,7 +72,8 @@ func TestGerritRESTMergeEvidenceRequiresCurrentDetail(t *testing.T) {
 		{name: "patchset ref conflict", fields: map[string]any{"revisions": map[string]any{"abc": map[string]any{"_number": 2, "ref": "refs/changes/31/31/3"}}}},
 		{name: "wrong number", fields: map[string]any{"_number": 21}, identityError: true},
 		{name: "wrong project", fields: map[string]any{"project": "other/repo"}, identityError: true},
-		{name: "wrong branch", fields: map[string]any{"branch": "develop"}, identityError: true},
+		{name: "merged on different branch", fields: map[string]any{"branch": "develop"}, wantBranch: "develop"},
+		{name: "open move", fields: map[string]any{"status": "NEW", "branch": "develop"}, wantBranch: "develop", wantAttested: true},
 		{name: "wrong change-id", fields: map[string]any{"change_id": "I789"}, identityError: true},
 		{name: "missing known branch", fields: map[string]any{"branch": nil}, identityError: true},
 	} {
@@ -113,6 +116,9 @@ func TestGerritRESTMergeEvidenceRequiresCurrentDetail(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.wantBranch != "" && (got.fields["branch"] != tc.wantBranch || got.gerritIdentityConfirmed != tc.wantAttested) {
+				t.Fatalf("unexpected branch or evidence: %+v", got)
 			}
 			if tc.wantProof {
 				if got.fields["gerrit_merged_at"] != mergedAt || got.fields["gerrit_merge_source"] != "rest_submitted" ||

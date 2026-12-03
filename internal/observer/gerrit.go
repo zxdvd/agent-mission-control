@@ -153,6 +153,20 @@ func (a *adapter) gerritSourceLink(raw string, number int64, project string) str
 	return uri
 }
 
+func (a *adapter) gerritSSHSourceAgrees(change gerritChange) bool {
+	if change.BrowserURI == "" || a.gerritSourceLink(change.BrowserURI, change.Number, change.Project) != "" {
+		return true
+	}
+	// Older Gerrit versions can report a short numeric URL. Keep the canonical
+	// display link while recognizing the alias at the configured root.
+	u, err := url.Parse(change.BrowserURI)
+	if err != nil || !a.sameOrigin(u) || strings.HasPrefix(u.Fragment, "/c/") {
+		return false
+	}
+	path, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), a.base.Path+"/")
+	return ok && strings.Trim(path, "0123456789") == "" && reviewNumber(path, "/") == change.Number
+}
+
 func (a *adapter) changesEndpoint() string {
 	if a.token != "" {
 		return "/a/changes/"
@@ -252,7 +266,6 @@ func (a *adapter) gerritDetailRef(change gerritChange, requested reviewRef) (rev
 	if change.Number != requested.number || requested.key != "" && resolved.key != requested.key ||
 		requested.project != "" && change.Project != requested.project ||
 		requested.watchedProject != "" && change.Project != requested.watchedProject ||
-		requested.branch != "" && change.Branch != requested.branch ||
 		requested.changeID != "" && change.ChangeID != requested.changeID {
 		return reviewRef{}, errors.New("Gerrit returned a different or incomplete change identity")
 	}
@@ -260,6 +273,24 @@ func (a *adapter) gerritDetailRef(change gerritChange, requested reviewRef) (rev
 		return reviewRef{}, errors.New("Gerrit response is missing change status")
 	}
 	return resolved, nil
+}
+
+func (c gerritChange) confirmMergeBranch(fields map[string]any, requested reviewRef, identityConfirmed bool) (bool, error) {
+	if requested.branch != "" && c.Branch != requested.branch {
+		if !identityConfirmed || requested.changeID == "" || requested.project == "" && requested.watchedProject == "" {
+			return false, errors.New("Gerrit returned a different or incomplete change identity")
+		}
+		if c.Status != "NEW" && c.Status != "DRAFT" {
+			// A move can be followed by submission between polls. Display the
+			// new branch, but only open detail can establish a new baseline.
+			fields["gerrit_evidence_branch"] = requested.branch
+			return false, nil
+		}
+	}
+	if identityConfirmed {
+		fields["gerrit_evidence_branch"] = c.Branch
+	}
+	return identityConfirmed, nil
 }
 
 func (c gerritChange) detailFields(ref reviewRef, transport string) map[string]any {
@@ -336,11 +367,16 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	if err != nil {
 		return externalSnapshot{}, err
 	}
+	fields := change.detailFields(authoritative, "http")
+	patchset := change.restCurrentPatchset()
+	identityConfirmed, err := change.confirmMergeBranch(fields, ref, patchset > 0 && change.hasCompleteIdentity())
+	if err != nil {
+		return externalSnapshot{}, err
+	}
 	var comments map[string][]gerritComment
 	if _, err := a.get(ctx, endpoint+"/comments", nil, &comments); err != nil {
 		return externalSnapshot{}, fmt.Errorf("Gerrit comments: %w", err)
 	}
-	fields := change.detailFields(authoritative, "http")
 	fields["comments"] = comments
 	a.setGerritOwner(fields, change.Owner)
 	// Gerrit omits work_in_progress when false.
@@ -361,8 +397,6 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	}
 	fields["mergeability"] = gerritMergeability(change, draft, mergeable)
 	head := change.CurrentRevision
-	patchset := change.restCurrentPatchset()
-	identityConfirmed := patchset > 0 && change.hasCompleteIdentity()
 	if patchset > 0 {
 		fields["patchset"] = patchset
 		revision := change.Revisions[head]

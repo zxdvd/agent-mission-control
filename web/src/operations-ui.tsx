@@ -145,7 +145,12 @@ function scheduleState(schedule: Row): [string, string] {
 export function scheduleTitle(schedule: Row) {
   if (isMergeWait(schedule)) {
     const change = mergeWaitChange(schedule)
-    return schedule.merge_wait_outcome?.reason === 'merged_before_arm' ? `${change} 合入等待回执` : `等待 ${change} 合入`
+    if (schedule.merge_wait_outcome?.reason === 'merged_before_arm') return `${change} 合入等待回执`
+    if (schedule.timing_kind === 'gerrit_merged') {
+      if (schedule.latest_run?.status === 'finished') return 'Gerrit CR 合入核对回执'
+      return schedule.state === 'active' ? '等待 Gerrit CR 合入证据' : 'Gerrit CR 合入核对'
+    }
+    return `等待 ${change} 合入`
   }
   return firstLine(schedule.prompt, schedule.skill || schedule.id)
 }
@@ -157,6 +162,7 @@ export function timing(schedule: Row) {
 
 export function whenDue(schedule: Row) {
   if (schedule.state !== 'active') return scheduleState(schedule)[0]
+  if (schedule.timing_kind === 'gerrit_merged') return '等待可核实的合入时间证据'
   if (isMergeWait(schedule)) return '等待合入'
   if (!schedule.next_due_at) return '暂无下一次安排'
   return stamp(schedule.next_due_at, schedule.timezone)

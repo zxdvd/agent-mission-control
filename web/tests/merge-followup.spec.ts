@@ -306,7 +306,7 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     const workURL = `/#/work/work/${work.id}`
     await login(page, workURL)
     const workDetail = page.getByRole('dialog', { name: '工作详情' })
-    const row = workDetail.locator('.planning-artifact-row').filter({ hasText: artifact.id })
+    const row = workDetail.locator('.planning-artifact-row').filter({ hasText: artifact.title })
     const waitButton = row.getByRole('button', { name: '合入后核对工作' })
     await expect(row.getByText('登记合入等待需要 Gerrit Watch 确认当前开放的补丁集。')).toBeVisible()
     await expect(waitButton).toHaveCount(0)
@@ -315,6 +315,11 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     await expect.poll(async () => (await get(`/artifacts?work_id=${work.id}`)).items[0]?.delivery.gerrit_watch_baseline).toBe(true)
     await page.reload()
     await expect(waitButton).toBeEnabled()
+    await expect(row.getByRole('link', { name: /打开原链接/ })).toHaveAttribute('href', crURL)
+    await expect(row.getByRole('button', { name: /移除产物关系/ })).toHaveCount(0)
+    await workDetail.getByRole('button', { name: '产物与证据', exact: true }).click()
+    await expect(waitButton).toBeEnabled()
+    await expect(row.getByRole('button', { name: /移除产物关系/ })).toBeVisible()
     const create = page.waitForResponse(response => response.url().endsWith('/api/v1/schedules') && response.request().method() === 'POST')
     await waitButton.click()
     const created = await create
@@ -323,7 +328,7 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     const schedule = await created.json()
     expect(schedule).toMatchObject({ timing_kind: 'gerrit_merged', timing_spec: artifact.id, target: work.id, state: 'active' })
     const detail = page.getByRole('dialog', { name: '定时安排详情' })
-    await expect(detail.getByRole('heading', { name: '等待 Gerrit CR 合入' })).toBeVisible()
+    await expect(detail.getByRole('heading', { name: '等待 Gerrit CR 合入证据', exact: true })).toBeVisible()
     await expect(detail.getByRole('button', { name: artifact.id, exact: true })).toBeVisible()
     await expect(detail.getByRole('button', { name: '编辑安排' })).toHaveCount(0)
     await detail.getByRole('button', { name: '取消安排' }).click()
@@ -347,7 +352,9 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
 
     const turn = await post('/manager/chat/messages', { text: `请在 Gerrit CR ${artifact.id} 合入后核对 ${work.id}`, request_id: 'gerrit-wait' })
     await expect.poll(async () => (await turnResult(turn.id))?.action?.status).toBe('completed')
-    expect((await turnResult(turn.id)).reply).toContain('已登记 Gerrit CR 合入等待')
+    const creationReply = (await turnResult(turn.id)).reply
+    expect(creationReply).toContain('已登记 Gerrit CR 合入等待')
+    expect(creationReply).toContain('等待可核实的合入时间证据')
     const waiting = (await get(`/schedules?target=${work.id}&timing_kind=gerrit_merged&state=active`)).items
     expect(waiting).toHaveLength(1)
     expect((await get(`/runs?target=${work.id}`)).items).toHaveLength(0)
@@ -369,7 +376,7 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
 
     await page.goto(base + workURL)
     await row.getByRole('button', { name: '已只读核对' }).click()
-    await expect(detail.getByRole('heading', { name: '等待 Gerrit CR 合入' })).toBeVisible()
+    await expect(detail.getByRole('heading', { name: 'Gerrit CR 合入核对回执', exact: true })).toBeVisible()
     await detail.getByRole('button', { name: '查看核对回执' }).click()
     const run = page.getByRole('dialog', { name: '执行详情' })
     await expect(run.getByRole('heading', { name: '核对回执' })).toBeVisible()
@@ -377,6 +384,45 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     await expect(run).toContainText('Gerrit REST submitted')
     await expect(run).toContainText('核对时原工作已记录的交接 · 核对当前发布清单')
     await expect(run.getByText('原生执行入口', { exact: true })).toHaveCount(0)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('a Gerrit CR merged in the arm second waits for verifiable merge-time evidence', async ({ page, request }) => {
+  const fixture = await mergeFixture(request, 'gerrit')
+  const { crURL, get, post, login } = fixture
+  try {
+    const work = await post('/work', { title: 'Gerrit merged in the arm second' })
+    const artifact = await post('/artifacts', { uri: crURL, title: 'Release review', work_id: work.id })
+    const artifactPath = `/artifacts/${artifact.id}`
+    await post(`${artifactPath}/refresh`, {})
+    await expect.poll(async () => (await get(artifactPath)).delivery.gerrit_watch_baseline).toBe(true)
+    const baselineSecond = Math.floor(Date.parse((await get(artifactPath)).observed_at) / 1000)
+    await expect.poll(() => Math.floor(Date.now() / 1000)).toBeGreaterThan(baselineSecond)
+    const arm = await post('/schedules', { target_kind: 'work', target: work.id, when_gerrit_merged: artifact.id })
+    const submittedAt = new Date(Date.parse(arm.created_at)).toISOString()
+    fixture.merge(submittedAt, new Date().toISOString())
+    await post(`${artifactPath}/refresh`, {})
+    await expect.poll(async () => (await get(artifactPath)).snapshot.gerrit_merge_source).toBe('rest_submitted')
+    const observed = await get(artifactPath)
+    expect(observed.delivery.merge).toBe('merged')
+    expect(Date.parse(observed.snapshot.gerrit_merged_at)).toBe(Date.parse(submittedAt))
+    const saved = await get(`/schedules/${arm.id}`)
+    expect(saved).toMatchObject({ state: 'active', revision: arm.revision })
+    expect(saved).not.toHaveProperty('last_dispatch_at')
+    expect(saved).not.toHaveProperty('merge_wait_outcome')
+    expect((await get(`/runs?target=${work.id}`)).items).toHaveLength(0)
+
+    await login(page, '/#/schedules')
+    const row = page.getByRole('group').filter({ hasText: work.id })
+    await expect(row.getByText('等待可核实的合入时间证据', { exact: true })).toBeVisible()
+    await row.getByRole('button', { name: '等待 Gerrit CR 合入证据', exact: true }).click()
+    const detail = page.getByRole('dialog', { name: '定时安排详情' })
+    await expect(detail.getByRole('heading', { name: '等待 Gerrit CR 合入证据', exact: true })).toBeVisible()
+    await expect(detail).toContainText('合入与登记时间落在同一秒时，时间顺序待确认，安排会继续等待。')
+    await expect(detail.getByRole('button', { name: '查看核对回执' })).toHaveCount(0)
+    expect((await get(`/runs?target=${work.id}`)).items).toHaveLength(0)
   } finally {
     await fixture.close()
   }

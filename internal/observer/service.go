@@ -434,7 +434,7 @@ func (s service) runWatch(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT a.id, a.kind, a.uri, a.canonical_key, COALESCE(r.failures, 0), a.project,
 		       COALESCE(json_extract(a.snapshot_json, '$.gerrit_project'), ''),
-		       COALESCE(json_extract(a.snapshot_json, '$.branch'), ''),
+		       COALESCE(json_extract(a.snapshot_json, '$.gerrit_evidence_branch'), json_extract(a.snapshot_json, '$.branch'), ''),
 		       COALESCE(json_extract(a.snapshot_json, '$.change_id'), '')
 		FROM artifacts a LEFT JOIN observer_refresh r ON r.artifact_id = a.id
 		WHERE `+watchEligibility+`

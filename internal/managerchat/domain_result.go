@@ -322,7 +322,7 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 			if outcome, _ := row["merge_wait_outcome"].(map[string]any); outcome["reason"] == "merged_before_arm" {
 				intro = localizedDomain(current, "PMC recorded the outcome of the merge wait.", "已记录合入等待回执。")
 			} else if timing == "gerrit_merged" {
-				intro = localizedDomain(current, "PMC registered a wait to save a read-only receipt after this Gerrit CR merges.", "已登记 Gerrit CR 合入等待，确认后保存只读核对回执。")
+				intro = localizedDomain(current, "PMC registered the Gerrit CR merge wait. It will save a read-only receipt when the evidence confirms a merge after registration.", "已登记 Gerrit CR 合入等待。PMC 核实合入晚于登记后会保存只读回执。")
 			} else {
 				intro = localizedDomain(current, "PMC scheduled a one-time check after this MR merges.", "已安排合入后核对。")
 			}
@@ -459,7 +459,11 @@ func domainResultLine(current job, row map[string]any) string {
 		state, _ := row["state"].(string)
 		switch state {
 		case "active":
-			state = localizedDomain(current, "Waiting for merge", "等待 "+change+" 合入")
+			if timing == "gerrit_merged" {
+				state = localizedDomain(current, "Waiting for verifiable merge-time evidence", "等待可核实的合入时间证据")
+			} else {
+				state = localizedDomain(current, "Waiting for merge", "等待 GitLab MR 合入")
+			}
 		case "paused":
 			state = localizedDomain(current, "Paused", "已暂停")
 			if row["last_dispatch_at"] != nil && row["merge_followup_state"] == "cancelled" && row["latest_run"] == nil {

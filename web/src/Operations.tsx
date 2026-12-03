@@ -187,7 +187,7 @@ export function ScheduleDetail({ id }: { id: string }) {
         onSaved={() => { setEditing(false); notify('定时安排已更新'); record.reload(); refresh() }} />
     </Section> : !outcome && <>
       {(!mergeWait || active || schedule.state === 'paused' && !schedule.last_dispatch_at) && <Section title="接续说明"><div className="note">{mergeWait
-        ? gerrit ? 'Gerrit 详情确认这条 CR 在登记之后合入时，PMC 在原工作中保存一次只读核对回执，附上合入证据和已记录的下一步。'
+        ? gerrit ? 'PMC 需要 Gerrit 详情提供这条 CR 可核实的合入时间（REST submitted 或 SSH SUBM）。合入与登记时间落在同一秒时，时间顺序待确认，安排会继续等待。确认合入晚于登记后，PMC 在原工作中保存一次只读回执，附上合入证据和已记录的下一步。'
           : 'GitLab 详情确认这条 MR 合入后，PMC 在原工作中只读核对一次，留下合入证据和已记录的下一步。'
         : '到达计划时间后，系统先登记持久的执行请求。同一巡检已有在途执行时，最多保留一次待补请求。'}</div></Section>}
       {confirming && <Section title={cancelLabel}>
@@ -234,7 +234,7 @@ const activityLabels: Record<string, string> = {
   'run.reconciled': '执行已核对', 'schedule.due': '计划时间已到', 'schedule.created': '新建安排',
   'schedule.gitlab_merged': 'GitLab MR 合入后核对', 'schedule.gitlab_merge_armed': '等待 GitLab MR 合入',
   'schedule.gitlab_merge_before_arm': '登记时已合入，未派工',
-  'schedule.gerrit_merged': 'Gerrit CR 合入后核对', 'schedule.gerrit_merge_armed': '等待 Gerrit CR 合入',
+  'schedule.gerrit_merged': 'Gerrit CR 合入后核对', 'schedule.gerrit_merge_armed': '登记 Gerrit CR 合入核对',
   'schedule.gerrit_merge_before_arm': 'Gerrit CR 登记时已合入',
   'schedule.updated': '安排已更新', 'work.created': '创建工作', 'work.updated': '更新工作',
   'work.continuation_saved': '保存工作交接',

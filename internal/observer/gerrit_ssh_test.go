@@ -243,6 +243,28 @@ func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.
 			change: map[string]any{"patchSets": []any{map[string]any{"number": 2, "revision": "abc", "approvals": []any{map[string]any{"type": "SUBM", "value": "1", "grantedOn": submitted + 1}}}}}},
 		{name: "duplicate current patchset as fallback", unconfirmed: true,
 			change: map[string]any{"patchSets": []any{map[string]any{"number": 2, "revision": "abc", "approvals": []any{submit}}}}},
+		{name: "matching modern URL", approvals: []map[string]any{submit}, wantProof: true,
+			change: map[string]any{"url": "https://REVIEW.example.test:443/review/c/tools/review/+/31/2?view=files"}},
+		{name: "matching classic URL", approvals: []map[string]any{submit}, wantProof: true,
+			change: map[string]any{"url": "https://review.example.test/review#/c/31?view=files"}},
+		{name: "matching numeric URL", approvals: []map[string]any{submit}, wantProof: true,
+			change: map[string]any{"url": "https://review.example.test/review/31"}},
+		{name: "matching numeric URL with slash", approvals: []map[string]any{submit}, wantProof: true,
+			change: map[string]any{"url": "https://review.example.test/review/31/"}},
+		{name: "numeric URL in a sibling mount", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": "https://review.example.test/review-other/31"}},
+		{name: "foreign host", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": "https://another.example.test/review/c/tools/review/+/31"}},
+		{name: "different scheme", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": "http://review.example.test/review/c/tools/review/+/31"}},
+		{name: "different port", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": "https://review.example.test:8443/review/c/tools/review/+/31"}},
+		{name: "different modern mount", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": "https://review.example.test/review/other/c/tools/review/+/31"}},
+		{name: "different classic mount", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": "https://review.example.test/review-other/#/c/31"}},
+		{name: "nested classic mount", approvals: []map[string]any{submit}, unconfirmed: true,
+			change: map[string]any{"url": "https://review.example.test/review/other/#/c/31"}},
 		{name: "wrong linked number", approvals: []map[string]any{submit}, unconfirmed: true,
 			change: map[string]any{"url": "https://review.example.test/#/c/32?view=files"}},
 		{name: "wrong linked project", approvals: []map[string]any{submit}, unconfirmed: true,
@@ -250,11 +272,13 @@ func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.
 		{name: "open despite submit vote", approvals: []map[string]any{submit}, change: map[string]any{"status": "NEW"}},
 		{name: "open with wrong linked project", unconfirmed: true,
 			change: map[string]any{"status": "NEW", "url": "https://review.example.test/c/other/repo/+/31"}},
+		{name: "open with foreign host", unconfirmed: true,
+			change: map[string]any{"status": "NEW", "url": "https://another.example.test/review/c/tools/review/+/31"}},
 		{name: "missing head", approvals: []map[string]any{submit}, patch: map[string]any{"revision": ""}},
 		{name: "missing patch number", approvals: []map[string]any{submit}, patch: map[string]any{"number": nil}},
 		{name: "wrong patch ref", approvals: []map[string]any{submit}, patch: map[string]any{"ref": "refs/changes/31/31/3"}},
 		{name: "wrong project", approvals: []map[string]any{submit}, change: map[string]any{"project": "wrong/repo"}, identityError: true},
-		{name: "wrong branch", approvals: []map[string]any{submit}, change: map[string]any{"branch": "develop"}, identityError: true},
+		{name: "merged on different branch", approvals: []map[string]any{submit}, change: map[string]any{"branch": "develop"}, unconfirmed: true},
 		{name: "wrong change-id", approvals: []map[string]any{submit}, change: map[string]any{"id": "I789"}, identityError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -278,7 +302,7 @@ func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.
 			if err := os.WriteFile(program, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
-			a, err := newAdapter(sourceConfig{provider: "gerrit", rawURL: "https://review.example.test", transport: "ssh", executable: program, sshAlias: "fixture"})
+			a, err := newAdapter(sourceConfig{provider: "gerrit", rawURL: "https://review.example.test/review", transport: "ssh", executable: program, sshAlias: "fixture"})
 			if err != nil {
 				t.Fatal(err)
 			}

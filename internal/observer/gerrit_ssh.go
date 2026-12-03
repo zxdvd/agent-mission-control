@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -287,22 +286,6 @@ func (c gerritSSHChange) currentPatchset() int64 {
 	return int64(patch.Number)
 }
 
-func (a *adapter) gerritSSHURLConflicts(change gerritChange) bool {
-	u, err := url.Parse(change.BrowserURI)
-	if err != nil {
-		return false
-	}
-	path, found := strings.CutPrefix(u.Fragment, "/c/")
-	if found {
-		path, _, _ = strings.Cut(path, "?")
-		path, _, _ = strings.Cut(path, "#")
-	} else if path, found = strings.CutPrefix(u.Path, a.base.Path+"/c/"); !found {
-		_, path, _ = strings.Cut(u.Path, "/c/")
-	}
-	project, number := gerritReviewPath(path)
-	return number > 0 && (number != change.Number || project != "" && project != change.Project)
-}
-
 // A second view of the current patch set can invalidate the current detail.
 // Approvals from that view never provide substitute merge evidence.
 func (c gerritSSHChange) currentPatchsetMatchesListed(submitted time.Time) bool {
@@ -391,6 +374,7 @@ func (a *adapter) fetchGerritSSH(ctx context.Context, ref reviewRef) (externalSn
 		return externalSnapshot{}, err
 	}
 	fields := change.detailFields(authoritative, "ssh")
+	var submitted time.Time
 	var identityConfirmed bool
 	if patchset := row.currentPatchset(); patchset > 0 {
 		fields["patchset"] = patchset
@@ -398,16 +382,19 @@ func (a *adapter) fetchGerritSSH(ctx context.Context, ref reviewRef) (externalSn
 		if len(patch.Parents) == 1 && patch.Parents[0] != "" {
 			fields["base_revision"] = patch.Parents[0]
 		}
-		var submitted time.Time
 		var hasSubmit bool
 		if patch.Approvals != nil {
 			submitted, hasSubmit = sshSubmitApproval(*patch.Approvals)
 		}
-		identityConfirmed = change.hasCompleteIdentity() && (!hasSubmit || !submitted.IsZero()) &&
-			!a.gerritSSHURLConflicts(change) && row.currentPatchsetMatchesListed(submitted)
-		if identityConfirmed {
-			change.setMergeEvidence(fields, submitted, "ssh_submit_approval")
-		}
+		identityConfirmed = change.hasCompleteIdentity() && a.gerritSSHSourceAgrees(change) &&
+			(!hasSubmit || !submitted.IsZero()) && row.currentPatchsetMatchesListed(submitted)
+	}
+	identityConfirmed, err = change.confirmMergeBranch(fields, ref, identityConfirmed)
+	if err != nil {
+		return externalSnapshot{}, err
+	}
+	if identityConfirmed {
+		change.setMergeEvidence(fields, submitted, "ssh_submit_approval")
 	}
 	a.setGerritOwner(fields, change.Owner)
 	// Gerrit emits wip for work-in-progress changes and omits it when false.

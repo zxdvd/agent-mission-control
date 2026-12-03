@@ -43,15 +43,15 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 		}
 	}
 	providerBaseline := time.Now().Add(-time.Minute).Unix()
-	writeChange := func(n int, submitted int64) {
+	writeChange := func(n int, branch, browserURL string, submitted int64) {
 		t.Helper()
 		status, updated, approval := "NEW", providerBaseline, ""
 		if submitted > 0 {
 			status, updated = "MERGED", submitted
 			approval = fmt.Sprintf(`{"type":"SUBM","value":1,"grantedOn":%d}`, submitted)
 		}
-		row := fmt.Sprintf(`{"number":%d,"lastUpdated":%d,"project":"tools/review","branch":"main","id":"I%040x","status":%q,"currentPatchSet":{"number":2,"revision":"%040x","approvals":[%s]}}`,
-			n, updated, n, status, n, approval)
+		row := fmt.Sprintf(`{"url":%q,"number":%d,"lastUpdated":%d,"project":"tools/review","branch":%q,"id":"I%040x","status":%q,"currentPatchSet":{"number":2,"revision":"%040x","approvals":[%s]}}`,
+			browserURL, n, updated, branch, n, status, n, approval)
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.json", n)), []byte(row), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -64,24 +64,49 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 		body string
 	}
 	const next = "Check the original QA requirements"
+	const foreignURL = "https://other.example.test/review/c/tools/review/+/42"
 	for i, name := range []string{"before-arm", "after-arm", "same-second", "cancelled"} {
 		f := &fixtures[i]
 		f.name = name
 		n := 41 + i
-		writeChange(n, 0)
+		browserURL := ""
+		if n == 42 {
+			browserURL = foreignURL
+		}
+		writeChange(n, "main", browserURL, 0)
 		request(t, h, "POST", "/work", fmt.Sprintf(`{"title":%q,"continuation_md":%q}`, name, next), 201, &f.work)
 		uri := fmt.Sprintf("https://review.example.test/review/c/tools/review/+/%d", n)
 		request(t, h, "POST", "/artifacts", fmt.Sprintf(`{"uri":%q,"work_id":%q,"relation":"produces"}`, uri, f.work.ID), 201, &f.cr)
 		f.body = fmt.Sprintf(`{"target_kind":"work","target":%q,"when_gerrit_merged":%q,"request_id":%q}`, f.work.ID, f.cr.ID, name)
 	}
 	watch()
+	refreshChange := func(i int) map[string]any {
+		t.Helper()
+		id := fixtures[i].cr.ID
+		request(t, h, "POST", "/artifacts/"+id+"/refresh", "", 202, nil)
+		watch()
+		var item ledger.Artifact
+		request(t, h, "GET", "/artifacts/"+id, "", 200, &item)
+		var fields map[string]any
+		if err := json.Unmarshal(item.Snapshot, &fields); err != nil || item.SyncStatus != "synced" {
+			t.Fatalf("Watch did not update ordinary detail: %+v (%v)", item, err)
+		}
+		return fields
+	}
+	request(t, h, "POST", "/schedules", fixtures[1].body, 409, nil)
+	writeChange(42, "main", "", 0)
+	refreshChange(1)
+	writeChange(43, "release", "", 0)
+	if fields := refreshChange(2); fields["branch"] != "release" || fields["gerrit_watch_scope"] == nil {
+		t.Fatalf("open branch move did not establish fresh Watch detail: %+v", fields)
+	}
 	nextSecond := func() int64 {
 		second := time.Now().Truncate(time.Second).Add(time.Second)
 		time.Sleep(time.Until(second))
 		return second.Unix()
 	}
 	before := nextSecond()
-	writeChange(41, before)
+	writeChange(41, "main", "", before)
 	nextSecond()
 	for i := range fixtures {
 		f := &fixtures[i]
@@ -95,10 +120,33 @@ printf '\n%s\n' '{"type":"stats","rowCount":1,"moreChanges":false}'
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeChange(43, same.Unix())
+	writeChange(43, "release", "", same.Unix())
 	post := nextSecond()
-	writeChange(42, post)
-	writeChange(44, post)
+	assertStillWaiting := func() {
+		t.Helper()
+		var arm execution.Schedule
+		request(t, h, "GET", "/schedules/"+fixtures[1].arm.ID, "", 200, &arm)
+		if arm.State != "active" || arm.Revision != fixtures[1].arm.Revision || arm.LatestRun != nil {
+			t.Fatalf("conflicting detail changed the original wait: %+v", arm)
+		}
+	}
+	writeChange(42, "main", foreignURL, post)
+	if fields := refreshChange(1); fields["gerrit_merged_at"] != nil {
+		t.Fatalf("foreign instance supplied merge evidence: %+v", fields)
+	}
+	assertStillWaiting()
+	writeChange(42, "release", "", post)
+	for range 2 {
+		if fields := refreshChange(1); fields["branch"] != "release" || fields["gerrit_merged_at"] != nil {
+			t.Fatalf("terminal branch change was not confined to display: %+v", fields)
+		}
+		assertStillWaiting()
+	}
+	writeChange(42, "main", "", post)
+	writeChange(44, "release", "", post)
+	if fields := refreshChange(3); fields["branch"] != "release" || fields["merge"] != "merged" {
+		t.Fatalf("move and merge between polls left ordinary Watch stale: %+v", fields)
+	}
 	refresh := func() {
 		t.Helper()
 		for _, f := range fixtures {

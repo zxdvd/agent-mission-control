@@ -654,7 +654,7 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
             <ReviewNext artifact={artifact} /><Freshness artifact={artifact} />
           </div>}
           {showWait && mergeWait && <TargetLink kind="schedule" id={mergeWait.id}>
-            {mergeWait.state === 'active' ? '已安排合入后核对' : whenDue(mergeWait)}
+            {mergeWait.state === 'active' && mergeWait.timing_kind === 'gitlab_merged' ? '已安排合入后核对' : whenDue(mergeWait)}
           </TargetLink>}
           {showWait && canWait && !liveWait && artifact.delivery.merge === 'open' && artifact.delivery.freshness === 'fresh' &&
             (artifact.kind === 'gerrit_change' && !artifact.delivery.gerrit_watch_baseline

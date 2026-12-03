@@ -211,6 +211,13 @@ func (a *adapter) refFromURL(raw string) (reviewRef, bool) {
 		return ref, false
 	}
 	path, ok := strings.CutPrefix(u.Path, a.base.Path+"/")
+	if a.provider == "gerrit" && strings.HasPrefix(u.Fragment, "/c/") {
+		// Classic Gerrit puts the change route in the fragment of its root page.
+		if u.Path != a.base.Path && u.Path != a.base.Path+"/" {
+			return ref, false
+		}
+		path, ok = strings.TrimPrefix(u.Fragment, "/"), true
+	}
 	if !ok {
 		return ref, false
 	}
@@ -226,9 +233,6 @@ func (a *adapter) refFromURL(raw string) (reviewRef, bool) {
 		ref.number = reviewNumber(number, "/")
 	} else {
 		path = strings.TrimPrefix(path, "c/")
-		if strings.HasPrefix(u.Fragment, "/c/") {
-			path = strings.TrimPrefix(u.Fragment, "/c/")
-		}
 		ref.project, ref.number = gerritReviewPath(path)
 	}
 	ref.uri = raw
