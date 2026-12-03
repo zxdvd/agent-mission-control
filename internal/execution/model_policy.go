@@ -31,10 +31,25 @@ ALTER TABLE schedules ADD COLUMN model_request TEXT NOT NULL DEFAULT '{}';
 `
 
 type ModelPreset struct {
-	ID      string `json:"id"`
-	Profile string `json:"profile"`
-	Model   string `json:"model"`
-	Effort  string `json:"effort,omitempty"`
+	ID              string `json:"id"`
+	Profile         string `json:"profile"`
+	Model           string `json:"model"`
+	Effort          string `json:"effort,omitempty"`
+	Launcher        string `json:"launcher,omitempty"`
+	launcherBinding string
+}
+
+type savedModelPreset struct {
+	ModelPreset
+	Binding string `json:"launcher_binding,omitempty"`
+}
+
+func encodeModelPresets(presets []ModelPreset) string {
+	saved := make([]savedModelPreset, len(presets))
+	for i, preset := range presets {
+		saved[i] = savedModelPreset{preset, preset.launcherBinding}
+	}
+	return marshal(saved)
 }
 
 type ModelDefaults struct {
@@ -85,8 +100,14 @@ func CurrentModelPolicy(ctx context.Context, q queryer) (ModelPolicy, error) {
 	if err != nil {
 		return ModelPolicy{}, err
 	}
-	if err = json.Unmarshal([]byte(presets), &policy.Presets); err != nil {
+	var saved []savedModelPreset
+	if err = json.Unmarshal([]byte(presets), &saved); err != nil {
 		return ModelPolicy{}, err
+	}
+	for _, row := range saved {
+		preset := row.ModelPreset
+		preset.launcherBinding = row.Binding
+		policy.Presets = append(policy.Presets, preset)
 	}
 	bindings := savedModelBindings{Roles: policy.Roles}
 	err = json.Unmarshal([]byte(defaults), &bindings)
@@ -135,6 +156,14 @@ func (p ModelPolicy) validate() error {
 			return invalid("model preset IDs must be unique")
 		}
 		ids[preset.ID] = true
+		if preset.Launcher != "" {
+			if preset.Profile != "codex" || !presetIDPattern.MatchString(preset.Launcher) {
+				return invalid("launcher must be a valid Codex Worker launcher alias")
+			}
+			if preset.ID == p.Defaults.Manager {
+				return invalid("a Codex Worker launcher cannot be the Manager default")
+			}
+		}
 		if err := validateNativeModel(preset.Profile, preset.Model, preset.Effort); err != nil {
 			return err
 		}
@@ -220,17 +249,24 @@ func (p ModelPolicy) ResolveModel(profile, model, effort string) (ModelPreset, e
 	if len(p.Presets) == 0 {
 		return ModelPreset{Profile: profile, Model: model, Effort: effort}, nil
 	}
+	requiresLauncher := false
 	for _, preset := range p.Presets {
 		if preset.Profile == profile && preset.Model == model && preset.Effort == effort {
-			return preset, nil
+			if preset.Launcher == "" {
+				return preset, nil
+			}
+			requiresLauncher = true
 		}
+	}
+	if requiresLauncher {
+		return ModelPreset{}, invalid("this model is registered through a Worker launcher; choose its preset ID")
 	}
 	return ModelPreset{}, invalid("model and effort do not match a configured choice for this runtime; choose a preset")
 }
 
 // Active schedules without a frozen selection resolve their purpose at due time.
 func (p ModelPolicy) checkScheduledRoles(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT json_extract(model_request,'$.model_role'),profile
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT json_extract(model_request,'$.model_role'),profile,role
 		FROM schedules WHERE state='active' AND model_selection=''
 		AND json_extract(model_request,'$.model_role') IS NOT NULL`)
 	if err != nil {
@@ -238,18 +274,22 @@ func (p ModelPolicy) checkScheduledRoles(ctx context.Context, tx *sql.Tx) error 
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var role, profile string
-		if err := rows.Scan(&role, &profile); err != nil {
+		var role, profile, executionRole string
+		if err := rows.Scan(&role, &profile, &executionRole); err != nil {
 			return err
 		}
-		if role == "" || builtinModelRole(role) {
+		if role == "" {
 			continue
 		}
 		if err := p.ValidateModelRole(role); err != nil {
 			return conflict("an active schedule still uses model role " + role)
 		}
-		if _, err := p.ResolvePreset(profile, role, ""); err != nil {
+		preset, err := p.ResolvePreset(profile, role, "")
+		if err != nil {
 			return conflict("model role " + role + " must remain compatible with its active schedule")
+		}
+		if executionRole == "manager" && preset.Launcher != "" {
+			return conflict("an active Manager schedule uses model role " + role + "; choose a Manager-compatible preset")
 		}
 	}
 	return rows.Err()
@@ -287,10 +327,15 @@ func writeModelPolicy(ctx context.Context, db *sql.DB, change modelPolicyChange)
 		if err := next.validate(); err != nil {
 			return ModelPolicy{}, err
 		}
+		if change.Presets != nil {
+			if err := bindWorkerLaunchers(next.Presets, current.Presets); err != nil {
+				return ModelPolicy{}, err
+			}
+		}
 		if next.Guidance == current.Guidance && next.Defaults == current.Defaults && slices.Equal(next.Presets, current.Presets) && slices.Equal(next.Roles, current.Roles) {
 			return current, nil
 		}
-		if len(current.Roles) > 0 && (!slices.Equal(next.Roles, current.Roles) || !slices.Equal(next.Presets, current.Presets)) {
+		if change.Roles != nil || change.Presets != nil || change.Defaults != nil {
 			if err := next.checkScheduledRoles(ctx, tx); err != nil {
 				return ModelPolicy{}, err
 			}
@@ -299,9 +344,36 @@ func writeModelPolicy(ctx context.Context, db *sql.DB, change modelPolicyChange)
 		_, err = tx.ExecContext(ctx, `INSERT INTO execution_model_policy(singleton,revision,guidance,presets_json,defaults_json)
 			VALUES(1,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,
 			guidance=excluded.guidance,presets_json=excluded.presets_json,defaults_json=excluded.defaults_json`,
-			next.Revision, next.Guidance, marshal(next.Presets), marshal(savedModelBindings{ModelDefaults: next.Defaults, Roles: next.Roles}))
+			next.Revision, next.Guidance, encodeModelPresets(next.Presets), marshal(savedModelBindings{ModelDefaults: next.Defaults, Roles: next.Roles}))
 		return next, err
 	})
+}
+
+// Only the host can approve a binding. Round-tripping the catalog must not
+// rebind existing presets after an administrator changes a launcher.
+func bindWorkerLaunchers(presets, previous []ModelPreset) error {
+	byID := make(map[string]ModelPreset, len(previous))
+	for _, preset := range previous {
+		byID[preset.ID] = preset
+	}
+	for i := range presets {
+		preset := &presets[i]
+		preset.launcherBinding = ""
+		if preset.Launcher == "" {
+			continue
+		}
+		if old := byID[preset.ID]; old.Launcher == preset.Launcher {
+			preset.launcherBinding = old.launcherBinding
+		}
+		if preset.launcherBinding == "" {
+			_, binding, err := resolveCodexLauncher(preset.Launcher)
+			if err != nil {
+				return invalid(err.Error())
+			}
+			preset.launcherBinding = binding
+		}
+	}
+	return nil
 }
 
 func registerModelPolicy(router chi.Router, db *sql.DB) {

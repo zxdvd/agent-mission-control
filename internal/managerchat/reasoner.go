@@ -257,7 +257,20 @@ func conversationModel(request Request, policy execution.ModelPolicy) (execution
 		return execution.ModelPreset{}, err
 	}
 	if model == "" {
-		selected, err := policy.ResolvePreset(profile, purpose, preset)
+		selected, err := policy.ResolvePreset("", purpose, preset)
+		if err == nil && selected.Launcher != "" {
+			// The message can select a Worker entry while its Manager reasons
+			// on another harness. Only the Worker uses that preset.
+			if workerProfile := request.executionProfile(); workerProfile != "" && workerProfile != selected.Profile {
+				return execution.ModelPreset{}, errors.New("Worker launcher requires the Codex execution profile.")
+			}
+			if request.WorkerProfile == "" {
+				profile = ""
+			}
+			selected, err = policy.ResolvePreset(profile, "manager", "")
+		} else if err == nil && profile != "" {
+			selected, err = policy.ResolvePreset(profile, purpose, preset)
+		}
 		if err != nil || selected.Profile != "" {
 			return selected, err
 		}

@@ -53,11 +53,20 @@ func loadRuntime() runtimeConfig {
 }
 
 type runtimePrograms struct {
-	harness string
-	cli     string
+	harness  string
+	cli      string
+	launcher launcherDigest
 }
 
 func (c runtimeConfig) available(profile string) (runtimePrograms, string) {
+	return c.availableFor(Dispatch{Profile: profile})
+}
+
+func (c runtimeConfig) availableFor(d Dispatch) (runtimePrograms, string) {
+	return c.runtimePrograms(roleProfile(d), d.Role, d.model, true)
+}
+
+func (c runtimeConfig) runtimePrograms(profile, role string, selected *ModelSelection, cached bool) (runtimePrograms, string) {
 	if c.disabled {
 		return runtimePrograms{}, "automatic runtime is disabled"
 	}
@@ -72,6 +81,14 @@ func (c runtimeConfig) available(profile string) (runtimePrograms, string) {
 		binary = c.dsh
 	default:
 		return runtimePrograms{}, "runtime profile is unsupported: " + profile
+	}
+	if selected.hasLauncher() {
+		entry, err := selected.approvedLauncher(profile, role, cached)
+		if err != nil {
+			return runtimePrograms{}, err.Error()
+		}
+		cli, reason := c.cliPath()
+		return runtimePrograms{harness: entry.path, cli: cli, launcher: entry}, reason
 	}
 	path, err := exec.LookPath(binary)
 	if err != nil {
@@ -270,7 +287,7 @@ func (c runtimeConfig) prepare(ctx context.Context, plan launchPlan, policy *Mod
 	if plan.requiredNativeID != "" && (r.Profile != "codex" || s.NativeID != plan.requiredNativeID) {
 		return "", errors.New("the original Codex thread is no longer selected")
 	}
-	programs, reason := c.available(r.Profile)
+	programs, reason := c.runtimePrograms(r.Profile, r.Role, r.ModelSelection, false)
 	if reason != "" {
 		return "", errors.New(reason)
 	}
@@ -374,6 +391,9 @@ func (c runtimeConfig) prepare(ctx context.Context, plan launchPlan, policy *Mod
 	fifo := shellQuote(filepath.Join(dir, "output.fifo"))
 	evidence := shellQuote(filepath.Join(dir, "evidence.jsonl"))
 	start := shellQuote(filepath.Join(dir, "started"))
+	if programs.launcher.path != "" {
+		script.WriteString(programs.launcher.shellGuard(filepath.Join(dir, "started")))
+	}
 	script.WriteString("mkfifo -- " + fifo + " || exit 125\n")
 	script.WriteString("capture() {\n")
 	if plan.requiredNativeID == "" {
@@ -438,8 +458,11 @@ func (c runtimeConfig) launch(ctx context.Context, r Run, script string) (termin
 
 // Older launch scripts recorded combined stdout and stderr under a "1" marker.
 const codexStdoutMarker = "codex-json-stdout"
+const launcherRejectedMarker = "codex-launcher-unverified"
+const launcherRejectedReason = "approved Codex Worker launcher could not be verified at execution"
 
 type runtimeEvidence struct {
+	launcherRejected   bool
 	nativeID           string
 	conflictingThreads bool
 	missingThread      string
@@ -453,6 +476,9 @@ type runtimeEvidence struct {
 func (c runtimeConfig) evidence(r Run) runtimeEvidence {
 	dir := attemptPath(c, r)
 	marker, err := os.ReadFile(filepath.Join(dir, "started"))
+	if r.ModelSelection.hasLauncher() && string(marker) == launcherRejectedMarker {
+		return runtimeEvidence{launcherRejected: true}
+	}
 	evidence := runtimeEvidence{started: err == nil}
 	workerJSON := r.Profile == "codex" && r.Role == "worker" && string(marker) == codexStdoutMarker
 	if workerJSON {

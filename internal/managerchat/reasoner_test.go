@@ -46,8 +46,10 @@ func TestNativeConversationUsesStructuredDecisionAndKeepsHistoryAsData(t *testin
 
 func TestNativeConversationAppliesExecutionModelCatalogBeforeInference(t *testing.T) {
 	inputFile := installDSHConversationFixture(t)
+	t.Setenv("PMC_CODEX_WORKER_LAUNCHERS", `{"lab":"/bin/true"}`)
 	db, _, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), managerchat.Config{})
 	chatRequest(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[
+		{"id":"alternate","profile":"codex","model":"alt-worker","launcher":"lab"},
 		{"id":"fast","profile":"dsh","model":"deepseek-flash","effort":"low"},
 		{"id":"deep","profile":"dsh","model":"deepseek-v4-pro","effort":"max"}
 	],"defaults":{"manager":"fast","reviewer":"deep"},"roles":[{"id":"night-reader","preset_id":"fast"},{"id":"copy-desk","preset_id":"deep"}]}`, 200, nil)
@@ -80,6 +82,8 @@ func TestNativeConversationAppliesExecutionModelCatalogBeforeInference(t *testin
 	}{
 		{"registered purpose", managerchat.Request{ModelRole: "night-reader"}, "deepseek-flash", "low"},
 		{"other registered purpose", managerchat.Request{ModelRole: "copy-desk"}, "deepseek-v4-pro", "max"},
+		{"independent Manager and Worker profiles", managerchat.Request{Profile: "dsh", WorkerProfile: "codex", ModelPreset: "alternate"}, "deepseek-flash", "low"},
+		{"Worker-only preset keeps Manager default", managerchat.Request{ModelPreset: "alternate"}, "deepseek-flash", "low"},
 		{"manager default", managerchat.Request{}, "deepseek-flash", "low"},
 		{"reviewer default", managerchat.Request{ModelRole: "reviewer"}, "deepseek-v4-pro", "max"},
 		{"explicit preset", managerchat.Request{ModelRole: "reviewer", ModelPreset: "fast"}, "deepseek-flash", "low"},

@@ -257,6 +257,23 @@ pmc run dispatch --work WORK_ID --model-preset review --model-role reviewer \
   --model-reason 'Review the release diff' --model-locked --prompt 'Review the release changes'
 ```
 
+#### An installed Codex Worker launcher
+
+A Worker preset can select an operator-approved Codex wrapper when the same model ID is available through different local entry points.
+
+1. Install a versioned regular executable file on the Worker host. If the installed entry is a symlink, register a short forwarding script that calls it with `exec /path/to/installed-entry "$@"`. It must accept PMC's Codex `exec` and `exec resume` arguments, preserve the working directory and execution context for `pmc checkpoint`, and share the service's Codex session store. Keep the launcher, the provider configuration it selects, and its dependencies stable at that version. Protect the installation from writes by Workers.
+2. Set this environment variable on **pmc-server** and restart the service. Substitute your installed absolute path. Each value names one executable. The service account needs execute permission and read access for the identity check. The launch host uses `/usr/bin/sha256sum` or `/usr/bin/shasum` to check the entry when HC starts the process.
+
+   ```sh
+   PMC_CODEX_WORKER_LAUNCHERS='{"lab-v1":"/opt/pmc/launchers/lab-v1"}'
+   ```
+
+3. In **设置 → 模型设置 → 模型预设**, save a Codex preset such as `lab-worker` with the native model ID and Worker launcher alias `lab-v1`. Dispatch with `pmc run dispatch --work WORK_ID --model-preset lab-worker --prompt 'Review the release'`. The equivalent preset JSON is `{"id":"lab-worker","profile":"codex","model":"your-model-id","launcher":"lab-v1"}`.
+
+PMC records the approved executable identity when the preset is saved and copies it into the accepted Run. Queued inputs, retries and pinned sessions retain that identity. Removing or changing the approved entry blocks its use and exposes the reason on the Run or pending input. For a new route, install a new version, register a new alias, and select it for new work. Keep the old entry available while its queued work or sessions need it. The wrapper owns its provider credentials and configuration. PMC can check the approved entry, while a routing change inside one of its external dependencies needs a new version from the operator.
+
+Worker launcher presets can be bound to Worker purposes. When a Manager conversation selects one for a delegation, its own reasoning uses the Manager configuration. Leave `PMC_CODEX_BIN` at its existing value. A native `--model` selection uses an entry on the default harness; use the preset ID to select a wrapper.
+
 Register reusable model purposes in the existing model settings, or send `roles: [{"id":"copy-desk","preset_id":"review"}]` with the current revision to `pmc settings models update --input -`. Submitting `roles` replaces the custom list. Omitting it preserves the list when editing presets, guidance or the three built-in defaults. Use `--model-role ID` to request the bound preset. Read the accepted purpose and selected parameters from the Run’s `model_selection`; runtime usage requires separate evidence.
 
 Choose a per-run preset under **执行选项** in Manager Chat or in the execution and schedule forms. An explicit selection wins over a compatible role default. Use `--model-reason` to preserve why you chose it. A lock requires a concrete preset or native model. A locked Manager selection applies to child dispatches and schedules created using its active execution context. An accepted Run retains its selection. A resumed session uses its pinned model and effort. Start a new session to change either. A schedule with an explicit model keeps that selection. A schedule without a concrete selection resolves the role default when each occurrence is admitted.

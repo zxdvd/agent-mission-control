@@ -16,6 +16,8 @@ type ModelSelection struct {
 	Profile         string `json:"profile"`
 	Model           string `json:"model,omitempty"`
 	Effort          string `json:"effort,omitempty"`
+	Launcher        string `json:"launcher,omitempty"`
+	LauncherBinding string `json:"launcher_binding,omitempty"`
 	Source          string `json:"source"`
 	Reason          string `json:"reason,omitempty"`
 	Locked          bool   `json:"locked"`
@@ -67,17 +69,19 @@ func parseModelSelection(raw string) (*ModelSelection, error) {
 	return &model, err
 }
 
-func (m *ModelSelection) modelAndEffort() (string, string) {
+type executionModel struct {
+	model, effort, launcher, binding string
+}
+
+func (m *ModelSelection) executionModel() executionModel {
 	if m == nil {
-		return "", ""
+		return executionModel{}
 	}
-	return m.Model, m.Effort
+	return executionModel{m.Model, m.Effort, m.Launcher, m.LauncherBinding}
 }
 
 func sameExecutionModel(a, b *ModelSelection) bool {
-	model, effort := a.modelAndEffort()
-	other, strength := b.modelAndEffort()
-	return model == other && effort == strength
+	return a.executionModel() == b.executionModel()
 }
 
 func pinnedModel(ctx context.Context, q queryer, session string) (*ModelSelection, error) {
@@ -182,8 +186,11 @@ func resolveDispatchModel(ctx context.Context, q queryer, d *Dispatch, authority
 			return err
 		}
 	}
+	if d.model != nil && d.model.Launcher != "" && d.Role != "worker" {
+		return invalid("the selected launcher is only available to Codex Workers")
+	}
 	if d.SessionID != "" && !sameExecutionModel(d.model, pinned) {
-		return reject(409, "session_model_conflict", "the pinned session uses a different model or effort; choose a new session")
+		return reject(409, "session_model_conflict", "the pinned session uses a different model, effort or launcher; choose a new session")
 	}
 	if d.ModelLocked && (d.model == nil || d.model.Model == "") {
 		return invalid("model_locked requires a concrete selected model")
@@ -225,7 +232,7 @@ func resolvePolicyModel(policy ModelPolicy, d *Dispatch, explicitProfile string)
 	if preset.Profile != "" {
 		d.Profile = preset.Profile
 		d.model = &ModelSelection{PresetID: preset.ID, Profile: preset.Profile, Model: preset.Model,
-			Effort: preset.Effort, Source: source, Reason: d.ModelReason, Locked: d.ModelLocked}
+			Effort: preset.Effort, Launcher: preset.Launcher, LauncherBinding: preset.launcherBinding, Source: source, Reason: d.ModelReason, Locked: d.ModelLocked}
 	}
 	return nil
 }
@@ -240,7 +247,7 @@ func configureScheduleModel(ctx context.Context, q queryer, s *Schedule, previou
 		return nil
 	}
 	changed := created || s.ModelPreset != previous.ModelPreset || s.Model != previous.Model ||
-		s.ModelEffort != previous.ModelEffort || s.ModelRole != previous.ModelRole || s.SessionID != previous.SessionID || s.Profile != previous.Profile
+		s.ModelEffort != previous.ModelEffort || s.ModelRole != previous.ModelRole || s.SessionID != previous.SessionID || s.Profile != previous.Profile || s.Role != previous.Role
 	authority := change.modelAuthority
 	if s.State != "active" && !changed && s.modelRequest == previous.modelRequest {
 		return nil

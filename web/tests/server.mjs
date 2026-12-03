@@ -15,7 +15,11 @@ const server = spawn(join(root, 'bin/pmc-server'), [
   '--db', join(dir, 'browser.db'),
   '--web-dir', join(root, 'web/dist'),
 ], {
-  env: { ...env, ...conversation.env, PMC_HC_BIN: join(dir, 'hc-unavailable'), PMC_API_TOKEN: 'browser-test-token' },
+  env: {
+    ...env, ...conversation.env,
+    PMC_CODEX_WORKER_LAUNCHERS: JSON.stringify({ 'worker-local': conversation.env.PMC_CODEX_BIN }),
+    PMC_HC_BIN: join(dir, 'hc-unavailable'), PMC_API_TOKEN: 'browser-test-token',
+  },
   stdio: 'inherit',
 })
 process.on('SIGINT', () => server.kill('SIGTERM'))

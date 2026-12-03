@@ -10,7 +10,7 @@ export const modelSettingsPath = '/settings/models'
 export const modelRoles = ['manager', 'worker', 'reviewer'] as const
 export type ModelRole = typeof modelRoles[number]
 export type ModelProfile = 'codex' | 'dsh'
-export type ModelPreset = { id: string; profile: ModelProfile; model: string; effort?: string }
+export type ModelPreset = { id: string; profile: ModelProfile; model: string; effort?: string; launcher?: string }
 export type CustomModelRole = { id: string; preset_id: string; description?: string }
 export type ModelSettingsData = {
   revision: number
@@ -28,7 +28,7 @@ export const modelEfforts: Record<ModelProfile, string[]> = {
 }
 
 export function presetLabel(preset: ModelPreset) {
-  return [preset.id, modelProfileLabels[preset.profile], preset.model, preset.effort].filter(Boolean).join(' · ')
+  return [preset.id, modelProfileLabels[preset.profile], preset.model, preset.effort, preset.launcher && `Worker 入口 ${preset.launcher}`].filter(Boolean).join(' · ')
 }
 
 export function useModelSettings(enabled = true) {
@@ -58,9 +58,9 @@ export function modelDispatchFields(draft: ModelDraft, previous?: ModelDraft) {
   return Object.fromEntries(keys.filter(key => previous ? normalized[key] !== previous[key] : normalized[key]).map(key => [key, normalized[key]]))
 }
 
-export function ModelOptions({ draft, change, settings, profile, disabled }: {
+export function ModelOptions({ draft, change, settings, profile, disabled, managerRun }: {
   draft: ModelDraft; change(value: ModelDraft): void; settings: ReturnType<typeof useModelSettings>
-  profile: ModelProfile; disabled: boolean
+  profile: ModelProfile; disabled: boolean; managerRun?: boolean
 }) {
   const presets = settings.data?.presets ?? []
   const purposes = [
@@ -88,7 +88,7 @@ export function ModelOptions({ draft, change, settings, profile, disabled }: {
           onChange={event => change({ ...draft, model_preset: event.target.value, model: '', model_effort: '' })}>
           <option value="">使用角色默认或 Runtime 配置</option>
           {draft.model_preset && !presets.some(preset => preset.id === draft.model_preset) && <option value={draft.model_preset}>{draft.model_preset}（预设不可用）</option>}
-          {presets.map(preset => <option key={preset.id} value={preset.id}>{presetLabel(preset)}</option>)}
+          {presets.map(preset => <option key={preset.id} value={preset.id} disabled={managerRun && Boolean(preset.launcher)}>{presetLabel(preset)}</option>)}
         </select>
       </label>}
       {showNative && <>

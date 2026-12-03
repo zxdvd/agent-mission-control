@@ -397,7 +397,7 @@ func createRun(ctx context.Context, tx *sql.Tx, d Dispatch, id, scope, now strin
 	if err != nil {
 		return Run{}, err
 	}
-	if _, reason := loadRuntime().available(roleProfile(d)); reason != "" {
+	if _, reason := loadRuntime().availableFor(d); reason != "" {
 		if _, err := tx.ExecContext(ctx, "UPDATE runs SET error=? WHERE id=?", reason, id); err != nil {
 			return Run{}, err
 		}

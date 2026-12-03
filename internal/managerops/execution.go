@@ -14,6 +14,7 @@ func executionOperations() []Operation {
 	scheduleControl := object(map[string]Field{"revision": described(intField, "Only change this saved revision. Required for Gerrit merge waits")})
 	modelPreset := object(map[string]Field{
 		"id": required(stringField), "profile": required(option("codex", "dsh")), "model": required(stringField), "effort": stringField,
+		"launcher": described(stringField, "Host-approved Codex Worker launcher alias"),
 	})
 	return []Operation{
 		{Name: "list_runs", Description: "List queued, active, past or reconciliation-needed runs", Method: get, Route: "/runs",

@@ -182,7 +182,7 @@ func checkedChatSession(ctx context.Context, q queryer, cfg runtimeConfig, d Dis
 	}
 	model, err := pinnedModel(ctx, q, s.ID)
 	if err == nil && !sameExecutionModel(d.model, model) {
-		return s, conflict("原会话与本次执行的模型或推理强度不匹配")
+		return s, conflict("原会话与本次执行的模型、推理强度或 Worker 入口不匹配")
 	}
 	return s, err
 }

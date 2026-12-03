@@ -99,7 +99,7 @@ function ModelSettingsEditor({ current, reload }: { current: ModelSettingsData; 
             <label className="model-field"><span>Runtime</span><select aria-label="Runtime" value={preset.profile}
               onChange={event => {
                 const profile = event.target.value as ModelProfile
-                changePreset(index, { profile, effort: modelEfforts[profile].includes(preset.effort ?? '') ? preset.effort : undefined })
+                changePreset(index, { profile, launcher: undefined, effort: modelEfforts[profile].includes(preset.effort ?? '') ? preset.effort : undefined })
               }}>
               <option value="codex">{modelProfileLabels.codex}</option><option value="dsh">{modelProfileLabels.dsh}</option>
             </select></label>
@@ -110,6 +110,11 @@ function ModelSettingsEditor({ current, reload }: { current: ModelSettingsData; 
               <option value="">Runtime 默认</option>
               {modelEfforts[preset.profile].map(effort => <option key={effort} value={effort}>{effort}</option>)}
             </select></label>
+            {preset.profile === 'codex' && <label className="model-field model-wide"><span>Worker 入口别名（可选）</span>
+              <input maxLength={64} pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]*" value={preset.launcher ?? ''}
+                placeholder="填写主机批准的别名，留空使用默认入口" title="以字母或数字开头，可包含字母、数字、点、下划线和连字符"
+                onChange={event => changePreset(index, { launcher: event.target.value || undefined })} />
+            </label>}
           </div>
           <button className="link" type="button" onClick={() => change('presets', fields.presets.filter((_, row) => row !== index))}>移除此预设</button>
         </fieldset>)}
@@ -132,7 +137,7 @@ function ModelSettingsEditor({ current, reload }: { current: ModelSettingsData; 
                 change('defaults', defaults)
               }}>
               <option value="">不指定</option>
-              {baseline.presets.map(preset => <option key={preset.id} value={preset.id}>{presetLabel(preset)}</option>)}
+              {baseline.presets.map(preset => <option key={preset.id} value={preset.id} disabled={role === 'manager' && Boolean(preset.launcher)}>{presetLabel(preset)}</option>)}
             </select>
           </label>)}
         </div>

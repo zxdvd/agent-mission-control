@@ -79,6 +79,63 @@ test('preset drafts survive a guidance save and reviewer defaults can be edited 
   expect(await removed.json()).toMatchObject({ guidance: '代码变更完成后，先核对再汇报。', presets: [] })
 })
 
+test('a Codex Worker preset saves its host launcher without changing the Manager default', async ({ page, request }) => {
+  const path = '/api/v1/settings/models'
+  const read = () => request.get(path, { headers }).then(response => response.json())
+  const original = await read()
+  const standard = { id: 'standard', profile: 'codex', model: 'fixture-model' }
+  const seeded = await request.patch(path, { headers, data: {
+    revision: original.revision, presets: [standard], defaults: { manager: standard.id },
+  } })
+  expect(seeded.ok(), await seeded.text()).toBeTruthy()
+  try {
+    await connect(page)
+    await page.getByText('模型预设', { exact: true }).click()
+    await page.getByRole('button', { name: '添加模型预设' }).click()
+    const row = page.getByRole('group', { name: '预设 2' })
+    await row.getByLabel('预设 ID').fill('batch')
+    await row.getByLabel('模型 ID').fill(standard.model)
+    const launcher = row.getByLabel('Worker 入口别名')
+    await expect(launcher).toBeVisible()
+    await launcher.fill('/tmp/example')
+    expect(await launcher.evaluate(input => (input as HTMLInputElement).validity.patternMismatch)).toBe(true)
+    await launcher.fill('worker-local')
+    const save = page.getByRole('button', { name: '保存模型预设' })
+    await save.click()
+    await expect(save).toBeDisabled()
+    await page.reload()
+    await page.getByText('模型预设', { exact: true }).click()
+    await expect(launcher).toHaveValue('worker-local')
+    await page.getByText('角色默认预设', { exact: true }).click()
+    const worker = page.getByLabel('Work Agent默认预设')
+    await expect(worker.locator('option[value="batch"]')).toContainText('worker-local')
+    const manager = page.getByLabel('Manager默认预设')
+    await expect(manager).toHaveValue(standard.id)
+    await expect(manager.locator('option[value="batch"]')).toBeDisabled()
+
+    const dispatch = await page.context().newPage()
+    await dispatch.goto('/#/activity/create/run')
+    const form = dispatch.getByRole('dialog', { name: '派发执行' })
+    await form.getByText('运行选项', { exact: true }).click()
+    await form.getByText('模型选项', { exact: true }).click()
+    const batch = form.getByLabel('模型预设').locator('option[value="batch"]')
+    await expect(batch).toBeEnabled()
+    await form.getByLabel('执行角色').selectOption('manager')
+    await expect(batch).toBeDisabled()
+    await dispatch.close()
+
+    await row.getByLabel('Runtime').selectOption('dsh')
+    await expect(launcher).toHaveCount(0)
+    await save.click()
+    await expect(save).toBeDisabled()
+    expect((await read()).presets).toEqual([standard, { id: 'batch', profile: 'dsh', model: standard.model }])
+  } finally {
+    const latest = await read()
+    const restored = await request.patch(path, { headers, data: { ...original, revision: latest.revision } })
+    expect(restored.ok(), await restored.text()).toBeTruthy()
+  }
+})
+
 test('a stale model settings draft keeps the edit until the operator reloads', async ({ page, request }) => {
   await connect(page)
   const note = page.getByRole('textbox', { name: '模型使用偏好' })

@@ -35,6 +35,7 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
   const [projectID, setProjectID] = useState(record?.project_id ?? '')
   const projects = useExecutionProjects(managerTarget)
   const [role, setRole] = useState(record?.role || query.get('role') || 'worker')
+  const managerRun = managerTarget || role === 'manager'
   const [profile, setProfile] = useState<ModelProfile | ''>(record?.profile || '')
   const [initialModel] = useState(() => modelDraftFrom(record?.model_request ?? record))
   const [model, setModel] = useState(initialModel)
@@ -143,9 +144,9 @@ export function ExecutionForm({ mode, record, onSaved, onCancel }: {
         <Field title="Session ID"><input name="session_id" aria-label="Session ID" placeholder="可选，使用 PMC Session ID" defaultValue={record?.session_id || ''} /></Field>
         <Field title="运行主机目录"><input name="cwd" aria-label="运行主机目录" placeholder="可留空，使用默认目录" defaultValue={record?.cwd || ''} /></Field>
       </div>
-      <ModelOptions draft={model} change={setModel} settings={modelSettings} disabled={saving}
-        profile={profile || (managerTarget || role === 'manager' ? 'dsh' : 'codex')} />
-      {!schedule && kind !== 'manager' && role !== 'manager' && <label className="operations-check"><input className="check" name="urgent" type="checkbox" /> 加急执行</label>}
+      <ModelOptions draft={model} change={setModel} settings={modelSettings} disabled={saving} managerRun={managerRun}
+        profile={profile || (managerRun ? 'dsh' : 'codex')} />
+      {!schedule && !managerRun && <label className="operations-check"><input className="check" name="urgent" type="checkbox" /> 加急执行</label>}
     </details>
     {error && <ErrorNote>{error}</ErrorNote>}
     <div className="modal-actions">

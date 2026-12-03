@@ -90,7 +90,7 @@ func (s queueSnapshot) waiting(ctx context.Context, q queryer, d Dispatch, scope
 		return &QueueStatus{Code: "active_scope", RunID: runID}, nil
 	}
 	if !inProcess || s.cfg.disabled {
-		if _, reason := s.cfg.available(roleProfile(d)); reason != "" {
+		if _, reason := s.cfg.availableFor(d); reason != "" {
 			return &QueueStatus{Code: "runtime_unavailable", Message: reason}, nil
 		}
 	}
@@ -201,6 +201,7 @@ func annotatePending(ctx context.Context, db *sql.DB, items []Pending, gerritWat
 				p.Waiting = &QueueStatus{Code: reason}
 				continue
 			}
+			p.dispatch.model = p.ModelSelection
 			waiting, err := s.waiting(ctx, db, p.dispatch, p.scope, p.ArtifactID, "", mergeCheck)
 			if err != nil {
 				return err

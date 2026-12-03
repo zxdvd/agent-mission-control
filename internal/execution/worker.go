@@ -313,7 +313,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		if d.Profile == "" {
 			d.Profile = roleProfile(d)
 		}
-		if _, why := cfg.available(d.Profile); why != "" {
+		if _, why := cfg.availableFor(d); why != "" {
 			if r.ID != "" && r.Error != why {
 				_, err = tx.ExecContext(ctx, "UPDATE runs SET error=?,updated_at=? WHERE id=?", why, nowStamp(), r.ID)
 			}
@@ -345,13 +345,15 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 				return empty, err
 			}
 		} else if live.kind != chatRevisionInput {
-			model, effort := d.model.modelAndEffort()
+			model := d.model.executionModel()
 			sessionID, err := scanString(tx.QueryRowContext(ctx, `SELECT s.id FROM sessions s JOIN runs r ON r.session_id=s.id
                  WHERE r.scope=? AND r.project_id=? AND r.status='finished' AND r.profile=? AND s.host=? AND s.cwd=? AND s.store_ref=? AND s.native_id<>'' AND s.paused=0
                    AND COALESCE(json_extract(NULLIF(r.model_selection,''),'$.model'),'')=?
                    AND COALESCE(json_extract(NULLIF(r.model_selection,''),'$.effort'),'')=?
+                   AND COALESCE(json_extract(NULLIF(r.model_selection,''),'$.launcher'),'')=?
+                   AND COALESCE(json_extract(NULLIF(r.model_selection,''),'$.launcher_binding'),'')=?
                    AND NOT EXISTS (SELECT 1 FROM runs bad WHERE bad.session_id=s.id AND (bad.needs_review OR bad.status IN ('failed','unknown')))
-                 ORDER BY r.ended_at DESC LIMIT 1`, live.scope, d.ProjectID, d.Profile, cfg.host, d.CWD, cfg.store(d.Profile), model, effort))
+                 ORDER BY r.ended_at DESC LIMIT 1`, live.scope, d.ProjectID, d.Profile, cfg.host, d.CWD, cfg.store(d.Profile), model.model, model.effort, model.launcher, model.binding))
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return empty, err
 			}
@@ -724,6 +726,8 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 		}
 		if t.ExitCode == nil || *t.ExitCode != 0 || !e.completed || e.failed || e.nativeID == "" {
 			switch {
+			case e.launcherRejected:
+				errReason = launcherRejectedReason
 			case required != "" && e.missingThread == required:
 				errReason = "Codex could not find the original thread history in its session store"
 			case required != "" && e.nativeID == "":
@@ -750,7 +754,7 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 			errReason = closedWithoutCheckpoint
 			return empty, nil
 		}
-		if _, why := cfg.available(r.Profile); why != "" {
+		if _, why := cfg.availableFor(r.Dispatch); why != "" {
 			errReason = closedWithoutCheckpoint + "; reminder unavailable: " + why
 			return empty, nil
 		}
