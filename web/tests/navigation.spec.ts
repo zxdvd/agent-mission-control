@@ -28,13 +28,67 @@ test('sidebar counts open records and marks unavailable SCM coverage as unknown'
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await expect(nav.getByRole('button', { name: '总览', exact: true }).getByText(String(before.attentions + 1), { exact: true })).toBeVisible()
-  await expect(nav.getByRole('button', { name: '工作事项', exact: true }).getByText(String(before.work + 1), { exact: true })).toBeVisible()
+  for (const name of ['工作事项', '滚动规划', '定时接续', '动态与执行']) await expect(nav.getByRole('button', { name, exact: true })).toHaveCount(0)
   await expect(nav.getByRole('button', { name: '代码交付', exact: true }).getByText('—', { exact: true })).toBeVisible()
-  await nav.getByRole('button', { name: '工作事项', exact: true }).click()
+  await page.getByRole('main').getByRole('button', { name: '工作列表' }).click()
   await expect(page.getByRole('button', { name: /侧栏计入的工作/ })).toBeVisible()
   await expect(page.getByText('侧栏未计入的工作')).toHaveCount(0)
   await page.getByRole('main').getByRole('button', { name: '全部', exact: true }).click()
   await expect(page.getByRole('button', { name: /侧栏未计入的工作/ })).toBeVisible()
+})
+
+test('Overview links to schedules and execution diagnostics without adding primary entries', async ({ page }) => {
+  await page.goto('/#/overview')
+  await connect(page)
+  const main = page.getByRole('main')
+  await main.getByRole('button', { name: '定时接续', exact: true }).click()
+  await expect(page).toHaveURL('/#/schedules')
+  await expect(main.getByRole('button', { name: '新建安排' })).toBeVisible()
+  await page.goBack()
+  await main.getByRole('button', { name: '运行与诊断' }).click()
+  await expect(page).toHaveURL('/#/activity?view=diagnostics')
+  await expect(main.getByRole('button', { name: '诊断', exact: true })).toHaveAttribute('aria-current', 'page')
+})
+
+test('the Overview Work evidence bookmark opens the original card on direct load and refresh', async ({ page, request }) => {
+  const work = await record(request, 'work', { title: '收藏中的原工作' })
+  const proof = await record(request, 'verifications', {
+    kind: 'self_check', target: work.id, verdict: 'passed', summary: '原卡的书签核对记录',
+  })
+  const bookmark = `/#/overview/work/${work.id}?detailTab=verification`
+  const drawer = page.getByRole('dialog', { name: '工作详情' })
+  async function expectWorkEvidence() {
+    await expect(drawer.getByRole('heading', { name: work.title, exact: true })).toBeVisible()
+    await expect(drawer.getByRole('button', { name: '产物与证据', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(drawer.getByRole('button', { name: proof.summary, exact: true })).toBeVisible()
+    await expect(page).toHaveURL(bookmark)
+  }
+
+  await page.goto(bookmark)
+  await connect(page)
+  await expectWorkEvidence()
+  await page.reload()
+  await expectWorkEvidence()
+})
+
+test('the Work Runs bookmark retains its tab and target kind on direct load and refresh', async ({ page, request }) => {
+  const work = await record(request, 'work', { title: '执行记录筛选样本' })
+  const workRun = await record(request, 'runs', { target_kind: 'work', target: work.id, prompt: '工作执行筛选样本' })
+  const managerRun = await record(request, 'runs', { target_kind: 'manager', prompt: '管理执行筛选对照' })
+  const bookmark = '/#/activity?tab=runs&target_kind=work'
+  const main = page.getByRole('main')
+  async function expectWorkRuns() {
+    await expect(main.getByRole('button', { name: '执行记录', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect(main.getByText(workRun.prompt, { exact: true })).toBeVisible()
+    await expect(main.getByText(managerRun.prompt, { exact: true })).toHaveCount(0)
+    await expect(page).toHaveURL(bookmark)
+  }
+
+  await page.goto(bookmark)
+  await connect(page)
+  await expectWorkRuns()
+  await page.reload()
+  await expectWorkRuns()
 })
 
 test('a preview-format delivery link restores its scope, filter and drawer tab', async ({ page, request }) => {

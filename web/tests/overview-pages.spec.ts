@@ -62,12 +62,12 @@ test('overview lists reach records past the first hundred and retain batch selec
   await expect(page.getByRole('button', { name: '提交 2 项决定' })).toBeVisible()
   await page.getByRole('button', { name: '关闭批量记录' }).click()
 
-  const oldestWork = page.getByRole('tabpanel').getByRole('button', { name: /分页工作 000/ })
+  const oldestWork = page.getByRole('region', { name: '首页工作视图' }).getByRole('button', { name: /分页工作 000/ })
   await expect(oldestWork).toHaveCount(0)
   for (let index = 0; index < 4; index++) await page.getByRole('button', { name: '显示更多工作' }).click()
   await expect(oldestWork).toBeVisible()
 
-  await page.getByRole('tab', { name: '代码交付' }).click()
+  await page.goto('/#/overview?homeScope=mine&homeDelivery=all')
   // Equal attention ranks use artifact IDs as a tie-breaker, independently of seed order.
   const query = new URLSearchParams({ audience: 'mine', view: 'all', sort: 'attention', limit: '100' })
   const firstPage = await request.get('/api/v1/delivery?' + query, { headers })

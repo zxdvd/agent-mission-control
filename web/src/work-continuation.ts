@@ -25,3 +25,10 @@ export function workNextStepText(step: WorkNextStep) {
   ].filter(Boolean).join('、')
   return `关联代码 ${counts} · 核对后续安排`
 }
+
+export function workDisplayName(value: string | undefined, fallback: string) {
+  const text = value?.trim()
+  // Generated object IDs and native session UUIDs can also be imported as titles.
+  if (!text || /^(?:(?:W|R|S|Ssn|A|AT|V|U|M)_[0-9a-f]{16}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(text)) return fallback
+  return text
+}

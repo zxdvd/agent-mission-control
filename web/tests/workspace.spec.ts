@@ -27,8 +27,7 @@ test('authenticated shell navigates the workspace without visiting external serv
   await connect(page)
   const nav = page.getByRole('navigation', { name: '主导航' })
   for (const [label, path] of [
-    ['代码交付', 'delivery'], ['工作事项', 'work'], ['目标与项目', 'missions'],
-    ['滚动规划', 'plans'], ['定时接续', 'schedules'], ['动态与执行', 'activity'], ['设置', 'settings'],
+    ['代码交付', 'delivery'], ['总览', 'overview'], ['目标与项目', 'missions'], ['设置', 'settings'],
   ]) {
     await nav.getByText(label, { exact: true }).click()
     await expect(page).toHaveURL(new RegExp('#/' + path + '(?:[/?]|$)'))
@@ -55,8 +54,9 @@ test('a work detail link opens the persisted record on mobile and returns to the
   await page.getByRole('button', { name: '打开导航' }).click()
   const menu = page.getByRole('dialog', { name: '主导航菜单' })
   await menu.getByRole('button', { name: '切换主题' }).click()
-  await menu.getByRole('button', { name: /滚动规划/ }).click()
-  await expect(page).toHaveURL(/#\/plans$/)
+  await menu.getByRole('button', { name: '总览', exact: true }).click()
+  await page.getByRole('button', { name: '周计划', exact: true }).click()
+  await expect(page).toHaveURL(/#\/plans\?period=week$/)
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
 })

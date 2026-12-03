@@ -442,7 +442,7 @@ test('uses merge readiness coverage independently of incomplete review coverage'
   await expect(main.getByRole('tabpanel', { name: '代码交付' }).getByText('没有符合当前筛选的产物')).toBeVisible()
 })
 
-test('labels incomplete Delivery counts as cached and exposes the active Overview action', async ({ page }) => {
+test('the overview review shortcut opens the filtered ledger with its coverage intact', async ({ page }) => {
   let coverage = { state: 'partial', confirmed_zero: false }
   const counts = { all: 9, open: 9, ready: 0, pending: 9, feedback: 0, unrequested: 0, unconfirmed: 0, sync: 0 }
   const artifacts = Array.from({ length: counts.all }, (_, index) => ({
@@ -467,11 +467,8 @@ test('labels incomplete Delivery counts as cached and exposes the active Overvie
   const main = page.getByRole('main')
   const review = main.getByRole('button', { name: /指派给我评审/ })
   await review.click()
-  const overviewList = main.getByRole('tabpanel', { name: '代码交付' })
-  await expect(overviewList.getByText('显示 8 项缓存产物 · 总数待核对')).toBeVisible()
-  await expect(review).toHaveAttribute('aria-pressed', 'true')
-  await expect(main.getByRole('button', { name: /可合并的我的交付/ })).toHaveAttribute('aria-pressed', 'false')
-  await main.getByRole('button', { name: '打开代码交付' }).click()
+  await expect(page).toHaveURL('/#/delivery?audience=review&view=open')
+  await expect(main.getByRole('button', { name: /^指派给我评审/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(main.getByText('9 项缓存产物 · 总数待核对', { exact: true })).toBeVisible()
 
   coverage = { state: 'confirmed', confirmed_zero: false }

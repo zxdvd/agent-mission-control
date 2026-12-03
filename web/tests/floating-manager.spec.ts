@@ -87,8 +87,8 @@ test('keyboard opens and minimizes Manager Chat and its draft survives workspace
   await chat.getByRole('checkbox', { name: '新建独立委托' }).check()
 
   const nav = page.getByRole('navigation', { name: '主导航' })
-  await nav.getByText('工作事项', { exact: true }).click()
-  await expect(page).toHaveURL(/#\/work\?status=open$/)
+  await nav.getByText('目标与项目', { exact: true }).click()
+  await expect(page).toHaveURL(/#\/missions$/)
   await expect(chat).toBeVisible()
   await expect(composer).toHaveValue('切换页面时应保留的草稿')
   await composer.focus()
@@ -96,8 +96,8 @@ test('keyboard opens and minimizes Manager Chat and its draft survives workspace
   await expect(chat).toBeHidden()
   await expect(launcher).toBeFocused()
 
-  await nav.getByText('滚动规划', { exact: true }).click()
-  await expect(page).toHaveURL(/#\/plans$/)
+  await nav.getByText('代码交付', { exact: true }).click()
+  await expect(page).toHaveURL(/#\/delivery$/)
   await launcher.click()
   await expect(composer).toHaveValue('切换页面时应保留的草稿')
   await expect(chat.getByLabel('执行 Runtime')).toHaveValue('codex')
@@ -105,7 +105,7 @@ test('keyboard opens and minimizes Manager Chat and its draft survives workspace
   await expect(chat.getByRole('checkbox', { name: '新建独立委托' })).toBeChecked()
   await chat.getByRole('button', { name: minimizeName, exact: true }).click()
   await expect(chat).toBeHidden()
-  await expect(page).toHaveURL(/#\/plans$/)
+  await expect(page).toHaveURL(/#\/delivery$/)
 })
 
 test('a sending message survives minimizing and navigating and is registered once', async ({ page, request }) => {
@@ -139,8 +139,8 @@ test('a sending message survives minimizing and navigating and is registered onc
 
     await chat.getByRole('button', { name: minimizeName, exact: true }).click()
     const nav = page.getByRole('navigation', { name: '主导航' })
-    await nav.getByText('工作事项', { exact: true }).click()
-    await expect(page).toHaveURL(/#\/work\?status=open$/)
+    await nav.getByText('目标与项目', { exact: true }).click()
+    await expect(page).toHaveURL(/#\/missions$/)
     await launcher.click()
     await expect(composer).toHaveValue(prompt)
     await expect(composer).toBeDisabled()

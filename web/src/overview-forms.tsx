@@ -2,6 +2,7 @@ import { useId, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, APIError, Icon, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
+import { workDisplayName } from './work-continuation'
 
 const targets: [string, string][] = [
   ['work', '工作事项'], ['artifact', '产物'], ['mission', '目标与项目'], ['plan', '计划'],
@@ -80,23 +81,24 @@ function DetailSection({ title, children }: { title: string; children: ReactNode
   return <section className="drawer-section"><h3>{title}</h3>{children}</section>
 }
 
-function ObjectLink({ kind, id }: { kind?: string; id: string }) {
+function ObjectLink({ kind, id, label }: { kind?: string; id: string; label?: string }) {
   const { open } = useApp()
   const type = kind || evidenceKinds[id.split('_', 1)[0]]
   if (!type || (!evidenceKinds[id.split('_', 1)[0]] && !targets.some(([key]) => key === type))) {
     return <span className="mono">{id}</span>
   }
-  return <button type="button" className="link mono" onClick={() => open(type, id)}>{id} <Icon name="chevron" size="sm" /></button>
+  const name = targets.find(([key]) => key === type)?.[1] || '验证记录'
+  return <button type="button" className="link" onClick={() => open(type, id)}>{label || workDisplayName(id, '查看' + name)} <Icon name="chevron" size="sm" /></button>
 }
 
 function RecordFacts({ row }: { row: Row }) {
   if (!(row.target_id || row.actor || row.created_at || row.run_id || row.evidence_refs?.length)) return null
   const time = row.created_at ? new Date(row.created_at) : undefined
   return <div className="drawer-facts overview-record-facts">
-    {row.target_id && <div className="fact-row"><span>关联对象</span><ObjectLink kind={row.target_type} id={row.target_id} /></div>}
+    {row.target_id && <div className="fact-row"><span>关联对象</span><ObjectLink kind={row.target_type} id={row.target_id} label={row.target_type === 'work' ? '查看原工作' : undefined} /></div>}
     {row.actor && <div className="fact-row"><span>记录人</span><span>{row.actor}</span></div>}
     {time && Number.isFinite(time.getTime()) && <div className="fact-row"><span>登记时间</span><time dateTime={row.created_at}>{time.toLocaleString('zh-CN')}</time></div>}
-    {row.run_id && <div className="fact-row"><span>关联执行</span><ObjectLink kind="run" id={row.run_id} /></div>}
+    {row.run_id && <div className="fact-row"><span>关联执行</span><ObjectLink kind="run" id={row.run_id} label="查看执行记录" /></div>}
     {row.evidence_refs?.length > 0 && <div className="fact-row"><span>关联证据</span>
       <div className="overview-ref-links">{row.evidence_refs.map((id: string) => <ObjectLink key={id} id={id} />)}</div>
     </div>}

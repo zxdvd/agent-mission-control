@@ -4,8 +4,8 @@ import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write
 import type { Row } from './shared'
 import { artifactRef, DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
-import { isMergeWait, mergeFollowupPending, requestID, RunTag, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
-import { retainedInputLabel, workLifecycleSources, workNextStepText } from './work-continuation'
+import { isMergeWait, mergeFollowupPending, Pagination, requestID, RunTag, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
+import { retainedInputLabel, workDisplayName, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
 import { RichText, safeExternal } from './RichText'
 import './planning.css'
@@ -173,17 +173,14 @@ export function Work() {
             return <button type="button" className="work-row planning-button-row" key={work.id} onClick={() => open('work', work.id)}>
               <span className={`status-icon ${item.color ?? ''}`}><Icon name={item.icon} /></span>
               <span className="grow planning-row-primary">
-                <span className="work-name">{work.title}</span>
-                <span className="meta"><span className="mono">{work.id}</span>
-                  {work.delivery?.total > 0 && <span><Icon name="git" size="sm" /> {work.delivery.merged}/{work.delivery.total} 已合并 · {work.delivery.deployed}/{work.delivery.total} 确认部署</span>}
+                <span className="work-name">{workDisplayName(work.title, '工作事项')}</span>
+                <span className="meta">
                   <span title={displayDate(work.updated_at, true)}>{relative(work.updated_at)}</span>
                 </span>
               </span>
-              <span className="small muted truncate work-mission">{work.mission_id ? missionTitles.get(work.mission_id) ?? work.mission_id : '未归属'}</span>
-              <span className="small muted truncate work-next" title={next || work.operational_reason}>{next || '—'}</span>
-              <span className="tags">{work.status === 'open' && work.operational
-                ? <WorkOperationalTag work={work} />
-                : <StateTag value={work.status} options={workStates} />}</span>
+              <span className="small muted truncate work-mission">{missionTitles.get(work.mission_id)}</span>
+              <span className="small muted truncate work-next" title={next || work.operational_reason}>{next}</span>
+              {work.status === 'open' && work.operational && <span className="tags"><WorkOperationalTag work={work} /></span>}
             </button>
           })}
         </Fragment> : null
@@ -543,6 +540,7 @@ function LinkedRows({ path, label, kind, title, icon }: { path: string; label: s
   const [cursor, setCursor] = useState('')
   const request = endpoint(path.split('?')[0], { ...Object.fromEntries(new URLSearchParams(path.split('?')[1])), cursor })
   const data = useData(request, signal => list(request, signal))
+  if (!cursor && data.data?.items.length === 0 && !data.error) return null
   return <Section title={label}>
     <div className="panel">
       <State loading={data.loading && !data.data} error={data.error} empty={data.data?.items.length === 0 && '暂无记录'} retry={data.reload} />
@@ -553,13 +551,6 @@ function LinkedRows({ path, label, kind, title, icon }: { path: string; label: s
     </div>
   </Section>
 }
-function workDisplayName(value: string | undefined, fallback: string) {
-  const text = value?.trim()
-  // Generated object IDs and native session UUIDs can also be imported as titles.
-  if (!text || /^(?:(?:W|R|S|Ssn|A|AT|V|U|M)_[0-9a-f]{16}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(text)) return fallback
-  return text
-}
-
 function workArtifactName(link: Row, artifact?: Artifact) {
   const uri = artifact?.uri || link.uri || ''
   const recordedRef = artifact && artifactRef(artifact)
@@ -574,7 +565,7 @@ function workArtifactName(link: Row, artifact?: Artifact) {
 }
 
 function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boolean }) {
-  const { open } = useApp()
+  const { open, setDetailTab } = useApp()
   const mutation = useMutation({ showServerConflict: true })
   const mergeRequests = useRef(new Map<string, string>())
   const [add, setAdd] = useState(false)
@@ -582,10 +573,26 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
   const links: Row[] = work.artifacts ?? []
   const linksPath = `/work/${segment(work.id)}/artifacts`
   const factsPath = endpoint('/artifacts', { work_id: work.id, environment: work.delivery?.environment, hidden: 'any', limit: '20', cursor })
-  const facts = useData(links.length ? factsPath : 'no-work-artifacts', async signal => links.length
-    ? api<{ items: Artifact[]; next_cursor?: string }>(factsPath, { signal }) : undefined)
+  const groups = new Map<string, Row[]>()
+  for (const link of links) {
+    const group = groups.get(link.artifact_id)
+    if (group) group.push(link)
+    else groups.set(link.artifact_id, [link])
+  }
+  const ids = [...groups.keys()]
+  const isOutput = (id: string) => groups.get(id)?.some(link => link.relation === 'produces' || link.relation === 'covers')
+  const preview = overview ? [...ids.filter(isOutput), ...ids.filter(id => !isOutput(id))].slice(0, 3) : []
+  const previewKey = JSON.stringify([work.id, work.delivery?.environment, preview])
+  const facts = useData<{ items: Artifact[]; next_cursor?: string }>(overview ? previewKey : factsPath, async signal => {
+    if (overview) {
+      const items = await Promise.all(preview.map(id => api<Artifact>(
+        endpoint('/artifacts/' + segment(id), { environment: work.delivery?.environment }), { signal })))
+      return { items }
+    }
+    return api(factsPath, { signal })
+  }, links.length > 0)
   const byID = new Map(facts.data?.items.map(artifact => [artifact.id, artifact]))
-  const visibleLinks = facts.data ? links.filter(link => byID.has(link.artifact_id)) : links.slice(0, 20)
+  const visibleIDs = overview ? preview : facts.data?.items.map(artifact => artifact.id) ?? ids.slice(0, 20)
   const tracked = facts.data?.items.filter(a => !a.hidden && a.management_mode === 'tracked') ?? []
   const hasTrackedMR = tracked.some(a => a.kind === 'gitlab_mr')
   const hasTrackedCR = tracked.some(a => a.kind === 'gerrit_change')
@@ -612,10 +619,11 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
   if (overview && !links.length) return null
   return <Section title="关联产物">
     {links.length ? <div className="panel">
-      <State loading={facts.loading && !facts.data} error={facts.error} retry={facts.reload} empty={facts.data && !visibleLinks.length && '本页暂无产物'} />
-      {visibleLinks.map(link => {
-        const first = visibleLinks.find(other => other.artifact_id === link.artifact_id) === link
-        if (overview && !first) return null
+      <State loading={facts.loading && !facts.data} error={facts.error} retry={facts.reload} empty={facts.data && !visibleIDs.length && '本页暂无产物'} />
+      {visibleIDs.map(id => {
+        const relationships = groups.get(id)
+        if (!relationships) return null
+        const link = relationships[0]
         const artifact = byID.get(link.artifact_id)
         const name = workArtifactName(link, artifact)
         const href = safeExternal(artifact?.uri || link.uri)
@@ -632,21 +640,22 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
         const liveWait = artifactWaits?.find(schedule => schedule.state === 'active' || schedule.state === 'paused')
         const mergeWait = artifactWaits?.find(mergeFollowupPending) ?? liveWait ?? artifactWaits?.find(schedule => schedule.state === 'completed')
         const showWait = artifact && (artifact.kind === 'gitlab_mr' || artifact.kind === 'gerrit_change') && !artifact.hidden && artifact.management_mode === 'tracked'
-          && first
-        return <div className="panel-row planning-artifact-row" key={link.artifact_id + link.relation}>
+
+        return <div className="panel-row planning-artifact-row" key={id}>
           <div className="row planning-wrap">
             <div className="platform-icon"><Icon name="git" size="sm" /></div>
             <div className="grow"><TargetLink kind="artifact" id={link.artifact_id}>{name}</TargetLink>
-              {!overview && link.note && <div className="tiny muted">{link.note}</div>}
             </div>
             {artifact?.observation_supported && merge && merge !== 'unknown' && <DeliveryLabel artifact={artifact} field="merge" />}
             {href && <a className="external-link" aria-label={`打开原链接 · ${name}`} title="打开原链接" href={href} target="_blank" rel="noreferrer"><Icon name="external" size="sm" /></a>}
-            {!overview && <span className="tag">{relations[link.relation as keyof typeof relations] ?? link.relation}</span>}
-            {!overview && <button type="button" className="iconbtn" aria-label={`移除产物关系 ${name}`} disabled={mutation.busy} onClick={() => {
-              const path = endpoint(`${linksPath}/${segment(link.artifact_id)}`, { relation: link.relation })
-              void mutation.mutate(() => write('DELETE', path), '已移除产物关系')
-            }}><Icon name="x" size="sm" /></button>}
           </div>
+          {!overview && relationships.map(relation => <div className="row small muted" key={relation.relation}>
+            <span className="grow">{[relations[relation.relation as keyof typeof relations] ?? relation.relation, relation.note].filter(Boolean).join(' · ')}</span>
+            <button type="button" className="iconbtn" aria-label={`移除产物关系 ${name} · ${relations[relation.relation as keyof typeof relations] ?? relation.relation}`} disabled={mutation.busy} onClick={() => {
+              const path = endpoint(`${linksPath}/${segment(id)}`, { relation: relation.relation })
+              void mutation.mutate(() => write('DELETE', path), '已移除产物关系')
+            }}><Icon name="x" size="sm" /></button>
+          </div>)}
           {overview && artifact && (blocked || needsReview) && <ReviewNext artifact={artifact} />}
           {showDeployment && artifact && <div className="small">{artifact.delivery.environment} <DeliveryLabel artifact={artifact} field="deployment" /></div>}
           {!overview && artifact && <div className="work-delivery" aria-label="产物交付状态">
@@ -660,10 +669,12 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
             (artifact.kind === 'gerrit_change' && !artifact.delivery.gerrit_watch_baseline
               ? <div className="source-note">登记合入等待需要 Gerrit Watch 确认当前开放的补丁集。</div>
               : <button className="link" type="button" disabled={mutation.busy || !waits.data} onClick={() => waitForMerge(artifact)}>合入后核对工作</button>)}
+          {!overview && <ArtifactEvidence id={id} name={name} />}
         </div>
       })}
-      <Pages cursor={cursor} next={facts.data?.next_cursor} choose={setCursor} />
-    </div> : <div className="note">暂无关联产物</div>}
+      {overview ? ids.length > preview.length && <button type="button" className="link panel-row" onClick={() => setDetailTab('verification')}>查看全部 {ids.length} 项产物</button>
+        : <Pages cursor={cursor} next={facts.data?.next_cursor} choose={setCursor} />}
+    </div> : null}
     {!overview && !add && <div className="planning-detail-actions"><DrawerButton icon="plus" title="关联现有产物" onClick={() => setAdd(true)} /></div>}
     {add && <form className="planning-form planning-inline-form" onSubmit={addLink}>
       <Input label="产物 ID" name="id" required placeholder="A_…" />
@@ -697,7 +708,7 @@ function WorkDependencies({ work }: { work: Row }) {
           void mutation.mutate(() => write('DELETE', endpoint(path, { target: dep.target })), '已移除依赖')
         }}><Icon name="x" size="sm" /></button>
       </div>
-    })}</div> : <div className="note">暂无依赖</div>}
+    })}</div> : null}
     {!add ? <div className="planning-detail-actions"><DrawerButton icon="plus" title="添加依赖" onClick={() => setAdd(true)} /></div> :
       <form className="planning-form planning-inline-form" onSubmit={save}>
         <Input label="工作 ID 或链接" name="target" required />
@@ -708,63 +719,45 @@ function WorkDependencies({ work }: { work: Row }) {
   </Section>
 }
 
-function VerificationRows({ target }: { target: string }) {
+function VerificationRows({ target, workEvidence = false }: { target: string; workEvidence?: boolean }) {
   const { open } = useApp()
   const [cursor, setCursor] = useState('')
   const path = endpoint('/verifications', { target, cursor })
   const data = useData(path, signal => list(path, signal))
-  return <div className="panel">
+  if (workEvidence && data.data && !data.data.items.length && !data.error) return null
+  const rows = <div className="panel">
       <State loading={data.loading && !data.data} error={data.error} empty={data.data?.items.length === 0 && '暂无关联验证记录'} retry={data.reload} />
       {data.data?.items.map(item => <button key={item.id} type="button" className="panel-row row planning-button-row" onClick={() => open('verification', item.id)}>
-        <Icon name="shield" /><span className="grow planning-row-primary"><strong>{item.summary || item.id}</strong><span className="block tiny muted">{item.subject?.revision || item.id}</span></span>
+        <Icon name="shield" /><span className="grow planning-row-primary"><strong>{item.summary || '查看验证记录'}</strong>{item.subject?.revision && <span className="block tiny muted">{item.subject.revision}</span>}</span>
         {item.applicability && <span className="tag">{item.applicability === 'historical' ? '历史证据' : item.applicability === 'current' ? '当前版本' : '适用范围待核对'}</span>}
         <Icon name="chevron" size="sm" />
       </button>)}
       <Pages cursor={cursor} next={data.data?.next_cursor} choose={setCursor} />
     </div>
+  return workEvidence ? <Section title="工作验证记录">{rows}</Section> : rows
 }
-function ArtifactEvidence({ artifact }: { artifact: Row }) {
+function ArtifactEvidence({ id, name }: { id: string; name: string }) {
   const [expanded, setExpanded] = useState(false)
   return <details className="planning-evidence-details" onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary>{artifact.title || artifact.artifact_id}</summary>
-    {expanded && <VerificationRows target={artifact.artifact_id} />}
+    <summary aria-label={`查看验证记录 · ${name}`}>验证记录</summary>
+    {expanded && <VerificationRows target={id} />}
   </details>
 }
-function WorkEvidence({ work }: { work: Row }) {
-  const artifacts = [...new Map<string, Row>((work.artifacts ?? []).map((link: Row) => [link.artifact_id, link])).values()]
-  return <Section title="验证证据">
-    <VerificationRows target={work.id} />
-    {artifacts.map(artifact => <ArtifactEvidence key={artifact.artifact_id} artifact={artifact} />)}
-  </Section>
-}
 function WorkHistory({ work }: { work: Row }) {
-  const { open } = useApp()
-  const path = endpoint('/activity', { object_id: work.id, limit: '30' })
-  const history = useData(path, signal => list(path, signal))
+  const history = useList(endpoint('/activity', { object_id: work.id, limit: '30', order: 'desc' }))
   return <>
     <LinkedRows path={endpoint('/runs', { target_kind: 'work', target: work.id })} label="执行记录" kind="run" icon="terminal" title={run => workDisplayName(run.prompt, '查看执行')} />
-    <Section title="相关动态">
+    <LinkedRows path={endpoint('/updates', { target_type: 'work', target_id: work.id })} label="进展记录" kind="update" icon="file" title={item => item.summary} />
+    {(history.loading || history.error || Boolean(history.data?.items.length) || history.previous) && <Section title="相关动态">
       <div className="panel">
-        <State loading={history.loading && !history.data} error={history.error} empty={history.data?.items.length === 0 && '暂无相关动态'} retry={history.reload} />
-        {history.data?.items.slice().reverse().map(item => <div className="panel-row" key={item.id}>
+        <State loading={history.loading && !history.data} error={history.error} retry={history.reload} />
+        {history.data?.items.map(item => <div className="panel-row" key={item.id}>
           <div className="small">{item.summary}</div><div className="tiny muted">{[item.actor, displayDate(item.created_at, true)].filter(Boolean).join(' · ')}</div>
         </div>)}
+        <Pagination previous={history.previous} next={history.next} />
       </div>
-    </Section>
-    <Section title="进展记录">
-      <LinkedUpdates workID={work.id} onOpen={id => open('update', id)} />
-    </Section>
+    </Section>}
   </>
-}
-function LinkedUpdates({ workID, onOpen }: { workID: string; onOpen(id: string): void }) {
-  const path = endpoint('/updates', { target_type: 'work', target_id: workID })
-  const records = useData(path, signal => list(path, signal))
-  return <div className="panel">
-    <State loading={records.loading && !records.data} error={records.error} empty={records.data?.items.length === 0 && '暂无进展记录'} retry={records.reload} />
-    {records.data?.items.map(item => <button key={item.id} type="button" className="panel-row row planning-button-row" onClick={() => onOpen(item.id)}>
-      <Icon name="file" /><span className="grow">{item.summary}</span><Icon name="chevron" size="sm" />
-    </button>)}
-  </div>
 }
 function WorkProgress({ work, onCancel }: { work: Row; onCancel(): void }) {
   const mutation = useMutation()
@@ -811,30 +804,31 @@ function WorkContinuationLinks({ work, evidenceArtifactID }: { work: Row; eviden
   </div>
 }
 
+function StageRecord({ fact: f, nextID }: { fact: Row; nextID?: string }) {
+  return <div className="panel-row">
+    <TargetLink kind="verification" id={f.id}>{[f.kind === 'deployment' ? '环境发布' : '场景验收', f.environment,
+      workDisplayName(f.title, ''), optionLabel(f.kind === 'deployment' ? deploymentVerdicts : verificationVerdicts, f.verdict)].filter(Boolean).join(' · ')}</TargetLink>
+    <div className="small">{f.summary}</div>
+    {f.next && f.id !== nextID && <div className="small">记录的下一步 · {[f.next_owner, f.next].filter(Boolean).join(' · ')}</div>}
+    <time className="tiny muted">{displayDate(f.recorded_at, true)}</time>
+  </div>
+}
+
 function WorkProgressFacts({ work, history = false }: { work: Row; history?: boolean }) {
+  const { setDetailTab } = useApp()
   const latest: Row[] = work.progress?.latest ?? []
   const stages: Row[] = (work.progress?.stages ?? []).filter((stage: Row) =>
     stage.kind !== 'deployment' || stage.verdict !== 'unconfirmed')
   const sources: Record<string, string> = { attention: '已答复', run: 'Agent 交接', update: '进展记录' }
-  const facts = history ? latest : latest.slice(0, 1)
+  const facts = history ? latest.filter(f => f.kind === 'attention') : latest.slice(0, 1)
   if (!facts.length && (history || !stages.length)) return null
-  const stageRow = (f: Row) => <div className="panel-row" key={f.id + f.target}>
-    <TargetLink kind="verification" id={f.id}>{[f.kind === 'deployment' ? '环境发布' : '场景验收', f.environment,
-      workDisplayName(f.title, ''), optionLabel(f.kind === 'deployment' ? deploymentVerdicts : verificationVerdicts, f.verdict)].filter(Boolean).join(' · ')}</TargetLink>
-    <div className="small">{f.summary}</div>
-    {f.next && f.id !== work.progress.next_evidence_id && <div className="small">记录的下一步 · {[f.next_owner, f.next].filter(Boolean).join(' · ')}</div>}
-    <time className="tiny muted">{displayDate(f.recorded_at, true)}</time>
-  </div>
-  return <Section title={history ? '已记录的结果' : '当前进展'}>
+  return <Section title={history ? '最近答复' : '当前进展'}>
     {facts.map(f => <div className={history ? 'panel-row' : 'panel-row work-latest-result'} key={f.id}>
       <RichText value={f.summary} />
       <TargetLink kind={f.kind} id={f.id}>{f.source === 'pmc-readonly' ? 'PMC 只读核对' : sources[f.kind]} · {displayDate(f.recorded_at, true)}</TargetLink>
-      {f.next && f.next !== work.continuation_md && <div className="small">当时记录的下一步 · {f.next}</div>}
     </div>)}
-    {!history && stages.slice(0, 2).map(stageRow)}
-    {!history && stages.length > 2 && <details className="planning-evidence-details">
-      <summary>其余 {stages.length - 2} 条发布与验收记录</summary>{stages.slice(2).map(stageRow)}
-    </details>}
+    {!history && stages.slice(0, 2).map(f => <StageRecord key={f.id + f.target} fact={f} nextID={work.progress.next_evidence_id} />)}
+    {!history && stages.length > 2 && <button type="button" className="link" onClick={() => setDetailTab('verification')}>查看完整证据</button>}
   </Section>
 }
 
@@ -850,6 +844,8 @@ export function WorkDetail({ id }: DetailProps) {
   const work = data.data
   if (!work) return <State loading={data.loading} error={data.error} retry={data.reload} />
   const step: WorkNextStep | undefined = work.next_step
+  const linkedIDs = new Set((work.artifacts ?? []).map((link: Row) => link.artifact_id))
+  const otherStages: Row[] = (work.progress?.stages ?? []).filter((f: Row) => f.target !== work.id && !linkedIDs.has(f.target))
   const owner = work.progress?.next_owner
   const nextOwner = owner === 'human' ? '需要我处理' : owner === 'agent' ? 'Agent 下一步' : workDisplayName(owner === 'unknown' ? '' : owner, '已记录的安排')
   const handoff = work.continuation_md && <Section title="上次记录的交接">
@@ -877,7 +873,10 @@ export function WorkDetail({ id }: DetailProps) {
         choose={value => setDetailTab(value === 'history' || value === 'verification' ? value : 'overview')} /></div>
       {tab === 'history' ? <><WorkProgressFacts work={work} history />{handoff}<WorkHistory work={work} /></> : tab === 'verification' ? <>
         <WorkArtifacts work={work} />
-        <WorkEvidence work={work} />
+        <VerificationRows target={work.id} workEvidence />
+        {otherStages.length > 0 && <Section title="其他发布与验收记录">
+          {otherStages.map(f => <StageRecord key={f.id + f.target} fact={f} />)}
+        </Section>}
         <WorkDependencies work={work} />
       </> : <>
         <section className="drawer-section work-next">
@@ -887,6 +886,10 @@ export function WorkDetail({ id }: DetailProps) {
             {work.progress.attention_id ? <TargetLink kind="attention" id={work.progress.attention_id}>{work.progress.next_action}</TargetLink>
               : work.progress.next_evidence_id ? <TargetLink kind="verification" id={work.progress.next_evidence_id}>{work.progress.next_action}</TargetLink>
               : <span>{work.progress.next_action}</span>}
+          </div>}
+          {!work.progress?.next_action && !step && work.continuation_md && <div className="continuation-box">
+            <span className="small muted">上次交接</span>
+            <button type="button" className="link planning-target truncate" onClick={() => setDetailTab('history')}>{work.continuation_md.trim().split(/\r?\n/, 1)[0]}</button>
           </div>}
           {step && <div className="continuation-box">{workNextStepText(step)}
             <div className="small muted"><TargetLink kind="artifact" id={step.artifact_id}>{workDisplayName(step.artifact_title, '查看产物')}</TargetLink> · {workLifecycleSources[step.source]} · {displayDate(step.recorded_at, true)}</div>
@@ -899,12 +902,10 @@ export function WorkDetail({ id }: DetailProps) {
         {work.health && <div className="small">{[work.health, work.health_reason].filter(Boolean).join(' · ')} <time className="muted">{work.health_updated_at && displayDate(work.health_updated_at, true)}</time></div>}
         <WorkProgressFacts work={work} />
         <WorkArtifacts work={work} overview />
-        {handoff}
         {work.outcome && <Section title="预期成果"><RichText value={work.outcome} /></Section>}
         {work.context_md && <Section title="背景"><RichText value={work.context_md} /></Section>}
         {work.acceptance_md && <Section title="验收说明"><RichText value={work.acceptance_md} /></Section>}
         {work.parent_id && <TargetLink kind="work" id={work.parent_id}>查看上级工作</TargetLink>}
-        {work.dependencies?.length > 0 && <WorkDependencies work={work} />}
       </>}
       <div className="planning-detail-actions">
         <DrawerButton title="编辑工作" onClick={() => setEdit(true)} />

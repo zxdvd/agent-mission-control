@@ -1,12 +1,12 @@
 export const workspaceNav = [
   { page: 'overview', title: '总览', icon: 'home' },
-  { page: 'delivery', title: '代码交付', icon: 'git' },
-  { page: 'work', title: '工作事项', icon: 'list' },
   { page: 'missions', title: '目标与项目', icon: 'target' },
-  { page: 'plans', title: '滚动规划', icon: 'calendar' },
+  { page: 'delivery', title: '代码交付', icon: 'git' },
 ] as const
 
-export const automaticNav = [
+const secondaryPages = [
+  { page: 'work', title: '工作事项', icon: 'list' },
+  { page: 'plans', title: '滚动规划', icon: 'calendar' },
   { page: 'schedules', title: '定时接续', icon: 'clock' },
   { page: 'activity', title: '动态与执行', icon: 'activity' },
 ] as const
@@ -16,7 +16,7 @@ export const otherNav = [
   { page: 'manager', title: 'Manager', icon: 'chat' },
 ] as const
 
-export const navItems = [...workspaceNav, ...automaticNav, ...otherNav]
+export const navItems = [...workspaceNav, ...secondaryPages, ...otherNav]
 
 export const details = {
   artifact: { title: '产物详情', label: '产物', icon: 'git', page: 'delivery' },

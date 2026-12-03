@@ -6,7 +6,7 @@ import { Delivery, ArtifactDetail, ArtifactCreate, VerificationDetail } from './
 import { Work, Missions, Plans, WorkDetail, MissionDetail, PlanDetail, WorkCreate, MissionCreate, PlanCreate } from './Planning'
 import { Schedules, Activity, Settings, Manager, ManagerLauncher, ManagerSession, RunDetail, ScheduleDetail, ScheduleCreate, RunCreate } from './Operations'
 import type { ManagerDetailKind } from './ManagerConversation'
-import { automaticNav, createTitles, details, getPageCreateAction, isCreateKind, isDetailKind, isPage, navItems, otherNav, readRoute, routeHash, workspaceNav } from './navigation'
+import { createTitles, details, getPageCreateAction, isCreateKind, isDetailKind, isPage, navItems, otherNav, readRoute, routeHash, workspaceNav } from './navigation'
 import type { CreateAction, CreateKind, Detail, DetailKind, DetailTab, Page, Route } from './navigation'
 import { authRequiredEvent, connectWebSession, disconnectWebSession, getWebSession, subscribeWebSession } from './api'
 import { AppContext, api, CreateActionButton, Icon, useData } from './shared'
@@ -488,7 +488,7 @@ function App() {
       const active = index === stack.length - 1
       const parentTitle = route.drawerParents?.[index - 1]?.title
       const DetailView = detailComponents[detail.kind]
-      const copyIDLabel = detail.kind === 'work' ? '复制工作 ID' : detail.kind === 'run' ? '复制 Run ID' : ''
+      const copyIDLabel = detail.kind === 'run' ? '复制 Run ID' : `复制${details[detail.kind].label} ID`
       const covered = Boolean(modal || authOpen || chatOverDrawer)
       return <DrawerActivity key={`${index}:${detail.kind}:${detail.id}`} mode={active ? 'visible' : 'hidden'}>
         <AppContext.Provider value={{ ...context, detailTab: detail.tab ?? 'overview' }}>
@@ -496,11 +496,10 @@ function App() {
             aria-label={details[detail.kind].title} aria-hidden={covered} inert={covered} ref={active ? setDrawerPanel : undefined} tabIndex={-1}>
             <div className="drawer-top">
               <div className="row"><span className="small bold">{details[detail.kind].title}</span>
-                {copyIDLabel ? <button className="link mono muted drawer-id-copy" type="button"
-                  aria-label={detail.kind === 'work' ? copyIDLabel : `${copyIDLabel} ${detail.id}`} title={copyIDLabel}
-                  onClick={() => void copyText(detail.id, `已${copyIDLabel}`, detail.kind === 'work' ? '可从详情链接中复制 ID' : '可从详情标题手工复制 ID')}>
-                  {detail.kind === 'work' ? '复制 ID' : detail.id}<Icon name="copy" size="sm" />
-                </button> : <span className="mono muted">{detail.id}</span>}</div>
+                <button className="link muted drawer-id-copy" type="button" aria-label={copyIDLabel} title={copyIDLabel}
+                  onClick={() => void copyText(detail.id, `已${copyIDLabel}`, '可从详情链接中复制 ID')}>
+                  复制 ID<Icon name="copy" size="sm" />
+                </button></div>
               <div className="row">
                 {View && <ManagerLauncher drawer buttonRef={active ? drawerLauncher : null} onOpen={showChat} />}
                 <button className="iconbtn" type="button" aria-label="复制详情链接" title="复制详情链接"
@@ -553,18 +552,17 @@ function Sidebar({ page, navigate, onSearch, theme, toggleTheme }: {
   const { data: counts } = useData('navigation-counts', (signal) => api<NavigationCounts>('/navigation/counts', { signal }))
   const badges = {
     overview: { count: counts?.attentions, description: '待回答问题', partial: false },
-    work: { count: counts?.work, description: '开放工作', partial: false },
     delivery: { count: counts?.delivery, description: '我的开放产物', partial: counts?.delivery_coverage !== 'confirmed' },
   }
 
   function button(item: typeof navItems[number]): ReactNode {
-    const badge = item.page === 'overview' || item.page === 'work' || item.page === 'delivery' ? badges[item.page] : undefined
+    const badge = item.page === 'overview' || item.page === 'delivery' ? badges[item.page] : undefined
     const hint = badge && (badge.count == null ? `${badge.description}数量未知` :
       `${badge.description} ${badge.partial ? '至少 ' : ''}${badge.count} 项`)
     const count = badge?.count == null ? '—' : `${badge.count}${badge.partial ? '+' : ''}`
     return <button key={item.page} type="button" className={`nav-item ${page === item.page ? 'active' : ''}`}
       aria-current={page === item.page ? 'page' : undefined} aria-label={item.title}
-      aria-description={hint} title={item.title} onClick={() => navigate(item.page, item.page === 'work' ? new URLSearchParams({ status: 'open' }) : undefined)}>
+      aria-description={hint} title={item.title} onClick={() => navigate(item.page)}>
       <Icon name={item.icon} /><span className="nav-label">{item.title}</span>
       {badge && <span className="count" title={hint} aria-hidden="true">{count}</span>}
     </button>
@@ -580,7 +578,6 @@ function Sidebar({ page, navigate, onSearch, theme, toggleTheme }: {
     </button>
     <nav aria-label="主导航" className="primary-nav">
       <div className="nav-group"><div className="nav-heading">工作空间</div>{workspaceNav.map(button)}</div>
-      <div className="nav-group"><div className="nav-heading">自动化</div>{automaticNav.map(button)}</div>
       <div className="side-bottom">{button(otherNav[0])}
         <div className="side-foot row">
           <div className="avatar" aria-hidden="true">P</div>

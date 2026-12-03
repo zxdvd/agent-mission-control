@@ -157,7 +157,7 @@ test('work details show recorded deployment once and omit unevidenced states', a
   await expect(drawer).not.toContainText('1/2 确认部署')
   await drawer.getByRole('button', { name: '产物与证据' }).click()
   await expect(unknown).not.toContainText('部署未确认')
-  await drawer.locator('summary').filter({ hasText: awaiting.title }).click()
+  await unknown.locator('summary').click()
   await drawer.getByRole('button', { name: new RegExp(pending.summary) }).click()
   await expect(page).toHaveURL(new RegExp('/verification/' + pending.id + '$'))
 })
@@ -291,7 +291,7 @@ test('Work distinguishes the saved handoff, answered question, release and outst
     details: { next_owner: 'human', next_action: '用团队账号完成回跳并运行一条真实任务' } })
   await connect(page, '#/work/work/' + work.id)
   const detail = page.getByRole('dialog', { name: '工作详情' })
-  await expect(detail.getByText('上次记录的交接')).toBeVisible()
+  await expect(detail.getByText('上次等待确认 Artifact 权限')).toHaveCount(0)
   await expect(detail.getByText(/Artifact 权限范围？ → public，继续/)).toBeVisible()
   await expect(detail.getByText('前后端灰度已就绪')).toBeVisible()
   await expect(detail.getByText('未同步到对应记录', { exact: true })).toHaveCount(0)
@@ -350,16 +350,16 @@ test('Work overview preserves scoped evidence, provider links and a human decisi
   await create(request, '/verifications', { kind: 'deployment', target_refs: [artifacts[0].id], source_work: work.id, environment: 'preview',
     verdict: 'rolled_back', summary: '预览环境已回滚到前一版。', evidence_refs: ['https://evidence.example.test/preview/8'] })
   const decision = await create(request, '/attentions', { target_type: 'work', target_id: work.id, question: '是否重新开放预览？' })
-  // Replace only the SCM observation data in the local ledger response. The PR has no observer.
-  await page.route(/\/api\/v1\/artifacts\?/, async route => {
-    const response = await route.fetch()
-    const data = await response.json()
-    for (const artifact of data.items) {
-      const ref = refs.find(r => r.uri === artifact.uri)
-      if (ref && ref.merge !== 'unknown') Object.assign(artifact.delivery, { merge: ref.merge, freshness: 'fresh' })
-    }
-    await route.fulfill({ response, json: data })
-  })
+  // Supply the two recorded SCM lifecycle states on the local artifact detail reads.
+  for (const [i, ref] of refs.entries()) {
+    if (ref.merge === 'unknown') continue
+    await page.route('**/api/v1/artifacts/' + artifacts[i].id + '?*', async route => {
+      const response = await route.fetch()
+      const data = await response.json()
+      Object.assign(data.delivery, { merge: ref.merge, freshness: 'fresh' })
+      await route.fulfill({ response, json: data })
+    })
+  }
   await context.route('https://*.example.test/**', route => route.fulfill({ contentType: 'text/plain', body: 'Synthetic delivery' }))
   await connect(page, '#/work/work/' + work.id)
   const detail = page.getByRole('dialog', { name: '工作详情' })
@@ -367,7 +367,7 @@ test('Work overview preserves scoped evidence, provider links and a human decisi
   await expect(question).toHaveCount(1)
   await expect(detail.getByText('需要我处理')).toBeVisible()
   await expect(detail.getByRole('button', { name: /preview.*已知回滚/ })).toBeVisible()
-  await expect(detail.getByText(handoff, { exact: true })).toBeVisible()
+  await expect(detail.getByText(handoff, { exact: true })).toHaveCount(0)
   for (const ref of refs) {
     const row = detail.locator('.planning-artifact-row').filter({ hasText: ref.label })
     await expect(row.getByRole('button', { name: ref.label + ' · ' + ref.title, exact: true })).toBeVisible()
@@ -394,4 +394,58 @@ test('Work overview preserves scoped evidence, provider links and a human decisi
   await info.attach('mobile-work', { body: await detail.screenshot(), contentType: 'image/png' })
   await question.click()
   await expect(page).toHaveURL(new RegExp('/attention/' + decision.id + '$'))
+})
+
+test('an overview decision leads to its Work, all linked evidence and original Run', async ({ page, request }, info) => {
+  const handoff = '对照预览记录。\n\n保留这段交接原文和换行。'
+  const work = await create(request, '/work', { title: 'DOC-471 · 核对示例发布', continuation_md: handoff })
+  const question = await create(request, '/attentions', { target_type: 'work', target_id: work.id, question: '示例发布可以交给文档组了吗？' })
+  const run = await create(request, '/runs', { target_kind: 'work', target: work.id, prompt: '检查示例渲染' })
+  const items = []
+  for (const [i, title] of ['更新示例', '补齐文档', '同步索引', '参考模板', '讨论笔记'].entries()) {
+    items.push(await create(request, '/artifacts', { work_id: work.id, relation: i < 3 ? 'produces' : 'reference',
+      uri: 'https://gitlab.example.test/docs/demo/-/merge_requests/' + (701 + i), title }))
+  }
+  await create(request, '/work/' + work.id + '/artifacts/' + items[0].id, { relation: 'covers', note: '预览范围' })
+  const proof = await create(request, '/verifications', { kind: 'deployment', target_refs: [items[0].id],
+    environment: 'preview', verdict: 'confirmed', summary: '示例已在预览环境打开', evidence_refs: ['https://evidence.example.test/docs/1'] })
+  await connect(page, '#/overview')
+  const decision = page.getByRole('region', { name: /待回答问题/ }).getByRole('button', { name: question.question + '，查看详情' })
+  await expect(decision).toBeVisible()
+  await info.attach('workspace-overview', { body: await page.screenshot(), contentType: 'image/png' })
+  await decision.click()
+  await page.getByRole('dialog', { name: '关注事项详情' }).getByRole('button', { name: '查看原工作' }).click()
+  const card = page.getByRole('dialog', { name: '工作详情' })
+  await expect(page).toHaveURL(new RegExp('/work/' + work.id + '$'))
+  await expect(card.getByRole('heading', { name: work.title })).toBeVisible()
+  const rows = card.locator('.planning-artifact-row')
+  await expect(rows).toHaveCount(3)
+  await expect(card.getByRole('button', { name: /MR !701 · 更新示例/ })).toBeVisible()
+  await expect(card.getByText('讨论笔记', { exact: false })).toHaveCount(0)
+  await expect(card).not.toContainText('保留这段交接原文')
+  await info.attach('work-preview', { body: await card.screenshot(), contentType: 'image/png' })
+  await card.getByRole('button', { name: '查看全部 5 项产物' }).click()
+  await expect(rows).toHaveCount(5)
+  const output = rows.filter({ hasText: 'MR !701' })
+  await expect(output).toHaveCount(1)
+  await expect(output.getByRole('button', { name: /移除产物关系/ })).toHaveCount(2)
+  await output.locator('summary').click()
+  await expect(output.getByRole('button', { name: new RegExp(proof.summary) })).toBeVisible()
+  await info.attach('work-evidence', { body: await card.screenshot(), contentType: 'image/png' })
+  await output.getByRole('button', { name: new RegExp(proof.summary) }).click()
+  await expect(page).toHaveURL(new RegExp('/verification/' + proof.id + '$'))
+  await page.goBack()
+  await expect(card.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-pressed', 'true')
+  await output.getByRole('button', { name: 'MR !701 · 更新示例', exact: true }).click()
+  const artifact = page.getByRole('dialog', { name: '产物详情' })
+  await artifact.getByRole('tab', { name: '验证证据' }).click()
+  await expect(artifact).toContainText(proof.summary)
+  await page.goBack()
+  await card.getByRole('button', { name: '动态与运行' }).click()
+  await expect(card.getByText('保留这段交接原文和换行。')).toBeVisible()
+  await expect(card.locator('.planning-artifact-row')).toHaveCount(0)
+  await card.getByRole('button', { name: new RegExp(run.prompt) }).click()
+  await expect(page).toHaveURL(new RegExp('/run/' + run.id + '$'))
+  await page.reload()
+  await expect(page.getByRole('dialog', { name: '执行详情' })).toContainText(run.prompt)
 })
