@@ -54,7 +54,7 @@ func (s *Service) history(w http.ResponseWriter, r *http.Request) {
 		}
 		before = sequence
 	}
-	result, err := loadPage(r.Context(), s.db, before, limit)
+	result, err := loadPage(r.Context(), s.db, before, limit, query.Get("detail_work_id"))
 	if err != nil {
 		chatError(w, err)
 		return
@@ -115,6 +115,13 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateRequest(request Request) error {
+	if request.DetailWorkID != "" {
+		if !requestIDPattern.MatchString(request.DetailWorkID) || request.Focus != nil || request.ReplyToTurn != "" || request.ConfirmTurnID != "" || request.Independent {
+			return errors.New("Work detail requires one explicit Work ID.")
+		}
+	} else if request.AllowDispatch {
+		return errors.New("Work detail dispatch requires a Work ID.")
+	}
 	if !requestIDPattern.MatchString(request.RequestID) || containsPrivateValue(request.RequestID) {
 		return errors.New("A stable request_id of at most 128 characters is required.")
 	}

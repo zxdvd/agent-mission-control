@@ -1,0 +1,94 @@
+import { createContext, useContext, useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
+import type { ManagerTurn } from './ManagerConversation'
+import { managerMessagesPath } from './ManagerConversation'
+import { modelSelectionSources } from './model-options'
+import { requestID, runInfo, textError } from './operations-ui'
+import { RichText } from './RichText'
+import { api, State, useApp, useData, write } from './shared'
+
+type WorkerReceipt = {
+  status: string
+  started: boolean
+  native_session_mode?: 'new' | 'reused'
+  selected_model?: string
+  selection_source?: string
+}
+type DetailTurn = ManagerTurn & { worker?: WorkerReceipt }
+
+type Draft = { text: string; attempt?: { id: string; execute: boolean }; sending?: boolean; error?: string }
+const DraftContext = createContext<{
+  drafts: Map<string, Draft>
+  save: (workID: string, draft?: Draft) => void
+} | null>(null)
+
+export function WorkInstructionDrafts({ children }: { children: ReactNode }) {
+  const [drafts, setDrafts] = useState(new Map<string, Draft>())
+  function save(workID: string, draft?: Draft) {
+    setDrafts(previous => {
+      const next = new Map(previous)
+      if (draft) next.set(workID, draft)
+      else next.delete(workID)
+      return next
+    })
+  }
+  return <DraftContext.Provider value={{ drafts, save }}>{children}</DraftContext.Provider>
+}
+
+export function WorkInstruction({ workID }: { workID: string }) {
+  const { refresh, open } = useApp()
+  const { drafts, save } = useContext(DraftContext)!
+  const draft = drafts.get(workID)
+  const text = draft?.text ?? ''
+  const sending = draft?.sending
+  const path = '/manager/chat?' + new URLSearchParams({ detail_work_id: workID, limit: '1' })
+  const { data, error: readError, reload } = useData<{ items: DetailTurn[] }>(path, signal => api(path, { signal }))
+  const turn = data?.items[0]
+  const pending = turn?.state === 'queued' || turn?.state === 'thinking'
+  const worker = turn?.worker
+  const runID = turn?.run_id || turn?.blocking_run_id
+  const active = worker && ['queued', 'starting', 'running'].includes(worker.status)
+  useEffect(() => {
+    if (!pending && !active) return
+    const timer = window.setInterval(() => { if (!document.hidden) reload() }, pending ? 1000 : 5000)
+    return () => window.clearInterval(timer)
+  }, [pending, active, reload])
+
+  async function send(execute: boolean) {
+    if (!draft || sending || pending || !text.trim()) return
+    const attempt = draft.attempt?.execute === execute ? draft.attempt : { id: requestID(), execute }
+    save(workID, { text, attempt, sending: true })
+    try {
+      await write('POST', managerMessagesPath, {
+        request_id: attempt.id, detail_work_id: workID, text: text.trim(), allow_dispatch: execute,
+      })
+      save(workID)
+      refresh()
+    } catch (cause) {
+      save(workID, { text, attempt, error: textError(cause) })
+    }
+  }
+
+  const disabled = !text.trim() || sending || pending
+  return <section className="drawer-section work-instruction" aria-label="补充指令">
+    <h3><label htmlFor={'work-instruction-' + workID}>补充指令</label></h3>
+    <textarea id={'work-instruction-' + workID} rows={2} maxLength={8000} value={text}
+      disabled={sending} placeholder="询问这项工作，或写下要执行的指令" onChange={event => save(workID, event.target.value ? { text: event.target.value } : undefined)} />
+    <div className="row">
+      <button className="btn" type="button" disabled={disabled} onClick={() => void send(false)}>询问 Manager</button>
+      <button className="btn" type="button" disabled={disabled} onClick={() => void send(true)}>请 Worker 执行</button>
+    </div>
+    <State error={draft?.error || readError} retry={readError ? reload : undefined} />
+    {turn && <div role="status">
+      <strong>{pending ? 'Manager 处理中' : 'Manager 回执'}</strong>
+      {turn.error ? <p>{turn.error.message}</p> : turn.reply && <RichText value={worker ? turn.reply.split('\n')[0] : turn.reply} />}
+      {worker && runID && <div className="small">
+        <button type="button" className="link" onClick={() => open('run', runID)}>Worker · {
+          active && !worker.started ? '已安排' : runInfo(worker)[0]
+        }</button>
+        {worker.native_session_mode && (worker.native_session_mode === 'new' ? ' · 新开原生会话' : ' · 沿用原生会话')}
+        {worker.selected_model && worker.selection_source && ` · 已选 ${worker.selected_model}（${modelSelectionSources[worker.selection_source] ?? worker.selection_source}）`}
+      </div>}
+    </div>}
+  </section>
+}

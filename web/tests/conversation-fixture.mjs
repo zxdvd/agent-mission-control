@@ -10,6 +10,16 @@ function domainAction(name, args) {
 }
 
 function decision(input) {
+  if (input.message.detail_work_id) {
+    const id = input.message.detail_work_id
+    if (input.current_focus?.id !== id || input.current_work_id !== id ||
+      input.facts.focus?.id !== id || input.facts.work.some(row => row.id !== id) ||
+      (input.history ?? []).some(turn => turn.focus?.id !== id)) throw new Error('Mixed Work detail context')
+    if (input.message.text === '按已批准的范围核对样单。') {
+      return { kind: 'continue_work', work_id: id, instruction: input.message.text, reply: '核对本卡指令。' }
+    }
+    return { kind: 'reply', reply: '本卡验收目标是' + input.facts.work[0].outcome + '。' }
+  }
   const mergeWait = input.message.text.match(/^请在 (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)
   if (mergeWait) return domainAction('create_schedule', { body: { target_kind: 'work', target: mergeWait[2], when_gitlab_merged: mergeWait[1] } })
   const gerritWait = input.message.text.match(/^请在 Gerrit CR (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)

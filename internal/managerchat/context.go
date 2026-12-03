@@ -167,6 +167,10 @@ func ResolveFocus(ctx context.Context, db *sql.DB, request Request, previous *Re
 }
 
 func chooseFocus(ctx context.Context, q factQueries, request Request, previous *Reference, refs messageReferences) (*Reference, error) {
+	if request.DetailWorkID != "" {
+		ref, err := canonicalReference(ctx, q, Reference{Kind: "work", ID: request.DetailWorkID})
+		return &ref, err
+	}
 	var anchor *Reference
 	if request.Focus != nil {
 		canonical, err := canonicalReference(ctx, q, *request.Focus)
@@ -366,9 +370,11 @@ func loadFacts(ctx context.Context, db *sql.DB, input ReasoningInput, read RunRe
 	if err != nil {
 		return nil, err
 	}
-	facts.References, err = readMessageReferences(ctx, tx, input.Message.Text)
-	if err != nil {
-		return nil, err
+	if input.Message.DetailWorkID == "" {
+		facts.References, err = readMessageReferences(ctx, tx, input.Message.Text)
+		if err != nil {
+			return nil, err
+		}
 	}
 	facts.Focus, err = chooseFocus(ctx, tx, input.Message, input.CurrentFocus, facts.References)
 	if err != nil {

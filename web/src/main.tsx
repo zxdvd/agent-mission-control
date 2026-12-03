@@ -10,6 +10,7 @@ import { createTitles, details, getPageCreateAction, isCreateKind, isDetailKind,
 import type { CreateAction, CreateKind, Detail, DetailKind, DetailTab, Page, Route } from './navigation'
 import { authRequiredEvent, connectWebSession, disconnectWebSession, getWebSession, subscribeWebSession } from './api'
 import { AppContext, api, CreateActionButton, Icon, useData } from './shared'
+import { WorkInstructionDrafts } from './WorkInstruction'
 import type { Theme } from './shared'
 import { AuthPrompt, Modal, Search } from './overlays'
 import './styles.css'
@@ -484,6 +485,7 @@ function App() {
       </main>
     </div>
     {layered && <div className="overlay open" onClick={close} aria-hidden="true" />}
+    <WorkInstructionDrafts key={authRevision}>
     {detail && [...(route.drawerParents ?? []), { detail }].map(({ detail }, index, stack) => {
       const active = index === stack.length - 1
       const parentTitle = route.drawerParents?.[index - 1]?.title
@@ -515,6 +517,7 @@ function App() {
         </AppContext.Provider>
       </DrawerActivity>
     })}
+    </WorkInstructionDrafts>
     {chatAllowed && !detail && !chatVisible && <ManagerLauncher buttonRef={floatingLauncher} onOpen={showChat} />}
     {chatVisible && <section className={`manager-float${chatOverDrawer ? ' manager-float-over-drawer' : ''}`} role="dialog"
       aria-labelledby="manager-float-title" aria-modal={chatOverDrawer || undefined} ref={setChatPanel} tabIndex={-1}>

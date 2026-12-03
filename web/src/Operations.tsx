@@ -17,7 +17,7 @@ import { activityTabs, readActivityView } from './navigation'
 import type { DetailTab } from './navigation'
 import { useBrowserAction } from './ManagerActions'
 import type { BrowserAction } from './ManagerActions'
-import { modelDispatchFields, modelDraftFrom, ModelOptions, useModelSettings } from './model-options'
+import { modelSelectionSources, modelDispatchFields, modelDraftFrom, ModelOptions, useModelSettings } from './model-options'
 import type { ModelProfile } from './model-options'
 import { artifactRef, Freshness, platformName } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
@@ -540,11 +540,6 @@ function useRunRefresh(active: boolean, reload: () => void) {
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') reload() }, 5000)
     return () => window.clearInterval(timer)
   }, [active, reload])
-}
-
-const modelSelectionSources: Record<string, string> = {
-  explicit: '本次指定', explicit_model: '本次指定', role_default: '角色默认预设',
-  inherited_lock: '继承委托的模型锁定', pinned_session: '沿用固定会话',
 }
 
 type HistoricalRunReview = {

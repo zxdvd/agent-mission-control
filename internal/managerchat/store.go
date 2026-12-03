@@ -97,8 +97,16 @@ func scanTurn(row scanner) (Turn, error) {
 	return turn, err
 }
 
-func listTurns(ctx context.Context, q reader, before int64, limit int) ([]Turn, error) {
-	rows, err := q.QueryContext(ctx, turnFields+` WHERE t.sequence<? ORDER BY t.sequence DESC LIMIT ?`, before, limit)
+// Older conversation turns have no detail_work_id and retain the global scope.
+const detailWorkSQL = `COALESCE(json_extract(request_json,'$.detail_work_id'),'')`
+
+// Index the detail lookup without rewriting existing saved messages.
+const DetailWorkMigration = `-- +goose Up
+CREATE INDEX manager_chat_detail_sequence ON manager_chat_turns(` + detailWorkSQL + `, sequence DESC);
+`
+
+func listTurns(ctx context.Context, q reader, before int64, limit int, detailWork string) ([]Turn, error) {
+	rows, err := q.QueryContext(ctx, turnFields+` WHERE t.sequence<? AND `+detailWorkSQL+`=? ORDER BY t.sequence DESC LIMIT ?`, before, detailWork, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -128,15 +136,15 @@ func activeFocus(ctx context.Context, q reader, before int64) (conversationFocus
 	var focus conversationFocus
 	err := q.QueryRowContext(ctx, `SELECT t.work_id, COALESCE((
 		SELECT r.run_id FROM manager_chat_turns r
-		WHERE r.sequence<=t.sequence AND r.work_id=t.work_id AND r.run_id<>'' ORDER BY r.sequence DESC LIMIT 1
-	),'') FROM manager_chat_turns t WHERE t.sequence<? AND t.work_id<>'' ORDER BY t.sequence DESC LIMIT 1`,
+		WHERE r.sequence<=t.sequence AND `+detailWorkSQL+`='' AND r.work_id=t.work_id AND r.run_id<>'' ORDER BY r.sequence DESC LIMIT 1
+	),'') FROM manager_chat_turns t WHERE t.sequence<? AND `+detailWorkSQL+`='' AND t.work_id<>'' ORDER BY t.sequence DESC LIMIT 1`,
 		before).Scan(&focus.CurrentWorkID, &focus.CurrentRunID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return focus, err
 	}
 	var encoded string
 	err = q.QueryRowContext(ctx, `SELECT focus_json FROM manager_chat_turns
-		WHERE sequence<? AND focus_json<>'' ORDER BY sequence DESC LIMIT 1`, before).Scan(&encoded)
+		WHERE sequence<? AND `+detailWorkSQL+`='' AND focus_json<>'' ORDER BY sequence DESC LIMIT 1`, before).Scan(&encoded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return focus, nil
 	}
@@ -158,9 +166,9 @@ type conversationPage struct {
 	FactsError *Failure        `json:"facts_error,omitempty"`
 }
 
-func loadPage(ctx context.Context, db *sql.DB, before int64, limit int) (conversationPage, error) {
+func loadPage(ctx context.Context, db *sql.DB, before int64, limit int, detailWork string) (conversationPage, error) {
 	return transaction(ctx, db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (conversationPage, error) {
-		items, err := listTurns(ctx, tx, before, limit+1)
+		items, err := listTurns(ctx, tx, before, limit+1, detailWork)
 		if err != nil {
 			return conversationPage{}, err
 		}
@@ -171,6 +179,15 @@ func loadPage(ctx context.Context, db *sql.DB, before int64, limit int) (convers
 		}
 		slices.Reverse(items)
 		result.Items = items
+		if detailWork != "" {
+			for i := range items {
+				items[i].Worker, err = readWorkerReceipt(ctx, tx, items[i])
+				if err != nil {
+					return result, err
+				}
+			}
+			return result, nil
+		}
 		result.conversationFocus, err = activeFocus(ctx, tx, math.MaxInt64)
 		if !retainsWorkAssignment(result.CurrentFocus, result.CurrentWorkID) {
 			result.CurrentWorkID, result.CurrentRunID = "", ""
@@ -212,7 +229,7 @@ func Enqueue(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
 	}
 	if form := requestSecureForm(request); form != "" {
 		safe := localizedDomain(job{Request: request}, "Credential entry moved to its secure Web form.", "凭据已转由网页专用表单处理。")
-		request = Request{RequestID: request.RequestID, Text: safe, secureForm: form}
+		request = Request{RequestID: request.RequestID, DetailWorkID: request.DetailWorkID, Text: safe, secureForm: form}
 	}
 	if request.ReplyToTurn != "" {
 		var id string
@@ -236,6 +253,11 @@ func Enqueue(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Turn{}, err
+	}
+	if request.DetailWorkID != "" {
+		if _, err := canonicalReference(ctx, tx, Reference{Kind: "work", ID: request.DetailWorkID}); err != nil {
+			return Turn{}, err
+		}
 	}
 	id = platform.ID("MC")
 	at := now()
@@ -261,7 +283,7 @@ func retry(ctx context.Context, db *sql.DB, id string) (Turn, error) {
 			return Turn{}, errCannotRetry
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state='queued',error_code='',error_message='',updated_at=?
-			WHERE id=? AND sequence=(SELECT MAX(sequence) FROM manager_chat_turns)`, now(), id)
+			WHERE id=? AND sequence=(SELECT MAX(sequence) FROM manager_chat_turns WHERE `+detailWorkSQL+`=(SELECT `+detailWorkSQL+` FROM manager_chat_turns WHERE id=?))`, now(), id, id)
 		if err != nil {
 			return Turn{}, err
 		}

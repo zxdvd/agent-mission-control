@@ -20,12 +20,12 @@ const (
 // Retain complete recent exchanges within an encoded byte budget. Older
 // original exchanges remain on disk; recover relevant excerpts and the first
 // exchange within a separate budget so a long conversation retains its context.
-func loadReasoningHistory(ctx context.Context, q reader, before int64, text string) ([]Turn, error) {
+func loadReasoningHistory(ctx context.Context, q reader, before int64, text, detailWork string) ([]Turn, error) {
 	const batchSize = 24
 	turns := make([]Turn, 0, batchSize)
 	budget := recentHistoryBudget
 	for {
-		batch, err := listTurns(ctx, q, before, batchSize)
+		batch, err := listTurns(ctx, q, before, batchSize, detailWork)
 		if err != nil {
 			return nil, err
 		}
@@ -35,7 +35,7 @@ func loadReasoningHistory(ctx context.Context, q reader, before int64, text stri
 			}
 			size := historyBytes(turn)
 			if size > budget {
-				older, err := relevantHistory(ctx, q, before, text)
+				older, err := relevantHistory(ctx, q, before, text, detailWork)
 				if err != nil {
 					return nil, err
 				}
@@ -98,8 +98,8 @@ type historyMatch struct {
 	score int
 }
 
-func relevantHistory(ctx context.Context, q reader, before int64, text string) ([]Turn, error) {
-	matches, err := historyMatches(ctx, q, before, text)
+func relevantHistory(ctx context.Context, q reader, before int64, text, detailWork string) ([]Turn, error) {
+	matches, err := historyMatches(ctx, q, before, text, detailWork)
 	if err != nil {
 		return nil, err
 	}
@@ -120,11 +120,11 @@ func relevantHistory(ctx context.Context, q reader, before int64, text string) (
 	return turns, nil
 }
 
-func historyMatches(ctx context.Context, q reader, before int64, text string) ([]historyMatch, error) {
+func historyMatches(ctx context.Context, q reader, before int64, text, detailWork string) ([]historyMatch, error) {
 	terms := historyTerms(text)
 	var first string
 	err := q.QueryRowContext(ctx, `SELECT id FROM manager_chat_turns
-		WHERE sequence<? AND state IN ('answered','dispatched') ORDER BY sequence LIMIT 1`, before).Scan(&first)
+		WHERE sequence<? AND `+detailWorkSQL+`=? AND state IN ('answered','dispatched') ORDER BY sequence LIMIT 1`, before, detailWork).Scan(&first)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -136,7 +136,7 @@ func historyMatches(ctx context.Context, q reader, before int64, text string) ([
 		return matches, nil
 	}
 	rows, err := q.QueryContext(ctx, `SELECT id,text,reply FROM manager_chat_turns
-		WHERE sequence<? AND state IN ('answered','dispatched') ORDER BY sequence DESC LIMIT 512`, before)
+		WHERE sequence<? AND `+detailWorkSQL+`=? AND state IN ('answered','dispatched') ORDER BY sequence DESC LIMIT 512`, before, detailWork)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,11 @@
 import { useState } from 'react'
 import { api, State, useData } from './shared'
 
+export const modelSelectionSources: Record<string, string> = {
+  explicit: '本次指定', explicit_model: '本次指定', role_default: '角色默认预设',
+  inherited_lock: '继承委托的模型锁定', pinned_session: '沿用固定会话', work_continuation: '沿用原工作选择',
+}
+
 export const modelSettingsPath = '/settings/models'
 export const modelRoles = ['manager', 'worker', 'reviewer'] as const
 export type ModelRole = typeof modelRoles[number]

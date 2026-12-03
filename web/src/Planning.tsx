@@ -9,6 +9,7 @@ import { retainedInputLabel, workDisplayName, workLifecycleSources, workNextStep
 import type { WorkNextStep } from './work-continuation'
 import { RichText, safeExternal } from './RichText'
 import { ProjectWorkGroups } from './ProjectWorkGroups'
+import { WorkInstruction } from './WorkInstruction'
 import './planning.css'
 
 type Page = { items: Row[]; next_cursor?: string }
@@ -903,6 +904,7 @@ export function WorkDetail({ id }: DetailProps) {
           {work.next_due_at && <div className="small">下次安排 · {displayDate(work.next_due_at, true)}</div>}
           <WorkContinuationLinks work={work} evidenceArtifactID={step?.artifact_id} />
         </section>
+        <WorkInstruction key={work.id} workID={work.id} />
         {work.cancel_reason && <Section title="取消原因"><RichText value={work.cancel_reason} /></Section>}
         {work.health && <div className="small">{[work.health, work.health_reason].filter(Boolean).join(' · ')} <time className="muted">{work.health_updated_at && displayDate(work.health_updated_at, true)}</time></div>}
         <WorkProgressFacts work={work} />

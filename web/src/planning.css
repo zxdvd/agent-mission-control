@@ -44,3 +44,6 @@
 .work-next .continuation-box .planning-target { align-self: flex-start; text-align: left; }
 .planning-detail .work-status { width: auto; }
 .work-latest-result .planning-markdown { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+.work-instruction textarea { width: 100%; resize: vertical; }
+.work-instruction > .row, .work-instruction > [role=status] { margin-top: 8px; }

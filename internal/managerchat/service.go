@@ -116,12 +116,18 @@ func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInp
 				return input, err
 			}
 		}
-		focus, err := activeFocus(ctx, tx, before)
-		if err != nil {
-			return input, err
+		if work := current.Request.DetailWorkID; work != "" {
+			input.CurrentWorkID = work
+			input.CurrentFocus = &Reference{Kind: "work", ID: work}
+		} else {
+			focus, err := activeFocus(ctx, tx, before)
+			if err != nil {
+				return input, err
+			}
+			input.CurrentFocus, input.CurrentWorkID, input.CurrentRunID = focus.CurrentFocus, focus.CurrentWorkID, focus.CurrentRunID
 		}
-		input.CurrentFocus, input.CurrentWorkID, input.CurrentRunID = focus.CurrentFocus, focus.CurrentWorkID, focus.CurrentRunID
-		input.History, err = loadReasoningHistory(ctx, tx, before, current.Request.Text)
+		history, err := loadReasoningHistory(ctx, tx, before, current.Request.Text, current.Request.DetailWorkID)
+		input.History = history
 		return input, err
 	})
 	if err != nil {
@@ -174,7 +180,9 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
 	}
-	if requestsArtifactWork(input) && observationOnly.MatchString(input.Message.Text) {
+	if current.Request.DetailWorkID != "" {
+		decision = workDetailDecision(current.Request, decision)
+	} else if requestsArtifactWork(input) && observationOnly.MatchString(input.Message.Text) {
 		current.focus = input.CurrentFocus
 		if decision.Kind != DomainDecision || decision.Operation == nil ||
 			(decision.Operation.Name != "create_work" && decision.Operation.Name != "get_artifact") {

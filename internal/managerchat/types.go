@@ -16,6 +16,8 @@ type Reference struct {
 }
 
 type Request struct {
+	DetailWorkID  string     `json:"detail_work_id,omitempty"`
+	AllowDispatch bool       `json:"allow_dispatch,omitempty"`
 	ReplyToTurn   string     `json:"reply_to_turn,omitempty"`
 	RequestID     string     `json:"request_id"`
 	Text          string     `json:"text"`
@@ -58,6 +60,7 @@ type Failure struct {
 func (failure Failure) Error() string { return failure.Message }
 
 type Turn struct {
+	Worker         *workerReceipt `json:"worker,omitempty"`
 	ID             string         `json:"id"`
 	Sequence       int64          `json:"sequence"`
 	RequestID      string         `json:"request_id"`

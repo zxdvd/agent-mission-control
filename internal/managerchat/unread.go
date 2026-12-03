@@ -27,7 +27,7 @@ type unreadItem struct {
 }
 
 const unreadCandidates = `WITH latest_work_turns AS (
-	SELECT work_id, MAX(sequence) AS sequence FROM manager_chat_turns WHERE work_id<>'' GROUP BY work_id
+	SELECT work_id, MAX(sequence) AS sequence FROM manager_chat_turns WHERE work_id<>'' AND ` + detailWorkSQL + `='' GROUP BY work_id
 ), linked_work AS (
 	SELECT t.id, t.sequence, t.work_id, t.blocking_run_id, (
 		SELECT r.id FROM runs r WHERE r.scope='work:'||t.work_id AND r.target_kind='work' AND r.target=t.work_id AND r.role='worker'
@@ -59,11 +59,11 @@ const unreadCandidates = `WITH latest_work_turns AS (
 	UNION ALL
 	SELECT 'clarify.'||t.id||'.'||t.attempt, t.id,'clarify','',t.updated_at,t.sequence
 	FROM manager_chat_turns t
-	WHERE t.sequence=(SELECT MAX(sequence) FROM manager_chat_turns) AND t.state='answered' AND t.decision='clarify'
+	WHERE t.sequence=(SELECT MAX(sequence) FROM manager_chat_turns WHERE ` + detailWorkSQL + `='') AND t.state='answered' AND t.decision='clarify'
 	UNION ALL
 	SELECT 'chat_failed.'||t.id||'.'||t.attempt, t.id,'chat_failed','',t.updated_at,t.sequence
 	FROM manager_chat_turns t
-	WHERE t.sequence=(SELECT MAX(sequence) FROM manager_chat_turns) AND t.state='failed'
+	WHERE t.sequence=(SELECT MAX(sequence) FROM manager_chat_turns WHERE ` + detailWorkSQL + `='') AND t.state='failed'
 ) `
 
 func (s *Service) unread(w http.ResponseWriter, r *http.Request) {

@@ -34,6 +34,9 @@ func (s *Service) preflightDomain(ctx context.Context, current job) (bool, error
 	if form := current.Request.secureForm; form != "" {
 		return true, s.finishHandoff(ctx, current, ActionReceipt{Name: "secure_settings", Form: form})
 	}
+	if current.Request.DetailWorkID != "" {
+		return false, nil
+	}
 	confirmation, dismiss := current.Request.ConfirmTurnID, false
 	if confirmation == "" {
 		var isAnswer bool
@@ -55,7 +58,7 @@ func (s *Service) preflightDomain(ctx context.Context, current job) (bool, error
 		} else {
 			err := s.db.QueryRowContext(ctx, `SELECT t.id FROM manager_chat_turns t
 			JOIN manager_chat_domain_receipts d ON d.turn_id=t.id AND d.state='pending' AND d.consumed_by IS NULL
-			WHERE t.sequence=(SELECT MAX(sequence) FROM manager_chat_turns WHERE sequence<?)`, current.Sequence).Scan(&confirmation)
+			WHERE t.sequence=(SELECT MAX(sequence) FROM manager_chat_turns WHERE sequence<? AND `+detailWorkSQL+`='')`, current.Sequence).Scan(&confirmation)
 			if errors.Is(err, sql.ErrNoRows) {
 				return false, nil
 			}

@@ -65,6 +65,9 @@ type nativeRequest struct {
 }
 
 func (n nativeReasoner) Decide(ctx context.Context, input ReasoningInput) (Decision, error) {
+	if input.Message.DetailWorkID != "" {
+		return n.decide(ctx, input, workDetailSystem, nil)
+	}
 	return n.decide(ctx, input, conversationSystem+"\n\nPMC operation catalog (in each argument list, ! means required, = lists permitted values, @ means record ID or exact name, and {} and [] indicate JSON structure):\n"+domainCatalogPrompt, nil)
 }
 
