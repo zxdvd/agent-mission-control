@@ -11,6 +11,7 @@ func executionOperations() []Operation {
 	})
 	run := merge(dispatch, "", map[string]Field{"prompt": required(stringField), "urgent": boolField, "independent": boolField})
 	schedule := merge(dispatch, "skill at after every cron timezone", map[string]Field{"state": option("active", "paused", "cancelled")})
+	scheduleCancellation := object(map[string]Field{"revision": described(intField, "Only cancel this saved revision")})
 	modelPreset := object(map[string]Field{
 		"id": required(stringField), "profile": required(option("codex", "dsh")), "model": required(stringField), "effort": stringField,
 	})
@@ -36,7 +37,7 @@ func executionOperations() []Operation {
 			Body: payload(merge(schedule, "", map[string]Field{"revision": revision}))},
 		{Name: "pause_schedule", Description: "Pause a schedule", Method: post, Route: "/schedules/{id}/pause", Path: recordPath("schedule")},
 		{Name: "resume_schedule", Description: "Resume a schedule", Method: post, Route: "/schedules/{id}/resume", Path: recordPath("schedule")},
-		{Name: "cancel_schedule", Description: "Cancel a schedule", Method: post, Route: "/schedules/{id}/cancel", Path: recordPath("schedule"), Confirm: true},
+		{Name: "cancel_schedule", Description: "Cancel a schedule or withdraw a queued GitLab merge follow-up", Method: post, Route: "/schedules/{id}/cancel", Path: recordPath("schedule"), Body: &scheduleCancellation, Confirm: true},
 		{Name: "list_sessions", Description: "List registered execution sessions by runtime and host", Method: get, Route: "/sessions", Query: merge(page, "host harness profile", nil)},
 		{Name: "get_session", Description: "Read the PMC details of a registered session", Method: get, Route: "/sessions/{id}", Path: recordPath("session")},
 		{Name: "list_events", Description: "List events observed by PMC", Method: get, Route: "/events", Query: merge(page, "kind", targetFilters)},

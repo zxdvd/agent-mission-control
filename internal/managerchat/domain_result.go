@@ -130,7 +130,7 @@ func unknownDomainReply(current job, action ActionReceipt) string {
 		"PMC 无法核实这项操作的结果。请先查看当前状态，再决定是否重新提出请求。") + domainTargetList(action.Refs)
 }
 
-func previewDomainReply(current job, action ActionReceipt, call managerops.Input) string {
+func previewDomainReply(current job, action ActionReceipt, call managerops.Input, withdrawMergeFollowup bool) string {
 	var english, chinese string
 	switch action.Name {
 	case "cancel_run":
@@ -144,6 +144,9 @@ func previewDomainReply(current job, action ActionReceipt, call managerops.Input
 		}
 	case "cancel_schedule":
 		english, chinese = "Cancel this schedule and prevent future dispatches?", "确认取消这项安排并停止后续调度？"
+		if withdrawMergeFollowup {
+			english, chinese = "Withdraw the queued GitLab merge check?", "确认撤销已入队的 GitLab 合入核对？"
+		}
 	case "remove_feishu_binding":
 		english, chinese = "Permanently unlink this Feishu conversation?", "确认永久解除这个飞书会话绑定？"
 	case "reset_feishu_settings":
@@ -311,7 +314,11 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 	switch operation.Name {
 	case "create_schedule":
 		if row, ok := payload.(map[string]any); ok && row["timing_kind"] == "gitlab_merged" {
-			intro = localizedDomain(current, "PMC scheduled a one-time check after this MR merges.", "已安排合入后核对。")
+			if outcome, _ := row["merge_wait_outcome"].(map[string]any); outcome["reason"] == "merged_before_arm" {
+				intro = localizedDomain(current, "PMC recorded the outcome of the merge wait.", "已记录合入等待回执。")
+			} else {
+				intro = localizedDomain(current, "PMC scheduled a one-time check after this MR merges.", "已安排合入后核对。")
+			}
 		}
 	case "refresh_artifact", "refresh_discovery":
 		intro = localizedDomain(current, "PMC queued the request.", "PMC 已将请求加入队列。")
@@ -437,13 +444,21 @@ func domainResultLine(current job, row map[string]any) string {
 			state = localizedDomain(current, "Waiting for merge", "等待 GitLab MR 合入")
 		case "paused":
 			state = localizedDomain(current, "Paused", "已暂停")
+			if row["last_dispatch_at"] != nil && row["merge_followup_state"] == "cancelled" && row["latest_run"] == nil {
+				state = localizedDomain(current, "Paused with the check withdrawn", "已暂停，核对已撤销")
+			}
 		case "cancelled":
 			state = localizedDomain(current, "Cancelled", "已取消")
 		case "completed":
+			outcome, _ := row["merge_wait_outcome"].(map[string]any)
 			input, _ := row["merge_followup_state"].(string)
 			latest, _ := row["latest_run"].(map[string]any)
 			run, _ := latest["id"].(string)
 			switch {
+			case outcome["reason"] == "merged_before_arm":
+				state = localizedDomain(current,
+					fmt.Sprintf("Already merged when registered, no dispatch. GitLab merge %s, wait registered %s, PMC observed %s.", outcome["merged_at"], outcome["armed_at"], outcome["observed_at"]),
+					fmt.Sprintf("登记时已合入，未派工。GitLab 合入时间 %s，等待登记时间 %s，PMC 观察时间 %s。", outcome["merged_at"], outcome["armed_at"], outcome["observed_at"]))
 			case latest["status"] == "finished" && run != "":
 				state = localizedDomain(current, "Read-only check recorded", "已只读核对") + " " + run
 			case input == "queued" || input == "parked" || input == "claimed":

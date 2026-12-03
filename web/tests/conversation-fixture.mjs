@@ -21,10 +21,23 @@ function decision(input) {
         : domainAction('list_schedules', { query: { target_kind: 'work', target: focused.target } })
       const response = input.operation_result.result
       const saved = response.items?.find(row => row.id === focused.id) ?? response
-      if (saved.state !== 'completed' || saved.merge_followup_state !== focused.merge_followup_state ||
+      if (saved.state !== 'completed' || saved.revision !== focused.revision || saved.merge_followup_state !== focused.merge_followup_state ||
           saved.latest_run?.id !== focused.latest_run?.id) throw new Error('Focused and saved merge receipts disagree')
+      if (saved.merge_wait_outcome) {
+        const proof = saved.merge_wait_outcome
+        if (proof.reason !== 'merged_before_arm' || saved.latest_run || saved.merge_followup_state ||
+            Object.entries(proof).some(([key, value]) => focused.merge_wait_outcome?.[key] !== value)) {
+          throw new Error('Missing or contradictory terminal evidence')
+        }
+        return { kind: 'reply', reply: [saved.target, saved.timing_spec, '登记时已合入，未派工', proof.merged_at, proof.armed_at, proof.observed_at].join(' · ') }
+      }
       const outcome = saved.latest_run?.status === 'finished' ? saved.latest_run.id : saved.merge_followup_state === 'queued' ? '等待原工作接续' : ''
       return { kind: 'reply', reply: [saved.target, saved.timing_spec, outcome].join(' · ') }
+    }
+    case '取消这项合入跟进。': {
+      const focused = input.facts?.details?.find(row => row.id === input.current_focus?.id)
+      if (focused?.timing_kind !== 'gitlab_merged' || !focused.revision) throw new Error('Missing versioned merge wait')
+      return domainAction('cancel_schedule', { path: { id: focused.id }, body: { revision: focused.revision } })
     }
     case 'Prepare the internal work draft and its next step.':
       if (input.facts?.context !== '试点只有一位值班员，换班需要纸面交接。' || input.history?.length) throw new Error('Unexpected project draft material')

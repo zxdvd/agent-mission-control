@@ -123,7 +123,7 @@ func Register(router chi.Router, db *sql.DB, watch ...GitLabWatchMatcher) {
 			values.Set("state", values.Get("status"))
 		}
 		query, args := addListFilters("SELECT "+scheduleColumns+" FROM schedules WHERE 1=1", nil, values,
-			listFilter{"target_kind", "target_kind"}, listFilter{"target", "target"}, listFilter{"state", "state"})
+			listFilter{"target_kind", "target_kind"}, listFilter{"target", "target"}, listFilter{"state", "state"}, listFilter{"timing_kind", "timing_kind"})
 		page, err := readListPage(values)
 		if err != nil {
 			reply[any](w, 0, nil, err)
@@ -169,7 +169,14 @@ func Register(router chi.Router, db *sql.DB, watch ...GitLabWatchMatcher) {
 	})
 	for path, state := range map[string]string{"pause": "paused", "resume": "active", "cancel": "cancelled"} {
 		router.Post("/schedules/{id}/"+path, func(w http.ResponseWriter, r *http.Request) {
-			writeSchedule(w, r, id(r), 200, scheduleChange{State: &state})
+			var controls struct {
+				Revision  *int   `json:"revision"`
+				RequestID string `json:"request_id"`
+			}
+			if r.ContentLength != 0 && !platform.Decode(w, r, &controls) {
+				return
+			}
+			writeSchedule(w, r, id(r), 200, scheduleChange{State: &state, Revision: controls.Revision, RequestID: controls.RequestID})
 		})
 	}
 	router.Get("/sessions", func(w http.ResponseWriter, r *http.Request) {

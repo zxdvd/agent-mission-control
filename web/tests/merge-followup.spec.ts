@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import type { APIRequestContext, Page } from '@playwright/test'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -11,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { startConversationFixture } from './conversation-fixture.mjs'
 
-test('Web, CLI and Manager can wait once for a linked GitLab MR and trace the receipt to its Work', async ({ page, request }) => {
+async function mergeFixture(request: APIRequestContext) {
   const root = fileURLToPath(new URL('../../', import.meta.url))
   const dir = await mkdtemp(join(tmpdir(), 'pmc-merge-followup-'))
   const token = 'merge-followup-test-token'
@@ -38,10 +39,18 @@ test('Web, CLI and Manager can wait once for a linked GitLab MR and trace the re
   const mrURL = source + '/team/release/-/merge_requests/8'
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PMC_')))
   const app = spawn(join(root, 'bin/pmc-server'), ['--listen', '127.0.0.1:0', '--db', join(dir, 'pmc.db'), '--web-dir', join(root, 'web/dist')], {
-    env: { ...env, ...conversation.env, PMC_API_TOKEN: token, PMC_GITLAB_URL: source, PMC_GITLAB_DISCOVERY: 'false', PMC_HC_BIN: join(dir, 'unavailable-hc') },
+    env: { ...env, ...conversation.env, PMC_API_TOKEN: token, PMC_GITLAB_URL: source, PMC_GITLAB_DISCOVERY: 'false',
+      PMC_SCM_WATCH_INTERVAL: '1h', PMC_HC_BIN: join(dir, 'unavailable-hc') },
     stdio: ['ignore', 'ignore', 'pipe'],
   })
   const exited = once(app, 'exit')
+  async function close() {
+    app.kill('SIGTERM')
+    await exited
+    conversation.close()
+    gitlab.close()
+    await rm(dir, { recursive: true, force: true })
+  }
   try {
     let base = ''
     for await (const line of createInterface({ input: app.stderr })) {
@@ -65,16 +74,34 @@ test('Web, CLI and Manager can wait once for a linked GitLab MR and trace the re
       })
       return JSON.parse(stdout)
     }
+    async function login(page: Page, path: string) {
+      await page.goto(base + path)
+      const dialog = page.getByRole('dialog', { name: '连接 PMC 服务' })
+      await dialog.getByLabel('API 令牌').fill(token)
+      await dialog.getByRole('button', { name: /连接|保存|登录/ }).click()
+    }
+    const turnResult = async (turnID: string) => (await get('/manager/chat')).items.find((item: { id: string }) => item.id === turnID)
+    async function managerReads(scheduleID: string, expected: string, id: string) {
+      const turn = await post('/manager/chat/messages', { text: '这项合入跟进的核对回执是什么？', request_id: id, focus: { kind: 'schedule', id: scheduleID } })
+      await expect.poll(async () => (await turnResult(turn.id))?.reply).toBe(expected)
+    }
+    return { base, mrURL, openedAt, merge(at: string) { mergedAt = at }, get, post, cli, login, turnResult, managerReads, close }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
 
+test('Web, CLI and Manager can wait once for a linked GitLab MR and trace the receipt to its Work', async ({ page, request }) => {
+  const fixture = await mergeFixture(request)
+  const { base, mrURL, get, post, cli, login, turnResult, managerReads } = fixture
+  try {
     const work = await post('/work', { title: 'Waiting for release review', continuation_md: '核对当前发布清单' })
     const artifact = await post('/artifacts', { uri: mrURL, title: 'Release review', work_id: work.id })
     await post('/artifacts/' + artifact.id + '/refresh', {})
     await expect.poll(async () => (await get('/artifacts/' + artifact.id)).delivery.freshness).toBe('fresh')
 
-    await page.goto(base + '/#/work/work/' + work.id)
-    const login = page.getByRole('dialog', { name: '连接 PMC 服务' })
-    await login.getByLabel('API 令牌').fill(token)
-    await login.getByRole('button', { name: /连接|保存|登录/ }).click()
+    await login(page, '/#/work/work/' + work.id)
     const workDetail = page.getByRole('dialog', { name: '工作详情' })
     const row = workDetail.locator('.planning-artifact-row').filter({ hasText: artifact.id })
     await row.getByRole('button', { name: '合入后核对工作' }).click()
@@ -96,26 +123,42 @@ test('Web, CLI and Manager can wait once for a linked GitLab MR and trace the re
     const existing = await post('/runs', { target_kind: 'work', target: held.id, prompt: 'Existing manual review' })
     await post('/runs/' + existing.id + '/takeover', {})
     const turn = await post('/manager/chat/messages', { text: '请在 ' + artifact.id + ' 合入后核对 ' + work.id, request_id: 'wait-after-merge' })
-    const turnResult = async () => (await get('/manager/chat')).items.find((item: { id: string }) => item.id === turn.id)
-    await expect.poll(async () => (await turnResult()).action?.status).toBe('completed')
-    expect((await turnResult()).reply).toContain('已安排合入后核对')
+    await expect.poll(async () => (await turnResult(turn.id)).action?.status).toBe('completed')
+    expect((await turnResult(turn.id)).reply).toContain('已安排合入后核对')
     const waiting = (await get('/schedules?state=active&target=' + work.id)).items
     expect(waiting).toHaveLength(1)
     expect(waiting[0]).toMatchObject({ timing_kind: 'gitlab_merged', timing_spec: artifact.id, target: work.id })
     expect((await get('/runs?target=' + work.id)).items).toHaveLength(0)
     await page.goto(base + '/#/schedules')
-    const armed = page.getByRole('group').filter({ hasText: work.id }).filter({ has: page.getByRole('switch', { checked: true }) })
+    const armed = page.getByRole('group').filter({ hasText: held.id }).filter({ has: page.getByRole('switch', { checked: true }) })
     await armed.getByRole('button', { name: '等待 GitLab MR 合入' }).click()
-    mergedAt = new Date().toISOString()
+    await expect(detail.getByRole('button', { name: '暂停安排' })).toBeVisible()
+    const cancelTurn = await post('/manager/chat/messages', { text: '取消这项合入跟进。', request_id: 'pre-trigger-cancel', focus: { kind: 'schedule', id: viaCLI.id } })
+    await expect.poll(async () => (await turnResult(cancelTurn.id)).action?.status).toBe('confirmation_required')
+    expect((await turnResult(cancelTurn.id)).reply).toContain('确认取消这项安排并停止后续调度')
+    fixture.merge(new Date().toISOString())
     await post('/artifacts/' + artifact.id + '/refresh', {})
+    await expect.poll(async () => (await get('/schedules/' + viaCLI.id)).merge_followup_state).toBe('queued')
+    const queuedReceipt = await get('/schedules/' + viaCLI.id)
+    expect(queuedReceipt.revision).toBeGreaterThan(viaCLI.revision)
+    await expect(detail.getByRole('button', { name: '暂停安排' })).toBeVisible()
+    const stalePause = page.waitForResponse(response => response.url().endsWith('/api/v1/schedules/' + viaCLI.id) && response.request().method() === 'PATCH')
+    await detail.getByRole('button', { name: '暂停安排' }).click()
+    const conflict = await stalePause
+    expect(conflict.request().postDataJSON()).toEqual({ state: 'paused', revision: viaCLI.revision })
+    expect(conflict.status()).toBe(409)
+    await expect(detail.getByRole('alert')).toContainText('安排已变更，请查看最新回执后再选择操作')
+    await expect(detail.getByText('已触发，等待原工作接续', { exact: true })).toBeVisible()
+    await expect(detail.getByRole('button', { name: '暂停安排' })).toHaveCount(0)
+    await expect(detail.getByRole('button', { name: '撤销已入队的核对' })).toBeVisible()
+    const confirmation = await post('/manager/chat/messages', { text: '确认', confirm_turn_id: cancelTurn.id, request_id: 'confirm-old-cancel' })
+    await expect.poll(async () => (await turnResult(confirmation.id)).action?.status).toBe('rejected')
+    expect(await get('/schedules/' + viaCLI.id)).toEqual(queuedReceipt)
     await expect.poll(async () => (await get('/schedules/' + waiting[0].id)).latest_run?.status).toBe('finished')
     const receipt = await get('/schedules/' + waiting[0].id)
-    async function managerReads(scheduleID: string, expected: string, id: string) {
-      const turn = await post('/manager/chat/messages', { text: '这项合入跟进的核对回执是什么？', request_id: id, focus: { kind: 'schedule', id: scheduleID } })
-      await expect.poll(async () => (await get('/manager/chat')).items.find((item: { id: string }) => item.id === turn.id)?.reply).toBe(expected)
-    }
     await managerReads(viaCLI.id, held.id + ' · ' + artifact.id + ' · 等待原工作接续', 'read-queued')
     await managerReads(waiting[0].id, work.id + ' · ' + artifact.id + ' · ' + receipt.latest_run.id, 'read-finished')
+    await page.goto(base + '/#/schedules/schedule/' + waiting[0].id)
     await page.reload()
     await expect(detail.getByText('已只读核对', { exact: true })).toBeVisible()
     await expect(detail.getByRole('button', { name: '取消安排' })).toHaveCount(0)
@@ -134,18 +177,91 @@ test('Web, CLI and Manager can wait once for a linked GitLab MR and trace the re
     await page.setViewportSize({ width: 390, height: 844 })
     const queued = page.getByRole('group').filter({ hasText: held.id })
     await expect(queued.getByText('已触发，等待原工作接续', { exact: true })).toBeVisible()
+    await expect(queued.getByRole('switch')).toHaveCount(0)
     await expect(page.getByText('已只读核对', { exact: true })).toBeVisible()
     await queued.getByRole('button', { name: '等待 GitLab MR 合入' }).click()
-    await expect(detail.getByRole('button', { name: '取消安排' })).toBeVisible()
-    await detail.getByRole('button', { name: '暂停安排' }).click()
-    await expect(detail.getByText('已暂停', { exact: true })).toBeVisible()
+    const withdrawTurn = await post('/manager/chat/messages', { text: '取消这项合入跟进。', request_id: 'withdraw-queued', focus: { kind: 'schedule', id: viaCLI.id } })
+    await expect.poll(async () => (await turnResult(withdrawTurn.id)).action?.status).toBe('confirmation_required')
+    expect((await turnResult(withdrawTurn.id)).reply).toContain('确认撤销已入队的 GitLab 合入核对')
+    await detail.getByRole('button', { name: '撤销已入队的核对', exact: true }).click()
+    const withdraw = page.waitForResponse(response => response.url().endsWith('/api/v1/schedules/' + viaCLI.id) && response.request().method() === 'PATCH')
+    await detail.getByRole('button', { name: '确认撤销已入队的核对' }).click()
+    const accepted = await withdraw
+    expect(accepted.request().postDataJSON()).toEqual({ state: 'cancelled', revision: queuedReceipt.revision })
+    expect(accepted.status()).toBe(200)
+    await expect(detail.getByText('已取消', { exact: true })).toBeVisible()
     await expect(detail.getByRole('button', { name: '恢复安排' })).toHaveCount(0)
-    expect(await cli('schedule', 'cancel', viaCLI.id)).toMatchObject({ id: viaCLI.id, state: 'cancelled' })
+    expect(await cli('schedule', 'get', viaCLI.id)).toMatchObject({ id: viaCLI.id, state: 'cancelled', merge_followup_state: 'cancelled' })
   } finally {
-    app.kill('SIGTERM')
-    await exited
-    conversation.close()
-    gitlab.close()
-    await rm(dir, { recursive: true, force: true })
+    await fixture.close()
+  }
+})
+
+test('a merge between open Watch and registration leaves a durable non-dispatch receipt', async ({ page, request }) => {
+  const fixture = await mergeFixture(request)
+  const { base, mrURL, openedAt, get, post, login, managerReads } = fixture
+  try {
+    const work = await post('/work', { title: 'Review merged before registration', continuation_md: '核对发布窗口' })
+    const artifact = await post('/artifacts', { uri: mrURL, title: 'Release review', work_id: work.id })
+    const refreshPath = '/artifacts/' + artifact.id + '/refresh'
+    await post(refreshPath, {})
+    await expect.poll(async () => (await get('/artifacts/' + artifact.id)).delivery.freshness).toBe('fresh')
+    await login(page, '/#/work/work/' + work.id)
+    const workDetail = page.getByRole('dialog', { name: '工作详情' })
+    const row = workDetail.locator('.planning-artifact-row').filter({ hasText: artifact.id })
+    const wait = row.getByRole('button', { name: '合入后核对工作' })
+    await expect(wait).toBeEnabled()
+
+    const mergedAt = new Date(Date.now() - 1_000).toISOString()
+    fixture.merge(mergedAt)
+    const create = page.waitForResponse(response => response.url().endsWith('/api/v1/schedules') && response.request().method() === 'POST')
+    await wait.click()
+    const created = await create
+    expect(created.status()).toBe(201)
+    const schedule = await created.json()
+    expect(schedule).toMatchObject({ state: 'active', target: work.id, timing_spec: artifact.id })
+    const detail = page.getByRole('dialog', { name: '定时安排详情' })
+    await expect(detail.getByRole('heading', { name: '等待 GitLab MR 合入' })).toBeVisible()
+
+    await post(refreshPath, {})
+    const schedulePath = '/schedules/' + schedule.id
+    await expect.poll(async () => (await get(schedulePath)).merge_wait_outcome?.reason).toBe('merged_before_arm')
+    const receipt = await get(schedulePath)
+    expect(receipt).toMatchObject({ state: 'completed', merge_wait_outcome: { reason: 'merged_before_arm', artifact_id: artifact.id, work_id: work.id } })
+    expect(receipt).not.toHaveProperty('last_dispatch_at')
+    expect(receipt).not.toHaveProperty('merge_followup_state')
+    expect(receipt).not.toHaveProperty('latest_run')
+    const outcome = receipt.merge_wait_outcome
+    expect(Date.parse(outcome.baseline_at)).toBe(Date.parse(openedAt))
+    expect(Date.parse(outcome.merged_at)).toBe(Date.parse(mergedAt))
+    expect(outcome.armed_at).toBe(schedule.created_at)
+    expect(Date.parse(outcome.observed_at)).toBeGreaterThan(Date.parse(outcome.armed_at))
+    expect((await get('/runs?target=' + work.id)).items).toHaveLength(0)
+    expect((await get('/schedules?target=' + work.id + '&timing_kind=gitlab_merged')).items).toEqual([receipt])
+    await managerReads(schedule.id, [work.id, artifact.id, '登记时已合入，未派工', outcome.merged_at, outcome.armed_at, outcome.observed_at].join(' · '), 'read-before-arm')
+
+    await page.reload()
+    await expect(detail.getByRole('heading', { name: 'GitLab MR 合入等待回执' })).toBeVisible()
+    await expect(detail.getByText('登记时已合入，未派工', { exact: true })).toBeVisible()
+    await expect(detail.getByText('GitLab 确认的合入时间未晚于本次等待的登记时间。')).toBeVisible()
+    for (const time of [outcome.merged_at, outcome.armed_at, outcome.observed_at]) {
+      await expect(detail.locator(`time[datetime="${time}"]`).first()).toBeVisible()
+    }
+    await expect(detail.getByRole('button', { name: work.id, exact: true })).toBeVisible()
+    await expect(detail.getByRole('button', { name: artifact.id, exact: true })).toBeVisible()
+    await expect(detail.getByRole('button', { name: /暂停安排|恢复安排|取消安排|撤销已入队|查看核对回执/ })).toHaveCount(0)
+
+    await detail.getByRole('button', { name: work.id, exact: true }).click()
+    await expect(row.getByRole('button', { name: '登记时已合入，未派工' })).toBeVisible()
+    await expect(wait).toHaveCount(0)
+    await page.goto(base + '/#/schedules')
+    const saved = page.getByRole('group').filter({ hasText: artifact.id })
+    await expect(saved.getByText('登记时已合入，未派工')).toBeVisible()
+    await expect(saved.getByRole('switch')).toHaveCount(0)
+    await saved.getByRole('button', { name: 'GitLab MR 合入等待回执' }).click()
+    await expect(detail.getByText('登记时已合入，未派工', { exact: true })).toBeVisible()
+    expect((await get('/runs?target=' + work.id)).items).toHaveLength(0)
+  } finally {
+    await fixture.close()
   }
 })

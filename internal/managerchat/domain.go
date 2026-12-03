@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
@@ -175,13 +176,42 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 		}
 	}
 	if operation.Confirm || domainNeedsConfirmation(operation, resolved) {
+		withdrawMergeFollowup := false
+		if operation.Name == "cancel_schedule" {
+			schedule, err := execution.GetScheduleView(reasonCtx, s.db, resolved.Path["id"])
+			if err != nil {
+				return s.rejectDomain(ctx, current, action, "I could not verify the current schedule.", "无法核对安排的当前状态。", "")
+			}
+			if schedule.TimingKind == "gitlab_merged" {
+				var control struct {
+					Revision *int `json:"revision"`
+				}
+				if len(body) > 0 {
+					if err := json.Unmarshal(body, &control); err != nil {
+						return s.rejectDomain(ctx, current, action, "I need a valid schedule revision.", "这项操作需要有效的安排版本。", "")
+					}
+				}
+				if control.Revision != nil && *control.Revision != schedule.Revision {
+					return s.rejectDomain(ctx, current, action, "The schedule changed. Check the latest receipt first.", "安排已变更，请先查看最新回执。", "")
+				}
+				if schedule.MergeWaitOutcome != nil {
+					return s.rejectDomain(ctx, current, action, "The MR was already merged at registration. No check was dispatched.", "登记时已合入，未派工。", "")
+				}
+				control.Revision = &schedule.Revision
+				resolved.Body, _ = json.Marshal(control)
+				switch schedule.MergeFollowupState {
+				case "queued", "parked", "claimed":
+					withdrawMergeFollowup = true
+				}
+			}
+		}
 		versions, err := operationVersions(reasonCtx, s.db, refs)
 		if err != nil {
 			return s.rejectDomain(ctx, current, action, "The target changed before I could prepare confirmation.", "目标记录在确认前已变化。", "")
 		}
 		action.Status, action.ConfirmationPending = "confirmation_required", true
 		pending := pendingDomainAction{Action: action, Call: resolved, Versions: versions}
-		return s.finishDomain(ctx, current, action, previewDomainReply(current, action, resolved), &pending, "")
+		return s.finishDomain(ctx, current, action, previewDomainReply(current, action, resolved, withdrawMergeFollowup), &pending, "")
 	}
 	return s.executeDomain(ctx, current, operation, route, body, action, "", &domainSummaryInput{Reasoning: input, Call: resolved})
 }

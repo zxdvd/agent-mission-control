@@ -185,14 +185,17 @@ type conversationFacts struct {
 
 type detailFact struct {
 	Reference
-	Label              string                 `json:"label,omitempty"`
-	State              string                 `json:"state,omitempty"`
-	NextDueAt          string                 `json:"next_due_at,omitempty"`
-	Target             string                 `json:"target,omitempty"`
-	TimingKind         string                 `json:"timing_kind,omitempty"`
-	TimingSpec         string                 `json:"timing_spec,omitempty"`
-	MergeFollowupState string                 `json:"merge_followup_state,omitempty"`
-	LatestRun          *execution.ScheduleRun `json:"latest_run,omitempty"`
+	Label              string                      `json:"label,omitempty"`
+	State              string                      `json:"state,omitempty"`
+	NextDueAt          string                      `json:"next_due_at,omitempty"`
+	LastDispatchAt     string                      `json:"last_dispatch_at,omitempty"`
+	Target             string                      `json:"target,omitempty"`
+	TimingKind         string                      `json:"timing_kind,omitempty"`
+	TimingSpec         string                      `json:"timing_spec,omitempty"`
+	Revision           int                         `json:"revision,omitempty"`
+	MergeFollowupState string                      `json:"merge_followup_state,omitempty"`
+	MergeWaitOutcome   *execution.MergeWaitOutcome `json:"merge_wait_outcome,omitempty"`
+	LatestRun          *execution.ScheduleRun      `json:"latest_run,omitempty"`
 }
 
 type projectFact struct {
@@ -499,6 +502,8 @@ func readDetailFact(ctx context.Context, q factQueries, ref Reference) (detailFa
 		}
 		if schedule.TimingKind == "gitlab_merged" {
 			fact.TimingKind, fact.TimingSpec, fact.Target = schedule.TimingKind, schedule.TimingSpec, schedule.Target
+			fact.Revision, fact.MergeWaitOutcome = schedule.Revision, schedule.MergeWaitOutcome
+			fact.LastDispatchAt = schedule.LastDispatchAt
 			fact.MergeFollowupState, fact.LatestRun = schedule.MergeFollowupState, schedule.LatestRun
 		}
 		return fact, nil

@@ -23,8 +23,8 @@ type gitlabMergeReceipt struct {
 func readGitLabMergeReceipt(ctx context.Context, q queryer, pending string) (gitlabMergeReceipt, bool, error) {
 	var proof gitlabMergeReceipt
 	var work, sourceAt, mergedAt, schedule, capturedBaseline string
-	var revision int
-	err := q.QueryRowContext(ctx, `SELECT w.id,w.continuation_md,w.acceptance_md,a.id,a.uri,a.observed_at,s.id,s.revision,
+	var armRevision int
+	err := q.QueryRowContext(ctx, `SELECT w.id,w.continuation_md,w.acceptance_md,a.id,a.uri,s.id,p.schedule_revision-1,
 		coalesce(json_extract(e.payload,'$.baseline_at'),''),
 		coalesce(json_extract(e.payload,'$.scm_activity_at'),''),coalesce(json_extract(e.payload,'$.merged_at'),'')
 		FROM pending_events p JOIN events e ON e.id=p.event_id JOIN schedules s ON s.id=p.schedule_id
@@ -36,7 +36,7 @@ func readGitLabMergeReceipt(ctx context.Context, q queryer, pending string) (git
 		AND json_extract(e.payload,'$.work_id')=w.id AND json_extract(e.payload,'$.merge')='merged'
 		AND coalesce((SELECT artifact_id FROM artifact_redirects WHERE id=json_extract(e.payload,'$.artifact_id')),
 			json_extract(e.payload,'$.artifact_id'))=a.id`, pending, gitlabMergeInput).
-		Scan(&work, &proof.next, &proof.acceptance, &proof.artifact, &proof.uri, &proof.observed, &schedule, &revision, &capturedBaseline, &sourceAt, &mergedAt)
+		Scan(&work, &proof.next, &proof.acceptance, &proof.artifact, &proof.uri, &schedule, &armRevision, &capturedBaseline, &sourceAt, &mergedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return proof, false, nil
 	}
@@ -47,18 +47,18 @@ func readGitLabMergeReceipt(ctx context.Context, q queryer, pending string) (git
 	if err != nil {
 		return proof, false, nil
 	}
-	merge, provider, merged, err := gitlabMergeDetail(ctx, q, work, proof.artifact)
+	detail, err := gitlabMergeDetail(ctx, q, work, proof.artifact)
 	if err != nil {
 		return proof, false, err
 	}
-	if merge != "merged" || merged == "" || merged != mergedAt || provider < stamp(at) {
+	if detail.merge != "merged" || detail.mergedAt != mergedAt || detail.providerAt < stamp(at) {
 		return proof, false, nil
 	}
-	baseline, confirmed, err := gitlabMergeAfterArm(ctx, q, schedule, revision, merged)
-	if err != nil || !confirmed || baseline != capturedBaseline {
+	arm, err := readGitLabMergeArm(ctx, q, schedule, armRevision)
+	if err != nil || arm.armedAt == "" || detail.mergedAt <= arm.armedAt || arm.baselineAt != capturedBaseline {
 		return proof, false, err
 	}
-	proof.merged, proof.providerAt = merged, provider
+	proof.merged, proof.providerAt, proof.observed = detail.mergedAt, detail.providerAt, detail.observedAt
 	return proof, true, nil
 }
 

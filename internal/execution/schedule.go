@@ -16,20 +16,21 @@ import (
 type Schedule struct {
 	ID string `json:"id"`
 	Dispatch
-	ModelSelection     *ModelSelection `json:"model_selection,omitempty"`
-	Skill              string          `json:"skill,omitempty"`
-	TimingKind         string          `json:"timing_kind"`
-	TimingSpec         string          `json:"timing_spec"`
-	Timezone           string          `json:"timezone"`
-	NextDueAt          string          `json:"next_due_at,omitempty"`
-	LastDispatchAt     string          `json:"last_dispatch_at,omitempty"`
-	State              string          `json:"state"`
-	TargetStatus       string          `json:"target_status,omitempty"`
-	MergeFollowupState string          `json:"merge_followup_state,omitempty"`
-	LatestRun          *ScheduleRun    `json:"latest_run,omitempty"`
-	Revision           int             `json:"revision"`
-	CreatedAt          string          `json:"created_at"`
-	UpdatedAt          string          `json:"updated_at"`
+	ModelSelection     *ModelSelection   `json:"model_selection,omitempty"`
+	Skill              string            `json:"skill,omitempty"`
+	TimingKind         string            `json:"timing_kind"`
+	TimingSpec         string            `json:"timing_spec"`
+	Timezone           string            `json:"timezone"`
+	NextDueAt          string            `json:"next_due_at,omitempty"`
+	LastDispatchAt     string            `json:"last_dispatch_at,omitempty"`
+	State              string            `json:"state"`
+	TargetStatus       string            `json:"target_status,omitempty"`
+	MergeFollowupState string            `json:"merge_followup_state,omitempty"`
+	MergeWaitOutcome   *MergeWaitOutcome `json:"merge_wait_outcome,omitempty"`
+	LatestRun          *ScheduleRun      `json:"latest_run,omitempty"`
+	Revision           int               `json:"revision"`
+	CreatedAt          string            `json:"created_at"`
+	UpdatedAt          string            `json:"updated_at"`
 }
 
 type scheduleChange struct {

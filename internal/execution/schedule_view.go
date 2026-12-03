@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -17,6 +18,9 @@ type ScheduleRun struct {
 
 func annotateScheduleTargets(ctx context.Context, db queryer, schedules []Schedule) error {
 	if err := annotateMergeFollowups(ctx, db, schedules); err != nil {
+		return err
+	}
+	if err := annotateMergeWaitOutcomes(ctx, db, schedules); err != nil {
 		return err
 	}
 	var projects []string
@@ -142,6 +146,40 @@ func annotateMergeFollowups(ctx context.Context, db queryer, schedules []Schedul
 		if run.ID != "" {
 			s.LatestRun = &run
 		}
+	}
+	return rows.Err()
+}
+
+func annotateMergeWaitOutcomes(ctx context.Context, db queryer, schedules []Schedule) error {
+	var keys []string
+	byKey := map[string]*Schedule{}
+	for i := range schedules {
+		s := &schedules[i]
+		if s.TimingKind == "gitlab_merged" && s.State == "completed" && s.LastDispatchAt == "" {
+			key := gitlabMergeBeforeArmKey(s.ID)
+			keys = append(keys, key)
+			byKey[key] = s
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT source_key,payload FROM events
+		WHERE kind=? AND source_key IN (SELECT value FROM json_each(?))`, gitlabMergeBeforeArm, marshal(keys))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, payload string
+		if err := rows.Scan(&key, &payload); err != nil {
+			return err
+		}
+		var outcome MergeWaitOutcome
+		if err := json.Unmarshal([]byte(payload), &outcome); err != nil {
+			return err
+		}
+		byKey[key].MergeWaitOutcome = &outcome
 	}
 	return rows.Err()
 }

@@ -4,7 +4,7 @@ import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write
 import type { Row } from './shared'
 import { DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
-import { isMergeWait, requestID, RunTag, runTitle, scheduleTitle, useList } from './operations-ui'
+import { isMergeWait, mergeFollowupPending, requestID, RunTag, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
 import { retainedInputLabel, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
 import { RichText, safeExternal } from './RichText'
@@ -355,14 +355,14 @@ function useMutation({ showServerConflict = false } = {}) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
-  async function mutate<T>(action: () => Promise<T>, message: string, success?: (value: T) => void) {
+  async function mutate<T>(action: () => Promise<T>, message: string | ((value: T) => string), success?: (value: T) => void) {
     if (lock.current) return
     lock.current = true
     setBusy(true)
     setError('')
     try {
       const value = await action()
-      notify(message)
+      notify(typeof message === 'function' ? message(value) : message)
       refresh()
       success?.(value)
     } catch (failure) {
@@ -566,17 +566,17 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
     ? api<{ items: Artifact[]; next_cursor?: string }>(factsPath, { signal }) : undefined)
   const byID = new Map(facts.data?.items.map(artifact => [artifact.id, artifact]))
   const visibleLinks = facts.data ? links.filter(link => byID.has(link.artifact_id)) : links.slice(0, 20)
-  const canWait = Boolean(allowEdit && ['open', 'backlog'].includes(work.status) && facts.data?.items.some(a => a.kind === 'gitlab_mr' && !a.hidden && a.management_mode === 'tracked'))
-  const waits = useData(`merge-waits:${work.id}`, async signal => {
-    const pages = await Promise.all(['active', 'paused'].map(state => listAll(endpoint('/schedules', { target_kind: 'work', target: work.id, state }), signal)))
-    return pages.flat().filter(isMergeWait)
-  }, canWait)
+  const hasTrackedMR = facts.data?.items.some(a => a.kind === 'gitlab_mr' && !a.hidden && a.management_mode === 'tracked')
+  const canWait = allowEdit && ['open', 'backlog'].includes(work.status)
+  const waitsPath = endpoint('/schedules', { target_kind: 'work', target: work.id, timing_kind: 'gitlab_merged' })
+  const waits = useData(waitsPath, signal => listAll(waitsPath, signal), Boolean(hasTrackedMR))
   function waitForMerge(artifactID: string) {
     const key = work.id + '/' + artifactID
     const id = mergeRequests.current.get(key) ?? requestID()
     mergeRequests.current.set(key, id)
-    void mutation.mutate(() => write('POST', '/schedules', { target_kind: 'work', target: work.id, when_gitlab_merged: artifactID, request_id: id }),
-      '已安排合入后核对', saved => { mergeRequests.current.delete(key); open('schedule', saved.id) })
+    void mutation.mutate(() => write<Row>('POST', '/schedules', { target_kind: 'work', target: work.id, when_gitlab_merged: artifactID, request_id: id }),
+      saved => saved.state === 'completed' ? whenDue(saved) : '已安排合入后核对',
+      saved => { mergeRequests.current.delete(key); open('schedule', saved.id) })
   }
   function addLink(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -589,8 +589,10 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
       <State loading={facts.loading && !facts.data} error={facts.error} retry={facts.reload} empty={facts.data && !visibleLinks.length && '本页暂无产物'} />
       {visibleLinks.map(link => {
         const artifact = byID.get(link.artifact_id)
-        const mergeWait = waits.data?.find(schedule => schedule.timing_spec === link.artifact_id)
-        const showWait = canWait && artifact?.kind === 'gitlab_mr' && !artifact.hidden && artifact.management_mode === 'tracked'
+        const artifactWaits = waits.data?.filter(schedule => schedule.timing_spec === link.artifact_id)
+        const liveWait = artifactWaits?.find(schedule => schedule.state === 'active' || schedule.state === 'paused')
+        const mergeWait = artifactWaits?.find(mergeFollowupPending) ?? liveWait ?? artifactWaits?.find(schedule => schedule.state === 'completed')
+        const showWait = artifact?.kind === 'gitlab_mr' && !artifact.hidden && artifact.management_mode === 'tracked'
           && visibleLinks.find(other => other.artifact_id === link.artifact_id) === link
         return <div className="panel-row planning-artifact-row" key={link.artifact_id + link.relation}>
           <div className="row planning-wrap">
@@ -607,10 +609,11 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
             {(artifact.observation_supported || artifact.delivery.deployment !== 'unconfirmed') && <span className="row">部署 <DeliveryLabel artifact={artifact} field="deployment" /></span>}
             <ReviewNext artifact={artifact} /><Freshness artifact={artifact} />
           </div>}
-          {showWait && (mergeWait
-            ? mergeWait.state === 'paused' ? <TargetLink kind="schedule" id={mergeWait.id}>合入跟进已暂停</TargetLink> : <span className="tiny muted">已安排合入后核对</span>
-            : artifact.delivery.merge === 'open' && artifact.delivery.freshness === 'fresh' &&
-              <button className="link" type="button" disabled={mutation.busy || !waits.data} onClick={() => waitForMerge(artifact.id)}>合入后核对工作</button>)}
+          {showWait && mergeWait && <TargetLink kind="schedule" id={mergeWait.id}>
+            {mergeWait.state === 'active' ? '已安排合入后核对' : whenDue(mergeWait)}
+          </TargetLink>}
+          {showWait && canWait && !liveWait && artifact.delivery.merge === 'open' && artifact.delivery.freshness === 'fresh' &&
+            <button className="link" type="button" disabled={mutation.busy || !waits.data} onClick={() => waitForMerge(artifact.id)}>合入后核对工作</button>}
         </div>
       })}
       <Pages cursor={cursor} next={facts.data?.next_cursor} choose={setCursor} />
@@ -623,7 +626,7 @@ function WorkArtifacts({ work, allowEdit }: { work: Row; allowEdit?: boolean }) 
       <div className="modal-actions"><button type="button" className="btn" onClick={() => setAdd(false)}>取消</button><button type="submit" className="btn primary" disabled={mutation.busy}>关联产物</button></div>
     </form>}
     <State error={mutation.error} />
-    {canWait && <State error={waits.error} retry={waits.reload} />}
+    {hasTrackedMR && <State error={waits.error} retry={waits.reload} />}
   </Section>
 }
 function WorkDependencies({ work }: { work: Row }) {

@@ -125,7 +125,10 @@ export function mergeFollowupPending(schedule: Row) {
 }
 
 function scheduleState(schedule: Row): [string, string] {
+  if (isMergeWait(schedule) && schedule.state === 'paused' && schedule.last_dispatch_at &&
+      schedule.merge_followup_state === 'cancelled' && !schedule.latest_run) return ['已暂停，核对已撤销', '']
   if (isMergeWait(schedule) && schedule.state === 'completed') {
+    if (schedule.merge_wait_outcome?.reason === 'merged_before_arm') return ['登记时已合入，未派工', '']
     if (schedule.latest_run?.status === 'finished') return ['已只读核对', 'green']
     if (mergeFollowupPending(schedule)) return ['已触发，等待原工作接续', 'blue']
     if (schedule.merge_followup_state === 'expired') return ['输入已过期', '']
@@ -136,6 +139,7 @@ function scheduleState(schedule: Row): [string, string] {
 }
 
 export function scheduleTitle(schedule: Row) {
+  if (schedule.merge_wait_outcome?.reason === 'merged_before_arm') return 'GitLab MR 合入等待回执'
   if (isMergeWait(schedule)) return '等待 GitLab MR 合入'
   return firstLine(schedule.prompt, schedule.skill || schedule.id)
 }

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode, Ref } from 'react'
-import { api, Icon, listAll, PageHeader, State, useApp, useData, write } from './shared'
+import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
 import {
   ErrorNote, Facts, Pagination, ProjectSelect, RunTag, ScheduleTag, Section, Tag, TargetLink, firstLine,
@@ -47,7 +47,12 @@ function useOperationAction(reload: () => void) {
       refresh()
       return true
     } catch (cause) {
-      setError(textError(cause))
+      if (cause instanceof APIError && cause.status === 409 && cause.message === 'schedule revision has changed') {
+        setError('安排已变更，请查看最新回执后再选择操作。')
+        refresh()
+      } else {
+        setError(textError(cause))
+      }
       return false
     } finally {
       setBusy('')
@@ -74,9 +79,9 @@ function scheduleDispatchStatus(schedule: Row, blocked?: string) {
 
 function scheduleControls(schedule: Row) {
   const blocked = blockedTargetStates[schedule.target_status]
-  const canPause = schedule.state === 'active' || mergeFollowupPending(schedule)
+  const canPause = schedule.state === 'active'
   const canResume = schedule.state === 'paused' && !blocked && (isMergeWait(schedule) ? !schedule.last_dispatch_at : Boolean(schedule.next_due_at))
-  return { canPause, canResume, canCancel: canPause || schedule.state === 'paused' }
+  return { canPause, canResume, canCancel: canPause || schedule.state === 'paused' || mergeFollowupPending(schedule) }
 }
 
 function changeSchedule(act: ReturnType<typeof useOperationAction>['act'], schedule: Row, action: 'pause' | 'resume' | 'cancel') {
@@ -112,7 +117,6 @@ export function Schedules() {
           <span className="sch-timing small muted">{timing(schedule)}</span>
           <span className="sch-next small" title={blocked ? undefined : schedule.next_due_at || undefined}>{blocked || whenDue(schedule)}</span>
           {canPause || canResume ? <button className={`switch ${canPause ? 'on' : ''}`} type="button" role="switch" aria-checked={canPause} aria-label={`${canPause ? '暂停' : '启用'} ${title}`}
-            title={mergeFollowupPending(schedule) ? '暂停将撤销已入队的这次核对' : undefined}
             disabled={Boolean(busy)} onClick={event => { event.stopPropagation(); void changeSchedule(act, schedule, canPause ? 'pause' : 'resume') }}><span /></button>
             : <span />}
         </div>
@@ -128,14 +132,18 @@ export function ScheduleDetail({ id }: { id: string }) {
   const path = `/schedules/${encodeURIComponent(id)}`
   const record = useData<Row>(path, signal => api(path, { signal }))
   const [editing, setEditing] = useState(false)
-  const [confirm, setConfirm] = useState(false)
+  const [confirm, setConfirm] = useState<Row>()
   const { act, busy, error } = useOperationAction(record.reload)
   const schedule = record.data
   if (!schedule) return <State loading={record.loading} error={record.error} retry={record.reload} />
   const active = schedule.state === 'active'
   const blocked = blockedTargetStates[schedule.target_status]
   const mergeWait = isMergeWait(schedule)
+  const outcome = schedule.merge_wait_outcome
+  const queuedFollowup = mergeFollowupPending(schedule)
   const { canPause, canResume, canCancel } = scheduleControls(schedule)
+  const confirming = confirm && confirm.id === schedule.id && (!mergeWait || canCancel && confirm.revision === schedule.revision)
+  const cancelLabel = queuedFollowup ? '撤销已入队的核对' : '取消安排'
   const latest = schedule.latest_run
   return <>
     <div className="eyebrow">{profileOf(schedule)}</div>
@@ -148,8 +156,16 @@ export function ScheduleDetail({ id }: { id: string }) {
       ['关联工作', <TargetLink row={schedule} />],
       ['GitLab 产物', <button className="link" type="button" onClick={() => open('artifact', schedule.timing_spec)}>{schedule.timing_spec}</button>],
       ...(active && blocked ? [['目标状态', blocked] as [string, ReactNode]] : []),
-      ...(schedule.last_dispatch_at ? [['合入触发时间', stamp(schedule.last_dispatch_at)] as [string, ReactNode]] : []),
+      ...(schedule.last_dispatch_at ? [['PMC 入队时间', <time dateTime={schedule.last_dispatch_at}>{schedule.last_dispatch_at}</time>] as [string, ReactNode]] : []),
       ...(latest ? [['核对回执', <button className="link" type="button" onClick={() => open('run', latest.id)}>查看核对回执</button>] as [string, ReactNode]] : []),
+      ...(outcome?.reason === 'merged_before_arm' ? [
+        ['未触发原因', 'GitLab 确认的合入时间未晚于本次等待的登记时间。'],
+        ['GitLab 合入时间', <time dateTime={outcome.merged_at}>{outcome.merged_at}</time>],
+        ['上次开放确认的来源时间', <time dateTime={outcome.baseline_at}>{outcome.baseline_at}</time>],
+        ['等待登记时间', <time dateTime={outcome.armed_at}>{outcome.armed_at}</time>],
+        ['合入详情来源更新时间', <time dateTime={outcome.scm_activity_at}>{outcome.scm_activity_at}</time>],
+        ['PMC 观察时间', <time dateTime={outcome.observed_at}>{outcome.observed_at}</time>],
+      ] as [string, ReactNode][] : []),
     ] : [
       ['执行周期', timing(schedule)], ['下一次执行', blocked || whenDue(schedule)], ['时区', schedule.timezone],
       ['关联责任', <TargetLink row={schedule} />], ['执行方式', profileOf(schedule)], ['Skill', schedule.skill],
@@ -164,21 +180,21 @@ export function ScheduleDetail({ id }: { id: string }) {
     {editing ? <Section title="编辑安排">
       <ExecutionForm mode="schedule" key={schedule.revision} record={schedule} onCancel={() => setEditing(false)}
         onSaved={() => { setEditing(false); notify('定时安排已更新'); record.reload(); refresh() }} />
-    </Section> : <>
-      <Section title="接续说明"><div className="note">{mergeWait
+    </Section> : !outcome && <>
+      {(!mergeWait || active || schedule.state === 'paused' && !schedule.last_dispatch_at) && <Section title="接续说明"><div className="note">{mergeWait
         ? 'GitLab 详情确认这条 MR 合入后，PMC 在原工作中只读核对一次，留下合入证据和已记录的下一步。'
-        : '到达计划时间后，系统先登记持久的执行请求。同一巡检已有在途执行时，最多保留一次待补请求。'}{mergeFollowupPending(schedule) && <p>暂停或取消将撤销已入队的这次核对。</p>}</div></Section>
-      {confirm && <Section title="取消安排">
-        <div className="note">{mergeWait ? '确认后取消这次合入跟进，撤销仍在等待的核对。' : '确认取消后，此安排的未来请求将被撤销。已经启动的执行可以继续收尾。'}</div>
+        : '到达计划时间后，系统先登记持久的执行请求。同一巡检已有在途执行时，最多保留一次待补请求。'}</div></Section>}
+      {confirming && <Section title={cancelLabel}>
+        <div className="note">{queuedFollowup ? '确认后，这次已入队的核对将被撤销。' : mergeWait ? '确认后取消这次合入跟进。' : '确认取消后，此安排的未来请求将被撤销。已经启动的执行可以继续收尾。'}</div>
         <div className="modal-actions">
-          <button className="btn" type="button" onClick={() => setConfirm(false)}>返回</button>
+          <button className="btn" type="button" onClick={() => setConfirm(undefined)}>返回</button>
           <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={async () => {
-            if (await changeSchedule(act, schedule, 'cancel')) setConfirm(false)
-          }}>确认取消安排</button>
+            if (await changeSchedule(act, confirm, 'cancel')) setConfirm(undefined)
+          }}>确认{cancelLabel}</button>
         </div>
       </Section>}
-      {!confirm && <div className="modal-actions operations-actions">
-        {canCancel && <button className="btn" type="button" onClick={() => setConfirm(true)} disabled={Boolean(busy)}>取消安排</button>}
+      {!confirming && <div className="modal-actions operations-actions">
+        {canCancel && <button className="btn" type="button" onClick={() => setConfirm(schedule)} disabled={Boolean(busy)}>{cancelLabel}</button>}
         {!mergeWait && <button className="btn" type="button" onClick={() => setEditing(true)} disabled={Boolean(busy)}><Icon name="calendar" size={14} /> 编辑安排</button>}
         {(canPause || canResume) && <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={() => void changeSchedule(act, schedule, canPause ? 'pause' : 'resume')}>
           <Icon name={canPause ? 'pause' : 'play'} size={14} /> {canPause ? '暂停安排' : '恢复安排'}</button>}
@@ -211,6 +227,7 @@ const activityLabels: Record<string, string> = {
   'run.starting': '已认领执行', 'run.unknown': '执行状态未知', 'run.failed': '执行异常',
   'run.reconciled': '执行已核对', 'schedule.due': '计划时间已到', 'schedule.created': '新建安排',
   'schedule.gitlab_merged': 'GitLab MR 合入后核对', 'schedule.gitlab_merge_armed': '等待 GitLab MR 合入',
+  'schedule.gitlab_merge_before_arm': '登记时已合入，未派工',
   'schedule.updated': '安排已更新', 'work.created': '创建工作', 'work.updated': '更新工作',
   'work.continuation_saved': '保存工作交接',
   'plan.updated': '更新计划', 'plan.entry.updated': '调整计划条目',
