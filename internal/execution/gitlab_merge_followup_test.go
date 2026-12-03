@@ -188,4 +188,15 @@ func TestUnconfirmedGitLabMergeReceiptsDoNotStarveNativeDispatch(t *testing.T) {
 	stop := startWorker(t, db)
 	defer stop()
 	waitFor(t, func() bool { return request(t, router, "GET", "/runs/"+native, "", "", 200)["status"] == "running" })
+	stop()
+	// The native assignment must receive a turn before the scheduler individually
+	// defers all 500 unconfirmed inputs, even on a fast test machine.
+	var untouched bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pending_events p JOIN events e ON e.id=p.event_id
+		WHERE e.kind='schedule.gitlab_merged' AND p.state='queued' AND p.updated_at=p.created_at)`).Scan(&untouched); err != nil {
+		t.Fatal(err)
+	}
+	if !untouched {
+		t.Fatal("native dispatch waited for every stale merge input to be rechecked")
+	}
 }

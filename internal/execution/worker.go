@@ -123,13 +123,24 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 		return nil
 	}
 	cutoff := platform.SCMActivityCutoff(time.Now())
-	candidates, err := scanList(ctx, db, "SELECT "+queueColumns+pendingJoin+`
+	// A stale merge requires individual revalidation in its claim transaction.
+	// Bound those checks per cycle independently of the normal dispatch budget.
+	candidates, err := scanList(ctx, db, `WITH eligible AS MATERIALIZED (
+        SELECT p.id,p.urgent,p.created_at,p.updated_at,e.kind=? AS merge_check`+pendingJoin+`
         WHERE `+platform.LocalPendingSQL+` AND p.state='queued' AND NOT e.retired AND p.updated_at<=?
         AND NOT (p.schedule_id<>'' AND p.target_kind='artifact' AND `+blockedSCMArtifactSQL("p.target")+`)
         AND NOT `+blockedSCMObservationSQL()+`
         AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
         AND `+pendingScopeFree+`
-        ORDER BY p.urgent DESC,CASE WHEN e.kind=? THEN p.updated_at ELSE p.created_at END,p.id LIMIT 500`, scanQueued, nowStamp(), cutoff, cutoff, cutoff, gitlabMergeInput)
+    ), native AS (
+        SELECT id,urgent,created_at AS due FROM eligible WHERE NOT merge_check ORDER BY urgent DESC,due,id LIMIT 500
+    ), merge_checks AS (
+        SELECT id,urgent,updated_at AS due FROM eligible WHERE merge_check ORDER BY urgent DESC,due,id LIMIT 8
+    ), batch AS (
+        SELECT * FROM native UNION ALL SELECT * FROM merge_checks
+    )
+    SELECT `+queueColumns+pendingJoin+` JOIN batch b ON b.id=p.id
+    ORDER BY b.urgent DESC,b.due,b.id`, scanQueued, gitlabMergeInput, nowStamp(), cutoff, cutoff, cutoff)
 	if err != nil {
 		return err
 	}
