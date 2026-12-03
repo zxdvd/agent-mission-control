@@ -8,12 +8,20 @@ import (
 	"testing"
 )
 
+func approveTestLauncher(t *testing.T, entry string) {
+	t.Helper()
+	approved, err := json.Marshal(map[string]string{"lab": entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_CODEX_WORKER_LAUNCHERS", string(approved))
+}
+
 func TestWorkerLauncherBoundAtAdmission(t *testing.T) {
 	_, router, dir := projectCWDRouter(t)
 	entry := filepath.Join(dir, "approved-wrapper")
 	putLaunchFixture(t, entry, "#!/bin/sh\nexit 0\n")
-	approved, _ := json.Marshal(map[string]string{"lab": entry})
-	t.Setenv("PMC_CODEX_WORKER_LAUNCHERS", string(approved))
+	approveTestLauncher(t, entry)
 	const preset = `{"id":"alternate","profile":"codex","model":"shared-model","launcher":"lab"}`
 	const native = `{"id":"native","profile":"codex","model":"shared-model"}`
 	request(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[`+preset+","+native+`],"defaults":{"worker":"alternate","manager":"native"}}`, "", 200)
@@ -40,7 +48,7 @@ func TestWorkerLauncherBoundAtAdmission(t *testing.T) {
 
 func TestActiveManagerScheduleKeepsAUsablePurpose(t *testing.T) {
 	db, router, _ := projectCWDRouter(t)
-	t.Setenv("PMC_CODEX_WORKER_LAUNCHERS", `{"lab":"/bin/true"}`)
+	approveTestLauncher(t, os.Getenv("PMC_CODEX_BIN"))
 	request(t, router, "POST", "/schedules", `{"target_kind":"manager","target":"due-review","role":"manager","profile":"codex","model_role":"reviewer","prompt":"Scheduled review","at":"2001-01-01T00:00:00Z"}`, "", 201)
 	request(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[{"id":"review","profile":"codex","model":"shared","launcher":"lab"}],"defaults":{"reviewer":"review"}}`, "", 409)
 	id := request(t, router, "POST", "/runs", `{"prompt":"Unrelated Worker"}`, "", 202)["id"].(string)
@@ -54,7 +62,7 @@ func TestActiveManagerScheduleKeepsAUsablePurpose(t *testing.T) {
 
 func TestWorkerLauncherRequiresHostApprovalAndStaysWorkerOnly(t *testing.T) {
 	_, router, _ := projectCWDRouter(t)
-	t.Setenv("PMC_CODEX_WORKER_LAUNCHERS", `{"lab":"/bin/true"}`)
+	approveTestLauncher(t, os.Getenv("PMC_CODEX_BIN"))
 	for _, alias := range []string{"/bin/true", "https://example.test/entry", "lab --flag", "unregistered"} {
 		projectCWDRequest(t, router, "PATCH", "/settings/models", map[string]any{"revision": 0, "presets": []map[string]string{{"id": "p", "profile": "codex", "model": "m", "launcher": alias}}}, 400)
 	}
@@ -72,8 +80,7 @@ func TestRetriedWorkerKeepsItsFrozenLauncher(t *testing.T) {
 	putLaunchFixture(t, entry, `#!/bin/sh
 printf '%s' "$PMC_EXECUTION_CONTEXT" > "$PMC_CWD_FIXTURE/$PMC_CWD_FIXTURE_RUN.context"
 `)
-	approved, _ := json.Marshal(map[string]string{"lab": entry})
-	t.Setenv("PMC_CODEX_WORKER_LAUNCHERS", string(approved))
+	approveTestLauncher(t, entry)
 	request(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[{"id":"wrapped","profile":"codex","model":"same","launcher":"lab"}]}`, "", 200)
 	work := request(t, router, "POST", "/work", `{"title":"Retry synthetic work"}`, "", 201)["id"].(string)
 	run := projectCWDRequest(t, router, "POST", "/runs", map[string]any{"target_kind": "work", "target": work, "prompt": "Check", "model_preset": "wrapped"}, 202)

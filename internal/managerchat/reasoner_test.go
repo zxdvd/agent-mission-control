@@ -46,7 +46,15 @@ func TestNativeConversationUsesStructuredDecisionAndKeepsHistoryAsData(t *testin
 
 func TestNativeConversationAppliesExecutionModelCatalogBeforeInference(t *testing.T) {
 	inputFile := installDSHConversationFixture(t)
-	t.Setenv("PMC_CODEX_WORKER_LAUNCHERS", `{"lab":"/bin/true"}`)
+	entry := filepath.Join(t.TempDir(), "worker-only")
+	if err := os.WriteFile(entry, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := json.Marshal(map[string]string{"lab": entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_CODEX_WORKER_LAUNCHERS", string(approved))
 	db, _, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), managerchat.Config{})
 	chatRequest(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[
 		{"id":"alternate","profile":"codex","model":"alt-worker","launcher":"lab"},
