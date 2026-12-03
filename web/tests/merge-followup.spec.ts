@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { startConversationFixture } from './conversation-fixture.mjs'
 
-async function mergeFixture(request: APIRequestContext, provider: 'gitlab' | 'gerrit' = 'gitlab') {
+async function mergeFixture(request: APIRequestContext, provider: 'gitlab' | 'gerrit' = 'gitlab', { disableDispatch = false } = {}) {
   const root = fileURLToPath(new URL('../../', import.meta.url))
   const dir = await mkdtemp(join(tmpdir(), 'pmc-merge-followup-'))
   const token = 'merge-followup-test-token'
@@ -56,7 +56,7 @@ async function mergeFixture(request: APIRequestContext, provider: 'gitlab' | 'ge
     : { PMC_GITLAB_URL: source, PMC_GITLAB_DISCOVERY: 'false' }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PMC_')))
   const app = spawn(join(root, 'bin/pmc-server'), ['--listen', '127.0.0.1:0', '--db', join(dir, 'pmc.db'), '--web-dir', join(root, 'web/dist')], {
-    env: { ...env, ...conversation.env, ...sourceEnv, PMC_API_TOKEN: token,
+    env: { ...env, ...conversation.env, ...sourceEnv, PMC_API_TOKEN: token, PMC_RUNTIME_DISABLED: disableDispatch ? '1' : '0',
       PMC_SCM_WATCH_INTERVAL: '1h', PMC_HC_BIN: join(dir, 'unavailable-hc') },
     stdio: ['ignore', 'ignore', 'pipe'],
   })
@@ -112,6 +112,75 @@ async function mergeFixture(request: APIRequestContext, provider: 'gitlab' | 'ge
     throw error
   }
 }
+
+test('the real proactive review endpoint shows a merged MR on its Work until a human records the next arrangement', async ({ page, request }) => {
+  test.setTimeout(45_000)
+  // Keep the existing merge-receipt dispatcher idle while testing the independent read path.
+  const fixture = await mergeFixture(request, 'gitlab', { disableDispatch: true })
+  const { base, mrURL, post, get, login } = fixture
+  const path = '/overview/proactive-review'
+  const readOnRefresh = () => page.waitForResponse(response =>
+    response.url() === base + '/api/v1' + path && response.request().method() === 'GET' && response.ok())
+  try {
+    const work = await post('/work', { title: '合入后的示例验证', continuation_md: '等待 MR 合入：' + mrURL })
+    const artifact = await post('/artifacts', { uri: mrURL, title: '示例 MR', work_id: work.id, relation: 'produces' })
+    const detail = '/artifacts/' + artifact.id
+    await post(detail + '/refresh', {})
+    await expect.poll(async () => (await get(detail)).delivery.merge, { timeout: 12_000 }).toBe('open')
+    const schedule = await post('/schedules', { target_kind: 'work', target: work.id, when_gitlab_merged: artifact.id })
+    expect(await get('/schedules/' + schedule.id)).toMatchObject({
+      state: 'active', timing_kind: 'gitlab_merged', timing_spec: artifact.id, target_kind: 'work', target: work.id,
+    })
+    const mergedAt = new Date().toISOString()
+    fixture.merge(mergedAt)
+    await post(detail + '/refresh', {})
+    await expect.poll(async () => {
+      const mr = await get(detail)
+      return [mr.sync_status, mr.delivery.merge, Date.parse(mr.snapshot.merged_at)]
+    }, { timeout: 12_000 }).toEqual(['synced', 'merged', Date.parse(mergedAt)])
+
+    async function expectOriginalWorkOnly() {
+      expect((await get('/work')).items.map((item: { id: string }) => item.id)).toEqual([work.id])
+      expect((await get('/runs')).items).toEqual([])
+    }
+    await expectOriginalWorkOnly()
+    await login(page, '/#/overview')
+    await expect(page.getByRole('region', { name: '首页工作视图' }).getByText(work.title, { exact: true })).toBeVisible()
+    await expect.poll(async () => (await get(path)).items, { timeout: 12_000 }).toHaveLength(1)
+    const expected = await get(path)
+    const [suggestion] = expected.items
+    expect(suggestion).toMatchObject({ kind: 'gitlab_merge_wait_satisfied', id: expect.stringMatching(/\S/),
+      work_id: work.id, work_title: work.title, schedule_id: schedule.id, artifact_id: artifact.id,
+      evidence_url: mrURL, reason: expect.stringMatching(/\S/) })
+    expect(Date.parse(suggestion.merged_at)).toBe(Date.parse(mergedAt))
+    const shown = readOnRefresh()
+    await page.reload()
+    expect((await (await shown).json()).items).toEqual(expected.items)
+    const section = page.getByRole('region', { name: '建议安排后续验证' })
+    await expect(section.getByRole('listitem')).toHaveCount(1)
+    await expect(section.getByText(suggestion.reason, { exact: true })).toBeVisible()
+    await expect(section.locator('time')).toHaveAttribute('datetime', suggestion.merged_at)
+    await expect(section.getByRole('link', { name: /查看 MR/ })).toHaveAttribute('href', mrURL)
+    await section.getByRole('button', { name: /打开原工作/ }).click()
+    await expect(page).toHaveURL(base + '/#/overview/work/' + work.id)
+    const card = page.getByRole('dialog', { name: '工作详情' })
+    await expect(card.getByRole('heading', { name: work.title, exact: true })).toBeVisible()
+    await card.getByRole('button', { name: '编辑工作', exact: true }).click()
+    const arrangement = '验证负责人已接手，将在预览环境核对示例。'
+    await card.getByLabel('接续摘要').fill(arrangement)
+    await card.getByRole('button', { name: '保存修改', exact: true }).click()
+    await expect.poll(async () => (await get('/work/' + work.id)).continuation_md).toBe(arrangement)
+    await page.getByRole('button', { name: '关闭详情' }).click()
+    const withdrawn = readOnRefresh()
+    await page.reload()
+    expect((await (await withdrawn).json()).items).toEqual([])
+    await expect(page.getByRole('region', { name: '首页工作视图' }).getByText(work.title, { exact: true })).toBeVisible()
+    await expect(section).toHaveCount(0)
+    await expectOriginalWorkOnly()
+  } finally {
+    await fixture.close()
+  }
+})
 
 test('Web, CLI and Manager can wait once for a linked GitLab MR and trace the receipt to its Work', async ({ page, request }) => {
   const fixture = await mergeFixture(request)

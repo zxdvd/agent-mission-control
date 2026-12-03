@@ -28,6 +28,10 @@
 .overview-batch-check { align-items: flex-start; color: var(--text); gap: 7px; font-size: 13px; }
 .overview-batch-row .overview-decision-fields { padding: 8px 0 0 21px; }
 .overview-batch .overview-form-actions { margin-top: 8px; }
+.home-verification-suggestions { margin-bottom: 18px; }
+.home-verification-suggestions ul { margin: 0; padding: 0; list-style: none; }
+.home-verification-suggestions li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; overflow-wrap: anywhere; }
+.home-verification-suggestions li > .grow { flex: 1 1 16rem; min-width: 0; }
 .home-resume { margin-bottom: 18px; }
 .home-resume-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--r); }
 .home-resume-row { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }

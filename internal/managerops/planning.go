@@ -5,6 +5,7 @@ func overviewOperations() []Operation {
 		{Name: "get_health", Description: "Check PMC database availability", Method: get, Route: "/healthz"},
 		{Name: "get_diagnostics", Description: "Read PMC server, SCM and runtime diagnostics", Method: get, Route: "/doctor"},
 		{Name: "get_overview", Description: "Read the current workspace overview", Method: get, Route: "/overview", Query: map[string]Field{"limit": page["limit"]}},
+		{Name: "get_proactive_review", Description: "Read current evidence-backed suggestions for explicitly awaited GitLab merges", Method: get, Route: "/overview/proactive-review"},
 		{Name: "get_work_desk", Description: "Read operational work queues and attention counts", Method: get, Route: "/overview/desk", Query: map[string]Field{
 			"state": operationalState, "limit": page["limit"], "offset": intField,
 			"focus_offset": described(intField, "Offset into committed entries in active weekly plans"),

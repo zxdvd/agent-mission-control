@@ -33,6 +33,10 @@ func Register(router chi.Router, db *sql.DB, watch ...WatchMatchers) {
 		watches = watch[0]
 	}
 	id := func(r *http.Request) string { return chi.URLParam(r, "id") }
+	router.Get("/overview/proactive-review", func(w http.ResponseWriter, r *http.Request) {
+		items, err := readProactiveReview(r.Context(), db)
+		reply(w, http.StatusOK, map[string]any{"items": items}, err)
+	})
 	router.Get("/runs", func(w http.ResponseWriter, r *http.Request) {
 		values := r.URL.Query()
 		filter, args := addListFilters(" FROM runs WHERE 1=1", nil, values,

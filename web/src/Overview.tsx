@@ -1,10 +1,11 @@
 import { useEffect, useId, useState } from 'react'
 import type { ReactNode } from 'react'
-import { api, Icon, useApp, useData } from './shared'
+import { api, APIError, Icon, useApp, useData } from './shared'
 import type { Row } from './shared'
 import { BatchDecisions } from './overview-forms'
 import { artifactRef, coverageFor, ReviewNext, DeliveryLabel, reviewOptions } from './delivery-ui'
 import { useDiscoveryStatus } from './delivery-sources'
+import { safeExternal } from './RichText'
 import type { Artifact, Coverage, DeliveryScope } from './delivery-ui'
 import { retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
@@ -45,6 +46,17 @@ type Focus = {
   target_type: string
   target_id: string
   work_status?: string
+}
+type VerificationSuggestion = {
+  id: string
+  kind: string
+  work_id: string
+  work_title: string
+  schedule_id: string
+  artifact_id: string
+  evidence_url: string
+  merged_at: string
+  reason: string
 }
 type Desk = {
   items: WorkRow[]
@@ -290,6 +302,33 @@ function WorkFact({ item }: { item: WorkRow }) {
   </>
 }
 
+function VerificationSuggestions({ rows }: { rows?: VerificationSuggestion[] }) {
+  const { open } = useApp()
+  const items = new Map<string, VerificationSuggestion>()
+  for (const row of rows ?? []) {
+    const href = safeExternal(row.evidence_url)
+    if (row.kind === 'gitlab_merge_wait_satisfied' && row.id && row.work_id && row.work_title && row.reason && href && timeText(row.merged_at)) {
+      items.set(row.id, { ...row, evidence_url: href })
+    }
+  }
+  if (!items.size) return null
+  return <HomeSection title="建议安排后续验证" className="home-verification-suggestions">
+    <ul className="panel" role="list">
+      {[...items.values()].map(item => <li className="panel-row" key={item.id}>
+        <div className="grow">
+          <strong className="home-primary">{item.work_title}</strong>
+          <div className="small muted">{item.reason}</div>
+          <time className="tiny muted" dateTime={item.merged_at}>合入于 {timeText(item.merged_at)}</time>
+        </div>
+        <div className="row">
+          <a className="link" href={item.evidence_url} target="_blank" rel="noreferrer" aria-label={'查看 MR · ' + item.work_title}>查看 MR <Icon name="external" size="sm" /></a>
+          <button type="button" className="link" onClick={() => open('work', item.work_id)} aria-label={'打开原工作 · ' + item.work_title}>打开原工作 <Icon name="chevron" size="sm" /></button>
+        </div>
+      </li>)}
+    </ul>
+  </HomeSection>
+}
+
 function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
   const { open } = useApp()
   if (!rows?.length) return null
@@ -495,6 +534,15 @@ export function Overview() {
   const focusOffset = /^\d+$/.test(rawFocusOffset) && Number.isSafeInteger(Number(rawFocusOffset)) ? Number(rawFocusOffset) : 0
   const deskPath = focusOffset ? '/overview/desk?focus_offset=' + focusOffset : '/overview/desk'
   const desk = useData(deskPath, (signal) => api<Desk>(deskPath, { signal }))
+  const reviewPath = '/overview/proactive-review'
+  const review = useData(reviewPath, async signal => {
+    try {
+      return await api<Page<VerificationSuggestion>>(reviewPath, { signal })
+    } catch (error) {
+      if (error instanceof APIError && error.status === 404) return null
+      throw error
+    }
+  })
   const filteredWork = useData('overview-work:' + work + ':' + limit + ':' + isDelivery, (signal) =>
     isDelivery || (work === 'all' && !expanded) ? Promise.resolve(undefined) :
       readDeskPages(work, limit, signal))
@@ -504,6 +552,8 @@ export function Overview() {
   useDiscoveryStatus(() => { summary.reload(); if (isDelivery) delivery.reload() })
   const highlights = useData('overview-highlights', (signal) => api<Page>('/highlights?limit=3', { signal }))
   const reloadDesk = desk.reload
+  const reloadReview = review.reload
+  const supportsReview = review.data !== null
   const reloadWork = filteredWork.reload
   const effectiveFocusOffset = desk.data?.focus_offset
   useEffect(() => {
@@ -516,10 +566,11 @@ export function Overview() {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return
       reloadDesk()
+      if (supportsReview) reloadReview()
       if (!isDelivery && (work !== 'all' || expanded)) reloadWork()
     }, 10000)
     return () => window.clearInterval(timer)
-  }, [expanded, isDelivery, reloadDesk, reloadWork, work])
+  }, [expanded, isDelivery, reloadDesk, reloadReview, reloadWork, supportsReview, work])
 
   function showWork(filter: WorkState) {
     setExpansion({ key: '', limit: 8 })
@@ -564,6 +615,7 @@ export function Overview() {
     <h1 className="overview-sr">工作总览</h1>
     <AttentionSection count={desk.error ? undefined : desk.data?.attention_count} />
     <HumanDelivery summary={summary} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
+    <VerificationSuggestions rows={review.error ? undefined : review.data?.items} />
     <ResumeSection rows={desk.data?.resume} />
     <div className="home-desk-layout">
       <section className="home-section home-desk" aria-label="首页工作视图">
