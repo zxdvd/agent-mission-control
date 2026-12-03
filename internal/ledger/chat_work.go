@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 )
 
 // ReadChatWork loads the authoritative Work state within the turn transaction.
@@ -79,4 +80,14 @@ func ReviseChatWork(ctx context.Context, tx *sql.Tx, id, instructions string, pa
 func SaveWorkContinuation(ctx context.Context, tx *sql.Tx, id, next string, revision int) error {
 	_, err := saveWorkInTx(ctx, tx, id, workInput{Continuation: &next, ExpectedRevision: &revision})
 	return err
+}
+
+// CreateChatWorkDraft preserves the validated create_work fields in the turn transaction.
+func CreateChatWorkDraft(ctx context.Context, tx *sql.Tx, project string, draft json.RawMessage) (Work, error) {
+	var in workInput
+	if err := strictJSON(draft, &in); err != nil {
+		return Work{}, err
+	}
+	in.MissionID = &project
+	return saveWorkInTx(ctx, tx, "", in)
 }

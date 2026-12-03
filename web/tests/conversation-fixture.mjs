@@ -15,6 +15,12 @@ function decision(input) {
   const gerritWait = input.message.text.match(/^请在 Gerrit CR (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)
   if (gerritWait) return domainAction('create_schedule', { body: { target_kind: 'work', target: gerritWait[2], when_gerrit_merged: gerritWait[1] } })
   switch (input.message.text) {
+    case '有 Work 就复用，没有就在纸带项目新建一张，关联当前 CR 并保存下一步核对门禁。仅观察，不派 Worker。':
+      if (!input.artifact_for_work) return domainAction('get_artifact', { path: { id: input.current_focus.id } })
+      if (input.artifact_for_work.id !== input.current_focus.id) throw new Error('Wrong delivery in preliminary read')
+      return domainAction('create_work', { body: { title: '纸带观察', mission_id: '纸带项目', continuation_md: '核对门禁' } })
+    case '在纸带项目创建一张 Work，关联当前 CR，保存下一步核对门禁，不派 Worker。':
+      return domainAction('create_work', { body: { title: '纸带门禁核对', mission_id: '纸带项目', continuation_md: '核对门禁' } })
     case '这个项目怎么整理？先给一条可应用的建议。': {
       if (!input.operation_result) return domainAction('list_project_work_groups', { path: { id: input.current_focus.id } })
       const { work, groups } = input.operation_result.result

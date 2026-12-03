@@ -16,6 +16,9 @@ import (
 // ApplyAction saves a typed Manager decision through the mission or execution
 // ledger in the same transaction as the accepted chat turn.
 func ApplyAction(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
+	if decision.artifactWorkDraft != nil {
+		return recordArtifactWork(ctx, tx, input, decision.artifactWorkDraft)
+	}
 	if decision.Kind == CreateProjectDecision {
 		return createChatProject(ctx, tx, decision)
 	}

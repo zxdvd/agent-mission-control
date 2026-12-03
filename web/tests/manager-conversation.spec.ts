@@ -445,6 +445,48 @@ test('an open artifact appears as a removable message attachment and the next tu
   expect(followup).not.toHaveProperty('focus')
 })
 
+test('recording a Work from the delivery drawer opens the card linked to that CR', async ({ page, request }) => {
+  const project = await request.post('/api/v1/missions', { headers, data: { kind: 'project', title: '纸带项目' } })
+  expect(project.ok(), await project.text()).toBeTruthy()
+  const projectID = (await project.json()).id
+  const uri = 'https://gerrit.example.invalid/c/paper/+/136'
+  const source = await request.post('/api/v1/artifacts', { headers, data: { title: '纸带提交', uri } })
+  expect(source.ok(), await source.text()).toBeTruthy()
+  const artifactID = (await source.json()).id
+  await connect(page, `/#/delivery/artifact/${artifactID}`)
+  await page.getByRole('dialog', { name: '产物详情' }).getByRole('button', { name: '打开 Manager Chat' }).click()
+  const chat = page.getByRole('dialog', { name: 'Manager Chat' })
+  await expect(chat.getByText(artifactID, { exact: true })).toBeVisible()
+  const message = '在纸带项目创建一张 Work，关联当前 CR，保存下一步核对门禁，不派 Worker。'
+  await chat.getByRole('textbox', { name: 'Manager 消息' }).fill(message)
+  await chat.getByRole('button', { name: '发送消息', exact: true }).click()
+  const receipt = chat.getByRole('article', { name: message })
+  await expect(receipt).toContainText('下一步：核对门禁')
+  const sourceAfter = await request.get('/api/v1/artifacts/' + artifactID, { headers })
+  const { work } = await sourceAfter.json()
+  expect(work).toHaveLength(1)
+  expect(work[0].relation).toBe('reference')
+  const workID = work[0].work_id
+  await receipt.getByRole('button', { name: '查看工作', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '工作详情' })).toBeVisible()
+  expect(new URL(page.url()).hash).toContain('/work/' + workID)
+  const card = await request.get('/api/v1/work/' + workID, { headers })
+  expect(await card.json()).toMatchObject({ id: workID, mission_id: projectID, continuation_md: '核对门禁',
+    artifacts: [expect.objectContaining({ artifact_id: artifactID, uri })] })
+  await page.goto(`/#/delivery/artifact/${artifactID}`)
+  await expect(chat.getByText(artifactID, { exact: true })).toBeVisible()
+  const conditional = '有 Work 就复用，没有就在纸带项目新建一张，关联当前 CR 并保存下一步核对门禁。仅观察，不派 Worker。'
+  await chat.getByRole('textbox', { name: 'Manager 消息' }).fill(conditional)
+  await chat.getByRole('button', { name: '发送消息', exact: true }).click()
+  await expect(chat.getByRole('article', { name: conditional })).toContainText('已复用工作「纸带门禁核对」')
+  const updated = await request.get('/api/v1/artifacts/' + artifactID, { headers })
+  expect((await updated.json()).work).toEqual(work)
+  const projectWork = await request.get('/api/v1/work?mission_id=' + projectID, { headers })
+  expect((await projectWork.json()).items.map((row: {id: string}) => row.id)).toEqual([workID])
+  const runs = await request.get('/api/v1/runs?target_kind=work&target=' + workID, { headers })
+  expect((await runs.json()).items).toHaveLength(0)
+})
+
 test('earlier pages prepend once and their live Work card updates without resending', async ({ page, request }) => {
   const work = await request.post('/api/v1/work', { headers, data: { title: '分页后的后台工作' } })
   expect(work.ok(), await work.text()).toBeTruthy()

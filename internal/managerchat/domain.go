@@ -165,6 +165,13 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 	if err != nil {
 		return s.rejectDomain(ctx, current, action, "I need valid arguments for this operation. "+err.Error(), "这项操作缺少有效参数。 "+err.Error(), "")
 	}
+	if operation.Name == "create_work" && requestsArtifactWork(input) {
+		err := s.finish(ctx, current, input, Decision{Kind: CreateWorkDecision, artifactWorkDraft: body})
+		if err != nil {
+			return s.fail(ctx, current, publicFailure(err, "artifact_work_not_saved", "工作、交付关联和下一步未能一起保存；本次写入已回滚。"))
+		}
+		return nil
+	}
 	if operation.Name == "create_mission" {
 		var project struct{ Kind, Title string }
 		if json.Unmarshal(body, &project) == nil && project.Kind == "project" {
@@ -387,6 +394,11 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 		result = filterPrivateResult(result)
 	}
 	action.Refs = collectDomainResultReferences(operation, result, action.Refs)
+	if summary != nil && operation.Name == "get_artifact" && requestsArtifactWork(summary.Reasoning) && observationOnly.MatchString(current.Request.Text) {
+		// A detail read is only the first part of this request. Accept at most one
+		// non-dispatching write decision; never report the read as the whole task.
+		return s.recordAfterArtifactRead(ctx, workCtx, current, summary.Reasoning, result)
+	}
 	if summary != nil {
 		if selected := verifiedWorkFocus(summary.Call, result, current.Request.Text); selected != nil {
 			if current.focus == nil || *current.focus != *selected {

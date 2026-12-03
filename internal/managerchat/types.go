@@ -87,6 +87,8 @@ type Turn struct {
 }
 
 type ReasoningInput struct {
+	ArtifactForWork json.RawMessage `json:"artifact_for_work,omitempty"`
+
 	TurnID        string          `json:"turn_id"`
 	Message       Request         `json:"message"`
 	History       []Turn          `json:"history"`
@@ -124,6 +126,8 @@ type Decision struct {
 	ModelReason  string            `json:"model_reason,omitempty"`
 	Operation    *managerops.Input `json:"-"`
 	projectDraft json.RawMessage
+
+	artifactWorkDraft json.RawMessage
 }
 
 type Links struct {

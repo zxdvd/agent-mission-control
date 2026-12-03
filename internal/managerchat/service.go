@@ -174,6 +174,13 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
 	}
+	if requestsArtifactWork(input) && observationOnly.MatchString(input.Message.Text) {
+		current.focus = input.CurrentFocus
+		if decision.Kind != DomainDecision || decision.Operation == nil ||
+			(decision.Operation.Name != "create_work" && decision.Operation.Name != "get_artifact") {
+			return true, s.incompleteArtifactWork(ctx, current)
+		}
+	}
 	if decision.Kind == DomainDecision {
 		current.focus = input.CurrentFocus
 		return true, s.handleDomain(ctx, reasonCtx, current, input, decision)
