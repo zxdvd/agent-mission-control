@@ -8,6 +8,7 @@ import {
   textError, timing, useExecutionProjects, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
+import { WorkInstruction, managerComposerKey } from './WorkInstruction'
 import { FeishuPairing } from './Feishu'
 import { FeishuSettings, SCMSettings } from './IntegrationSettings'
 import { ModelSettings } from './ModelSettings'
@@ -867,21 +868,20 @@ export function Settings() {
       </section>
       <SCMSettings key={`scm:${authRevision}`} />
       <FeishuSettings key={`feishu:${authRevision}`} />
+      {panel === 'feishu-pairing' && <FeishuPairing key={authRevision} />}
     </div>
   </>
 }
 
-function useManagerSession(enabled: boolean, visible: boolean, watchUnread: boolean) {
+function useManagerSession(enabled: boolean, visible: boolean, watchUnread: boolean, workID?: string) {
   const { authRevision, refresh } = useApp()
-  const history = useManagerConversation(enabled, visible, watchUnread)
-  const projects = useExecutionProjects(enabled)
-  const modelSettings = useModelSettings(enabled)
+  const history = useManagerConversation(enabled, visible, watchUnread, workID)
+  const projects = useExecutionProjects(enabled && !workID)
+  const modelSettings = useModelSettings(enabled && !workID)
   const [draft, setDraft] = useState('')
   const [profile, setProfile] = useState<ModelProfile | ''>('')
   const [model, setModel] = useState(() => modelDraftFrom())
-  const [cwd, setCwd] = useState('')
   const [projectID, setProjectID] = useState('')
-  const [independent, setIndependent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [optionsOpen, setOptionsOpen] = useState(false)
@@ -924,17 +924,11 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
       setError('消息最多 8,000 字符。')
       return
     }
-    const directory = cwd.trim()
-    if (directory && !directory.startsWith('/')) {
-      setError('请填写运行主机上的绝对目录，或留空使用默认目录。')
-      return
-    }
     const body = {
-      text, profile, cwd: directory,
+      text, profile,
       ...modelDispatchFields(model),
       ...(focus ? { focus } : {}),
       ...(projectID ? { project_id: projectID } : {}),
-      ...(independent ? { independent: true } : {}),
     }
     const payload = JSON.stringify(body)
     const id = attempts.current.get(payload) ?? requestID()
@@ -947,7 +941,6 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
       localRequests.current.add(id)
       history.record(turn)
       setDraft('')
-      setIndependent(false)
       setModel(previous => ({ ...previous, model_reason: '' }))
       attempts.current.delete(payload)
       setSubmissionRevision(count => count + 1)
@@ -982,14 +975,14 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
     }
   }
 
-  return { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel, cwd, setCwd, independent, setIndependent,
+  return { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel,
     busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision, confirmation, confirm, confirmed, browserActions, setBrowserActions }
 }
 
 const ManagerContext = createContext<ReturnType<typeof useManagerSession> | null>(null)
 
-export function ManagerSession({ enabled, visible, watchUnread, children }: { enabled: boolean; visible: boolean; watchUnread: boolean; children: ReactNode }) {
-  const session = useManagerSession(enabled, visible, watchUnread)
+export function ManagerSession({ enabled, visible, watchUnread, workID, children }: { workID?: string; enabled: boolean; visible: boolean; watchUnread: boolean; children: ReactNode }) {
+  const session = useManagerSession(enabled, visible, watchUnread, workID)
   return <ManagerContext.Provider value={session}>{children}</ManagerContext.Provider>
 }
 
@@ -1010,8 +1003,9 @@ export function ManagerLauncher({ drawer, buttonRef, onOpen }: {
   </button>
 }
 
-export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, onMinimize }: {
+export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpenDetail, onMinimize }: {
   floating?: boolean
+  workID?: string
   focus?: ManagerFocus
   onRemoveFocus?(): void
   onOpenDetail(kind: ManagerDetailKind, id: string, tab?: DetailTab): void
@@ -1020,7 +1014,7 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
   const { navigate } = useApp()
   const session = useContext(ManagerContext)
   if (!session) throw new Error('Manager session is missing')
-  const { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel, cwd, setCwd, independent, setIndependent,
+  const { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel,
     busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision, confirmation, confirm, confirmed, browserActions, setBrowserActions } = session
   const applyBrowserAction = useBrowserAction(onOpenDetail)
   useEffect(() => {
@@ -1055,22 +1049,8 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
         <ProjectSelect value={projectID} onChange={setProjectID} projects={projects.data} disabled={busy} />
       </label>
       {projects.error && <div className="operations-field-wide"><State error={projects.error} retry={projects.reload} /></div>}
-      <label className="form-row operations-field-wide"><span>运行主机目录</span>
-        <input aria-label="运行主机目录" value={cwd} onChange={event => setCwd(event.target.value)} disabled={busy} autoComplete="off"
-          aria-describedby="manager-directory-help" placeholder="可留空，使用默认目录" />
-        <span className="source-note" id="manager-directory-help">留空时使用{project?.default_cwd
-          ? <>项目默认目录 <code>{project.default_cwd}</code></>
-          : projectID && !project ? '项目默认目录或执行主机的默认目录' : '执行主机的默认目录'}。</span>
-      </label>
     </div>
     <ModelOptions draft={model} change={setModel} settings={modelSettings} profile={profile || 'dsh'} disabled={busy} />
-    <div className="operations-manager-mode">
-      <label className="operations-check"><input className="check" type="checkbox" checked={independent} disabled={busy}
-        aria-describedby="manager-delegation-scope" onChange={event => setIndependent(event.target.checked)} /> 新建独立委托</label>
-      <span className="muted" id="manager-delegation-scope">{independent
-        ? '若本条消息需要发起工作，请按独立委托处理。'
-        : 'Manager 根据本条消息和当前工作判断是否需要委托。'}</span>
-    </div>
   </>
   const composer = <form className="chat-composer" onSubmit={event => void submit(event, focus)}>
     {focus && <div className="tag manager-focus-chip"><span>关联{managerFocusLabel[focus.kind]} · <code>{focus.id}</code></span>
@@ -1078,24 +1058,12 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
     </div>}
     <textarea aria-label="Manager 消息" data-autofocus={focusComposer || undefined} placeholder="查询记录、操作工作区或发起委托…"
       value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required
-      onKeyDown={event => {
-        if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
-            event.altKey || event.metaKey || event.shiftKey) return
-        event.preventDefault()
-        const input = event.currentTarget
-        if (event.ctrlKey) {
-          input.setRangeText('\n', input.selectionStart, input.selectionEnd, 'end')
-          setDraft(input.value)
-        } else if (!event.repeat && !busy && draft.trim()) {
-          input.form?.requestSubmit()
-        }
-      }} />
+      onKeyDown={event => managerComposerKey(event, setDraft, () => event.currentTarget.form?.requestSubmit())} />
     {floating ? <details className="manager-float-options" open={optionsOpen}
       onToggle={event => setOptionsOpen(event.currentTarget.open)}>
       <summary>执行选项{profile && <span className="muted"> · {profileOf({ profile })}</span>}
         {projectID && <span className="muted"> · {project?.title ?? projectID}</span>}
         {(model.model_preset || model.model) && <span className="muted"> · {model.model_preset || model.model}</span>}
-        {cwd.trim() && <span className="muted"> · 自定义目录</span>}{independent && <span className="muted"> · 独立委托</span>}
       </summary>
       <div className="manager-float-options-fields">{options}</div>
     </details> : options}
@@ -1130,9 +1098,9 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
       {minimize}
     </PageHeader>
     <div className="chat-layout">
+      {workID && <button className="link" onClick={() => onOpenDetail('work', workID)}>关联工作 · {workID}</button>}
       {conversation}
-      {composer}
-      <FeishuPairing profile={profile || 'dsh'} cwd={cwd} />
+      {workID ? <WorkInstruction key={workID} workID={workID} visible={history.visible} onRecord={history.record} /> : composer}
     </div>
   </>
 }

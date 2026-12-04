@@ -7,7 +7,6 @@ import type { BrowserAction, ManagerAction } from './ManagerActions'
 import { details } from './navigation'
 import type { DetailKind } from './navigation'
 
-const conversationPath = '/manager/chat?limit=30'
 export const managerMessagesPath = '/manager/chat/messages'
 const unreadPath = '/manager/chat/unread'
 const olderReadBatchSize = 8
@@ -152,7 +151,8 @@ function mergeTurns(current: Map<string, ManagerTurn>, incoming: ManagerTurn[], 
   return updated
 }
 
-export function useManagerConversation(enabled: boolean, visible: boolean, watchUnread: boolean) {
+export function useManagerConversation(enabled: boolean, visible: boolean, watchUnread: boolean, workID?: string) {
+  const conversationPath = '/manager/chat?limit=30' + (workID ? '&detail_work_id=' + encodeURIComponent(workID) : '')
   const { authRevision } = useApp()
   const unread = useManagerUnread(watchUnread)
   const headRequest = useRef<AbortSignal | null>(null)

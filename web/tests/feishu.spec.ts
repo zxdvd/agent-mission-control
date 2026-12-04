@@ -52,7 +52,8 @@ test('pairs a dedicated test chat to the chosen Manager runtime and can pause an
   status = { configured: true, enabled: true, connected: false }
   await page.getByRole('button', { name: '管理测试对话', exact: true }).click()
 
-  await page.getByLabel('执行 Runtime', { exact: true }).selectOption('codex')
+  await expect(page).toHaveURL(/#\/settings\?panel=feishu-pairing$/)
+  await page.getByRole('combobox', { name: '执行 Runtime', exact: true }).selectOption('codex')
   await page.getByLabel('运行主机目录', { exact: true }).fill(directory)
   const pairing = page.getByRole('region', { name: '飞书测试对话' })
   await expect(pairing.getByText('长连接未就绪', { exact: true })).toBeVisible()
@@ -88,4 +89,7 @@ test('pairs a dedicated test chat to the chosen Manager runtime and can pause an
   await pairing.getByRole('button', { name: '确认解除绑定', exact: true }).click()
   await expect(pairing.getByText('暂无绑定的测试对话', { exact: true })).toBeVisible()
   expect(writes[3]).toBe('7')
+  await page.goto('/#/manager?panel=feishu')
+  await expect(page).toHaveURL(/#\/settings\?panel=feishu-pairing$/)
+  await expect(pairing).toBeVisible()
 })

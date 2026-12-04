@@ -46,22 +46,26 @@ test('Work detail isolates questions, drafts, approvals and retry receipts on th
   const section = page.getByRole('region', { name: '补充指令' })
   const input = section.getByRole('textbox', { name: '补充指令' })
   const receipt = section.getByRole('status')
-  const close = page.getByRole('button', { name: '关闭详情' })
+  const close = async () => {
+    await page.goBack()
+    await page.getByRole('button', { name: '关闭详情' }).click()
+  }
   async function open(title: string) {
     await page.getByRole('button', { name: new RegExp(title) }).click()
     await expect(page.getByRole('heading', { name: title })).toBeVisible()
+    await page.getByRole('button', { name: '在 Chat 中继续' }).click()
   }
 
   await open(a.title)
   await input.fill('仅甲卡的草稿')
-  await close.click()
+  await close()
   await open(b.title)
   await expect(input).toBeEmpty()
   await input.fill('这张卡要交付什么？')
   await section.getByRole('button', { name: '询问 Manager' }).click()
   await expect(receipt).toContainText('清点乙库样单')
   await input.fill('仅乙卡的草稿')
-  await close.click()
+  await close()
   await open(a.title)
   await expect(input).toHaveValue('仅甲卡的草稿')
   await expect(receipt).toHaveCount(0)
@@ -74,11 +78,11 @@ test('Work detail isolates questions, drafts, approvals and retry receipts on th
   }, { times: 1 })
   await input.fill('这张卡要交付什么？')
   await section.getByRole('button', { name: '询问 Manager' }).click()
-  await close.click()
+  await close()
   await open(b.title)
   await expect(input).toHaveValue('仅乙卡的草稿')
   await expect(receipt).toContainText('清点乙库样单')
-  await close.click()
+  await close()
   await open(a.title)
   await expect(input).toBeDisabled()
   release()
@@ -118,7 +122,7 @@ test('Work detail isolates questions, drafts, approvals and retry receipts on th
   expect(await runs(a.id)).toHaveLength(1)
   expect(await pending(a.id)).toHaveLength(1)
   expect(await runs(b.id)).toHaveLength(0)
-  await close.click()
+  await close()
   await open(b.title)
   await expect(input).toHaveValue('仅乙卡的草稿')
   await expect(receipt).toContainText('清点乙库样单')
@@ -144,8 +148,11 @@ test('A Work keeps the instruction receipt and current execution linked to their
   const receipt = instruction.getByRole('status')
   const current = page.getByRole('group', { name: '当前执行' })
   const dispatch = async () => {
+    await page.getByRole('button', { name: '在 Chat 中继续' }).click()
     await instruction.getByRole('textbox').fill('按已批准的范围核对样单。')
     await instruction.getByRole('button', { name: '请 Worker 执行' }).click()
+    await expect(instruction.getByRole('textbox')).toBeEmpty()
+    await page.goBack()
   }
   await dispatch()
   await expect(receipt).toContainText('已安排')
@@ -161,9 +168,11 @@ test('A Work keeps the instruction receipt and current execution linked to their
   await dispatch()
   await expect(receipt).toContainText('没有重复派发')
   await openRun(page, receipt.getByRole('button', { name: /已有执行/ }), other.id)
+  await page.getByRole('button', { name: '在 Chat 中继续' }).click()
   await instruction.getByRole('textbox').fill('这张卡要交付什么？')
   await instruction.getByRole('button', { name: '询问 Manager' }).click()
   await expect(receipt).toContainText('本卡验收目标')
+  await page.goBack()
   await expect(receipt.getByRole('button')).toHaveCount(0)
   await openRun(page, currentRun, other.id)
   await post('/runs/' + other.id + '/cancel', {})
@@ -227,7 +236,7 @@ test('a settled Work receipt stays idle and refreshes when its drawer returns to
   // Supply only the historical receipt. Both tabs submit and read the new Run from PMC.
   let release!: () => void
   const delayed = new Promise<void>(resolve => { release = resolve })
-  const isReceipt = (url: URL) => url.pathname.endsWith('/manager/chat') && url.searchParams.get('detail_work_id') === work.id
+  const isReceipt = (url: URL) => url.pathname.endsWith('/manager/chat') && url.searchParams.get('detail_work_id') === work.id && url.searchParams.get('limit') === '1'
   let reads = 0
   page.on('request', req => { if (isReceipt(new URL(req.url()))) reads++ })
   await page.clock.install()
@@ -262,6 +271,7 @@ test('a settled Work receipt stays idle and refreshes when its drawer returns to
   await other.goto(path)
   const instruction = other.getByRole('region', { name: '补充指令' })
   await expect(instruction.getByRole('status')).toContainText('已结算')
+  await other.getByRole('button', { name: '在 Chat 中继续' }).click()
   await instruction.getByRole('textbox').fill('按已批准的范围核对样单。')
   await instruction.getByRole('button', { name: '请 Worker 执行' }).click()
   try {
@@ -296,6 +306,7 @@ test('the Work receipt labels the selected Worker default and links to execution
   try {
     await connect(page, '/#/work/work/' + work.id)
     const section = page.getByRole('region', { name: '补充指令' })
+    await page.getByRole('button', { name: '在 Chat 中继续' }).click()
     await section.getByRole('textbox').fill('按已批准的范围核对样单。')
     await section.getByRole('button', { name: '请 Worker 执行' }).click()
     const receipt = section.getByRole('status')
@@ -305,7 +316,7 @@ test('the Work receipt labels the selected Worker default and links to execution
     await expect(receipt).toContainText('已选 fixture-selected（角色默认预设）')
     await expect(receipt).toContainText('原卡未显示实际模型')
     await receipt.getByRole('button', { name: /本条安排的执行/ }).click()
-    await expect(page).toHaveURL(new RegExp('/run/' + run.id + '$'))
+    await expect(page).toHaveURL(new RegExp('/run/' + run.id + '(?:[?]|$)'))
     const detail = page.getByRole('dialog', { name: '执行详情' })
     await expect(detail.getByText('未知（Runtime 未报告）', { exact: true })).toBeVisible()
   } finally {
@@ -313,4 +324,28 @@ test('the Work receipt labels the selected Worker default and links to execution
     const restored = await request.patch('/api/v1' + settings, { headers, data: { ...original, revision } })
     expect(restored.ok(), await restored.text()).toBeTruthy()
   }
+})
+
+test('a Work opens its own Manager Chat without sending an instruction', async ({ page, request }) => {
+  const { post, get } = workAPI(request)
+  const work = await post('/work', { title: '核对文档目录' })
+  const sends: object[] = []
+  page.on('request', req => {
+    if (req.method() === 'POST' && req.url().endsWith('/manager/chat/messages')) sends.push(req.postDataJSON())
+  })
+  await connect(page, '/#/work/work/' + work.id)
+  const drawer = page.getByRole('dialog', { name: '工作详情' })
+  await expect(drawer.getByRole('textbox', { name: '补充指令' })).toHaveCount(0)
+  await drawer.getByRole('button', { name: '在 Chat 中继续' }).click()
+  await expect(page.getByRole('heading', { name: 'Manager Chat', exact: true })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp('detail_work_id=' + work.id))
+  await expect(page.getByRole('textbox', { name: '运行主机目录' })).toHaveCount(0)
+  await expect(page.getByRole('checkbox', { name: '新建独立委托' })).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '飞书测试对话' })).toHaveCount(0)
+  expect(sends).toEqual([])
+  await page.getByRole('textbox', { name: '补充指令' }).fill('这张卡要交付什么？')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => sends.length).toBe(1)
+  expect(sends[0]).toMatchObject({ detail_work_id: work.id, allow_dispatch: false })
+  expect((await get('/runs?target=' + work.id)).items).toHaveLength(0)
 })

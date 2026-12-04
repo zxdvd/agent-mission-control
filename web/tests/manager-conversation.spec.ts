@@ -437,7 +437,7 @@ test('an open artifact appears as a removable message attachment and the next tu
     return response.request().postDataJSON()
   }
   const first = await send('请记住当前关联产物。')
-  expect(first).toMatchObject({ focus: { kind: 'artifact', id: artifact.id }, cwd: '' })
+  expect(first).toMatchObject({ focus: { kind: 'artifact', id: artifact.id } })
   expect(first).not.toHaveProperty('project_id')
   await remove.click()
   await expect(remove).toHaveCount(0)

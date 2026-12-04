@@ -1,5 +1,5 @@
 import { createContext, useContext, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import type { ManagerTurn } from './ManagerConversation'
 import { managerMessagesPath, runInProgress, turnNeedsReply } from './ManagerConversation'
 import { modelSelectionSources } from './model-options'
@@ -45,8 +45,19 @@ function receiptRefreshAfter(page?: DetailPage) {
   if (!page || runInProgress(turn?.worker?.status)) return 5000
 }
 
-export function WorkInstruction({ workID, visible }: { workID: string; visible: boolean }) {
-  const { refresh, open } = useApp()
+export function managerComposerKey(event: KeyboardEvent<HTMLTextAreaElement>, change: (value: string) => void, send: () => void) {
+  if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+      event.altKey || event.metaKey || event.shiftKey) return
+  event.preventDefault()
+  const input = event.currentTarget
+  if (event.ctrlKey) {
+    input.setRangeText('\n', input.selectionStart, input.selectionEnd, 'end')
+    change(input.value)
+  } else if (!event.repeat && input.value.trim()) send()
+}
+
+export function WorkInstruction({ workID, visible, onRecord }: { workID: string; visible: boolean; onRecord?(turn: ManagerTurn): void }) {
+  const { refresh, open, navigate } = useApp()
   const { drafts, save } = useContext(DraftContext)!
   const draft = drafts.get(workID)
   const text = draft?.text ?? ''
@@ -74,6 +85,7 @@ export function WorkInstruction({ workID, visible }: { workID: string; visible: 
         request_id: attempt.id, detail_work_id: workID, text: text.trim(), allow_dispatch: action !== 'ask',
         ...(action === 'resume' && { require_prior_session: true }),
       })
+      onRecord?.(receipt)
       setAccepted(receipt)
       save(workID)
       refresh()
@@ -82,17 +94,20 @@ export function WorkInstruction({ workID, visible }: { workID: string; visible: 
     }
   }
 
+  const change = (value: string) => save(workID, value ? { text: value } : undefined)
   const disabled = !text.trim() || sending || pending
   return <section className="drawer-section work-instruction" aria-label="补充指令">
-    <h3><label htmlFor={'work-instruction-' + workID}>补充指令</label></h3>
-    <textarea id={'work-instruction-' + workID} rows={2} maxLength={8000} value={text}
-      disabled={sending} placeholder="询问这项工作，或写下要执行的指令" onChange={event => save(workID, event.target.value ? { text: event.target.value } : undefined)} />
-    <div className="row">
-      <button className="btn" type="button" disabled={disabled} onClick={() => void send('ask')}>询问 Manager</button>
-      <button className="btn" type="button" disabled={disabled} onClick={() => void send('execute')}>请 Worker 执行</button>
-      <button className="btn" type="button" disabled={disabled} onClick={() => void send('resume')}>仅沿用原会话执行</button>
-    </div>
-    <State error={draft?.error || readError} retry={readError ? reload : undefined} />
+    {onRecord ? <>
+      <h3><label htmlFor={'work-instruction-' + workID}>补充指令</label></h3>
+      <textarea id={'work-instruction-' + workID} rows={2} maxLength={8000} value={text}
+        disabled={sending} placeholder="询问这项工作，或写下要执行的指令" onChange={event => change(event.target.value)} onKeyDown={event => managerComposerKey(event, change, () => void send('ask'))} />
+      <div className="row">
+        <button className="btn" type="button" disabled={disabled} onClick={() => void send('ask')}>询问 Manager</button>
+        <button className="btn" type="button" disabled={disabled} onClick={() => void send('execute')}>请 Worker 执行</button>
+        <button className="btn" type="button" disabled={disabled} onClick={() => void send('resume')}>仅沿用原会话执行</button>
+      </div>
+    </> : <button type="button" className="btn" onClick={() => navigate('manager', new URLSearchParams({ detail_work_id: workID }))}>在 Chat 中继续</button>}
+    <State error={(onRecord && draft?.error) || readError} retry={readError ? reload : undefined} />
     {turn && <div role="status">
       <strong>本条指令回执{pending && ' · Manager 处理中'}</strong>
       <div className="small muted truncate" title={turn.text}>{turn.text}</div>

@@ -244,7 +244,7 @@ For a new execution, an explicit `--cwd` overrides the project's directory. A re
 
 Changing the project directory affects new dispatches and future schedule occurrences. A manual request or schedule occurrence that has already queued with a project directory keeps that directory.
 
-For a separate chat assignment, select **新建独立委托** and describe the new work. For an explicit Manager Run, use `pmc run dispatch --manager default --independent --prompt 'Describe the new task'`. This command uses the Manager slot and creates a separate execution scope, leaving any earlier missing checkpoint available for reconciliation.
+For a separate chat assignment, tell Manager Chat explicitly that the new work is a separate assignment. For an explicit Manager Run, use `pmc run dispatch --manager default --independent --prompt 'Describe the new task'`. This command uses the Manager slot and creates a separate execution scope, leaving any earlier missing checkpoint available for reconciliation.
 
 For an older Run that ended without a checkpoint, open its execution detail or use `pmc run get RUN_ID --json`. On the original host, PMC can recover a recorded connection error if the matching Codex session log is still available. The `historical_review` field lists any project creation attributed to that Run. To retire a mistaken dispatch, cancel the associated Work and reconcile the Run after confirming it is inactive. Leave retry off to preserve the original input without scheduling it again. If a retained input is still eligible later, open the original Run and choose **重新入队保留输入**. PMC checks the input’s current event, schedule revision, and owner before requeuing it.
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, Icon, State, useApp, useData, write } from './shared'
 import { Tag, stamp, textError } from './operations-ui'
@@ -35,8 +35,10 @@ export function FeishuStatusTag({ status }: { status?: Status }) {
   return <Tag>{status.configured ? '接入已停用' : '接入未配置'}</Tag>
 }
 
-export function FeishuPairing({ profile, cwd }: { profile: Profile; cwd: string }) {
-  const { notify, query } = useApp()
+export function FeishuPairing() {
+  const { notify } = useApp()
+  const [profile, setProfile] = useState<Profile>('dsh')
+  const [cwd, setCwd] = useState('')
   const status = useFeishuStatus()
   const bindings = useData('/feishu/bindings', signal => api<{ items: Binding[] }>('/feishu/bindings', { signal }))
   const [label, setLabel] = useState('')
@@ -45,14 +47,8 @@ export function FeishuPairing({ profile, cwd }: { profile: Profile; cwd: string 
   const [confirm, setConfirm] = useState('')
   const [error, setError] = useState('')
   const heading = useId()
-  const panel = useRef<HTMLElement>(null)
   const available = status.data?.configured && status.data.enabled && !status.error
-  const wantsPanel = query.get('panel') === 'feishu'
   const { data: bindingPage, reload: reloadBindings } = bindings
-
-  useEffect(() => {
-    if (wantsPanel) panel.current?.scrollIntoView({ block: 'start' })
-  }, [wantsPanel])
 
   useEffect(() => {
     if (!pairing || !available) return
@@ -141,7 +137,7 @@ export function FeishuPairing({ profile, cwd }: { profile: Profile; cwd: string 
     }
   }
 
-  return <section className="panel operations-feishu" aria-labelledby={heading} ref={panel}>
+  return <section className="panel operations-feishu" aria-labelledby={heading} id="settings-panel-feishu-pairing">
     <div className="panel-head">
       <div className="row"><Icon name="chat" /><h3 id={heading}>飞书测试对话</h3>
         <FeishuStatusTag status={status.error ? undefined : status.data} /></div>
@@ -150,12 +146,16 @@ export function FeishuPairing({ profile, cwd }: { profile: Profile; cwd: string 
     <div className="panel-row">
       <State loading={status.loading} error={error || status.error || status.data?.error} />
       <form className="operations-feishu-pair" onSubmit={generate}>
+        <label className="form-row"><span>执行 Runtime</span><select value={profile} onChange={e => setProfile(e.target.value as Profile)}>
+          <option value="dsh">DSH Headless</option><option value="codex">Codex · Herdr Core</option>
+        </select></label>
+        <label className="form-row"><span>运行主机目录</span><input value={cwd} onChange={e => setCwd(e.target.value)} /></label>
         <label className="form-row"><span>测试对话名称</span>
           <input value={label} onChange={event => setLabel(event.target.value)} disabled={!available || pending} required />
         </label>
         <button type="submit" className="btn primary" disabled={!available || !bindingPage || !label.trim() || pending}>生成配对命令</button>
       </form>
-      <p className="source-note operations-preserve">默认 Manager · {profileName(profile)} · {cwd.trim() || '执行主机默认目录'}。配对使用网页委托表单中的 Runtime 和显式填写的目录。</p>
+      <p className="source-note operations-preserve">默认 Manager · {profileName(profile)} · {cwd.trim() || '执行主机默认目录'}。</p>
       {status.data?.connected === false && <p className="source-note">长连接就绪后，PMC 才能收到配对命令。</p>}
       {pairing && available && <div className="operations-feishu-code">
         <p className="source-note">在专用飞书测试对话中发送一次此命令。有效期至 {stamp(pairing.expires_at)}。</p>

@@ -38,7 +38,6 @@ test('creates a real schedule and pauses and resumes it', async ({ page, request
 
 test('keeps Manager execution options and reuses the message receipt across a connection failure', async ({ page, request }) => {
   const message = '核对今日日志并登记实际结果'
-  const directory = '/workspace/pmc-manager-test'
   const submissions: { text: string; profile: string; cwd?: string; request_id: string }[] = []
   const failure = '暂时无法保存消息'
   await page.route('**/api/v1/manager/chat/messages', async route => {
@@ -60,21 +59,16 @@ test('keeps Manager execution options and reuses the message receipt across a co
   await expect(profile).toHaveValue('')
   await draft.fill(message)
   await profile.selectOption('codex')
-  await cwd.fill('relative/project')
-  await send.click()
-  await expect(page.getByText('请填写运行主机上的绝对目录，或留空使用默认目录。')).toBeVisible()
-  expect(submissions).toHaveLength(0)
-  await cwd.fill(directory)
+  await expect(cwd).toHaveCount(0)
   await send.click()
   await expect(page.getByText(failure, { exact: true })).toBeVisible()
   await expect(draft).toHaveValue(message)
   await expect(profile).toHaveValue('codex')
-  await expect(cwd).toHaveValue(directory)
   await send.click()
   await expect(draft).toHaveValue('')
   await expect(page.getByRole('article', { name: message, exact: true })).toHaveCount(1)
   expect(submissions).toHaveLength(2)
-  expect(submissions[0]).toMatchObject({ text: message, profile: 'codex', cwd: directory })
+  expect(submissions[0]).toMatchObject({ text: message, profile: 'codex' })
   expect(submissions[1].request_id).toBe(submissions[0].request_id)
   expect(submissions[0]).not.toHaveProperty('project_id')
   const history = await request.get('/api/v1/manager/chat?limit=30', { headers })

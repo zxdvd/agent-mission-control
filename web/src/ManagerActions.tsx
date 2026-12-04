@@ -41,7 +41,7 @@ function ActionForm({ form }: { form: ManagerAction['form'] }) {
     case 'feishu-settings': return <button className="btn small" type="button"
       onClick={() => navigate('settings', new URLSearchParams({ panel: 'feishu', edit: '1' }))}>打开飞书配置 <Icon name="chevron" size={13} /></button>
     case 'feishu-pairing': return <button className="btn small" type="button"
-      onClick={() => navigate('manager', new URLSearchParams({ panel: 'feishu' }))}>打开飞书配对表单 <Icon name="chevron" size={13} /></button>
+      onClick={() => navigate('settings', new URLSearchParams({ panel: 'feishu-pairing' }))}>打开飞书配对表单 <Icon name="chevron" size={13} /></button>
   }
   return null
 }

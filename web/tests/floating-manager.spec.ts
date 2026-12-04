@@ -14,7 +14,7 @@ async function connect(page: Page, route = '/#/overview') {
   await expect(login).toBeHidden()
 }
 
-test('Manager uses an explicitly selected project across both chat surfaces and accepts a cwd override', async ({ page, request }) => {
+test('Manager uses an explicitly selected project across both chat surfaces', async ({ page, request }) => {
   async function mission(kind: string, title: string, default_cwd?: string) {
     const response = await request.post('/api/v1/missions', { headers, data: { kind, title, default_cwd } })
     expect(response.ok(), await response.text()).toBeTruthy()
@@ -45,27 +45,21 @@ test('Manager uses an explicitly selected project across both chat surfaces and 
   const cwd = manager.getByRole('textbox', { name: '运行主机目录' })
   await expect(manager.getByRole('combobox', { name: '关联项目' })).toHaveValue(selected.id)
   await expect(composer).toHaveValue(draft)
-  await expect(cwd).toHaveValue('')
-  await expect(cwd).toHaveAccessibleDescription(new RegExp(directory))
+  await expect(cwd).toHaveCount(0)
 
-  async function submit(text: string, override = '') {
-    await composer.fill(text)
-    await cwd.fill(override)
-    await manager.getByRole('checkbox', { name: '新建独立委托' }).check()
-    const accepted = page.waitForResponse(response => response.url().endsWith('/manager/chat/messages') && response.request().method() === 'POST')
-    await manager.getByRole('button', { name: '发送消息', exact: true }).click()
-    const response = await accepted
-    expect(response.status(), await response.text()).toBe(202)
-    expect(response.request().postDataJSON()).toMatchObject({ text, project_id: selected.id, cwd: override })
-    const turn = await response.json()
-    const saved = await request.get('/api/v1/manager/chat', { headers })
-    expect(saved.ok(), await saved.text()).toBeTruthy()
-    expect((await saved.json()).items).toEqual(expect.arrayContaining([expect.objectContaining({ id: turn.id, text })]))
-    await expect(composer).toHaveValue('')
-  }
-
-  await submit(draft)
-  await submit('本次委托覆盖项目默认目录', '/workspace/browser-fixtures/override')
+  const accepted = page.waitForResponse(response => response.url().endsWith('/manager/chat/messages') && response.request().method() === 'POST')
+  await manager.getByRole('button', { name: '发送消息', exact: true }).click()
+  const response = await accepted
+  expect(response.status(), await response.text()).toBe(202)
+  const body = response.request().postDataJSON()
+  expect(body).toMatchObject({ text: draft, project_id: selected.id })
+  expect(body).not.toHaveProperty('cwd')
+  expect(body).not.toHaveProperty('independent')
+  const turn = await response.json()
+  const saved = await request.get('/api/v1/manager/chat', { headers })
+  expect(saved.ok(), await saved.text()).toBeTruthy()
+  expect((await saved.json()).items).toEqual(expect.arrayContaining([expect.objectContaining({ id: turn.id, text: draft })]))
+  await expect(composer).toHaveValue('')
 })
 
 test('keyboard opens and minimizes Manager Chat and its draft survives workspace navigation', async ({ page }) => {
@@ -83,8 +77,6 @@ test('keyboard opens and minimizes Manager Chat and its draft survives workspace
   await composer.fill('切换页面时应保留的草稿')
   await chat.getByText('执行选项', { exact: true }).click()
   await chat.getByLabel('执行 Runtime').selectOption('codex')
-  await chat.getByLabel('运行主机目录').fill('/workspace/local-project-fixture')
-  await chat.getByRole('checkbox', { name: '新建独立委托' }).check()
 
   const nav = page.getByRole('navigation', { name: '主导航' })
   await nav.getByText('目标与项目', { exact: true }).click()
@@ -101,8 +93,7 @@ test('keyboard opens and minimizes Manager Chat and its draft survives workspace
   await launcher.click()
   await expect(composer).toHaveValue('切换页面时应保留的草稿')
   await expect(chat.getByLabel('执行 Runtime')).toHaveValue('codex')
-  await expect(chat.getByLabel('运行主机目录')).toHaveValue('/workspace/local-project-fixture')
-  await expect(chat.getByRole('checkbox', { name: '新建独立委托' })).toBeChecked()
+  await expect(chat.getByRole('checkbox', { name: '新建独立委托' })).toHaveCount(0)
   await chat.getByRole('button', { name: minimizeName, exact: true }).click()
   await expect(chat).toBeHidden()
   await expect(page).toHaveURL(/#\/delivery$/)
@@ -131,7 +122,6 @@ test('a sending message survives minimizing and navigating and is registered onc
     await expect(launcher).toBeVisible()
     await launcher.click()
     await chat.getByText('执行选项', { exact: true }).click()
-    await chat.getByRole('checkbox', { name: '新建独立委托' }).check()
     await composer.fill(prompt)
     await chat.getByRole('button', { name: '发送消息', exact: true }).click()
     await expect.poll(() => turnID).toMatch(/^MC_/)
@@ -154,7 +144,8 @@ test('a sending message survives minimizing and navigating and is registered onc
     await expect(page).toHaveURL(/#\/missions$/)
     await expect(chat.getByRole('article', { name: prompt, exact: true })).toHaveCount(1)
     expect(submissions).toHaveLength(1)
-    expect(submissions[0]).toMatchObject({ text: prompt, request_id: expect.any(String), independent: true })
+    expect(submissions[0]).not.toHaveProperty('independent')
+    expect(submissions[0]).toMatchObject({ text: prompt, request_id: expect.any(String) })
     const saved = await request.get('/api/v1/manager/chat', { headers })
     expect(saved.ok(), await saved.text()).toBeTruthy()
     expect((await saved.json()).items.filter((turn: { id: string }) => turn.id === turnID)).toHaveLength(1)

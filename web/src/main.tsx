@@ -271,6 +271,12 @@ function App() {
     setMenuOpen(false)
   }, [])
 
+  useLayoutEffect(() => {
+    if (route.page === 'manager' && !route.detail && route.query.get('panel') === 'feishu') {
+      navigateTo({ page: 'settings', query: new URLSearchParams({ panel: 'feishu-pairing' }) }, true)
+    }
+  }, [navigateTo, route])
+
   const navigate = useCallback((page: string, query = new URLSearchParams()) => {
     setModal(undefined)
     navigateTo({
@@ -470,6 +476,7 @@ function App() {
     pageCreate: createAction.placement === 'pageHeader' ? createAction : undefined,
   }
 
+  const workChatID = route.page === 'manager' && route.query.get('detail_work_id')
   const View = route.page === 'manager' ? null : pages[route.page]
   const detail = route.detail
   const Create = modal?.kind === 'create' ? createComponents[modal.entity] : null
@@ -484,7 +491,8 @@ function App() {
   }
 
   return <AppContext.Provider value={context}>
-    <ManagerSession enabled={chatStarted || !View} visible={chatVisible || (!View && !layered)} watchUnread={!authOpen}>
+    <WorkInstructionDrafts key={authRevision}>
+    <ManagerSession enabled={!workChatID && (chatStarted || !View)} visible={!workChatID && (chatVisible || (!View && !layered))} watchUnread={!authOpen && !workChatID}>
     <div className={`app${route.page === 'overview' ? ' desk-shell' : ''}${docked ? ' desk-split' : ''}${chatAllowed && !detail ? ' with-manager-launcher' : ''}`} inert={blocked}>
       <aside id="sidebar" className={`sidebar ${menuOpen ? 'mobile-open' : ''}`} ref={setMenuPanel}
         aria-label={menuOpen ? '主导航菜单' : undefined} aria-modal={menuOpen ? true : undefined}
@@ -496,13 +504,14 @@ function App() {
           onSearch={showSearch} createAction={createAction.placement === 'topbar' ? createAction : undefined} />
         <div id="content" className="content" tabIndex={-1} ref={contentRef}>
           <div className={route.page === 'overview' ? 'page overview-page' : 'page'}>
-            {View ? <View /> : <Manager onOpenDetail={open} onMinimize={minimizeChat} />}
+            {View ? <View /> : workChatID ? <ManagerSession key={workChatID} workID={workChatID} enabled visible={!layered} watchUnread={false}>
+              <Manager workID={workChatID} onOpenDetail={open} onMinimize={minimizeChat} />
+            </ManagerSession> : <Manager onOpenDetail={open} onMinimize={minimizeChat} />}
           </div>
         </div>
       </main>
     </div>
     {(blocked || menuOpen) && <div className="overlay open" onClick={close} aria-hidden="true" />}
-    <WorkInstructionDrafts key={authRevision}>
     {detail && [...(route.drawerParents ?? []), { detail }].map(({ detail }, index, stack) => {
       const active = index === stack.length - 1
       const parentTitle = route.drawerParents?.[index - 1]?.title
@@ -535,7 +544,6 @@ function App() {
         </AppContext.Provider>
       </DrawerActivity>
     })}
-    </WorkInstructionDrafts>
     {chatAllowed && !detail && !chatVisible && <ManagerLauncher buttonRef={floatingLauncher} onOpen={showChat} />}
     {chatVisible && <section className={`manager-float${chatOverDrawer ? ' manager-float-over-drawer' : ''}`} role="dialog"
       aria-labelledby="manager-float-title" aria-modal={chatOverDrawer || undefined} ref={setChatPanel} tabIndex={-1}>
@@ -553,6 +561,7 @@ function App() {
     {authOpen && <AuthPrompt panelRef={setAuthPanel} busy={connecting} onClose={close} onConnect={connect} />}
     <div className={`toast ${toast ? 'open' : ''}`} role="status" aria-atomic="true">{toast?.text}</div>
     </ManagerSession>
+    </WorkInstructionDrafts>
   </AppContext.Provider>
 }
 

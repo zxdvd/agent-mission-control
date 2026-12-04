@@ -369,9 +369,9 @@ export function FeishuSettings() {
         <button type="button" className="btn" ref={editor.editButton} disabled={Boolean(busy)} onClick={openEditor}>编辑飞书配置</button>
         {config.source === 'local' && <ResetAction label="飞书" confirm={editor.confirm} busy={busy} setConfirm={editor.setConfirm}
           details="移除网页保存的飞书配置和 App Secret，重启后使用服务器环境变量或默认设置。" reset={() => void editor.commit('DELETE')} />}
-        <button className="link" type="button" onClick={() => navigate('manager', new URLSearchParams({ panel: 'feishu' }))}>管理测试对话<Icon name="chevron" size={13} /></button>
+        <button className="link" type="button" onClick={() => navigate('settings', new URLSearchParams({ panel: 'feishu-pairing' }))}>管理测试对话<Icon name="chevron" size={13} /></button>
       </div>}
-      {!config && <div className="row integration-actions"><button className="link" type="button" onClick={() => navigate('manager', new URLSearchParams({ panel: 'feishu' }))}>管理测试对话<Icon name="chevron" size={13} /></button></div>}
+      {!config && <div className="row integration-actions"><button className="link" type="button" onClick={() => navigate('settings', new URLSearchParams({ panel: 'feishu-pairing' }))}>管理测试对话<Icon name="chevron" size={13} /></button></div>}
       {draft && <form onSubmit={submit} autoComplete="off">
         <fieldset className="integration-fields integration-feishu-fields" disabled={busy === 'save'}>
           <legend>飞书自建应用</legend>
