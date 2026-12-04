@@ -180,7 +180,9 @@ esac
 func TestFirstPreparationFailureReleasesOnlyItsWorkScope(t *testing.T) {
 	db, router, root := projectCWDRouter(t)
 	t.Setenv("PMC_AGENT_CWD", root)
-	t.Setenv("PMC_DSH_BIN", "/bin/false") // The explicit model's --dump-config probe fails.
+	dsh := filepath.Join(root, "failing-dsh")
+	putLaunchFixture(t, dsh, "#!/bin/sh\nexit 1\n")
+	t.Setenv("PMC_DSH_BIN", dsh)
 	launches := filepath.Join(root, "launches")
 	t.Setenv("PMC_TEST_LAUNCHES", launches)
 	putLaunchFixture(t, os.Getenv("PMC_HC_BIN"), `#!/bin/sh
