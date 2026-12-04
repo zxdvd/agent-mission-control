@@ -29,14 +29,25 @@ func Activity(ctx context.Context, tx *sql.Tx, kind, objectID, summary string) e
 	return err
 }
 
+type resultFacts struct {
+	Title            string `json:"title,omitempty"`
+	VerificationKind string `json:"verification_kind,omitempty"`
+	Environment      string `json:"environment,omitempty"`
+	Verdict          string `json:"verdict,omitempty"`
+	Merge            string `json:"merge,omitempty"`
+	MergeSource      string `json:"merge_source,omitempty"`
+	MergeAt          string `json:"merge_at,omitempty"`
+}
+
 type activityEntry struct {
-	ID        int64  `json:"id"`
-	Kind      string `json:"kind"`
-	ObjectID  string `json:"object_id"`
-	Summary   string `json:"summary"`
-	Actor     string `json:"actor,omitempty"`
-	CreatedAt string `json:"created_at"`
-	PlanID    string `json:"plan_id,omitempty"`
+	Result    *resultFacts `json:"result,omitempty"`
+	ID        int64        `json:"id"`
+	Kind      string       `json:"kind"`
+	ObjectID  string       `json:"object_id"`
+	Summary   string       `json:"summary"`
+	Actor     string       `json:"actor,omitempty"`
+	CreatedAt string       `json:"created_at"`
+	PlanID    string       `json:"plan_id,omitempty"`
 }
 
 func Register(r chi.Router, db *sql.DB) {
@@ -154,13 +165,40 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		statement += " ORDER BY id LIMIT ?"
 		args = append(args, limit)
 	}
+	withResults := query.Get("view") == "result_summary" && (category == "results" || (category == "" && kind != ""))
+	if withResults {
+		// Resolve the objects of this page only. Verification verdicts belong to their own record.
+		statement = `WITH page AS MATERIALIZED (` + statement + `),
+            subjects AS (
+              SELECT p.id,p.kind,p.object_id,p.summary,p.actor,p.created_at,v.summary AS verification_summary,
+                v.kind AS verification_kind,v.environment,v.verdict,
+                CASE WHEN v.id IS NULL THEN p.object_id
+                  WHEN p.kind='verification.target_linked' THEN p.summary
+                  ELSE (SELECT min(target_id) FROM verification_targets WHERE verification_id=v.id HAVING count(*)=1)
+                END AS subject_id
+              FROM page p LEFT JOIN verifications v ON v.id=p.object_id
+            )
+            SELECT p.id,p.kind,p.object_id,p.summary,p.actor,p.created_at,
+              coalesce(nullif(w.title,''),nullif(a.title,''),nullif(m.title,''),p.verification_summary,''),
+              coalesce(p.verification_kind,''),coalesce(p.environment,''),coalesce(p.verdict,''),
+              CASE WHEN a.id=p.object_id AND a.kind IN ('gitlab_mr','gerrit_change') THEN ` + SCMEffectiveMergeSQL("a") + ` ELSE '' END,
+              CASE WHEN a.id=p.object_id THEN ` + SCMEffectiveMergeSourceSQL("a") + ` ELSE '' END,
+              coalesce(CASE WHEN a.id=p.object_id THEN CASE WHEN ` + SCMEffectiveMergeSourceSQL("a") + `='discovery'
+                THEN json_extract(a.snapshot_json,'$.discovered_merge_updated_at') ELSE a.observed_at END END,'')
+            FROM subjects p LEFT JOIN work_items w ON w.id=p.subject_id LEFT JOIN missions m ON m.id=p.subject_id
+            LEFT JOIN artifacts a ON a.id=p.subject_id
+            ORDER BY p.id`
+		if older {
+			statement += " DESC"
+		}
+	}
 	rows, err := db.QueryContext(r.Context(), statement, args...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "activity_unavailable", "could not read activity")
 		return
 	}
 	defer rows.Close()
-	items, err := readActivityRows(rows, category == "planning")
+	items, err := scanActivityPage(rows, category == "planning", withResults)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "activity_unavailable", "could not read activity")
 		return
@@ -178,12 +216,21 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 }
 
 func readActivityRows(rows *sql.Rows, withPlanID bool) ([]activityEntry, error) {
+	return scanActivityPage(rows, withPlanID, false)
+}
+
+func scanActivityPage(rows *sql.Rows, withPlanID, withResults bool) ([]activityEntry, error) {
 	items := make([]activityEntry, 0)
 	for rows.Next() {
 		var entry activityEntry
 		fields := []any{&entry.ID, &entry.Kind, &entry.ObjectID, &entry.Summary, &entry.Actor, &entry.CreatedAt}
 		if withPlanID {
 			fields = append(fields, &entry.PlanID)
+		}
+		if withResults {
+			f := new(resultFacts)
+			fields = append(fields, &f.Title, &f.VerificationKind, &f.Environment, &f.Verdict, &f.Merge, &f.MergeSource, &f.MergeAt)
+			entry.Result = f
 		}
 		if err := rows.Scan(fields...); err != nil {
 			return nil, err

@@ -249,3 +249,24 @@ func TestGitLabMRSearchFindsOnlyExactIIDsAcrossRepositories(t *testing.T) {
 		}
 	}
 }
+
+func TestResultListReportsArtifactMergeWithoutClaimingDeployment(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "pmc.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+
+	artifact := request(t, app, "POST", "/artifacts", `{"title":"Sample export","uri":"https://gitlab.example.org/examples/export/-/merge_requests/9"}`, 201)["id"].(string)
+	observe(t, db, artifact, ledger.Observation{ObservedAt: "2025-02-02T10:00:00Z", Snapshot: json.RawMessage(`{"provider":"gitlab","merge":"merged"}`)})
+	request(t, app, "POST", "/updates", fmt.Sprintf(`{"target_type":"artifact","target_id":%q,"kind":"result","summary":"Export fix delivered"}`, artifact), 201)
+	rows := request(t, app, "GET", "/activity?category=results&view=result_summary&target="+artifact, "", 200)["items"].([]any)
+	if len(rows) != 1 {
+		t.Fatal(rows)
+	}
+	facts := rows[0].(map[string]any)["result"].(map[string]any)
+	if facts["title"] != "Sample export" || facts["merge"] != "merged" || facts["merge_source"] != "detail" ||
+		facts["merge_at"] == nil || facts["verdict"] != nil {
+		t.Fatal(facts)
+	}
+}

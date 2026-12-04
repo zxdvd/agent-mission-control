@@ -43,7 +43,8 @@ type Work struct {
 	Progress          *workProgress  `json:"progress,omitempty"`
 	Dependencies      []dependency   `json:"dependencies,omitempty"`
 
-	NextStep *platform.WorkNextStep `json:"next_step,omitempty"`
+	LatestUpdate string                 `json:"latest_update,omitempty"`
+	NextStep     *platform.WorkNextStep `json:"next_step,omitempty"`
 }
 
 type workDelivery struct {
@@ -97,7 +98,7 @@ func scanWork(row rowScanner, includeOperational bool) (Work, error) {
 		&work.Status, &work.Phase, &work.Priority, &work.Context, &work.Continuation, &work.RuntimeBinding,
 		&work.Health, &work.HealthReason, &work.HealthUpdatedAt, &work.CancelReason, &work.Revision, &work.CreatedAt, &work.UpdatedAt, &work.ManualStartedAt}
 	if includeOperational {
-		fields = append(fields, &work.Operational, &work.OperationalReason, &work.NextDueAt)
+		fields = append(fields, &work.Operational, &work.OperationalReason, &work.NextDueAt, &work.LatestUpdate)
 	}
 	err := row.Scan(fields...)
 	return work, err
@@ -127,7 +128,10 @@ func (s service) listWork(w http.ResponseWriter, r *http.Request) {
 		(SELECT manual_start FROM categorized WHERE categorized.id=work_items.id),
 		(SELECT state FROM categorized WHERE categorized.id=work_items.id),
 		(SELECT reason FROM categorized WHERE categorized.id=work_items.id),
-		(SELECT next_due_at FROM categorized WHERE categorized.id=work_items.id)
+		(SELECT next_due_at FROM categorized WHERE categorized.id=work_items.id),
+		coalesce((SELECT substr(u.summary,1,240) FROM updates u WHERE u.target_type='work' AND u.target_id=work_items.id
+		  AND trim(u.summary)<>''
+		  ORDER BY u.created_at DESC,u.id DESC LIMIT 1),'')
 		FROM work_items WHERE 1=1`
 	var args []any
 	for _, field := range []string{"status", "mission_id", "parent_id", "phase", "priority", "health"} {

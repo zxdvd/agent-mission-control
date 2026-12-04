@@ -47,7 +47,19 @@ export function resultGroups(rows: Row[]) {
 
 // Remove machine-only lines, not business prose: scope and negative results can use any wording.
 export function resultPreview(row: Row) {
-  const text = [row.completion_note, row.summary].filter(Boolean).join('\n')
+  const { first, note } = textPreview([row.completion_note, row.summary].filter(Boolean).join('\n'))
+  return { first: first || '查看成果原文', note }
+}
+
+export function recordLine(text: string | undefined) {
+  const prose = (text || '').split(/^[ \t]*```[^\n]*$/m)
+    .filter((_, index) => index % 2 === 0).join('\n')
+    .replace(/^[ \t]*(?:=== (?:RUN|PAUSE|CONT)\s|--- (?:PASS|FAIL|SKIP):|(?:ok|FAIL)\s+\S+\s+\d+(?:\.\d+)?s\b).*$/gm, '')
+    .replace(/\b(?:[A-Za-z]+_[0-9a-f]{16}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b/gi, '标识')
+  return textPreview(prose).first
+}
+
+function textPreview(text: string) {
   const sentences = text.split(/\r?\n|(?<=[。！？])\s*/u)
     .map(line => line.trim().replace(/^(?:#{1,6}|[-*])\s+/, '')
       .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1').replace(/\*\*|`/g, '')
@@ -60,5 +72,5 @@ export function resultPreview(row: Row) {
   const limit = 120
   const preview = characters.length > limit ? characters.slice(0, limit - 1).join('').trimEnd() + '…' : cleaned
   const [first, ...notes] = preview.split('\n')
-  return { first: first || '查看成果原文', note: notes.join(' ') }
+  return { first, note: notes.join(' ') }
 }

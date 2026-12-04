@@ -19,10 +19,11 @@ import { useBrowserAction } from './ManagerActions'
 import type { BrowserAction } from './ManagerActions'
 import { modelSelectionSources, modelDispatchFields, modelDraftFrom, ModelOptions, useModelSettings } from './model-options'
 import type { ModelProfile } from './model-options'
-import { artifactRef, Freshness, platformName } from './delivery-ui'
+import { artifactRef, deploymentVerdicts, Freshness, optionLabel, platformName, verificationKinds, verificationVerdicts } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
 import { discoveryProviderName } from './delivery-sources'
 import type { DiscoverySource } from './delivery-sources'
+import { recordLine } from './overview-results'
 import './operations.css'
 
 export { RunCreate, ScheduleCreate } from './ExecutionForms'
@@ -241,15 +242,45 @@ const activityLabels: Record<string, string> = {
   'plan.updated': '更新计划', 'plan.entry.updated': '调整计划条目',
 }
 
+function ResultRow({ entry, completed }: { entry: Row; completed: boolean }) {
+  const { open } = useApp()
+  const kind = objectKind(entry.object_id)
+  const facts = entry.result
+  const summary = recordLine(entry.summary)
+  const label = completed ? activityLabels['work.completed'] : activityLabels[entry.kind] || '成果记录'
+  const title = recordLine(facts?.title) || summary || label
+  const merge = facts?.merge === 'merged' && ['已合入', facts.merge_source === 'discovery' ? '来源列表' : '产物详情',
+    facts.merge_at && stamp(facts.merge_at)].filter(Boolean).join(' · ')
+  const verification = facts?.verification_kind && [
+    optionLabel(verificationKinds, facts.verification_kind), facts.environment,
+    optionLabel(facts.verification_kind === 'deployment' ? deploymentVerdicts : verificationVerdicts, facts.verdict),
+  ].filter(Boolean).join(' · ')
+  const content = <>
+    <span className="result-record-copy"><strong>{title}</strong>
+      {!completed && summary && summary !== title && <span className="result-record-summary">{summary}</span>}
+      <span className="result-record-facts">{[label, verification || merge, !verification && '部署未核实'].filter(Boolean).join(' · ')}</span>
+    </span>
+    <time className="tiny muted" dateTime={entry.created_at}>{completed ? '完成于' : '记录于'} {stamp(entry.created_at)}</time>
+    {kind && <Icon name="chevron" size="sm" />}
+  </>
+  return kind ? <button type="button" className="result-record" onClick={() => open(kind, entry.object_id)}>{content}</button>
+    : <div className="result-record">{content}</div>
+}
+
 function ActivityFeed({ category, target, filter }: { category: string; target: string; filter: string }) {
   const { open, navigate } = useApp()
-  const path = withQuery('/activity', { limit: '35', order: 'desc', target, kind: filter, category: filter ? undefined : category === 'all' && !target ? 'feed' : category })
+  const path = withQuery('/activity', { limit: '35', order: 'desc', target, kind: filter, view: category === 'results' ? 'result_summary' : undefined, category: filter ? undefined : category === 'all' && !target ? 'feed' : category })
   const list = useList(path)
   const rows = list.data?.items || []
   return <div className="panel activity-list">
-    <div className="panel-head"><h3>{category === 'planning' ? '计划调整' : filter === 'update.highlight' ? '重要成果' : '近期动态'}</h3><span className="tiny muted">{rows.length} 条业务动态</span></div>
+    <div className="panel-head"><h3>{category === 'planning' ? '计划调整' : filter === 'update.highlight' ? '重要成果' : category === 'results' ? '全部成果' : '近期动态'}</h3><span className="tiny muted">{rows.length} 条业务动态</span></div>
     <State loading={list.loading && !list.data} error={list.error} empty={!list.loading && !rows.length ? '暂无动态' : undefined} retry={list.reload} />
     {rows.map(entry => {
+      if (category === 'results') {
+        // The results category includes historical work.updated events only for completion.
+        const completed = entry.kind === 'work.completed' || (!filter && entry.kind === 'work.updated')
+        return <ResultRow key={entry.id} entry={entry} completed={completed} />
+      }
       const kind = entry.plan_id ? 'plan' : objectKind(entry.object_id)
       const detail = () => { if (entry.kind === 'scm.digest') navigate('activity', new URLSearchParams({ tab: 'external' })); else if (kind) open(kind, entry.plan_id || entry.object_id) }
       const icon = ({ results: 'spark', external: 'git', operations: 'calendar' } as Record<string, string>)[activityKind(entry)] || 'activity'

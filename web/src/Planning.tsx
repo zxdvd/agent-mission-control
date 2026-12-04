@@ -7,6 +7,7 @@ import type { Artifact, Verification } from './delivery-ui'
 import { isMergeWait, mergeFollowupPending, Pagination, queueLabels, requestID, RunTag, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
 import { retainedInputLabel, workDisplayName, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
+import { recordLine } from './overview-results'
 import { RichText, safeExternal } from './RichText'
 import { ProjectWorkGroups } from './ProjectWorkGroups'
 import { WorkInstruction } from './WorkInstruction'
@@ -174,20 +175,24 @@ export function Work() {
         return rows.length ? <Fragment key={group}>
           <div className="group-label"><Icon name={item.icon} size="sm" />{item.title}<span className="faint num">{rows.length}</span></div>
           {rows.map(work => {
-            const next = work.next_step ? workNextStepText(work.next_step)
-              : (work.continuation_md && '上次交接 · ' + work.continuation_md) || work.phase || (work.next_due_at && displayDate(work.next_due_at, true)) ||
-                (work.operational_reason === 'parked' && '等待后续安排')
-            return <button type="button" className="work-row planning-button-row" key={work.id} onClick={() => open('work', work.id)}>
+            const handoff = group === 'open' && work.next_step ? workNextStepText(work.next_step)
+              : group !== 'done' && group !== 'cancelled' && recordLine(work.continuation_md)
+            const summary = (group === 'open' && work.health === 'blocked' && recordLine(work.health_reason)) ||
+              (group === 'cancelled' && recordLine(work.cancel_reason)) || handoff || recordLine(work.latest_update) || recordLine(work.phase) || (work.next_due_at && '下次安排 · ' + displayDate(work.next_due_at, true))
+            const showOperation = group === 'open' && work.operational && (work.operational !== 'other' || work.manual_started_at || unarranged || work.operational_reason === 'parked')
+            return <button key={work.id} type="button" className="work-row planning-button-row" onClick={() => open('work', work.id)}>
               <span className={`status-icon ${item.color ?? ''}`}><Icon name={item.icon} /></span>
-              <span className="grow planning-row-primary">
-                <span className="work-name">{workDisplayName(work.title, '工作事项')}</span>
-                <span className="meta">
-                  <span title={displayDate(work.updated_at, true)}>{relative(work.updated_at)}</span>
+              <span className="planning-row-primary">
+                <span className="row planning-wrap"><strong className="work-name">{recordLine(work.title) || '工作事项'}</strong>
+                  {showOperation ? <WorkOperationalTag work={work} /> : <StateTag value={group} options={workStates} />}
+                  {group === 'open' && work.health === 'blocked' && <span className="tag amber">受阻</span>}
+                </span>
+                {summary && <span className="work-list-summary">{summary}</span>}
+                <span className="meta">{missionTitles.get(work.mission_id)}
+                  {work.created_at && <time dateTime={work.created_at}>创建于 {displayDate(work.created_at)}</time>}
                 </span>
               </span>
-              <span className="small muted truncate work-mission">{missionTitles.get(work.mission_id)}</span>
-              <span className="small muted truncate work-next" title={next || work.operational_reason}>{next}</span>
-              {work.status === 'open' && work.operational && <span className="tags"><WorkOperationalTag work={work} /></span>}
+              <Icon name="chevron" size="sm" />
             </button>
           })}
         </Fragment> : null

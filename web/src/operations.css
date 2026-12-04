@@ -156,3 +156,23 @@ button.operations-title:hover { color: var(--accent); }
   .manager-float { height: calc(100dvh - 24px); overflow: auto; }
   .manager-float-history { min-height: 36px; }
 }
+
+.result-record {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto 14px;
+  align-items: center; gap: 9px; padding: 9px 13px; text-align: start; border-bottom: 1px solid var(--line);
+}
+.result-record:last-child { border-bottom: 0; }
+button.result-record:hover { background: var(--hover); }
+button.result-record:focus-visible { outline-offset: -2px; }
+.result-record-copy { min-width: 0; overflow-wrap: anywhere; }
+.result-record-copy strong, .result-record-summary {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden;
+}
+.result-record-copy strong { font-size: 14px; }
+.result-record-summary, .result-record-facts { color: var(--muted); font-size: 12px; }
+.result-record-facts { display: block; margin-top: 2px; }
+@media (max-width: 600px) {
+  .result-record { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+  .result-record time { grid-column: 1; }
+  .result-record > svg { grid-column: 2; grid-row: 1; }
+}

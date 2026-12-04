@@ -42,9 +42,6 @@
 .work-evidence-body { display: grid; gap: 6px; padding: 8px; background: var(--subtle); font-size: 12px; }
 @media (max-width: 600px) {
   .planning-toolbar .planning-search { flex: 1 1 100%; }
-  .work-row.planning-button-row { grid-template-columns: 24px minmax(0, 1fr) auto; row-gap: 4px; }
-  .planning-button-row .work-next { grid-column: 2 / 4; grid-row: 2; }
-  .planning-button-row .tags { grid-column: 3; grid-row: 1; }
   .planning-fields-inline { gap: 0 10px; }
 }
 
@@ -56,3 +53,18 @@
 
 .work-instruction textarea { width: 100%; resize: vertical; }
 .work-instruction > .row, .work-instruction > [role=status] { margin-top: 8px; }
+
+.worklist .work-row.planning-button-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 16px;
+  gap: 10px;
+  align-items: center;
+}
+.work-list-summary { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.work-list-summary, .worklist .work-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
