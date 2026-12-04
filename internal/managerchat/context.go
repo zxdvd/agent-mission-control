@@ -324,6 +324,7 @@ type runFact struct {
 	CWD               string            `json:"cwd"`
 	OriginalReplies   []RunReplyReceipt `json:"feishu_original_replies,omitempty"`
 	Status            string            `json:"status"`
+	FailureReason     string            `json:"failure_reason,omitempty"`
 	NeedsReview       bool              `json:"needs_review"`
 	ManualHold        bool              `json:"manual_hold"`
 	CheckpointSummary string            `json:"checkpoint_summary,omitempty"`
@@ -409,7 +410,7 @@ func loadFacts(ctx context.Context, db *sql.DB, input ReasoningInput, read RunRe
 			}
 		}
 	}
-	if err := facts.populate(ctx, tx, refs, input.Message.DetailWorkID); err != nil {
+	if err := facts.populate(ctx, tx, refs, input.Message); err != nil {
 		return nil, err
 	}
 	if input.historyBefore > 0 && facts.Focus != nil && facts.Focus.Kind == "project" {
@@ -434,7 +435,7 @@ func loadFacts(ctx context.Context, db *sql.DB, input ReasoningInput, read RunRe
 	return json.Marshal(facts)
 }
 
-func (f *conversationFacts) populate(ctx context.Context, q factQueries, refs []Reference, detailWork string) error {
+func (f *conversationFacts) populate(ctx context.Context, q factQueries, refs []Reference, request Request) error {
 	for i := 0; i < len(refs); i++ {
 		ref := refs[i]
 		var err error
@@ -488,7 +489,7 @@ func (f *conversationFacts) populate(ctx context.Context, q factQueries, refs []
 				continue
 			}
 			var run runFact
-			run, err = readRunFact(ctx, q, ref.ID, detailWork)
+			run, err = readRunFact(ctx, q, ref.ID, request)
 			if err == nil {
 				f.Runs = append(f.Runs, run)
 			}
@@ -657,15 +658,18 @@ func readWorkFact(ctx context.Context, q factQueries, id string) (workFact, erro
 	return f, rows.Err()
 }
 
-func readRunFact(ctx context.Context, q factQueries, id, detailWork string) (runFact, error) {
+func readRunFact(ctx context.Context, q factQueries, id string, request Request) (runFact, error) {
 	var f runFact
+	var diagnostic string
 	err := q.QueryRowContext(ctx, `SELECT id,target_kind,target,role,profile,cwd,status,needs_review,manual_hold,started_at,ended_at,updated_at,
 		CASE WHEN json_valid(checkpoint) THEN coalesce(substr(json_extract(checkpoint,'$.summary'),1,1200),'') ELSE '' END,
 		CASE WHEN profile<>? AND json_valid(checkpoint) THEN coalesce(substr(json_extract(checkpoint,'$.next'),1,500),'') ELSE '' END,
         CASE WHEN target_kind='work' AND target=? AND role='worker' AND status='finished'
-          THEN coalesce((SELECT id FROM sessions WHERE id=runs.session_id AND native_id<>''),'') ELSE '' END
-        FROM runs WHERE id=?`, platform.MergeCheckProfile, detailWork, id).Scan(&f.ID, &f.TargetKind, &f.Target, &f.Role, &f.Profile, &f.CWD, &f.Status, &f.NeedsReview, &f.ManualHold, &f.StartedAt, &f.EndedAt,
-		&f.UpdatedAt, &f.CheckpointSummary, &f.CheckpointNext, &f.RegisteredSessionID)
+          THEN coalesce((SELECT id FROM sessions WHERE id=runs.session_id AND native_id<>''),'') ELSE '' END,
+        CASE WHEN NOT ? AND target_kind='work' AND target=NULLIF(?,'') AND role='worker' AND status='failed' THEN error ELSE '' END
+        FROM runs WHERE id=?`, platform.MergeCheckProfile, request.DetailWorkID, request.AllowDispatch, request.DetailWorkID, id).Scan(&f.ID, &f.TargetKind, &f.Target, &f.Role, &f.Profile, &f.CWD, &f.Status, &f.NeedsReview, &f.ManualHold, &f.StartedAt, &f.EndedAt,
+		&f.UpdatedAt, &f.CheckpointSummary, &f.CheckpointNext, &f.RegisteredSessionID, &diagnostic)
+	f.FailureReason = execution.WorkerFailureReason(diagnostic)
 	return f, err
 }
 

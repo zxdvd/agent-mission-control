@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +235,72 @@ func TestDetailContinuationPinsTheRegisteredSession(t *testing.T) {
 	failed := read()
 	if failed.Worker.SessionMode != "" || !strings.Contains(failed.RunError, "different native thread") {
 		t.Fatalf("conflicting reminder receipt: %s, %+v", failed.RunError, failed.Worker)
+	}
+}
+
+func TestReadOnlyWorkQuestionGetsTheFailedRunsOwnReason(t *testing.T) {
+	inputFile := installDSHConversationFixture(t)
+	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "detail.db"), managerchat.Config{
+		LoadFacts: managerchat.LoadFacts, ResolveFocus: managerchat.ResolveFocus, Reasoner: managerchat.NewNativeReasoner(nil),
+	})
+	var work struct{ ID string }
+	chatRequest(t, router, "POST", "/work", `{"title":"Synthetic offline measurement"}`, 201, &work)
+	const reason = "本轮达到模型输出上限，未完成交付。可缩小任务范围或调整模型输出上限。 (exit 1)"
+	// Rows as retained after reconciliation without retry. Only the older Run has a measurement.
+	for _, run := range []struct{ id, status, at, checkpoint, diagnostic string }{
+		{"R_measured", "finished", "01", `{"summary":"17 units"}`, ""},
+		{"R_unclassified", "failed", "02", "", reason + " private fixture detail"},
+		{"R_latest", "failed", "03", "", reason},
+	} {
+		_, err := db.Exec(`INSERT INTO runs(id,target_kind,target,scope,role,profile,status,attempt,started_at,ended_at,created_at,updated_at,checkpoint,error)
+			VALUES(?,'work',?,?,'worker','dsh',?,1,?,?,?,?,?,?)`,
+			run.id, work.ID, "work:"+work.ID, run.status, run.at, run.at, run.at, run.at, run.checkpoint, run.diagnostic)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	runningChat(t, chat)
+	var turn managerchat.Turn
+	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(
+		`{"request_id":"ask-failure","profile":"dsh","detail_work_id":%q,"allow_dispatch":false,"text":"Why was there no new measurement?"}`, work.ID), 202, &turn)
+	waitAction(t, func() bool {
+		chatRequest(t, router, "GET", "/manager/chat/messages/"+turn.ID, "", 200, &turn)
+		return turn.State == "answered"
+	})
+
+	raw, err := os.ReadFile(inputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct{ User string }
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	type runFact struct {
+		ID          string
+		Reason      string `json:"failure_reason,omitempty"`
+		Measurement string `json:"checkpoint_summary,omitempty"`
+	}
+	var input struct{ Facts struct{ Runs []runFact } }
+	if err := json.Unmarshal([]byte(request.User), &input); err != nil {
+		t.Fatal(err)
+	}
+	want := []runFact{{ID: "R_latest", Reason: reason}, {ID: "R_unclassified"}, {ID: "R_measured", Measurement: "17 units"}}
+	if !slices.Equal(input.Facts.Runs, want) || strings.Contains(request.User, "private fixture detail") {
+		t.Fatalf("unexpected Work question facts: %+v", input.Facts.Runs)
+	}
+
+	var other struct{ ID string }
+	chatRequest(t, router, "POST", "/work", `{"title":"Other Work"}`, 201, &other)
+	for _, message := range []managerchat.Request{
+		{DetailWorkID: work.ID, AllowDispatch: true}, {DetailWorkID: other.ID}, {},
+	} {
+		// Even an explicit reference to this Run cannot extend the disclosure scope.
+		facts, err := managerchat.LoadFacts(t.Context(), db, managerchat.ReasoningInput{
+			Message: message, History: []managerchat.Turn{{RunID: "R_latest"}},
+		})
+		if err != nil || !strings.Contains(string(facts), "R_latest") || strings.Contains(string(facts), "failure_reason") {
+			t.Fatalf("unexpected failure reason scope for %+v: %s (%v)", message, facts, err)
+		}
 	}
 }

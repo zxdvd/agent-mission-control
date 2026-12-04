@@ -752,15 +752,15 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 			case required != "" && e.nativeID == "":
 				errReason = "Codex ended without reporting the required original thread"
 			case r.Role == "worker" && e.dshMaxTokens && len(r.Checkpoint) == 0:
-				errReason = "本轮达到模型输出上限，未完成交付。可缩小任务范围或调整模型输出上限。"
+				errReason = dshOutputLimit
 			case r.Role == "worker" && e.dshMissingCredential:
-				errReason = "DSH：请在执行主机上为所选模型的提供方配置认证"
+				errReason = dshCredentialMissing
 			case e.codexFailure != "":
 				errReason = e.codexFailure
 			case required != "":
 				errReason = "Codex reported the original thread but did not confirm successful completion"
 			default:
-				errReason = "Process ended without confirmed successful Harness completion"
+				errReason = unconfirmedCompletion
 			}
 			if t.ExitCode != nil {
 				errReason = fmt.Sprintf("%s (exit %d)", errReason, *t.ExitCode)

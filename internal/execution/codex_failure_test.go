@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 )
 
 func TestCodexWorkerFailureCategory(t *testing.T) {
@@ -94,4 +96,18 @@ esac
 		return run["status"] == "failed"
 	})
 	return run
+}
+
+func TestWorkerFailureReasonRequiresAnEntireFixedReceipt(t *testing.T) {
+	const auth = "Codex: provider authentication failed"
+	for _, receipt := range []string{auth, auth + " (exit 1)", auth + " (exit -1)"} {
+		if got := execution.WorkerFailureReason(receipt); got != receipt {
+			t.Errorf("normalized receipt %q became %q", receipt, got)
+		}
+	}
+	for _, receipt := range []string{"arbitrary runtime error", "prefix " + auth, auth + "\nextra", auth + " (exit 1) extra", auth + " (exit 1 extra)", auth + " (exit 01)"} {
+		if got := execution.WorkerFailureReason(receipt); got != "" {
+			t.Errorf("unrecognized receipt %q was exposed", receipt)
+		}
+	}
 }
