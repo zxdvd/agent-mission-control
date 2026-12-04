@@ -308,7 +308,6 @@ function WorkFact({ item }: { item: WorkRow }) {
     schedule: item.next_due_at ? timeText(item.next_due_at) + ' · 计划接续' : '已记录接续安排',
     attention: '等待回复',
     external: '已绑定产物事件接续',
-    parked: '等待后续安排',
     unarranged: '',
   }
   const progress = recordLine(item.progress)
