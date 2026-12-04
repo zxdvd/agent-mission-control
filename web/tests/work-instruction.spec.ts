@@ -108,7 +108,7 @@ test('Work detail isolates questions, drafts, approvals and retry receipts on th
   expect(ids).toHaveLength(2)
   expect(ids[0]).toBe(ids[1])
   await expect(receipt).not.toContainText('原生会话')
-  await expect(receipt).toContainText('实际使用模型未知')
+  await expect(receipt).toContainText('原卡未显示实际模型')
   const [run] = await runs(a.id)
   expect(run).toMatchObject({ target: a.id, role: 'worker', status: 'queued' })
   expect(run.prompt).toContain(instruction)
@@ -221,13 +221,17 @@ test('Work asks for the optional display wording and shows it on the original ca
   await expect(card.getByText('原始事实答复', { exact: true })).toHaveCount(0)
 })
 
-test('an open Work card follows a new instruction after a settled receipt', async ({ page, context, request }) => {
+test('a settled Work receipt stays idle and refreshes when its drawer returns to the foreground', async ({ page, context, request }) => {
   const { get, post } = workAPI(request)
   const work = await post('/work', { title: '原卡继续核对回执' })
   // Supply only the historical receipt. Both tabs submit and read the new Run from PMC.
   let release!: () => void
   const delayed = new Promise<void>(resolve => { release = resolve })
-  await context.route(url => url.pathname.endsWith('/manager/chat') && url.searchParams.get('detail_work_id') === work.id,
+  const isReceipt = (url: URL) => url.pathname.endsWith('/manager/chat') && url.searchParams.get('detail_work_id') === work.id
+  let reads = 0
+  page.on('request', req => { if (isReceipt(new URL(req.url()))) reads++ })
+  await page.clock.install()
+  await context.route(isReceipt,
     async route => {
       const response = await route.fetch()
       const history = await response.json()
@@ -244,6 +248,15 @@ test('an open Work card follows a new instruction after a settled receipt', asyn
   await connect(page, path)
   const receipt = page.getByRole('region', { name: '补充指令' }).getByRole('status')
   await expect(receipt).toContainText('已结算')
+  const settledReads = reads
+  const activeRunPoll = page.waitForResponse(res => {
+    const url = new URL(res.url())
+    return url.pathname.endsWith('/runs') && url.searchParams.get('active') === 'true' && url.searchParams.get('target') === work.id
+  })
+  await page.clock.fastForward(12000)
+  await activeRunPoll
+  expect(reads).toBe(settledReads)
+  await page.getByRole('dialog', { name: '工作详情' }).getByRole('button', { name: '打开 Manager Chat' }).click()
 
   const other = await context.newPage()
   await other.goto(path)
@@ -261,6 +274,7 @@ test('an open Work card follows a new instruction after a settled receipt', asyn
   const [run] = (await get('/runs?target_kind=work&target=' + work.id)).items
   expect(run.status).toBe('queued')
   await other.close()
+  await page.getByRole('button', { name: '最小化 Manager Chat' }).click()
   await expect(page.getByRole('group', { name: '当前执行' })).toContainText('核对样单', { timeout: 10000 })
   await expect(receipt).toContainText('按已批准的范围核对样单。', { timeout: 10000 })
   await expect(receipt).not.toContainText('已结算')
@@ -268,7 +282,7 @@ test('an open Work card follows a new instruction after a settled receipt', asyn
   await openRun(page, receipt.getByRole('button', { name: /本条安排的执行/ }), run.id)
 })
 
-test('the Work receipt distinguishes the selected Worker default from its unreported actual model', async ({ page, request }) => {
+test('the Work receipt labels the selected Worker default and links to execution details', async ({ page, request }) => {
   const { get, post } = workAPI(request)
   const work = await post('/work', { title: '原卡模型来源' })
   const settings = '/settings/models'
@@ -289,7 +303,7 @@ test('the Work receipt distinguishes the selected Worker default from its unrepo
     const [run] = (await get('/runs?target_kind=work&target=' + work.id)).items
     expect(run.model_selection).toMatchObject({ model: preset.model, source: 'role_default' })
     await expect(receipt).toContainText('已选 fixture-selected（角色默认预设）')
-    await expect(receipt).toContainText('实际使用模型未知')
+    await expect(receipt).toContainText('原卡未显示实际模型')
     await receipt.getByRole('button', { name: /本条安排的执行/ }).click()
     await expect(page).toHaveURL(new RegExp('/run/' + run.id + '$'))
     const detail = page.getByRole('dialog', { name: '执行详情' })

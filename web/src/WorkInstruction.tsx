@@ -42,8 +42,7 @@ type DetailPage = { items: DetailTurn[] }
 function receiptRefreshAfter(page?: DetailPage) {
   const turn = page?.items[0]
   if (turn && turnNeedsReply(turn)) return 1000
-  // A different session can submit the next instruction after this turn settles.
-  return 5000
+  if (!page || runInProgress(turn?.worker?.status)) return 5000
 }
 
 export function WorkInstruction({ workID, visible }: { workID: string; visible: boolean }) {
@@ -105,7 +104,7 @@ export function WorkInstruction({ workID, visible }: { workID: string; visible: 
         {worker.requires_prior_session && !worker.native_session_mode && active && (resumeIssue ? ' · 已要求沿用原会话' : ' · 已要求沿用，等待原生会话回报')}
         {worker.native_session_mode && (worker.native_session_mode === 'new' ? ' · 新开原生会话' : ' · 沿用原生会话')}
         {worker.selected_model && <> · 已选 {worker.selected_model}{worker.selection_source && `（${modelSelectionSources[worker.selection_source] ?? worker.selection_source}）`}</>}
-        {' · 实际使用模型未知（Runtime 未报告）'}
+        {' · 原卡未显示实际模型，可查看执行详情'}
         {resumeIssue && <p>{resumeIssue}</p>}
       </div>}
       {blockingID && turn.run_id && blockingID !== turn.run_id && <button type="button" className="link" onClick={() => open('run', blockingID)}>查看阻塞执行 · {blockingID}</button>}
