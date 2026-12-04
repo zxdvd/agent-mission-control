@@ -253,7 +253,8 @@ func startACP(ctx context.Context, cwd, system string) (*acpClient, func(), erro
 		remove()
 		return nil, nil, err
 	}
-	cmd := exec.CommandContext(ctx, harnessPath("PMC_DSH_BIN", "dsh"), "--profile", "acp", "--patch", path)
+	binary := harnessPath("PMC_MANAGER_DSH_BIN", harnessPath("PMC_DSH_BIN", "dsh"))
+	cmd := exec.CommandContext(ctx, binary, "--profile", "acp", "--patch", path)
 	cmd.Dir = cwd
 	cmd.Env = conversationEnvironment()
 	cmd.WaitDelay = 2 * time.Second

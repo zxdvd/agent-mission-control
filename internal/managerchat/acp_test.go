@@ -18,6 +18,7 @@ func TestGlobalACPResumesWithoutSendingEarlierChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PMC_MANAGER_DSH_BIN", "")
 	t.Setenv("PMC_DSH_BIN", fixture)
 	t.Setenv("ACP_TEST_LOG", filepath.Join(root, "wire"))
 	path := filepath.Join(root, "chat.db")
@@ -27,6 +28,9 @@ func TestGlobalACPResumesWithoutSendingEarlierChat(t *testing.T) {
 	first := sendTurn(t, router, "first", "first-only-marker")
 	waitTurn(t, router, first.ID, "answered")
 	stop()
+	// Resume using the Manager-only executable while the shared path is unavailable.
+	t.Setenv("PMC_MANAGER_DSH_BIN", fixture)
+	t.Setenv("PMC_DSH_BIN", filepath.Join(root, "missing-shared-dsh"))
 	_, chat, router = openChat(t, path, config)
 	runningChat(t, chat)
 	second := sendTurn(t, router, "second", "continue")
@@ -50,6 +54,7 @@ func TestGlobalACPDoesNotResendAnUnsettledPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PMC_MANAGER_DSH_BIN", "")
 	t.Setenv("PMC_DSH_BIN", fixture)
 	t.Setenv("ACP_TEST_LOG", log)
 	config := managerchat.Config{GlobalACP: true}
