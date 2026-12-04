@@ -66,7 +66,7 @@ var bridgeBaseMigrations = []string{ledger.Migration, mission.Migration, executi
 
 func openBridge(t *testing.T, path string, transport feishu.Transport) (*sql.DB, *feishu.Bridge, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(path, append(bridgeBaseMigrations, feishu.PrivateChatMigration, feishu.PrivateWorkerProfileMigration, feishu.DigestSourcesMigration, feishu.WorkQuestionDigestMigration)...)
+	db, err := platform.Open(path, append(bridgeBaseMigrations, feishu.PrivateChatMigration, feishu.PrivateWorkerProfileMigration, feishu.DigestSourcesMigration, feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestConfirmedFailureNoticeDoesNotReplaceResultAfterExplicitRetry(t *testing
 	defer stop()
 	wait(t, func() bool { return len(wire.recorded("task")) == 1 })
 	notice := wire.recorded("task")[0]
-	if notice.text != "执行需核对，请在 PMC 查看。 Run "+first {
+	if notice.text != "执行需核对，请在 PMC 查看。" {
 		t.Fatalf("unexpected terminal notice: %q", notice.text)
 	}
 
@@ -336,7 +336,7 @@ func TestConfirmedFailureNoticeDoesNotReplaceResultAfterExplicitRetry(t *testing
 	}
 	call(t, router, "POST", "/runs/"+cancelID+"/cancel", nil, 200)
 	wait(t, func() bool { return len(wire.recorded("cancelled")) == 1 })
-	if cancelled := wire.recorded("cancelled")[0]; cancelled.text != "执行已取消。 Run "+cancelID {
+	if cancelled := wire.recorded("cancelled")[0]; cancelled.text != "执行已取消。" {
 		t.Fatalf("unexpected cancellation notice: %q", cancelled.text)
 	}
 
@@ -441,14 +441,12 @@ func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {
 	r := records[0].(map[string]any)
 	rid := r["id"].(string)
 	ack := wire.recorded("worker")[0].text
-	if r["role"] != "worker" || r["profile"] != "codex" || r["cwd"] != cwd || !strings.Contains(ack, rid) || !strings.Contains(ack, r["target"].(string)) {
+	if r["role"] != "worker" || r["profile"] != "codex" || r["cwd"] != cwd || strings.Contains(ack, rid) || strings.Contains(ack, r["target"].(string)) || strings.Contains(ack, cwd) || !strings.Contains(ack, "核对发布") || !strings.Contains(ack, "排队") {
 		t.Fatal(r, ack)
 	}
-	settle(t, db, rid, "已核对发布记录", true)
+	settle(t, db, rid, deliverySummary+"\n工作目录："+cwd+"\nWork "+r["target"].(string)+" Run "+rid, true)
 	wait(t, func() bool { return len(wire.recorded("worker")) == 2 })
-	if got := wire.recorded("worker")[1].text; got != "已核对发布记录" {
-		t.Fatal(got)
-	}
+	assertReadableDelivery(t, wire.recorded("worker")[1].text)
 }
 
 func TestReceiptStatusShowsOnlyGenuineUserTextAndResetsOnRestart(t *testing.T) {

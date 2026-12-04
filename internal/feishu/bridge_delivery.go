@@ -89,13 +89,14 @@ func (b *Bridge) collect(ctx context.Context) error {
 			}
 			var cp struct {
 				Summary string `json:"summary"`
+				Next    string `json:"next"`
 			}
 			if err := json.Unmarshal([]byte(checkpoint.String), &cp); err != nil {
 				rows.Close()
 				return struct{}{}, err
 			}
 			if summary := strings.TrimSpace(cp.Summary); summary != "" {
-				ready = append(ready, result{original, limitReply(summary)})
+				ready = append(ready, result{original, limitReply(withDeliveryNext(summary, cp.Next))})
 			}
 		}
 		err = rows.Err()
@@ -118,7 +119,7 @@ func (b *Bridge) collect(ctx context.Context) error {
 }
 
 func (b *Bridge) collectTerminal(ctx context.Context, tx *sql.Tx, now string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT i.message_id,r.id,r.status,r.needs_review
+	rows, err := tx.QueryContext(ctx, `SELECT i.message_id,r.status,r.needs_review
 		FROM feishu_inbox i JOIN feishu_bindings b ON b.id=i.binding_id
 		JOIN pending_events p ON p.id=i.pending_id AND p.state IN ('claimed','parked','cancelled')
 		JOIN runs r ON r.id=(
@@ -136,9 +137,9 @@ func (b *Bridge) collectTerminal(ctx context.Context, tx *sql.Tx, now string) er
 	type notice struct{ messageID, text string }
 	var notices []notice
 	for rows.Next() {
-		var messageID, runID, status string
+		var messageID, status string
 		var review bool
-		if err := rows.Scan(&messageID, &runID, &status, &review); err != nil {
+		if err := rows.Scan(&messageID, &status, &review); err != nil {
 			rows.Close()
 			return err
 		}
@@ -148,7 +149,7 @@ func (b *Bridge) collectTerminal(ctx context.Context, tx *sql.Tx, now string) er
 		} else if review {
 			text = "执行需核对，请在 PMC 查看。"
 		}
-		notices = append(notices, notice{messageID, text + " Run " + runID})
+		notices = append(notices, notice{messageID, text})
 	}
 	err = rows.Err()
 	rows.Close()
@@ -177,20 +178,24 @@ func limitReply(text string) string {
 
 type outgoing struct {
 	messageID, kind, uuid, text, first string
+	cwd                                string
 	attempts                           int
+	delegation                         bool
 }
 
 func (b *Bridge) nextReply(ctx context.Context, now time.Time) (outgoing, error) {
 	var reply outgoing
 	var res outgoing
-	err := b.db.QueryRowContext(ctx, `SELECT o.message_id,o.kind,o.uuid,o.text,o.first_attempt_at,o.attempts
+	err := b.db.QueryRowContext(ctx, `SELECT o.message_id,o.kind,o.uuid,o.text,o.first_attempt_at,o.attempts,
+          coalesce(t.run_id<>'' OR (t.work_id<>'' AND t.disposition<>''),0),coalesce(r.cwd,'')
         FROM feishu_outbox o JOIN feishu_inbox i ON i.app_id=o.app_id AND i.message_id=o.message_id
         JOIN feishu_bindings b ON b.id=i.binding_id
+        LEFT JOIN manager_chat_turns t ON t.id=i.turn_id LEFT JOIN runs r ON r.id=t.run_id
         WHERE o.app_id=? AND o.sent_at='' AND o.abandoned_at='' AND o.next_attempt_at<=?
           AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
           AND (o.kind NOT IN ('terminal','result') OR NOT EXISTS(SELECT 1 FROM feishu_outbox ack
             WHERE ack.app_id=o.app_id AND ack.message_id=o.message_id AND ack.kind='chat' AND ack.sent_at='' AND ack.abandoned_at=''))
-        ORDER BY o.next_attempt_at,o.message_id LIMIT 1`, b.appID, stamp(now)).Scan(&res.messageID, &res.kind, &res.uuid, &res.text, &res.first, &res.attempts)
+        ORDER BY o.next_attempt_at,o.message_id LIMIT 1`, b.appID, stamp(now)).Scan(&res.messageID, &res.kind, &res.uuid, &res.text, &res.first, &res.attempts, &res.delegation, &res.cwd)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reply, nil
 	}
@@ -232,10 +237,13 @@ func (b *Bridge) deliverNext(ctx context.Context) (bool, error) {
 			return true, err
 		}
 	}
+	if r.first == "" && (r.kind == "result" || r.kind == "terminal" || r.kind == "chat" && r.delegation) {
+		r.text = limitReply(deliveryText(r.text, r.cwd))
+	}
 	delay := time.Second << min(r.attempts, 8)
-	_, err = b.db.ExecContext(ctx, `UPDATE feishu_outbox SET attempts=attempts+1,next_attempt_at=?,
+	_, err = b.db.ExecContext(ctx, `UPDATE feishu_outbox SET attempts=attempts+1,text=?,next_attempt_at=?,
 		first_attempt_at=CASE WHEN first_attempt_at='' THEN ? ELSE first_attempt_at END WHERE app_id=? AND message_id=? AND kind=?`,
-		stamp(now.Add(delay)), stamp(now), b.appID, r.messageID, r.kind)
+		r.text, stamp(now.Add(delay)), stamp(now), b.appID, r.messageID, r.kind)
 	if err != nil {
 		return false, err
 	}

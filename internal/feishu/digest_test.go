@@ -432,3 +432,69 @@ func TestOpenArtifactQuestionSurvivesIdentityMerge(t *testing.T) {
 		t.Fatalf("incorrect target or frozen revision: %v", got)
 	}
 }
+
+func TestGroupReportsWorkerRoundFromItsTerminalReceipt(t *testing.T) {
+	wire := &transportFixture{appID: "app"}
+	db, bridge, api := openBridge(t, filepath.Join(t.TempDir(), "round.db"), wire)
+	defer db.Close()
+	startReminderGroup(t, bridge, api, "group")
+	router, work := digestDomain(t, db)
+	run := call(t, api, "POST", "/runs", map[string]string{"target_kind": "work", "target": work, "role": "worker", "profile": "codex", "prompt": "Compare releases"}, 202)["id"].(string)
+	at := time.Now().Add(time.Hour)
+	update := func(target, kind, actor, summary string) {
+		t.Helper()
+		call(t, router, "POST", "/updates", map[string]string{"target_type": "work", "target_id": target, "kind": kind, "actor": actor, "run_id": run, "summary": summary}, 201)
+	}
+	settle(t, db, run, "Processing", false)
+	for i, part := range []string{"REL-801 已校验", "CR 1035 等待签核", "PR #77 已交付"} {
+		card := call(t, router, "POST", "/work", map[string]string{"title": "Component"}, 201)["id"].(string)
+		update(card, "result", run, part)
+		if i == 1 {
+			digestQuestion(t, router, card, "Approve the release?")
+		}
+		tickDigest(t, bridge, at)
+		calls := wire.recorded("group")
+		if i == 0 && len(calls) != 0 || i > 0 && (len(calls) != 1 || !strings.Contains(calls[0].text, "Approve the release?") || strings.Contains(calls[0].text, part)) {
+			t.Fatalf("unexpected delivery in component window %d: %v", i, calls)
+		}
+		at = at.Add(6 * time.Minute)
+	}
+	update(work, "highlight", run, "Independent release warning")
+	update(work, "result", "operator", "Independent operator finding")
+	settle(t, db, run, deliverySummary+"\nWork "+work+" Run "+run, true)
+	if _, err := db.Exec("UPDATE runs SET checkpoint=json_set(checkpoint,'$.next','请确认 REL-432') WHERE id=?", run); err != nil {
+		t.Fatal(err)
+	}
+	tickDigest(t, bridge, at.Add(time.Hour))
+	got := wire.recorded("group")
+	if len(got) != 2 {
+		t.Fatalf("expected one question and one terminal digest, got %v", got)
+	}
+	card := got[1].text
+	assertReadableDelivery(t, strings.ReplaceAll(card, `\n`, "\n"))
+	for _, want := range []string{"Independent release warning", "Independent operator finding", "REL-801 已校验", "CR 1035 等待签核", "PR #77 已交付", "下一步：请确认 REL-432", `"tag":"lark_md"`} {
+		if !strings.Contains(card, want) {
+			t.Errorf("missing %q in %s", want, card)
+		}
+	}
+	tickDigest(t, bridge, at.Add(2*time.Hour))
+	if calls := wire.recorded("group"); len(calls) != 2 {
+		t.Fatalf("repeated a settled round: %v", calls)
+	}
+}
+
+const deliverySummary = "REL-432 三项核对完成。MR !47 已通过；PR #563 等待评审。\nhttps://example.invalid/repo/-/merge_requests/47\ncommit: 09abcdef12345678abcdef12345678abcdef1234\n工作目录：/workspace/checkouts/worker"
+
+func assertReadableDelivery(t *testing.T, text string) {
+	t.Helper()
+	for _, want := range []string{"REL-432 三项核对完成。", "MR !47 已通过", "PR #563 等待评审", "https://example.invalid/repo/-/merge_requests/47", "\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q: %s", want, text)
+		}
+	}
+	for _, leak := range []string{"09abcdef", "/workspace/checkouts", "工作目录", "W_", "R_"} {
+		if strings.Contains(text, leak) {
+			t.Errorf("unexpected %q: %s", leak, text)
+		}
+	}
+}

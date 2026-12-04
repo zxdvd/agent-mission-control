@@ -210,6 +210,14 @@ func domainHTTPError(operation managerops.Operation, data []byte) (string, strin
 	return value.Error.Code, message
 }
 
+// NotificationText applies the notification credential filter while preserving paragraphs and links.
+func NotificationText(value string) string {
+	if containsPrivateValue(value) {
+		return "详情请在工作台查看"
+	}
+	return value
+}
+
 // NotificationExcerpt applies the same credential filtering as Web Manager receipts.
 func NotificationExcerpt(value string, limit int) string {
 	text := domainDisplay(value, limit)

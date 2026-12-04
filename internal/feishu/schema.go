@@ -11,6 +11,9 @@ var DigestSourcesMigration string
 //go:embed work_question_digest.sql
 var WorkQuestionDigestMigration string
 
+//go:embed worker_digest.sql
+var WorkerDigestMigration string
+
 // Migration stores explicitly bound chat channels and durable message delivery.
 const Migration = `-- +goose Up
 CREATE TABLE feishu_pairings (

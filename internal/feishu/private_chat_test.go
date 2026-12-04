@@ -149,7 +149,7 @@ func TestExistingCodexPrivateBindingUsesWebManagerDefault(t *testing.T) {
 		t.Fatal("delegation did not create exactly one Run", runs, wire.recorded("delegate"))
 	}
 	run := runs[0].(map[string]any)
-	if run["role"] != "worker" || run["profile"] != "codex" || run["cwd"] != repo || !strings.Contains(wire.recorded("delegate")[0].text, repo) || !strings.Contains(wire.recorded("delegate")[0].text, run["id"].(string)) {
+	if run["role"] != "worker" || run["profile"] != "codex" || run["cwd"] != repo || strings.Contains(wire.recorded("delegate")[0].text, repo) || strings.Contains(wire.recorded("delegate")[0].text, run["id"].(string)) || !strings.Contains(wire.recorded("delegate")[0].text, "已创建工作") {
 		t.Fatal("delegation lost the paired executor or receipt", run, wire.recorded("delegate"))
 	}
 	receive(t, bridge, private("unregistered", "请新建工作，派一个 Codex Worker，工作目录："+t.TempDir()+"。只读核对。"))

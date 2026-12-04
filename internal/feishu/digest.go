@@ -19,6 +19,7 @@ const digestLimit = 8
 // This snapshot fixes both the displayed order and the destination of later replies.
 type digestItem struct {
 	Kind, Source, Work, Title, Label, Detail string
+	Display                                  string `json:",omitempty"`
 	Revision                                 int64
 	Priority                                 int
 }
@@ -33,11 +34,22 @@ func digestCard(items []digestItem) (string, error) {
 	var body, moreActions, results []element
 	title := "工作台提醒"
 	for i, item := range items {
-		title := fmt.Sprintf("%d. %s", i+1, item.Label)
-		if item.Title != "" {
-			title += " · " + item.Title
+		content := item.Display
+		if content == "" {
+			// Older attempts must reproduce their original card and numbering.
+			content = item.Label
+			if item.Title != "" {
+				content += " · " + item.Title
+			}
+			content += "\n" + item.Detail
 		}
-		detail := line(title + "\n" + item.Detail)
+		text := fmt.Sprintf("%d. %s", i+1, content)
+		detail := line(text)
+		if item.Display != "" {
+			if linked := linkedCardText(text); linked != "" {
+				detail["text"] = element{"tag": "lark_md", "content": linked}
+			}
+		}
 		if item.Priority == 0 {
 			if len(body) < 2 {
 				body = append(body, detail)
@@ -58,7 +70,7 @@ func digestCard(items []digestItem) (string, error) {
 	} else {
 		title = fmt.Sprintf("工作台 · %d 条回复与结果", len(items))
 	}
-	if len(items) == 1 && len(results) == 1 && len([]rune(items[0].Detail)) <= 120 {
+	if len(items) == 1 && len(results) == 1 && (items[0].Display != "" || len([]rune(items[0].Detail)) <= 120) {
 		body = append(body, results[0])
 	} else if len(results) > 0 {
 		body = append(body, panel(fmt.Sprintf("查看 %d 条回复与结果", len(results)), results))
@@ -124,8 +136,9 @@ func prepareDigest(ctx context.Context, tx *sql.Tx, app string, at time.Time) er
 		if err := rows.Scan(&seq, &i.Kind, &i.Source, &i.Revision, &i.Work, &i.Title, &i.Priority, &i.Label, &i.Detail); err != nil {
 			return err
 		}
-		i.Detail = managerchat.NotificationExcerpt(i.Detail, 320)
-		i.Title = managerchat.NotificationExcerpt(i.Title, 72)
+		if err := i.capture(ctx, tx, binding, true); err != nil {
+			return err
+		}
 		covered, err := attemptedWithoutReceipt(ctx, tx, binding, generation, i)
 		if err != nil {
 			return err
@@ -161,6 +174,44 @@ type digestAttempt struct {
 	uuid, binding, chat, card string
 }
 
+// Once before the first send, keep distinct component outcomes under the terminal
+// receipt. They remain one numbered reply target, even across digest windows.
+func (item *digestItem) capture(ctx context.Context, tx *sql.Tx, binding string, render bool) error {
+	if render {
+		text := item.Detail
+		var cwd string
+		if item.Kind == "run" && item.Priority == 1 {
+			var parts, next string
+			err := tx.QueryRowContext(ctx, `SELECT coalesce((
+    SELECT group_concat('• '||summary,char(10)) FROM (
+      SELECT summary FROM feishu_worker_results WHERE run_id=r.id AND trim(summary)<>'' AND instr(?,trim(summary))=0
+        AND created_at>=(SELECT digest_since FROM feishu_bindings WHERE id=?)
+        AND (r.attempt<=1 OR (coalesce(r.started_at,'')<>'' AND created_at>=r.started_at))
+        AND (coalesce(r.ended_at,'')='' OR created_at<=r.ended_at)
+      GROUP BY summary ORDER BY min(created_at),min(id) LIMIT 3)
+    ),''),coalesce(CASE WHEN json_valid(r.checkpoint) THEN json_extract(r.checkpoint,'$.next') END,''),r.cwd FROM runs r WHERE r.id=?`, text, binding, item.Source).Scan(&parts, &next, &cwd)
+			if err != nil {
+				return err
+			}
+			if parts != "" {
+				text += "\n" + parts
+			}
+			text = withDeliveryNext(text, next)
+		}
+		item.Display = item.Label
+		if title := deliveryExcerpt(item.Title, cwd, 72); title != "" {
+			item.Display += " · " + title
+		}
+		if detail := deliveryExcerpt(text, cwd, 480); detail != "" {
+			item.Display += "\n" + detail
+		}
+	}
+	// Canonical excerpts also identify facts already attempted before this format existed.
+	item.Detail = managerchat.NotificationExcerpt(item.Detail, 320)
+	item.Title = managerchat.NotificationExcerpt(item.Title, 72)
+	return nil
+}
+
 // currentDigestItems refreshes an unused snapshot. After an attempt, retain
 // only entries whose original payload and reply target are still valid.
 func currentDigestItems(ctx context.Context, tx *sql.Tx, binding string, items []digestItem, attempted bool) ([]digestItem, error) {
@@ -175,8 +226,10 @@ func currentDigestItems(ctx context.Context, tx *sql.Tx, binding string, items [
 		if err != nil {
 			return nil, err
 		}
-		current.Title = managerchat.NotificationExcerpt(current.Title, 72)
-		current.Detail = managerchat.NotificationExcerpt(current.Detail, 320)
+		// The rendered copy is frozen with the original UUID and reply targets.
+		if err := current.capture(ctx, tx, binding, !attempted); err != nil {
+			return nil, err
+		}
 		if attempted {
 			if current.Kind == "attention" && current.Revision != item.Revision {
 				// An artifact merge can advance an open question without a new queue event.

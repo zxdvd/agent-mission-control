@@ -113,7 +113,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		mission.ProjectFollowupMigration, execution.RetiredObservationMigration, feishu.PrivateChatMigration,
 		platform.WorkIdentifierMigration, feishu.PrivateWorkerProfileMigration, execution.GitLabMergeWaitMigration,
 		execution.GitLabMergeWaitRevisionMigration, execution.GerritMergeWaitMigration, mission.ProjectWorkGroupsMigration,
-		managerchat.DetailWorkMigration, execution.NativeReceiptMigration, feishu.DigestSourcesMigration, managerchat.DisplayReplyMigration, feishu.WorkQuestionDigestMigration)
+		managerchat.DetailWorkMigration, execution.NativeReceiptMigration, feishu.DigestSourcesMigration, managerchat.DisplayReplyMigration, feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration)
 	if err != nil {
 		return err
 	}
