@@ -25,26 +25,39 @@ func TestCodexWorkerFailureCategory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			run := runFailedCodexFixture(t, "printf 'partial progress' >&2\ncat <<'JSON'\n"+string(line)+"\nJSON")
-			checkFailedCodexReceipt(t, run, tc.want)
+			run := runFailedWorkerFixture(t, "codex", "printf 'partial progress' >&2\ncat <<'JSON'\n"+string(line)+"\nJSON")
+			checkFailedWorkerReceipt(t, run, tc.want)
 		})
 	}
 	t.Run("stderr and nonterminal output", func(t *testing.T) {
-		run := runFailedCodexFixture(t, `echo '{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: private"}}' >&2
+		run := runFailedWorkerFixture(t, "codex", `echo '{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: private"}}' >&2
 echo '{"type":"error","message":"unexpected status 503 Service Unavailable: private"}'
 echo '{"type":"item.completed","item":{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: private"}}}'`)
-		checkFailedCodexReceipt(t, run, generic)
+		checkFailedWorkerReceipt(t, run, generic)
 	})
 }
 
-func checkFailedCodexReceipt(t *testing.T, run map[string]any, reason string) {
+func TestDSHWorkerFailureReceipt(t *testing.T) {
+	const generic = "Process ended without confirmed successful Harness completion"
+	for _, tc := range []struct{ code, want string }{
+		{"MISSING_CREDENTIAL", "DSH：请在执行主机上为所选模型的提供方配置认证"},
+		{"UNKNOWN", generic},
+	} {
+		events := `echo '{"type":"session","sessionId":"fixture-session"}'
+echo '{"type":"final","sessionId":"fixture-session","reason":{"kind":"error","error":{"code":"` + tc.code + `","message":"private fixture MISSING_CREDENTIAL"}},"text":""}'
+echo 'dsh: MISSING_CREDENTIAL: private fixture' >&2`
+		checkFailedWorkerReceipt(t, runFailedWorkerFixture(t, "dsh", events), tc.want)
+	}
+}
+
+func checkFailedWorkerReceipt(t *testing.T, run map[string]any, reason string) {
 	t.Helper()
 	if run["error"] != reason+" (exit 1)" || run["needs_review"] != true || run["attempt"] != float64(1) {
 		t.Fatalf("unexpected Run receipt: %+v", run)
 	}
 }
 
-func runFailedCodexFixture(t *testing.T, events string) map[string]any {
+func runFailedWorkerFixture(t *testing.T, profile, events string) map[string]any {
 	t.Helper()
 	db, router, root := projectCWDRouter(t)
 	t.Setenv("PMC_AGENT_CWD", root)
@@ -61,10 +74,16 @@ get) echo '{"address":"t1","state":"finished","exit_code":1}' ;;
 *) exit 1 ;;
 esac
 `)
-	putLaunchFixture(t, os.Getenv("PMC_CODEX_BIN"), "#!/bin/sh\necho '{\"type\":\"thread.started\",\"thread_id\":\"fixture-thread\"}'\n"+events+"\nexit 1\n")
+	bin := os.Getenv("PMC_CODEX_BIN")
+	if profile == "dsh" {
+		t.Setenv("PMC_DSH_BIN", bin)
+	} else {
+		events = `echo '{"type":"thread.started","thread_id":"fixture-thread"}'` + "\n" + events
+	}
+	putLaunchFixture(t, bin, "#!/bin/sh\n"+events+"\nexit 1\n")
 	work := request(t, router, "POST", "/work", `{"title":"Synthetic provider check"}`, "", 201)
 	id := projectCWDRequest(t, router, "POST", "/runs", map[string]any{
-		"target_kind": "work", "target": work["id"], "profile": "codex", "prompt": "Check",
+		"target_kind": "work", "target": work["id"], "profile": profile, "prompt": "Check",
 	}, 202)["id"].(string)
 	stop := startWorker(t, db)
 	defer stop()

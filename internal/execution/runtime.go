@@ -462,15 +462,16 @@ const launcherRejectedMarker = "codex-launcher-unverified"
 const launcherRejectedReason = "approved Codex Worker launcher could not be verified at execution"
 
 type runtimeEvidence struct {
-	launcherRejected   bool
-	nativeID           string
-	conflictingThreads bool
-	missingThread      string
-	channelError       string
-	codexFailure       string
-	started            bool
-	completed          bool
-	failed             bool
+	launcherRejected     bool
+	nativeID             string
+	conflictingThreads   bool
+	missingThread        string
+	channelError         string
+	codexFailure         string
+	dshMissingCredential bool
+	started              bool
+	completed            bool
+	failed               bool
 }
 
 func (c runtimeConfig) evidence(r Run) runtimeEvidence {
@@ -503,7 +504,8 @@ func (evidence *runtimeEvidence) readEvents(path, profile string, codexStdout bo
 			ThreadID  string          `json:"thread_id"`
 			SessionID string          `json:"sessionId"`
 			Reason    struct {
-				Kind string `json:"kind"`
+				Kind  string          `json:"kind"`
+				Error json.RawMessage `json:"error"`
 			} `json:"reason"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
@@ -542,6 +544,11 @@ func (evidence *runtimeEvidence) readEvents(path, profile string, codexStdout bo
 			if profile == "dsh" {
 				evidence.completed = event.Reason.Kind == "completed"
 				evidence.failed = !evidence.completed
+				var failure struct {
+					Code string `json:"code"`
+				}
+				evidence.dshMissingCredential = event.Reason.Kind == "error" &&
+					json.Unmarshal(event.Reason.Error, &failure) == nil && failure.Code == "MISSING_CREDENTIAL"
 			}
 		}
 	}
