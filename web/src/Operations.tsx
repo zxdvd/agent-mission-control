@@ -344,7 +344,7 @@ function RunsList({ target, targetKind, filter, clearFilter }: {
 }
 
 const pendingLabels: Record<string, [string, string]> = {
-  queued: ['待执行', ''], claimed: ['已认领', 'blue'], parked: ['保留 · 待核对', 'amber'],
+  queued: ['待执行', ''], claimed: ['已认领', 'blue'], parked: ['保留 · 未排队', 'amber'],
 }
 
 const queueDescriptions: Record<string, string> = {
