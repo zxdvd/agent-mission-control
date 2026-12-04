@@ -133,7 +133,13 @@ const (
 	DomainDecision        DecisionKind = "domain_action"
 )
 
+type workGroupProposal struct {
+	WorkID  string `json:"work_id"`
+	GroupID string `json:"group_id"`
+}
+
 type Decision struct {
+	GroupProposal         *workGroupProposal `json:"group_proposal,omitempty"`
 	cardOnlyClarification bool
 
 	RequirePriorSession bool `json:"require_prior_session,omitempty"`

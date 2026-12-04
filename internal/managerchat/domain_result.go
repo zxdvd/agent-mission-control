@@ -333,6 +333,23 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 		intro = localizedDomain(current, "Here’s the current PMC result.", "以下是 PMC 的当前查询结果。")
 	}
 	switch operation.Name {
+	case "get_work":
+		var work struct{ ID, Title, Outcome string }
+		if json.Unmarshal(data, &work) == nil && work.ID != "" {
+			title := receiptLink(work.Title, "#/manager/work/"+work.ID)
+			if outcome := domainDisplay(work.Outcome, 600); outcome != "" {
+				return title + "\n\n" + outcome
+			}
+			return title
+		}
+	case "get_schedule", "list_schedules":
+		items, row := domainResultRows(payload)
+		if len(items) == 1 {
+			row, _ = items[0].(map[string]any)
+		}
+		if timing, _ := row["timing_kind"].(string); (len(items) == 1 || items == nil) && mergeWaitChange(timing) != "" {
+			return domainResultLine(current, row)
+		}
 	case "move_work_group":
 		var moved struct {
 			ID    string
@@ -524,7 +541,7 @@ func domainResultLine(current job, row map[string]any) string {
 					fmt.Sprintf("Already merged when registered, no dispatch. %s merge %s, wait registered %s, PMC observed %s.", source, outcome["merged_at"], outcome["armed_at"], outcome["observed_at"]),
 					fmt.Sprintf("登记时已合入，未派工。%s 合入时间 %s，等待登记时间 %s，PMC 观察时间 %s。", source, outcome["merged_at"], outcome["armed_at"], outcome["observed_at"]))
 			case latest["status"] == "finished" && run != "":
-				state = localizedDomain(current, "Read-only check recorded", "已只读核对") + " " + run
+				state = localizedDomain(current, "Read-only check recorded", "已只读核对") + " " + receiptLink(run, "#/manager/run/"+run)
 			case input == "queued" || input == "parked" || input == "claimed":
 				state = localizedDomain(current, "Triggered, waiting for the original Work", "已触发，等待原工作接续")
 			default:
@@ -534,7 +551,7 @@ func domainResultLine(current job, row map[string]any) string {
 				}
 			}
 		}
-		return strings.Join([]string{id, "Work " + target, change + " " + artifact, state}, " · ")
+		return strings.Join([]string{id, "Work " + receiptLink(target, "#/manager/work/"+target), change + " " + receiptLink(artifact, "#/manager/artifact/"+artifact), state}, " · ")
 	}
 	name := domainRecordLabel(row)
 	id, _ := row["id"].(string)

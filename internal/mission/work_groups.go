@@ -48,20 +48,29 @@ func (s store) listWorkGroups(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	groups, err := readRecords(ctx, tx, `SELECT id,title,coalesce(parent_id,'') AS parent_id
-		FROM project_work_groups WHERE project_id=? ORDER BY title COLLATE NOCASE,id`, project)
+	layout, err := ReadProjectWorkGroups(ctx, tx, project, -1)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	work, err := readRecords(ctx, tx, `SELECT w.id,w.title,w.status,w.phase,coalesce(m.group_id,'') AS group_id
-		FROM work_items w LEFT JOIN work_group_memberships m ON m.work_id=w.id
-		WHERE w.mission_id=? ORDER BY w.created_at DESC,w.id DESC`, project)
+	platform.JSON(w, http.StatusOK, layout)
+}
+
+// ReadProjectWorkGroups returns the current layout of one project. The chat
+// uses a bounded sample; the project drawer requests the complete layout.
+func ReadProjectWorkGroups(ctx context.Context, q reader, project string, limit int) (map[string]any, error) {
+	groups, err := readRecords(ctx, q, `SELECT id,title,coalesce(parent_id,'') AS parent_id
+        FROM project_work_groups WHERE project_id=? ORDER BY title COLLATE NOCASE,id LIMIT ?`, project, limit)
 	if err != nil {
-		fail(w, err)
-		return
+		return nil, err
 	}
-	platform.JSON(w, http.StatusOK, record{"project_id": project, "groups": groups, "work": work})
+	work, err := readRecords(ctx, q, `SELECT w.id,w.title,w.status,w.phase,coalesce(m.group_id,'') AS group_id
+        FROM work_items w LEFT JOIN work_group_memberships m ON m.work_id=w.id
+        WHERE w.mission_id=? ORDER BY w.created_at DESC,w.id DESC LIMIT ?`, project, limit)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"project_id": project, "groups": groups, "work": work}, nil
 }
 
 func (s store) createWorkGroup(w http.ResponseWriter, r *http.Request) {

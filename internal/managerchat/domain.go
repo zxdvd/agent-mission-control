@@ -223,7 +223,7 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 		pending := pendingDomainAction{Action: action, Call: resolved, Versions: versions}
 		return s.finishDomain(ctx, current, action, previewDomainReply(current, action, resolved, withdrawMergeFollowup), &pending, "")
 	}
-	return s.executeDomain(ctx, current, operation, route, body, action, "", &domainSummaryInput{Reasoning: input, Call: resolved})
+	return s.executeDomain(ctx, current, operation, route, body, action, "", &domainSummaryInput{Reasoning: input, Call: resolved, GroupProposal: decision.GroupProposal})
 }
 
 func (s *Service) handleBrowserAction(ctx context.Context, current job, call managerops.Input) error {
@@ -343,8 +343,9 @@ func domainNeedsConfirmation(operation managerops.Operation, call managerops.Inp
 }
 
 type domainSummaryInput struct {
-	Reasoning ReasoningInput
-	Call      managerops.Input
+	GroupProposal *workGroupProposal
+	Reasoning     ReasoningInput
+	Call          managerops.Input
 }
 
 func (s *Service) executeDomain(ctx context.Context, current job, operation managerops.Operation, route string, body []byte, action ActionReceipt, preview string, summary *domainSummaryInput) error {
@@ -434,6 +435,9 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 	}
 	if s.config.GlobalACP && current.Request.DetailWorkID == "" && !response.truncated && operation.Name == "list_artifacts" && summary != nil {
 		reply = artifactListReceipt(current, summary.Call, result, reply)
+	}
+	if s.config.GlobalACP && current.Request.DetailWorkID == "" && operation.Name == "list_project_work_groups" && summary != nil && summary.GroupProposal != nil {
+		reply = groupProposalReceipt(current, summary, result, &action)
 	}
 	if fields := changedFieldsReceipt(current, operation.Name, body, result); fields != "" {
 		reply += "\n" + fields

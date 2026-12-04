@@ -148,7 +148,7 @@ func (s *Service) overviewReceipt(ctx context.Context, current job, overview jso
 func receiptLink(title, target string) string {
 	title = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]").Replace(domainDisplay(title, 200))
 	u, err := url.Parse(target)
-	internal := strings.HasPrefix(target, "#/overview/attention/")
+	internal := strings.HasPrefix(target, "#/overview/attention/") || (strings.HasPrefix(target, "#/manager/") && workspaceLinkReference(target).ID != "")
 	if containsPrivateValue(target) || err != nil || (!internal && ((u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil)) || strings.ContainsAny(target, "() \r\n") {
 		return title
 	}

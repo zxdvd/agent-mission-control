@@ -74,6 +74,8 @@ test('Manager moves the original Work inside the selected project and can move i
     await expect(where.getByRole('article', { name: text, exact: true }).last()).toContainText(reply, { timeout: 10000 })
   }
   await say(floating, '这个项目怎么整理？先给一条可应用的建议。', '建议将「私聊收发」(' + item.id + ')')
+  const suggestion = (await read('/manager/chat')).items.at(-1)
+  expect(suggestion.action.group_proposal).toEqual({ work_id: item.id, group_id: minor.id })
   expect((await read(groupPath(project.id))).work[0].group_id).toBe('')
   await say(floating, '把私聊收发移到飞书接入→连接配置', '(' + item.id + ') 的归属已保存为 飞书接入 → 连接配置')
   await floating.getByRole('button', { name: '最小化 Manager Chat' }).click()

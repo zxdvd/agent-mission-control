@@ -14,6 +14,7 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -213,6 +214,7 @@ func retainsWorkAssignment(focus *Reference, workID string) bool {
 }
 
 type conversationFacts struct {
+	ProjectGroupSample   map[string]any     `json:"project_group_sample,omitempty"`
 	WorkingDirectoryName string             `json:"verified_working_directory_name,omitempty"`
 	ReadAt               string             `json:"read_at"`
 	Focus                *Reference         `json:"focus,omitempty"`
@@ -409,6 +411,12 @@ func loadFacts(ctx context.Context, db *sql.DB, input ReasoningInput, read RunRe
 	}
 	if err := facts.populate(ctx, tx, refs, input.Message.DetailWorkID); err != nil {
 		return nil, err
+	}
+	if input.historyBefore > 0 && facts.Focus != nil && facts.Focus.Kind == "project" {
+		facts.ProjectGroupSample, err = mission.ReadProjectWorkGroups(ctx, tx, facts.Focus.ID, contextReferenceLimit)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if read != nil && input.TurnID != "" {
 		for i := range facts.Runs {

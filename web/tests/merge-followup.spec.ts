@@ -98,9 +98,12 @@ async function mergeFixture(request: APIRequestContext, provider: 'gitlab' | 'ge
       await dialog.getByRole('button', { name: /连接|保存|登录/ }).click()
     }
     const turnResult = async (turnID: string) => (await get('/manager/chat')).items.find((item: { id: string }) => item.id === turnID)
-    async function managerReads(scheduleID: string, expected: string, id: string) {
+    async function managerReads(scheduleID: string, expected: string[], id: string) {
       const turn = await post('/manager/chat/messages', { text: '这项合入跟进的核对回执是什么？', request_id: id, focus: { kind: 'schedule', id: scheduleID } })
-      await expect.poll(async () => (await turnResult(turn.id))?.reply).toBe(expected)
+      await expect.poll(async () => (await turnResult(turn.id))?.state).toBe('answered')
+      const { reply } = await turnResult(turn.id)
+      for (const fact of expected) expect(reply).toContain(fact)
+      expect(reply).toContain(scheduleID)
     }
     return {
       base, mrURL, crURL, openedAt, get, post, cli, login, turnResult, managerReads, close,
@@ -112,6 +115,10 @@ async function mergeFixture(request: APIRequestContext, provider: 'gitlab' | 'ge
     throw error
   }
 }
+
+const workLink = (id: string) => `[${id}](#/manager/work/${id})`
+const artifactLink = (id: string) => `[${id}](#/manager/artifact/${id})`
+const runLink = (id: string) => `[${id}](#/manager/run/${id})`
 
 test('the real proactive review endpoint shows a merged MR on its Work until a human records the next arrangement', async ({ page, request }) => {
   test.setTimeout(45_000)
@@ -250,8 +257,8 @@ test('Web, CLI and Manager can wait once for a linked GitLab MR and trace the re
     expect(await get('/schedules/' + viaCLI.id)).toEqual(queuedReceipt)
     await expect.poll(async () => (await get('/schedules/' + waiting[0].id)).latest_run?.status).toBe('finished')
     const receipt = await get('/schedules/' + waiting[0].id)
-    await managerReads(viaCLI.id, held.id + ' · ' + artifact.id + ' · 等待原工作接续', 'read-queued')
-    await managerReads(waiting[0].id, work.id + ' · ' + artifact.id + ' · ' + receipt.latest_run.id, 'read-finished')
+    await managerReads(viaCLI.id, [workLink(held.id), artifactLink(artifact.id), '等待原工作接续'], 'read-queued')
+    await managerReads(waiting[0].id, [workLink(work.id), artifactLink(artifact.id), runLink(receipt.latest_run.id), '已只读核对'], 'read-finished')
     await page.goto(base + '/#/schedules/schedule/' + waiting[0].id)
     await page.reload()
     await expect(detail.getByText('已只读核对', { exact: true })).toBeVisible()
@@ -332,7 +339,7 @@ test('a merge between open Watch and registration leaves a durable non-dispatch 
     expect(Date.parse(outcome.observed_at)).toBeGreaterThan(Date.parse(outcome.armed_at))
     expect((await get('/runs?target=' + work.id)).items).toHaveLength(0)
     expect((await get('/schedules?target=' + work.id + '&timing_kind=gitlab_merged')).items).toEqual([receipt])
-    await managerReads(schedule.id, [work.id, artifact.id, '登记时已合入，未派工', outcome.merged_at, outcome.armed_at, outcome.observed_at].join(' · '), 'read-before-arm')
+    await managerReads(schedule.id, [workLink(work.id), artifactLink(artifact.id), '登记时已合入，未派工', '合入时间 ' + outcome.merged_at, '等待登记时间 ' + outcome.armed_at, 'PMC 观察时间 ' + outcome.observed_at], 'read-before-arm')
 
     await page.reload()
     await expect(detail.getByRole('heading', { name: 'GitLab MR 合入等待回执' })).toBeVisible()
@@ -442,7 +449,7 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     expect(receipt).not.toHaveProperty('session_id')
     expect((await get(`/runs?target=${work.id}`)).items).toHaveLength(1)
     expect((await get(`/runs?target=${otherWork.id}`)).items).toHaveLength(0)
-    await managerReads(saved.id, `${work.id} · ${artifact.id} · ${receipt.id}`, 'gerrit-read-finished')
+    await managerReads(saved.id, [workLink(work.id), artifactLink(artifact.id), runLink(receipt.id), '已只读核对'], 'gerrit-read-finished')
 
     await page.goto(base + workURL)
     await row.getByRole('button', { name: '已只读核对' }).click()

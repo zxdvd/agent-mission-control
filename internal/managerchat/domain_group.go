@@ -2,6 +2,8 @@ package managerchat
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
@@ -125,4 +127,57 @@ func lastWorkGroupSuggestion(history []Turn, work, project string) string {
 		}
 	}
 	return ""
+}
+
+// Only publish a proposal when the read still identifies both records in
+// the focused project. Applying it remains a separate, validated Work move.
+func groupProposalReceipt(current job, summary *domainSummaryInput, result json.RawMessage, action *ActionReceipt) string {
+	missing := localizedDomain(current, "I could not verify a move within this project. Choose a Work and destination.", "未能核实这个项目内的分组建议，请指定工作和目标分组。")
+	type group struct {
+		ID, Title string
+		ParentID  string `json:"parent_id"`
+	}
+	var layout struct {
+		ProjectID string `json:"project_id"`
+		Work      []struct {
+			ID, Title string
+			GroupID   string `json:"group_id"`
+		}
+		Groups []group
+	}
+	focus := summary.Reasoning.CurrentFocus
+	if json.Unmarshal(result, &layout) != nil || focus == nil || focus.Kind != "project" || focus.ID != layout.ProjectID {
+		return missing
+	}
+	proposed := summary.GroupProposal
+	groups := make(map[string]group, len(layout.Groups))
+	for _, g := range layout.Groups {
+		groups[g.ID] = g
+	}
+	dest, ok := groups[proposed.GroupID]
+	if !ok {
+		return missing
+	}
+	path := domainDisplay(dest.Title, 240)
+	if path == "" {
+		return missing
+	}
+	if dest.ParentID != "" {
+		parent := domainDisplay(groups[dest.ParentID].Title, 240)
+		if parent == "" {
+			return missing
+		}
+		path = parent + " → " + path
+	}
+	for _, w := range layout.Work {
+		if w.ID == proposed.WorkID && w.GroupID != dest.ID {
+			title := domainDisplay(w.Title, 240)
+			if title == "" {
+				return missing
+			}
+			action.GroupProposal = proposed
+			return localizedDomain(current, fmt.Sprintf("Suggested move: %s (%s) → %s.", title, w.ID, path), fmt.Sprintf("建议将「%s」(%s) 移到 %s。", title, w.ID, path))
+		}
+	}
+	return missing
 }

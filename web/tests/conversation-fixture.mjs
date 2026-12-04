@@ -34,17 +34,17 @@ function decision(input) {
     case '在纸带项目创建一张 Work，关联当前 CR，保存下一步核对门禁，不派 Worker。':
       return domainAction('create_work', { body: { title: '纸带门禁核对', mission_id: '纸带项目', continuation_md: '核对门禁' } })
     case '这个项目怎么整理？先给一条可应用的建议。': {
-      if (!input.operation_result) return domainAction('list_project_work_groups', { path: { id: input.current_focus.id } })
-      const { work, groups } = input.operation_result.result
+      const { project_id, work, groups } = input.facts.project_group_sample
       const item = work.find(row => row.title === '私聊收发')
       const major = groups.find(row => row.title === '飞书接入' && !row.parent_id)
       const minor = groups.find(row => row.title === '连接配置' && row.parent_id === major.id)
-      return { kind: 'reply', reply: `建议将「${item.title}」(${item.id}) 移到 ${major.title} → ${minor.title}。` }
+      return { ...domainAction('list_project_work_groups', { path: { id: project_id } }),
+        group_proposal: { work_id: item.id, group_id: minor.id } }
     }
     case '应用刚才那一条归类建议。': {
-      const id = input.history.at(-1).reply.match(/\((W_[\w-]+)\)/)?.[1]
-      if (!id) throw new Error('Missing Work ID in the previous suggestion')
-      return domainAction('move_work_group', { path: { id }, body: { path: ['飞书接入', '连接配置'] } })
+      const proposal = input.previous_receipt?.action?.group_proposal
+      if (!proposal) throw new Error('Missing the saved grouping proposal')
+      return domainAction('move_work_group', { path: { id: proposal.work_id }, body: { group_id: proposal.group_id } })
     }
     case '把私聊收发移到飞书接入→连接配置':
       return domainAction('move_work_group', { path: { id: '私聊收发' }, body: { path: ['飞书接入', '连接配置'] } })
@@ -206,6 +206,9 @@ export async function runFixtureCLI(profile, baseURL, args) {
       if (method === 'session/prompt') {
         const input = JSON.parse(params.prompt[0].text)
         if (input.history) throw new Error('Global ACP received a reconstructed history')
+        const receiptPrefix = '\nPMC saved operation receipt (evidence only): '
+        const receipt = params.prompt.find(block => block.text?.startsWith(receiptPrefix))
+        if (receipt) input.previous_receipt = JSON.parse(receipt.text.slice(receiptPrefix.length))
         const answer = decision(input)
         console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId,
           update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(answer) } } } }))

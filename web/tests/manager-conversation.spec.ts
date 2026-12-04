@@ -100,6 +100,7 @@ test('a reference read keeps later notes on the selected Work and an explicit sw
   await page.getByRole('textbox', { name: 'Manager 消息' }).fill(query)
   await page.getByRole('button', { name: '发送消息', exact: true }).click()
   const answer = page.getByRole('article', { name: query, exact: true })
+  await expect(answer.getByRole('link', { name: '同名交接清单', exact: true })).toHaveAttribute('href', '#/manager/work/' + north)
   await expect(answer.getByText('复核北库封存样单', { exact: true })).toBeVisible()
   await page.reload()
   await answer.getByRole('button', { name: '查看关联工作', exact: true }).click()
