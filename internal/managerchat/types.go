@@ -92,17 +92,32 @@ type Turn struct {
 	attempt int64
 }
 
+// A saved PMC result can differ from the decision proposed by the agent.
+type chatReceipt struct {
+	TurnID    string         `json:"turn_id"`
+	Text      string         `json:"text,omitempty"`
+	Reply     string         `json:"reply,omitempty"`
+	Action    *ActionReceipt `json:"action,omitempty"`
+	WorkID    string         `json:"work_id,omitempty"`
+	RunID     string         `json:"run_id,omitempty"`
+	ProjectID string         `json:"project_id,omitempty"`
+	Focus     *Reference     `json:"focus,omitempty"`
+}
+
 type ReasoningInput struct {
 	ExpressionPreference string          `json:"expression_preference,omitempty"`
 	ArtifactForWork      json.RawMessage `json:"artifact_for_work,omitempty"`
 
-	TurnID        string          `json:"turn_id"`
-	Message       Request         `json:"message"`
-	History       []Turn          `json:"history"`
-	CurrentFocus  *Reference      `json:"current_focus,omitempty"`
-	CurrentWorkID string          `json:"current_work_id,omitempty"`
-	CurrentRunID  string          `json:"current_run_id,omitempty"`
-	Facts         json.RawMessage `json:"facts,omitempty"`
+	QuotedReply     *chatReceipt `json:"quoted_turn,omitempty"`
+	historyBefore   int64        // Upper bound for an on-demand Work scope check, including quoted turns.
+	previousReceipt *chatReceipt
+	TurnID          string          `json:"turn_id"`
+	Message         Request         `json:"message"`
+	History         []Turn          `json:"history,omitempty"`
+	CurrentFocus    *Reference      `json:"current_focus,omitempty"`
+	CurrentWorkID   string          `json:"current_work_id,omitempty"`
+	CurrentRunID    string          `json:"current_run_id,omitempty"`
+	Facts           json.RawMessage `json:"facts,omitempty"`
 }
 
 type DecisionKind string
@@ -157,6 +172,7 @@ type Reasoner interface {
 }
 
 type Config struct {
+	GlobalACP             bool // Use the persistent DSH conversation for interactive global turns.
 	ExpressionPreferences func() string
 	Reasoner              Reasoner
 	ResolveFocus          func(context.Context, *sql.DB, Request, *Reference) (*Reference, error)

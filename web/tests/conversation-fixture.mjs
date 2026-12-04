@@ -29,8 +29,7 @@ function decision(input) {
   if (gerritWait) return domainAction('create_schedule', { body: { target_kind: 'work', target: gerritWait[2], when_gerrit_merged: gerritWait[1] } })
   switch (input.message.text) {
     case '有 Work 就复用，没有就在纸带项目新建一张，关联当前 CR 并保存下一步核对门禁。仅观察，不派 Worker。':
-      if (!input.artifact_for_work) return domainAction('get_artifact', { path: { id: input.current_focus.id } })
-      if (input.artifact_for_work.id !== input.current_focus.id) throw new Error('Wrong delivery in preliminary read')
+      if (!input.facts?.artifacts?.some(item => item.id === input.current_focus.id)) return domainAction('get_artifact', { path: { id: input.current_focus.id } })
       return domainAction('create_work', { body: { title: '纸带观察', mission_id: '纸带项目', continuation_md: '核对门禁' } })
     case '在纸带项目创建一张 Work，关联当前 CR，保存下一步核对门禁，不派 Worker。':
       return domainAction('create_work', { body: { title: '纸带门禁核对', mission_id: '纸带项目', continuation_md: '核对门禁' } })
@@ -195,6 +194,24 @@ export async function runFixtureCLI(profile, baseURL, args) {
         model_providers: { fixture: { base_url: baseURL, wire_api: 'responses' } },
       } } : {}
       console.log(JSON.stringify({ id: req.id, result }))
+    }
+    return
+  }
+  if (args[args.indexOf('--profile') + 1] === 'acp') {
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line)
+      let result = {}
+      if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } }
+      if (method === 'session/new') result = { sessionId: 'browser-global' }
+      if (method === 'session/prompt') {
+        const input = JSON.parse(params.prompt[0].text)
+        if (input.history) throw new Error('Global ACP received a reconstructed history')
+        const answer = decision(input)
+        console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(answer) } } } }))
+        result = { stopReason: 'end_turn' }
+      }
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
     }
     return
   }

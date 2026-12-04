@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -127,6 +128,24 @@ func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInp
 			}
 			input.CurrentFocus, input.CurrentWorkID, input.CurrentRunID = focus.CurrentFocus, focus.CurrentWorkID, focus.CurrentRunID
 		}
+		if s.config.GlobalACP && current.Request.DetailWorkID == "" {
+			// Only the server uses these recent links (focus, proposals and business validation).
+			input.historyBefore = before
+			recent, err := listTurns(ctx, tx, before, contextReferenceLimit, "", turnFields)
+			slices.Reverse(recent)
+			input.History = recent
+			if len(recent) > 0 {
+				last := recent[len(recent)-1]
+				receipt := &chatReceipt{TurnID: last.ID, Reply: historyExcerpt(last.Reply, 2400), Action: last.Action, WorkID: last.WorkID, RunID: last.RunID, ProjectID: last.ProjectID, Focus: last.Focus}
+				if current.Request.ReplyToTurn != "" {
+					receipt.Text = historyExcerpt(last.Text, 1600)
+					input.QuotedReply = receipt
+				} else if last.Action != nil || last.WorkID != "" || last.ProjectID != "" {
+					input.previousReceipt = receipt
+				}
+			}
+			return input, err
+		}
 		history, err := loadReasoningHistory(ctx, tx, before, current.Request.Text, current.Request.DetailWorkID)
 		input.History = history
 		return input, err
@@ -157,7 +176,17 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	if handled, err := s.preflightDomain(ctx, current); handled || err != nil {
 		return true, err
 	}
-	if s.config.Reasoner == nil {
+	global := s.config.GlobalACP && current.Request.DetailWorkID == ""
+	if global && current.Attempt > 1 {
+		var sent bool
+		if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM manager_chat_acp_prompts WHERE turn_id=?)", current.TurnID).Scan(&sent); err != nil {
+			return true, err
+		}
+		if sent {
+			return true, s.settleUncertainACP(ctx, current)
+		}
+	}
+	if !global && s.config.Reasoner == nil {
 		return true, s.fail(ctx, current, &Failure{Code: "reasoner_unavailable", Message: "Manager reasoning is unavailable."})
 	}
 	reasonCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -167,7 +196,11 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 		return true, s.fail(ctx, current, publicFailure(err, "chat_context_unavailable", "Manager could not load the conversation context."))
 	}
 	input.ExpressionPreference = s.workReplyPreference(input.Message)
-	decision, err := s.config.Reasoner.Decide(reasonCtx, input)
+	reasoner := s.config.Reasoner
+	if global {
+		reasoner = nativeReasoner{db: s.db, persistent: true}
+	}
+	decision, err := reasoner.Decide(reasonCtx, input)
 	if ctx.Err() != nil {
 		return true, ctx.Err()
 	}
@@ -175,6 +208,9 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	if errors.As(err, &dshErr) {
 		logDSHFailure(ctx, current, "decision", dshErr)
 		return true, s.fail(ctx, current, dshErr.Failure)
+	}
+	if errors.Is(err, errACPUncertain) {
+		return true, s.settleUncertainACP(ctx, current)
 	}
 	if reasonCtx.Err() != nil {
 		return true, s.fail(ctx, current, &Failure{Code: "reasoner_timeout", Message: "Manager did not finish the response in time."})

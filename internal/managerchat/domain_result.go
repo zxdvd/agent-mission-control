@@ -542,7 +542,7 @@ func domainResultLine(current job, row map[string]any) string {
 	if name != "" || requestIDPattern.MatchString(id) {
 		details = append(details, domainReferenceText(ActionReference{ID: id, Label: name}))
 	}
-	for _, key := range []string{"status", "state", "verdict", "ok", "enabled", "message", "work", "urgent", "queued", "active", "revision", "next_due_at", "restart_required", "coverage"} {
+	for _, key := range []string{"outcome", "status", "state", "verdict", "ok", "enabled", "message", "work", "urgent", "queued", "active", "revision", "next_due_at", "restart_required", "coverage"} {
 		var value string
 		switch raw := row[key].(type) {
 		case string:

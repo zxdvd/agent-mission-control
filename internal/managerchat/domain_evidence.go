@@ -3,6 +3,8 @@ package managerchat
 import (
 	"encoding/json"
 	"errors"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+	"strings"
 	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
@@ -77,4 +79,54 @@ func compactArtifactEvidence(raw json.RawMessage) json.RawMessage {
 	out["delivery"], _ = json.Marshal(keep(delivery, "mine", "merge", "merge_source", "freshness", "personal_review", "review", "review_assignment", "review_steps", "mergeability", "verification", "deployment"))
 	row, _ := json.Marshal(out)
 	return row
+}
+
+// Keep source links and activity evidence in the single-turn read receipt.
+func artifactListReceipt(current job, call managerops.Input, result json.RawMessage, fallback string) string {
+	var page struct {
+		Items []struct {
+			Title, Project, URI string
+			Updated             string `json:"external_updated_at"`
+			Snapshot            struct {
+				Discovered string `json:"discovered_updated_at"`
+			}
+		}
+		Next string `json:"next_cursor"`
+	}
+	if json.Unmarshal(result, &page) != nil || len(page.Items) == 0 {
+		return fallback
+	}
+	iid := platform.GitLabMRQueryIID(call.Query["q"])
+	lines := []string{}
+	missing := 0
+	for _, item := range page.Items[:min(len(page.Items), 8)] {
+		label := item.Title
+		if iid != "" {
+			label = item.Project + " !" + iid
+		}
+		line := "- " + receiptLink(label, item.URI)
+		if item.Updated == "" && item.Snapshot.Discovered == "" {
+			missing++
+		} else {
+			if item.Updated != "" {
+				line += " · " + domainDisplay(item.Updated, 64)
+			}
+			if item.Snapshot.Discovered != "" && item.Snapshot.Discovered != item.Updated {
+				line += " · " + domainDisplay(item.Snapshot.Discovered, 64)
+			}
+		}
+		lines = append(lines, line)
+	}
+	if missing == len(lines) {
+		lines = append([]string{localizedDomain(current, "Source activity dates are missing for the following changes.", "证据不足，以下变更缺少 SCM 活动日期。")}, lines...)
+	} else if missing > 0 {
+		lines = append(lines, localizedDomain(current, "Some changes have no confirmed source activity date.", "部分变更缺少已确认的 SCM 活动日期。"))
+	}
+	if iid != "" && len(page.Items) > 1 {
+		lines = append(lines, localizedDomain(current, "Which repository do you mean?", "你指的是哪个仓库？"))
+	}
+	if page.Next != "" || len(page.Items) > 8 {
+		lines = append(lines, localizedDomain(current, "More results are available.", "还有更多结果。"))
+	}
+	return strings.Join(lines, "\n")
 }

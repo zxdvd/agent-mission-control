@@ -403,6 +403,9 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 	if summary != nil && operation.Name == "get_artifact" && requestsArtifactWork(summary.Reasoning) && observationOnly.MatchString(current.Request.Text) {
 		// A detail read is only the first part of this request. Accept at most one
 		// non-dispatching write decision; never report the read as the whole task.
+		if s.config.GlobalACP && current.Request.DetailWorkID == "" {
+			return s.incompleteArtifactWork(ctx, current)
+		}
 		return s.recordAfterArtifactRead(ctx, workCtx, current, summary.Reasoning, result)
 	}
 	if summary != nil {
@@ -426,13 +429,19 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 		}
 	}
 	reply := summarizeDomain(current, action, operation, result, response.truncated)
+	if s.config.GlobalACP && current.Request.DetailWorkID == "" && operation.Name == "get_overview" && !response.truncated {
+		reply = s.overviewReceipt(workCtx, current, result)
+	}
+	if s.config.GlobalACP && current.Request.DetailWorkID == "" && !response.truncated && operation.Name == "list_artifacts" && summary != nil {
+		reply = artifactListReceipt(current, summary.Call, result, reply)
+	}
 	if fields := changedFieldsReceipt(current, operation.Name, body, result); fields != "" {
 		reply += "\n" + fields
 	}
 	if strings.HasPrefix(operation.Name, "batch_") {
 		action.Status, reply = summarizeDomainBatch(current, operation, result, action.Refs)
 	}
-	if !mutating && len(result) > 0 && summary != nil {
+	if !mutating && len(result) > 0 && summary != nil && (!s.config.GlobalACP || current.Request.DetailWorkID != "") {
 		if reasoner, ok := s.config.Reasoner.(domainResultSummarizer); ok {
 			if operation.Name == "get_overview" {
 				result = s.withOverviewReviews(workCtx, result)

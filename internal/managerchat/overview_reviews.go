@@ -3,9 +3,11 @@ package managerchat
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
 )
@@ -102,4 +104,53 @@ func (s *Service) overviewReviews(ctx context.Context) overviewReviewQueue {
 		}
 		cursor = page.Next
 	}
+}
+
+// The global ACP turn has already used its model decision. Render these
+// two independent read results from their recorded facts.
+func (s *Service) overviewReceipt(ctx context.Context, current job, overview json.RawMessage) string {
+	var facts struct {
+		Counts     struct{ Attentions int }
+		Attentions []struct{ ID, Title string }
+	}
+	if json.Unmarshal(overview, &facts) != nil {
+		return localizedDomain(current, "The overview could not be read.", "未能读取总览。")
+	}
+	lines := []string{localizedDomain(current, fmt.Sprintf("Open decisions: %d", facts.Counts.Attentions), fmt.Sprintf("待决定 %d 项", facts.Counts.Attentions))}
+	for _, item := range facts.Attentions {
+		if requestIDPattern.MatchString(item.ID) {
+			lines = append(lines, "- "+receiptLink(item.Title, "#/overview/attention/"+item.ID))
+		}
+	}
+	queue := s.overviewReviews(ctx)
+	var coverage struct {
+		ConfirmedZero bool `json:"confirmed_zero"`
+		State         string
+	}
+	_ = json.Unmarshal(queue.Coverage, &coverage)
+	if len(queue.Items) > 0 {
+		lines = append(lines, localizedDomain(current, "Assigned reviews", "指派给我的评审"))
+		for _, item := range queue.Items {
+			lines = append(lines, "- "+receiptLink(item.Title, item.URI))
+		}
+	} else if coverage.ConfirmedZero && coverage.State == "confirmed" {
+		lines = append(lines, localizedDomain(current, "No open assigned reviews.", "没有待我处理的开放评审。"))
+	}
+	if coverage.State != "confirmed" || queue.Unverified > 0 {
+		lines = append(lines, localizedDomain(current, "Review coverage or assignment is unconfirmed.", "评审覆盖或指派情况尚未完全确认。"))
+	}
+	if queue.More {
+		lines = append(lines, localizedDomain(current, "More reviews are available.", "还有更多评审。"))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func receiptLink(title, target string) string {
+	title = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]").Replace(domainDisplay(title, 200))
+	u, err := url.Parse(target)
+	internal := strings.HasPrefix(target, "#/overview/attention/")
+	if containsPrivateValue(target) || err != nil || (!internal && ((u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil)) || strings.ContainsAny(target, "() \r\n") {
+		return title
+	}
+	return "[" + title + "](" + target + ")"
 }

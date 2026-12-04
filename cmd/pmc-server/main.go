@@ -113,7 +113,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		mission.ProjectFollowupMigration, execution.RetiredObservationMigration, feishu.PrivateChatMigration,
 		platform.WorkIdentifierMigration, feishu.PrivateWorkerProfileMigration, execution.GitLabMergeWaitMigration,
 		execution.GitLabMergeWaitRevisionMigration, execution.GerritMergeWaitMigration, mission.ProjectWorkGroupsMigration,
-		managerchat.DetailWorkMigration, execution.NativeReceiptMigration, feishu.DigestSourcesMigration, managerchat.DisplayReplyMigration, feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration)
+		managerchat.DetailWorkMigration, execution.NativeReceiptMigration, feishu.DigestSourcesMigration, managerchat.DisplayReplyMigration, feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration, managerchat.ACPMigration)
 	if err != nil {
 		return err
 	}
@@ -164,6 +164,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 	}
 	bridge := feishu.New(db, transport)
 	chat := managerchat.New(db, managerchat.Config{
+		GlobalACP:             true,
 		ExpressionPreferences: replyPreferences(prefDir, path),
 		Reasoner:              managerchat.NewNativeReasoner(db), ResolveFocus: managerchat.ResolveFocus,
 		LoadFacts: managerchat.WithRunReplyFacts(feishu.OriginalRunReplies), ApplyAction: managerchat.ApplyAction, Hold: restorePending,

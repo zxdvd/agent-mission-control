@@ -51,7 +51,10 @@ Return a single JSON object. Required keys are kind and reply. Optional keys are
 
 const maxConversationOutput = 64 << 10
 
-type nativeReasoner struct{ db *sql.DB }
+type nativeReasoner struct {
+	db         *sql.DB
+	persistent bool
+}
 
 // NewNativeReasoner uses the selected host runtime to request a tool-free model
 // decision. It does not create a runtime Run, native Agent or Session.
@@ -183,14 +186,25 @@ func (n nativeReasoner) decide(ctx context.Context, input ReasoningInput, system
 			return Decision{}, unavailable("Manager model settings could not be read.")
 		}
 	}
-	selection, err := conversationModel(input.Message, policy)
+	selectModel := conversationModel
+	if n.persistent {
+		selectModel = globalManagerModel
+	}
+	selection, err := selectModel(input.Message, policy)
 	if err != nil {
 		return Decision{}, &Failure{Code: "invalid_model_selection", Message: err.Error()}
 	}
 	if containsPrivateValue(selection.Model) || containsPrivateValue(selection.Effort) {
 		return Decision{}, &Failure{Code: "invalid_model_selection", Message: "The selected conversation model is invalid."}
 	}
-	input.History = slices.Clone(input.History)
+	if n.persistent {
+		if selection.Profile != "dsh" {
+			return Decision{}, unavailable("The interactive Manager requires the DSH ACP profile.")
+		}
+		input.History = nil
+	} else {
+		input.History = slices.Clone(input.History)
+	}
 	if containsPrivateValue(input.Message.Text) {
 		input.Message.Text = "Credential entry moved to its secure Web form."
 	}
@@ -225,15 +239,22 @@ func (n nativeReasoner) decide(ctx context.Context, input ReasoningInput, system
 	user = filterPrivateResult(user)
 	request := nativeRequest{System: system, User: string(user), Model: selection.Model, Effort: selection.Effort}
 	var response string
-	switch selection.Profile {
-	case "dsh":
-		response, err = decideWithDSH(ctx, request)
-	case "codex":
-		response, err = decideWithCodex(ctx, request)
-	default:
-		err = unavailable("The selected Manager conversation runtime is unsupported.")
+	if n.persistent {
+		response, err = decideWithACP(ctx, n.db, input, request)
+	} else {
+		switch selection.Profile {
+		case "dsh":
+			response, err = decideWithDSH(ctx, request)
+		case "codex":
+			response, err = decideWithCodex(ctx, request)
+		default:
+			err = unavailable("The selected Manager conversation runtime is unsupported.")
+		}
 	}
 	if err != nil {
+		if errors.Is(err, errACPUncertain) {
+			return Decision{}, err
+		}
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return Decision{}, ctx.Err()
 		}
@@ -247,6 +268,32 @@ func (n nativeReasoner) decide(ctx context.Context, input ReasoningInput, system
 		return Decision{}, err
 	}
 	return decodeConversationDecision(response)
+}
+
+// The global conversation always uses DSH. A Codex or Worker selection in
+// the execution options belongs to the delegated work and remains in Message.
+func globalManagerModel(message Request, policy execution.ModelPolicy) (execution.ModelPreset, error) {
+	if message.ModelPreset != "" {
+		preset, err := policy.ResolvePreset("", message.ModelRole, message.ModelPreset)
+		if err != nil {
+			return execution.ModelPreset{}, err
+		}
+		if preset.Profile != "dsh" {
+			message = Request{}
+		}
+	}
+	if message.Profile == "codex" || (message.ModelRole != "" && message.ModelRole != "manager") {
+		message = Request{}
+	}
+	if message.Model == "" && message.ModelPreset == "" {
+		preset, err := policy.ResolvePreset("", "manager", "")
+		if preset.Profile == "" {
+			preset.Profile = "dsh"
+		}
+		return preset, err
+	}
+	message.Profile = "dsh"
+	return conversationModel(message, policy)
 }
 
 func conversationModel(request Request, policy execution.ModelPolicy) (execution.ModelPreset, error) {

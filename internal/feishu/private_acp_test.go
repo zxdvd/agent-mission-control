@@ -1,0 +1,115 @@
+package feishu_test
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/feishu"
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
+)
+
+// One shared conversation, one local mutation. Lose the server after the
+// operation commits but before its reply can be recorded or delivered.
+func TestPrivateGlobalACPRecoversWithoutRepeatingOperationOrReply(t *testing.T) {
+	root := t.TempDir()
+	fixture, err := filepath.Abs("../managerchat/testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(root, "acp-wire")
+	t.Setenv("PMC_DSH_BIN", fixture)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", log)
+	wire := &transportFixture{appID: "isolated-acp"}
+	path := filepath.Join(root, "chat.db")
+	db, bridge, admin := openBridge(t, path, wire)
+	private := func(id, text string) feishu.IncomingMessage {
+		msg := event(id, "private", text)
+		msg.ChatType = "p2p"
+		return msg
+	}
+	code := call(t, admin, "POST", "/feishu/pairing", map[string]string{"label": "local", "profile": "codex"}, 201)
+	receive(t, bridge, private("bind", code["command"].(string)))
+	committed := make(chan struct{})
+	start := func(interrupt bool) (http.Handler, func()) {
+		backend := chi.NewRouter()
+		mission.Register(backend, db)
+		chat := managerchat.New(db, managerchat.Config{GlobalACP: true})
+		chat.UseDomainHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.StripPrefix("/api/v1", backend).ServeHTTP(w, r)
+			if interrupt && r.Method == "POST" {
+				close(committed)
+				<-r.Context().Done()
+			}
+		}))
+		chat.Register(backend)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := chat.Start(ctx)
+		stop := func() { cancel(); <-done }
+		t.Cleanup(stop)
+		return backend, stop
+	}
+	web, stop := start(true)
+	stopWire := runBridge(t, bridge)
+	receive(t, bridge, private("first", "private-first-marker"))
+	wait(t, func() bool { return len(wire.recorded("first")) == 1 })
+	webTurn := call(t, web, "POST", "/manager/chat/messages", map[string]string{"text": "web-middle-marker", "request_id": "web-middle"}, 202)
+	wait(t, func() bool {
+		return call(t, web, "GET", "/manager/chat/messages/"+webTurn["id"].(string), nil, 200)["state"] == "answered"
+	})
+	goal := private("goal", "record synthetic goal")
+	goal.ParentID = "local-reply-" + wire.recorded("first")[0].uuid
+	receive(t, bridge, goal)
+	select {
+	case <-committed:
+	case <-time.After(4 * time.Second):
+		t.Fatal("operation was not executed")
+	}
+	stop()
+	stopWire()
+	db.Close()
+	db, bridge, _ = openBridge(t, path, wire)
+	defer db.Close()
+	web, stop = start(false)
+	defer stop()
+	stopWire = runBridge(t, bridge)
+	defer stopWire()
+	receive(t, bridge, goal)
+	wait(t, func() bool { return len(wire.recorded("goal")) == 1 })
+	history := call(t, web, "GET", "/manager/chat", nil, 200)["items"].([]any)
+	var goals, outbox int
+	if err := db.QueryRow("SELECT count(*) FROM missions WHERE title='ACP synthetic goal'").Scan(&goals); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT count(*) FROM feishu_outbox WHERE message_id='goal'").Scan(&outbox); err != nil {
+		t.Fatal(err)
+	}
+	if goals != 1 || outbox != 1 || len(history) != 3 || len(wire.recorded("goal")) != 1 {
+		t.Fatalf("goals=%d outbox=%d turns=%d", goals, outbox, len(history))
+	}
+	var operation map[string]any
+	for _, item := range history {
+		entry := item.(map[string]any)
+		if entry["text"] == goal.Text {
+			operation, _ = entry["action"].(map[string]any)
+		}
+	}
+	if operation["status"] != "unknown" {
+		t.Fatalf("missing uncertain operation receipt: %v", operation)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wireText := string(data)
+	if strings.Count(wireText, "\"session/new\"") != 1 || strings.Count(wireText, "\"session/prompt\"") != 3 || strings.Count(wireText, "private-first-marker") != 2 || strings.Count(wireText, "web-middle-marker") != 1 {
+		t.Fatal("expected one shared session, one prompt per turn and only the explicitly quoted old turn")
+	}
+}

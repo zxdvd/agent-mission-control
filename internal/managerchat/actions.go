@@ -136,6 +136,15 @@ func chatActionWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, reque
 	}
 	if !allowed && requested != "" && retainsWorkContext(focus) {
 		allowed = knowsChatWork(input, ref.ID)
+		if !allowed && input.historyBefore > 0 {
+			// Resolve an older reference under the existing scope/selection rules.
+			// This local validation never enters the native ACP prompt.
+			input.History, err = loadReasoningHistory(ctx, tx, input.historyBefore, input.Message.Text, "")
+			if err != nil {
+				return ledger.Work{}, err
+			}
+			allowed = knowsChatWork(input, ref.ID)
+		}
 	}
 	if !allowed {
 		return ledger.Work{}, &Failure{Code: "work_focus_required", Message: "这条消息没有确定可调整的工作，请指明工作。"}
