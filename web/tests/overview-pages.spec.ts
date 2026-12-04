@@ -17,7 +17,7 @@ test('overview handoff opens the current work and its linked CR', async ({ page,
   await page.addInitScript((credential) => window.sessionStorage.setItem('pmc.apiToken', credential), token)
   await page.goto('/#/overview')
 
-  const resume = page.getByRole('region', { name: '最近保存与交接' })
+  const resume = page.getByRole('region', { name: '最近保存' })
   await expect(resume).toContainText('从预发布环境的验证记录开始')
   await resume.getByRole('button', { name: /继续核对发布验证/ }).click()
   await expect(page.getByRole('dialog', { name: '工作详情' }).getByRole('heading', { name: '继续核对发布验证' })).toBeVisible()
@@ -116,7 +116,7 @@ test('a merge check leads a multi-delivery Work while its saved instructions rem
   })
   await page.addInitScript(credential => sessionStorage.setItem('pmc.apiToken', credential), token)
   await page.goto('/#/overview')
-  const resume = page.getByRole('region', { name: '最近保存与交接' })
+  const resume = page.getByRole('region', { name: '最近保存' })
   await expect(resume.getByRole('button', { name: /核对两项交付/ })).toContainText('关联代码已合并 · 核对后续安排')
   await expect(resume.getByText(continuation, { exact: true })).toBeHidden()
   await resume.getByText('查看原交接', { exact: true }).click()

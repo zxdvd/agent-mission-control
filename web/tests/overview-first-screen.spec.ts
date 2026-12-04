@@ -165,6 +165,7 @@ test('an empty overview keeps both list entries close and omits empty work and p
   await page.setViewportSize({ width: 1432, height: 767 })
   await page.goto('/#/overview')
   await expect(page.getByText('暂无当前工作')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '需要你处理', exact: true })).toBeHidden()
   await expect(page.getByRole('heading', { name: '本周已承诺条目' })).toHaveCount(0)
   const work = page.getByRole('button', { name: '全部工作', exact: true })
   const results = page.getByRole('button', { name: '全部成果', exact: true })

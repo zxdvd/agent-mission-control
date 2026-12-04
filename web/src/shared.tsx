@@ -18,6 +18,7 @@ type AppContextValue = {
   query: URLSearchParams
   replaceQuery(query: URLSearchParams): void
   pageCreate: CreateAction | undefined
+  overviewWorkID?: string
   detailTab: DetailTab
   setDetailTab(tab: DetailTab): void
   theme: Theme

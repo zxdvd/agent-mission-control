@@ -163,7 +163,7 @@ function readAttentions(max: number, signal?: AbortSignal) {
   return readPages<Row>('/attentions', { state: 'open' }, max, signal)
 }
 
-function DeskWithQuestions({ count, children }: { count?: number; children: ReactNode }) {
+function DeskWithQuestions({ count, hasDeliveryActions, children }: { count?: number; hasDeliveryActions: boolean; children: ReactNode }) {
   const { open, notify } = useApp()
   const [limit, setLimit] = useState(4)
   const [expanded, setExpanded] = useState(false)
@@ -206,9 +206,9 @@ function DeskWithQuestions({ count, children }: { count?: number; children: Reac
   const exactTotal = list.data?.next_cursor ? count && count > rows.length ? count : undefined : rows.length
   const total = exactTotal ?? `≥ ${rows.length}`
   return <>
-    <div className="home-desk-head overview-heading">
+    <div hidden={Boolean(!hasDeliveryActions && list.data && !rows.length && !list.error)} className="home-desk-head overview-heading">
       <h2>需要你处理</h2>
-      <section className="overview-attention-summary" aria-label="待回答问题">
+      <section hidden={Boolean(list.data && !rows.length && !list.error)} className="overview-attention-summary" aria-label="待回答问题">
         {list.error ? <button className="link" title={list.error} onClick={reload}>待回答读取失败 · 重试</button>
           : !list.data ? <span role="status">正在读取待回答问题…</span>
           : rows.length ? <>
@@ -314,7 +314,10 @@ function WorkFact({ item }: { item: WorkRow }) {
   const action = item.next_step ? workNextStepText(item.next_step) : recordLine(item.continuation) || next[item.reason]
   return <>
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
-    <span className="home-work-next">{[progress, action !== progress && action].filter(Boolean).join(' · ')}</span>
+    <span className="home-work-next">
+      {progress && <span className="desk-progress">{progress}</span>}
+      {action && action !== progress && <span className="desk-next">下一步 · {action}</span>}
+    </span>
   </>
 }
 
@@ -352,18 +355,22 @@ function savedStatus(row: ResumeWork) {
 }
 
 function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
-  const { open } = useApp()
+  const { open, overviewWorkID } = useApp()
   if (!rows?.length) return null
-  return <HomeSection title="最近保存与交接" className="home-resume">
+  return <HomeSection title="最近保存" className="home-resume">
     <ul className="home-resume-list" role="list">
       {rows.map(row => {
         const { id, title, continuation, reason, evidence, next_step: step, progress } = row
+        const fact = recordLine(progress)
+        const action = step ? workNextStepText(step) : recordLine(continuation)
         return <li key={id} className="home-resume-row">
-        <button type="button" className="home-resume-work" onClick={() => open('work', id)}>
+        <button type="button" className="home-resume-work" aria-current={overviewWorkID === id || undefined} onClick={() => open('work', id)}>
           <span className="grow"><span className="home-primary truncate" title={workDisplayName(recordLine(title), '工作事项')}>{workDisplayName(recordLine(title), '工作事项')}</span>
             <span className="home-sub">{reason === 'unarranged' ? savedStatus(row) : workLabels[reason]?.[0]}</span>
-            <span className="home-work-next">{[recordLine(progress), step ? workNextStepText(step) : recordLine(continuation)]
-              .filter((line, index, lines) => line && lines.indexOf(line) === index).join(' · ')}</span>
+            <span className="home-work-next">
+              {fact && <span className="desk-progress">{fact}</span>}
+              {action && action !== fact && <span className="desk-next">下一步 · {action}</span>}
+            </span>
           </span>
           <Icon name="chevron" size="sm" />
         </button>
@@ -396,7 +403,7 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
 const bandLabels = { human: '需要我处理', running: '进行中', scheduled: '已有明确安排' }
 
 function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; filter(value: WorkState): void }) {
-  const { open } = useApp()
+  const { open, overviewWorkID } = useApp()
   const { page, error, retry, viewport, sentinel } = useDeskStream(current)
   const counts = page?.counts
   const visible = new Set(page?.items.map(row => row.id))
@@ -405,8 +412,7 @@ function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; 
   for (const row of desk?.resume ?? []) candidates.set(row.id, { ...candidates.get(row.id), ...row })
   const remaining = [...candidates.values()].filter(row => !visible.has(row.id)).sort((a, b) =>
     (b.created_at ?? '').localeCompare(a.created_at ?? '') || b.id.localeCompare(a.id))
-  const continuation = <><h2 className="overview-continue" id="overview-work-tab">接着做</h2>
-    {current === 'all' && <ResumeSection rows={remaining} />}</>
+  const continuation = <h2 className="overview-continue" id="overview-work-tab">接着做</h2>
   const firstNonHuman = page?.items.findIndex(row => row.band !== 'human')
   return <div className="home-data-panel" aria-labelledby="overview-work-tab">
     <div className="home-list-controls" aria-label="开放工作事项">
@@ -420,7 +426,7 @@ function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; 
         {page.items.map((row, i) => <Fragment key={row.id}>
           {i === firstNonHuman && continuation}
           {row.band && row.band !== page.items[i - 1]?.band && <h3 className="home-work-band">{bandLabels[row.band]}</h3>}
-          <button type="button" className="home-work-row" data-work-id={row.id} onClick={() => open('work', row.id)}>
+          <button type="button" className="home-work-row" data-work-id={row.id} aria-current={overviewWorkID === row.id || undefined} onClick={() => open('work', row.id)}>
             <span className="home-work-title"><span className="home-primary">{workDisplayName(recordLine(row.title), '工作事项')}</span>
               {row.mission_title && <span className="home-sub">{row.mission_title}</span>}</span>
             <WorkFact item={{ ...row, ...desk?.resume?.find(item => item.id === row.id), reason: row.reason }} /><Icon name="chevron" size="sm" />
@@ -431,6 +437,7 @@ function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; 
       {error ? <LoadNote loading={false} error={error} reload={retry} /> : !page && <LoadNote loading error="" reload={retry} />}
       {page?.next_offset && !error ? <div ref={sentinel} className="home-work-sentinel" aria-hidden="true" /> : null}
     </div>
+    {current === 'all' && <ResumeSection rows={remaining} />}
   </div>
 }
 
@@ -632,12 +639,15 @@ export function Overview() {
     setExpansion({ key: '', limit: 8 })
   }
 
+  const hasDeliveryActions = Boolean(summary.data?.mine?.counts.ready || summary.data?.review?.counts.open)
+  const deliveryLinks = <HumanDelivery summary={summary} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
   return <>
-    <h1 className="overview-sr">工作总览</h1>
+    <header className="desk-title"><time>{new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }).format(new Date())}</time>
+      <h1>工作总览</h1></header>
     <div className="overview-single-column">
       <section className="home-section home-desk" aria-label="首页工作视图">
-        <DeskWithQuestions count={desk.error ? undefined : desk.data?.attention_count}>
-          <HumanDelivery summary={summary} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
+        <DeskWithQuestions hasDeliveryActions={hasDeliveryActions} count={desk.error ? undefined : desk.data?.attention_count}>
+          {(hasDeliveryActions || isDelivery) && deliveryLinks}
           {isDelivery ? <div role="tablist" className="home-desk-tabs" aria-label="首页工作视图">
             <button type="button" id="overview-work-tab" role="tab" aria-selected={!isDelivery} className={'home-desk-tab ' + (!isDelivery ? 'on' : '')} onClick={() => showWork(work)}>当前工作</button>
             <button type="button" id="overview-delivery-tab" role="tab" aria-selected={isDelivery} className={'home-desk-tab ' + (isDelivery ? 'on' : '')} onClick={() => showDelivery('mine', 'all')}>代码交付</button>
@@ -658,6 +668,7 @@ export function Overview() {
       <HomeRail desk={desk} showFocus={showFocus} />
     </div>
     <VerificationSuggestions rows={review.error ? undefined : review.data?.items} />
+    {!hasDeliveryActions && !isDelivery && deliveryLinks}
     <OpsFooter desk={desk} summary={summary} />
   </>
 }

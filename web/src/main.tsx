@@ -89,7 +89,7 @@ function canRestoreFocus(element: HTMLElement | null | undefined): element is HT
   return Boolean(element?.isConnected && !element.closest('[inert]') && !element.matches(':disabled') && element.getClientRects().length > 0)
 }
 
-function useOverlayFocus(active: HTMLElement | null, enabled: boolean, focusKey: string, returnFocus: React.RefObject<HTMLElement | null>) {
+function useOverlayFocus(active: HTMLElement | null, enabled: boolean, focusKey: string, returnFocus: React.RefObject<HTMLElement | null>, trap: boolean) {
   const savedFocus = useRef(new WeakMap<HTMLElement, { key: string; element: HTMLElement }>())
   const hadOverlay = useRef(false)
 
@@ -108,7 +108,7 @@ function useOverlayFocus(active: HTMLElement | null, enabled: boolean, focusKey:
     first.focus({ preventScroll: true })
 
     function trapTab(event: globalThis.KeyboardEvent) {
-      if (event.key !== 'Tab' || event.defaultPrevented || !active) return
+      if (!trap || event.key !== 'Tab' || event.defaultPrevented || !active) return
       const controls = focusableElements(active)
       const start = controls[0] ?? active
       const end = controls.at(-1) ?? active
@@ -126,7 +126,7 @@ function useOverlayFocus(active: HTMLElement | null, enabled: boolean, focusKey:
       active.removeEventListener('focusin', remember)
       document.removeEventListener('keydown', trapTab)
     }
-  }, [active, enabled, focusKey])
+  }, [active, enabled, focusKey, trap])
 
   useLayoutEffect(() => {
     if (enabled) {
@@ -140,6 +140,12 @@ function useOverlayFocus(active: HTMLElement | null, enabled: boolean, focusKey:
     const target = canRestoreFocus(previous) ? previous : document.getElementById('content')
     target?.focus({ preventScroll: true })
   }, [enabled, returnFocus])
+}
+
+const deskWidth = window.matchMedia('(min-width: 1100px)')
+function subscribeDeskWidth(notify: () => void) {
+  deskWidth.addEventListener('change', notify)
+  return () => deskWidth.removeEventListener('change', notify)
 }
 
 function App() {
@@ -175,8 +181,10 @@ function App() {
   const chatAllowed = route.page !== 'manager' && !authOpen && !modal && !menuOpen
   const chatVisible = chatAllowed && chatOpen && (!detailKey || detailKey === chatDetailKey)
   const chatOverDrawer = chatVisible && Boolean(detailKey)
-  const blocked = Boolean(authOpen || modal || route.detail)
-  const layered = blocked || menuOpen
+  const wide = useSyncExternalStore(subscribeDeskWidth, () => deskWidth.matches)
+  const docked = wide && route.page === 'overview' && route.detail?.kind === 'work' && !route.drawerParents?.length
+  const blocked = Boolean(authOpen || modal || chatOverDrawer || (route.detail && !docked))
+  const layered = blocked || menuOpen || docked
   const panel = authOpen ? authPanel : modal ? modalPanel : chatOverDrawer ? chatPanel : route.detail ? drawerPanel : menuOpen ? menuPanel : null
 
   const rememberFocus = useCallback(() => {
@@ -188,7 +196,7 @@ function App() {
 
   const focusKey = authOpen ? 'auth' : modal ? (modal.kind === 'create' ? modal.entity : modal.kind) :
     chatOverDrawer ? 'manager-chat' : detailKey || 'menu'
-  useOverlayFocus(panel, layered, focusKey, returnFocus)
+  useOverlayFocus(panel, layered, focusKey, returnFocus, blocked || menuOpen)
 
   useLayoutEffect(() => {
     if (chatPanel && !chatOverDrawer) {
@@ -447,9 +455,18 @@ function App() {
 
   const detailTab: DetailTab = route.detail?.tab ?? 'overview'
   const createAction = getPageCreateAction(route)
+  // Selecting a sibling in the docked overview replaces the selection. Links
+  // inside the detail still use open() and preserve their return stack.
+  const openFromWorkspace: typeof open = (kind, id, tab) => {
+    if (docked && kind === 'work' && !modal) {
+      if (document.activeElement instanceof HTMLElement) returnFocus.current = document.activeElement
+      navigateTo({ ...route, detail: { kind, id, tab } }, true)
+    } else open(kind, id, tab)
+  }
   const context = {
-    navigate, open, close, notify, refresh, query: route.query, replaceQuery, theme, setTheme, toggleTheme, search, detailTab, setDetailTab,
+    navigate, open: openFromWorkspace, close, notify, refresh, query: route.query, replaceQuery, theme, setTheme, toggleTheme, search, detailTab, setDetailTab,
     authorize, signOut, signingOut, authenticated, revision, authRevision,
+    overviewWorkID: docked ? route.detail?.id : undefined,
     pageCreate: createAction.placement === 'pageHeader' ? createAction : undefined,
   }
 
@@ -468,7 +485,7 @@ function App() {
 
   return <AppContext.Provider value={context}>
     <ManagerSession enabled={chatStarted || !View} visible={chatVisible || (!View && !layered)} watchUnread={!authOpen}>
-    <div className={`app${chatAllowed && !detail ? ' with-manager-launcher' : ''}`} inert={blocked}>
+    <div className={`app${route.page === 'overview' ? ' desk-shell' : ''}${docked ? ' desk-split' : ''}${chatAllowed && !detail ? ' with-manager-launcher' : ''}`} inert={blocked}>
       <aside id="sidebar" className={`sidebar ${menuOpen ? 'mobile-open' : ''}`} ref={setMenuPanel}
         aria-label={menuOpen ? '主导航菜单' : undefined} aria-modal={menuOpen ? true : undefined}
         role={menuOpen ? 'dialog' : undefined} tabIndex={-1}>
@@ -484,7 +501,7 @@ function App() {
         </div>
       </main>
     </div>
-    {layered && <div className="overlay open" onClick={close} aria-hidden="true" />}
+    {(blocked || menuOpen) && <div className="overlay open" onClick={close} aria-hidden="true" />}
     <WorkInstructionDrafts key={authRevision}>
     {detail && [...(route.drawerParents ?? []), { detail }].map(({ detail }, index, stack) => {
       const active = index === stack.length - 1
@@ -494,8 +511,8 @@ function App() {
       const covered = Boolean(modal || authOpen || chatOverDrawer)
       const contents = <DetailView id={detail.id} foreground={active && !covered} />
       return <DrawerActivity key={`${index}:${detail.kind}:${detail.id}`} mode={active ? 'visible' : 'hidden'}>
-        <AppContext.Provider value={{ ...context, detailTab: detail.tab ?? 'overview' }}>
-          <aside className={`drawer open${chatOverDrawer ? ' manager-chat-behind' : ''}`} role="dialog" aria-modal="true"
+        <AppContext.Provider value={{ ...context, open, detailTab: detail.tab ?? 'overview' }}>
+          <aside className={`drawer open${docked ? ' desk-detail' : ''}${chatOverDrawer ? ' manager-chat-behind' : ''}`} role="dialog" aria-modal={docked ? undefined : true}
             aria-label={details[detail.kind].title} aria-hidden={covered} inert={covered} ref={active ? setDrawerPanel : undefined} tabIndex={-1}>
             <div className="drawer-top">
               <div className="row"><span className="small bold">{details[detail.kind].title}</span>
@@ -603,14 +620,12 @@ function Topbar({ page, onMenu, onSearch, createAction }: {
 }) {
   const { data, loading } = useData('shell-doctor', (signal) => api('/doctor', { signal }))
   const title = page === 'overview' ? '工作总览' : navItems.find((item) => item.page === page)?.title
-  const date = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date())
   const status = data?.status === 'ok' ? 'PMC 服务已连接' : loading ? '正在连接 PMC' : 'PMC 服务待连接'
   return <header id="topbar" className="topbar">
     <div className="crumb">
       <button className="iconbtn mobile-menu" type="button" aria-label="打开导航" onClick={onMenu}><Icon name="menu" /></button>
       <span className="rootcrumb">个人工作区</span><span className="chev faint"><Icon name="chevron" size="sm" /></span>
       <span className="current">{title}</span>
-      {page === 'overview' && <span className="header-date">{date}</span>}
     </div>
     <div className="top-actions">
       <span className="sync">{status}</span>

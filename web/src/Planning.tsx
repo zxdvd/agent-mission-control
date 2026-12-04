@@ -928,7 +928,8 @@ const documentVisible = () => document.visibilityState === 'visible'
 export function WorkDetail({ id, foreground }: DetailProps & { foreground: boolean }) {
   const documentInFront = useSyncExternalStore(subscribeVisibility, documentVisible)
   const visible = foreground && documentInFront
-  const { open, detailTab: tab, setDetailTab } = useApp()
+  const { open, detailTab: tab, setDetailTab, overviewWorkID } = useApp()
+  const docked = overviewWorkID === id
   const path = `/work/${segment(id)}`
   const data = useData(path, signal => api(path, { signal }))
   const missionID = data.data?.mission_id
@@ -977,6 +978,7 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
         </Section>}
         <WorkDependencies work={work} />
       </> : <>
+        {docked && <WorkProgressFacts work={work} />}
         <section className="drawer-section work-next">
           <h3>下一步</h3>
           {work.progress?.next_action && <div className="continuation-box">
@@ -996,10 +998,10 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
           {work.next_due_at && <div className="small">下次安排 · {displayDate(work.next_due_at, true)}</div>}
           <WorkContinuationLinks visible={visible} work={work} evidenceArtifactID={step?.artifact_id} />
         </section>
-        <WorkInstruction key={work.id} workID={work.id} visible={visible} />
+        {!docked && <WorkInstruction key={work.id} workID={work.id} visible={visible} />}
         {work.cancel_reason && <Section title="取消原因"><RichText value={work.cancel_reason} /></Section>}
         {work.health && <div className="small">{[work.health, work.health_reason].filter(Boolean).join(' · ')} <time className="muted">{work.health_updated_at && displayDate(work.health_updated_at, true)}</time></div>}
-        <WorkProgressFacts work={work} />
+        {!docked && <WorkProgressFacts work={work} />}
         <WorkArtifacts work={work} overview />
         {work.outcome && <Section title="预期成果"><RichText value={work.outcome} /></Section>}
         {work.context_md && <Section title="背景"><RichText value={work.context_md} /></Section>}
@@ -1010,6 +1012,7 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
         <DrawerButton title="编辑工作" onClick={() => setEdit(true)} />
         <DrawerButton icon="plus" title="补充进展" onClick={() => setAddProgress(true)} />
       </div>
+      {docked && tab === 'overview' && <WorkInstruction key={work.id} workID={work.id} visible={visible} />}
       {addProgress && <WorkProgress work={work} onCancel={() => setAddProgress(false)} />}
     </>}
     {work.id !== id && <button type="button" className="link" onClick={() => open('work', work.id)}>打开完整 ID 的详情</button>}
