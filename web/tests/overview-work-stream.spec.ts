@@ -76,9 +76,18 @@ test('the live current Work stream keeps its place across polling and reload, an
   await expect(stream.locator('[data-work-id="' + update.id + '"]')).toHaveCount(1, { timeout: 16000 })
   expect(Math.abs(await offset() - before)).toBeLessThan(3)
   expect(Math.abs(await screenY() - readingY)).toBeLessThan(3)
+  // Let the Work stream restore before the attention summary switches from loading text to buttons.
+  let releaseQuestions!: () => void
+  const questionsReady = new Promise<void>(resolve => { releaseQuestions = resolve })
+  await page.route('**/api/v1/attentions?**', async route => {
+    await questionsReady
+    await route.continue()
+  })
   await page.reload()
   await expect(row).toHaveCount(1)
   await expect.poll(async () => Math.abs(await offset() - before)).toBeLessThan(3)
+  releaseQuestions()
+  await expect(page.getByRole('button', { name: '展开待回答问题及操作' })).toBeVisible()
   await expect.poll(async () => Math.abs(await screenY() - readingY)).toBeLessThan(3)
   await page.getByRole('button', { name: '全部工作', exact: true }).click()
   const search = page.getByLabel('搜索工作事项')

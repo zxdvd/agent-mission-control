@@ -115,7 +115,9 @@
   font-size: 21px; font-weight: 680; margin: 0; padding: 0;
 }
 .desk-shell .overview-attention-summary { background: var(--accent-soft); color: var(--accent); padding: 10px 14px; justify-content: flex-start; gap: 12px; border-radius: 4px; }
-.desk-shell .overview-first-question { font-size: 15px; text-align: start; }
+/* Keep the work list in place when the loading text becomes the first question. */
+.desk-shell .overview-attention-summary > [role="status"],
+.desk-shell .overview-first-question { font-size: 15px; padding-block: 1px; text-align: start; }
 .desk-shell .overview-question-toggle { font-size: 13px; font-weight: 600; }
 .desk-shell .human-delivery { margin: 0 0 12px; border: 0; padding: 6px 0; font-size: 12px; }
 .desk-shell .home-data-panel { background: transparent; border: 0; overflow: visible; }
