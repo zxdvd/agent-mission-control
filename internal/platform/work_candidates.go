@@ -87,15 +87,17 @@ var WorkCandidateSQL = WorkOperationalSQL + `, work_handoffs AS NOT MATERIALIZED
    latest AS (SELECT * FROM scoped WHERE n=1 ORDER BY observed_at DESC,target_id,id LIMIT 1)
    SELECT id FROM latest WHERE owner<>'' AND action<>'' AND ` + CurrentStageHandoffSQL("d.id", "latest.observed_at") + `)
  WHERE d.business_status='open'
-), unarranged_work AS (
- SELECT w.id FROM work_handoffs w WHERE w.manual_start='' AND w.reason='unarranged' AND w.saved_next=''
-  AND (w.no_followup_since IS NULL OR EXISTS(
+), idle_work AS NOT MATERIALIZED (
+ SELECT w.id, w.no_followup_since IS NOT NULL AND NOT EXISTS(
     WITH history(kind,id,summary,recorded_at,next,source,advances) AS (` + WorkProgressFactsSQL("w.id") + `)
     SELECT 1 FROM history WHERE advances AND recorded_at>w.no_followup_since)
-    OR EXISTS(SELECT 1 FROM (` + WorkStageRowsSQL("w.id") + `) WHERE n=1 AND verdict='failed'))
+    AND NOT EXISTS(SELECT 1 FROM (` + WorkStageRowsSQL("w.id") + `) WHERE n=1 AND verdict='failed') AS no_followup
+ FROM work_handoffs w WHERE w.manual_start='' AND w.reason='unarranged' AND w.saved_next=''
   AND NOT w.merge_receipt AND w.stage_next='' AND w.id NOT IN (` + committedPlanWorkSQL + `)
   AND NOT EXISTS (SELECT 1 FROM runs r WHERE (r.scope='work:'||w.id OR (r.target_kind='work' AND r.target=w.id))
      AND (r.manual_hold OR r.needs_review OR r.status IN ('queued','starting','running','unknown')))
   AND NOT EXISTS (SELECT 1 FROM pending_events p WHERE (p.scope='work:'||w.id OR (p.target_kind='work' AND p.target=w.id))
      AND p.state IN ('queued','claimed','parked'))
+), unarranged_work AS (
+ SELECT id FROM idle_work WHERE NOT no_followup
 ) `

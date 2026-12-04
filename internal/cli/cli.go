@@ -198,7 +198,7 @@ var coreCommands = []command{
 	{name: "overview counts", description: "Read open work and attention counts, plus delivery counts and coverage.", method: "GET", path: "/navigation/counts"},
 	{name: "overview proactive-review", description: "Read suggestions for explicitly awaited GitLab merges.", method: "GET", path: "/overview/proactive-review"},
 	{name: "overview desk", description: "Read open work by operational state, current focus, and Manager status.", method: "GET", path: "/overview/desk",
-		options: []option{filter("state", "current, all, running, waiting, queued, reconcile or other"), filter("limit", "Maximum work items to return"),
+		options: []option{filter("state", "current, all, running, waiting, queued, reconcile, other or no_followup"), filter("limit", "Maximum work items to return"),
 			filter("offset", "Continue from the previous next_offset"), filter("focus-offset", "Page through committed entries in active weekly plans")}},
 	{name: "overview", description: "Summarize active responsibility and recent facts. Use pmc overview desk for work by operational state.",
 		method: "GET", path: "/overview", options: []option{filter("limit", "Maximum items per overview section")}},

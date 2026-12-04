@@ -64,7 +64,7 @@ type DeliverySummary = { mine: DeliveryScope; review: DeliveryScope; all: Delive
 type ViewResult<T> = { data: T | undefined; loading: boolean; error: string; reload(): void }
 
 const workFilters: [WorkState, string][] = [
-  ['all', '全部当前'], ['running', '执行中'], ['waiting', '等待'], ['queued', '待执行'], ['reconcile', '待核对'], ['other', '其他'],
+  ['all', '全部当前'], ['running', '执行中'], ['waiting', '等待'], ['queued', '待执行'], ['reconcile', '待核对'], ['other', '其他'], ['no_followup', '无需后续'],
 ]
 const deliveryFilters: Option[] = [
   ['open', '进行中'], ['all', '全部缓存'], ['unrequested', '未请求 Review'], ['pending', '评审中'],
@@ -86,6 +86,7 @@ const workLabels: Record<string, [string, string, string]> = {
   attention: ['待你决定', 'amber', 'chat'],
   external: ['等待外部事件', '', 'clock'],
   parked: [retainedInputLabel, '', 'clock'],
+  no_followup: ['已记录无需后续', '', 'circle'],
   unarranged: ['待安排', '', 'circle'],
 }
 const resumeFactLabels: Record<string, string> = {

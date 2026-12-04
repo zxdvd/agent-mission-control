@@ -1,12 +1,17 @@
 package ledger_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/cli"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -126,4 +131,80 @@ func TestDeskKeepsForeignRunRecordsOutOfCurrentExecution(t *testing.T) {
 			t.Fatal(row)
 		}
 	}
+}
+
+func TestDeskUsesWorkReceiptsForUnarrangedCards(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "desk.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	root := chi.NewRouter()
+	root.Mount("/api/v1", app)
+	server := httptest.NewServer(root)
+	defer server.Close()
+	desk := func(state string) map[string]any {
+		t.Helper()
+		var out, errors bytes.Buffer
+		if exit := cli.Run(t.Context(), []string{"--server", server.URL, "--json", "overview", "desk", "--state", state}, nil, &out, &errors); exit != 0 {
+			t.Fatalf("overview desk: %s %s", out.String(), errors.String())
+		}
+		var page map[string]any
+		if err := json.Unmarshal(out.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	receipt := func(title string, explicit bool) string {
+		t.Helper()
+		w := request(t, app, "POST", "/work", fmt.Sprintf(`{"title":%q}`, title), 201)["id"].(string)
+		run := "R_" + w
+		at := time.Now().UTC().Format(time.RFC3339Nano)
+		checkpoint := `{"summary":"核对结束，无需后续"}`
+		if explicit {
+			checkpoint = `{"summary":"核对结束，无需后续","work_followup":"none"}`
+		}
+		if _, err := db.Exec(`INSERT INTO runs(id,target_kind,target,scope,role,profile,status,checkpoint,created_at,updated_at)
+			VALUES(?,'work',?,'work:'||?,'worker','codex','finished',?,?,?)`, run, w, w, checkpoint, at, at); err != nil {
+			t.Fatal(err)
+		}
+		request(t, app, "POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"result","run_id":%q,"actor":%q,"summary":"核对结束，无需后续"}`, w, run, run), 201)
+		if _, err := db.Exec(`INSERT INTO activity(kind,object_id,actor,summary,created_at)
+			VALUES('run.checkpoint',?,?,'核对结束',?)`, run, run, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	var delivered []string
+	for _, title := range []string{"三平台差异只读核对", "候选版本校验", "目录复验"} {
+		delivered = append(delivered, receipt(title, true))
+	}
+	legacy := receipt("三平台差异只读核对", false)
+	check := func(state string, want ...string) {
+		t.Helper()
+		page := desk(state)
+		var got []string
+		for _, raw := range page["items"].([]any) {
+			row := raw.(map[string]any)
+			if state == "no_followup" && (row["reason"] != state || row["last_run"] != "finished") {
+				t.Fatalf("unexpected Work receipt in Desk: %v", row)
+			}
+			got = append(got, row["id"].(string))
+		}
+		slices.Sort(got)
+		want = slices.Clone(want)
+		slices.Sort(want)
+		if !slices.Equal(got, want) || page["counts"].(map[string]any)[state] != float64(len(want)) {
+			t.Fatalf("%s: got %v, want %v (counts %v)", state, got, want, page["counts"])
+		}
+	}
+	check("other", legacy)
+	check("no_followup", delivered...)
+	check("all", legacy, delivered[0], delivered[1], delivered[2])
+	request(t, app, "POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"decision","summary":"另核对一批样本"}`, delivered[0]), 201)
+	request(t, app, "PATCH", "/work/"+delivered[1], `{"continuation_md":"核对第二个环境"}`, 200)
+	request(t, app, "POST", "/attentions", fmt.Sprintf(`{"target_type":"work","target_id":%q,"question":"是否采用这批样本？"}`, delivered[2]), 201)
+	check("other", legacy, delivered[0], delivered[1])
+	check("waiting", delivered[2])
+	check("no_followup")
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { api, useApp } from './shared'
 import type { WorkNextStep } from './work-continuation'
 
-export type WorkState = 'all' | 'running' | 'waiting' | 'queued' | 'reconcile' | 'other'
+export type WorkState = 'all' | 'running' | 'waiting' | 'queued' | 'reconcile' | 'other' | 'no_followup'
 export type WorkRow = {
   id: string
   title: string

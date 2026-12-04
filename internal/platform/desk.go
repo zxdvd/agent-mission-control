@@ -96,7 +96,7 @@ func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	switch state {
 	case "", "all":
 		state = "all"
-	case "current", "running", "waiting", "queued", "reconcile", "other":
+	case "current", "running", "waiting", "queued", "reconcile", "other", "no_followup":
 	default:
 		Error(w, http.StatusBadRequest, "invalid_state", "invalid work desk state")
 		return
@@ -121,7 +121,7 @@ func deskOffset(raw string) (int, bool) {
 func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focusOffset int, includeResume bool) (deskPage, error) {
 	result := deskPage{
 		Items: []deskWork{}, Focus: []deskFocus{}, Resume: []deskResume{},
-		Counts: map[string]int{"current": 0, "all": 0, "running": 0, "waiting": 0, "queued": 0, "reconcile": 0, "other": 0},
+		Counts: map[string]int{"current": 0, "all": 0, "running": 0, "waiting": 0, "queued": 0, "reconcile": 0, "other": 0, "no_followup": 0},
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -139,6 +139,7 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focu
     WHEN reason='run' AND run_status='starting' THEN 'starting'
     WHEN band='scheduled' AND reason='unarranged' THEN 'plan' ELSE reason END,
    next_due_at, run_error, band, created_at,
+   id IN (SELECT id FROM idle_work WHERE no_followup),
    CASE WHEN ? AND band='' AND reason='unarranged' THEN NOT EXISTS (
      SELECT 1 FROM runs q WHERE q.scope='work:'||desk_order.id AND q.target_kind='work' AND q.target=desk_order.id
        AND `+RunLocationSQL("q")+`='') ELSE 0 END
@@ -148,13 +149,15 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focu
 	}
 	for rows.Next() {
 		var row deskWork
-		var saved bool
+		var noFollowup, saved bool
 		if err := rows.Scan(&row.ID, &row.Title, &row.MissionID, &row.MissionTitle, &row.Continuation,
-			&row.State, &row.Reason, &row.NextDueAt, &row.RunError, &row.Band, &row.CreatedAt, &saved); err != nil {
+			&row.State, &row.Reason, &row.NextDueAt, &row.RunError, &row.Band, &row.CreatedAt, &noFollowup, &saved); err != nil {
 			rows.Close()
 			return result, err
 		}
-		if saved && len(result.Saved) < 3 {
+		if noFollowup {
+			row.State, row.Reason = "no_followup", "no_followup"
+		} else if saved && len(result.Saved) < 3 {
 			result.Saved = append(result.Saved, row)
 		}
 		result.Counts[row.State]++
@@ -259,7 +262,7 @@ const committedPlanWorkSQL = `SELECT e.target_id FROM plan_entries e JOIN plans 
     AND date('now') BETWEEN p.period_start AND p.period_end`
 
 // Only recorded obligations, execution and arrangements belong on the current desk.
-var deskOrderSQL = WorkOperationalSQL + `, open_work AS MATERIALIZED (
+var deskOrderSQL = WorkCandidateSQL + `, open_work AS MATERIALIZED (
  SELECT * FROM categorized WHERE business_status='open'
 ), desk_order AS MATERIALIZED (
  SELECT *, CASE
