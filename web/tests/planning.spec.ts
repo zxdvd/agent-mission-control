@@ -361,8 +361,9 @@ test('Work overview preserves scoped evidence, provider links and a human decisi
     })
   }
   await context.route('https://*.example.test/**', route => route.fulfill({ contentType: 'text/plain', body: 'Synthetic delivery' }))
-  await connect(page, '#/work/work/' + work.id)
+  await connect(page, '#/overview/work/' + work.id)
   const detail = page.getByRole('dialog', { name: '工作详情' })
+  await expect(detail).not.toHaveAttribute('aria-modal', 'true')
   const question = detail.getByRole('button', { name: decision.question, exact: true })
   await expect(question).toHaveCount(1)
   await expect(detail.getByText('需要我处理')).toBeVisible()
@@ -370,8 +371,7 @@ test('Work overview preserves scoped evidence, provider links and a human decisi
   await expect(detail.getByText(handoff, { exact: true })).toHaveCount(0)
   for (const ref of refs) {
     const row = detail.locator('.planning-artifact-row').filter({ hasText: ref.label })
-    await expect(row.getByRole('button', { name: ref.label + ' · ' + ref.title, exact: true })).toBeVisible()
-    const link = row.getByRole('link', { name: /打开原链接/ })
+    const link = row.getByRole('link', { name: ref.label + ' · ' + ref.title, exact: true })
     await expect(link).toHaveAttribute('href', ref.uri)
     if (ref.merge === 'unknown') await expect(row.locator('.tag')).toHaveCount(0)
     else await expect(row.locator('.tag')).toHaveText(ref.merge === 'merged' ? 'Merged' : 'Open')
@@ -381,6 +381,7 @@ test('Work overview preserves scoped evidence, provider links and a human decisi
     await expect(external).toHaveURL(ref.uri)
     await expect(external.locator('body')).toHaveText('Synthetic delivery')
     await external.close()
+    await expect(page).toHaveURL(new RegExp('/work/' + work.id + '$'))
   }
   await expect(detail).not.toContainText('工作产出')
   await expect(detail).not.toContainText('部署未确认')
@@ -390,7 +391,15 @@ test('Work overview preserves scoped evidence, provider links and a human decisi
   await info.attach('delivery-work', { body: await detail.screenshot(), contentType: 'image/png' })
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(question).toBeInViewport()
-  await expect(detail.getByRole('link', { name: /打开原链接 · PR #37/ })).toBeInViewport()
+  await expect(detail).toHaveAttribute('aria-modal', 'true')
+  const mobilePR = detail.getByRole('link', { name: 'PR #37 · 整理示例脚本', exact: true })
+  await expect(mobilePR).toBeInViewport()
+  const popup = page.waitForEvent('popup')
+  await mobilePR.click()
+  const original = await popup
+  await expect(original).toHaveURL(refs[2].uri)
+  await original.close()
+  await expect(page).toHaveURL(new RegExp('/work/' + work.id + '$'))
   await info.attach('mobile-work', { body: await detail.screenshot(), contentType: 'image/png' })
   await question.click()
   await expect(page).toHaveURL(new RegExp('/attention/' + decision.id + '$'))
@@ -420,7 +429,7 @@ test('an overview decision leads to its Work, all linked evidence and original R
   await expect(card.getByRole('heading', { name: work.title })).toBeVisible()
   const rows = card.locator('.planning-artifact-row')
   await expect(rows).toHaveCount(3)
-  await expect(card.getByRole('button', { name: /MR !701 · 更新示例/ })).toBeVisible()
+  await expect(card.getByRole('link', { name: /MR !701 · 更新示例/ })).toBeVisible()
   await expect(card.getByText('讨论笔记', { exact: false })).toHaveCount(0)
   await expect(card).not.toContainText('保留这段交接原文')
   await info.attach('work-preview', { body: await card.screenshot(), contentType: 'image/png' })
@@ -441,7 +450,7 @@ test('an overview decision leads to its Work, all linked evidence and original R
   await expect(page).toHaveURL(new RegExp('/verification/' + proof.id + '$'))
   await page.goBack()
   await expect(card.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-pressed', 'true')
-  await output.getByRole('button', { name: 'MR !701 · 更新示例', exact: true }).click()
+  await output.getByRole('button', { name: 'PMC 记录', exact: true }).click()
   const artifact = page.getByRole('dialog', { name: '产物详情' })
   await artifact.getByRole('tab', { name: '验证证据' }).click()
   await expect(artifact).toContainText(proof.summary)
@@ -453,6 +462,30 @@ test('an overview decision leads to its Work, all linked evidence and original R
   await expect(page).toHaveURL(new RegExp('/run/' + run.id + '$'))
   await page.reload()
   await expect(page.getByRole('dialog', { name: '执行详情' })).toContainText(run.prompt)
+})
+
+test('a Work artifact without a web review URL keeps its PMC record reachable', async ({ page, request }) => {
+  const work = await create(request, '/work', { title: '查阅历史评审记录' })
+  const legacy = await create(request, '/artifacts', { title: '历史 PR #22', uri: 'urn:sample:review:22', work_id: work.id })
+  const missing = await create(request, '/artifacts', { title: '旧版合入记录', uri: 'https://gitlab.example.test/demo/sdk/-/merge_requests/22', work_id: work.id })
+  // Legacy read fixture: neither the Work relation nor the artifact supplies a browser URL.
+  const snapshot = await (await request.get('/api/v1/work/' + work.id, { headers })).json()
+  delete snapshot.artifacts.find((link: { artifact_id: string }) => link.artifact_id === missing.id).uri
+  const artifact = await (await request.get('/api/v1/artifacts/' + missing.id, { headers })).json()
+  await page.route('**/api/v1/work/' + work.id, route => route.fulfill({ json: snapshot }))
+  await page.route('**/api/v1/artifacts/' + missing.id + '?*', route => route.fulfill({ json: { ...artifact, uri: '' } }))
+  await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
+  await page.goto('/#/overview/work/' + work.id)
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  for (const item of [legacy, missing]) {
+    const row = detail.locator('.planning-artifact-row').filter({ hasText: item.title })
+    const record = row.getByRole('button', { name: item.title, exact: true })
+    await expect(record).toBeVisible()
+    await expect(row.getByRole('link')).toHaveCount(0)
+    await record.click()
+    await expect(page).toHaveURL(new RegExp('/artifact/' + item.id + '$'))
+    await page.goBack()
+  }
 })
 
 test('the full Work evidence tab separates external gates, independent review and manual records', async ({ page, request }) => {

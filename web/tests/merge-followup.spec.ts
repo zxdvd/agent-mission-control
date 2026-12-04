@@ -384,7 +384,7 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     await expect.poll(async () => (await get(`/artifacts?work_id=${work.id}`)).items[0]?.delivery.gerrit_watch_baseline).toBe(true)
     await page.reload()
     await expect(waitButton).toBeEnabled()
-    await expect(row.getByRole('link', { name: /打开原链接/ })).toHaveAttribute('href', crURL)
+    await expect(row.getByRole('link', { name: /CR .*Release review/ })).toHaveAttribute('href', crURL)
     await expect(row.getByRole('button', { name: /移除产物关系/ })).toHaveCount(0)
     await workDetail.getByRole('button', { name: '产物与证据', exact: true }).click()
     await expect(waitButton).toBeEnabled()

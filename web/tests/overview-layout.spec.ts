@@ -38,6 +38,13 @@ test('overview separates adjacent work and keeps the list available beside the d
   await row(2).scrollIntoViewIfNeeded()
   const first = (await row(2).boundingBox())!
   const second = (await row(1).boundingBox())!
+  const sidebar = (await page.locator('.sidebar').boundingBox())!
+  expect(sidebar.x).toBe(0)
+  expect(sidebar.height).toBe(950)
+  expect(sidebar.width).toBeLessThanOrEqual(220)
+  expect(first.x - sidebar.width).toBeGreaterThanOrEqual(0)
+  expect(first.x - sidebar.width).toBeLessThanOrEqual(40)
+  expect(1440 - first.x - first.width).toBeLessThanOrEqual(40)
   expect(second.y - first.y - first.height).toBeGreaterThanOrEqual(10)
   expect(second.y - first.y - first.height).toBeLessThanOrEqual(12)
   await expect(page.getByRole('dialog', { name: '工作详情' })).toHaveCount(0)
@@ -52,7 +59,9 @@ test('overview separates adjacent work and keeps the list available beside the d
   const gap = panel.x - selected.x - selected.width
   expect(gap).toBeCloseTo(40, 0)
   expect(panel.width).toBeCloseTo(470, 0)
-  await info.attach('desktop-measurements', { body: JSON.stringify({ selected, panel, gap, rowGap: second.y - first.y - first.height }), contentType: 'application/json' })
+  expect(panel.x + panel.width).toBeLessThanOrEqual(1440)
+  expect(selected.x).toBeCloseTo(first.x, 0)
+  await info.attach('desktop-measurements', { body: JSON.stringify({ sidebar, unselected: first, selected, panel, gap, rowGap: second.y - first.y - first.height }), contentType: 'application/json' })
   await page.screenshot({ path: info.outputPath('overview-selected.png') })
   await info.attach('overview-selected', { path: info.outputPath('overview-selected.png'), contentType: 'image/png' })
   await detail.getByRole('textbox', { name: '补充指令' }).fill('比对原始样单')

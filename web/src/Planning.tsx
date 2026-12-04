@@ -563,12 +563,11 @@ function LinkedRows({ path, label, kind, title, icon }: { path: string; label: s
     </div>
   </Section>
 }
-function workArtifactName(link: Row, artifact?: Artifact) {
+function workArtifactName(link: Row, artifact: Artifact | undefined, pullNumber?: string) {
   const uri = artifact?.uri || link.uri || ''
   const recordedRef = artifact && artifactRef(artifact)
   const ref = recordedRef && recordedRef !== artifact?.id ? recordedRef : ''
-  const pull = safeExternal(uri) && new URL(uri).pathname.match(/^\/[^/]+\/[^/]+\/pull\/(\d+)(?:\/|$)/)
-  const number = ref.startsWith('!') ? 'MR ' + ref : ref || (pull ? 'PR #' + pull[1] : '')
+  const number = ref.startsWith('!') ? 'MR ' + ref : ref || (pullNumber ? 'PR #' + pullNumber : '')
   const title = workDisplayName(artifact?.title || link.title, '')
   if (!title || title === uri) return number || uri || '关联产物'
   if (!number || new RegExp(number + '(?!\\d)').test(title)) return title
@@ -645,8 +644,11 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
         if (!relationships) return null
         const link = relationships[0]
         const artifact = byID.get(link.artifact_id)
-        const name = workArtifactName(link, artifact)
         const href = safeExternal(artifact?.uri || link.uri)
+        const pullNumber = href ? new URL(href).pathname.match(/^\/[^/]+\/[^/]+\/pull\/(\d+)(?:\/|$)/)?.[1] : undefined
+        const kind = artifact?.kind || link.kind
+        const reviewHref = kind === 'gitlab_mr' || kind === 'gerrit_change' || pullNumber ? href : undefined
+        const name = workArtifactName(link, artifact, pullNumber)
         const merge = artifact?.delivery.merge
         const blocked = artifact?.delivery.review_steps?.some(step =>
           ['merge_conflict', 'rebase_required', 'changes_requested', 'unresolved_discussion', 'ci_failed'].includes(step))
@@ -661,9 +663,12 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
         const mergeWait = artifactWaits?.find(mergeFollowupPending) ?? liveWait ?? artifactWaits?.find(schedule => schedule.state === 'completed')
         const showWait = artifact && (artifact.kind === 'gitlab_mr' || artifact.kind === 'gerrit_change') && !artifact.hidden && artifact.management_mode === 'tracked'
 
-        const title = <TargetLink kind="artifact" id={id}>{name}</TargetLink>
+        const title = reviewHref
+          ? <a className="link planning-target" href={reviewHref} target="_blank" rel="noreferrer" title="在新标签页打开原评审">{name} <Icon name="external" size="sm" /></a>
+          : <TargetLink kind="artifact" id={id}>{name}</TargetLink>
         const mergeLabel = artifact?.observation_supported && merge && merge !== 'unknown' && <DeliveryLabel artifact={artifact} field="merge" />
-        const original = href && <a className="external-link" aria-label={`打开原链接 · ${name}`} title="打开原链接" href={href} target="_blank" rel="noreferrer"><Icon name="external" size="sm" /></a>
+        const otherLink = reviewHref ? <TargetLink kind="artifact" id={id}>PMC 记录</TargetLink>
+          : href && <a className="external-link" aria-label={`打开原链接 · ${name}`} title="打开原链接" href={href} target="_blank" rel="noreferrer"><Icon name="external" size="sm" /></a>
         const release = showDeployment && artifact && <div className="small">{artifact.delivery.environment} <DeliveryLabel artifact={artifact} field="deployment" /></div>
         const followup = <>
           {showWait && mergeWait && <TargetLink kind="schedule" id={mergeWait.id}>
@@ -677,7 +682,7 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
         if (overview) return <div className="panel-row planning-artifact-row" key={id}>
           <div className="row planning-wrap">
             <div className="platform-icon"><Icon name="git" size="sm" /></div>
-            <div className="grow">{title}</div>{mergeLabel}{original}
+            <div className="grow">{title}</div>{mergeLabel}{otherLink}
           </div>
           {artifact && (blocked || needsReview) && <ReviewNext artifact={artifact} />}
           {release}{followup}
@@ -689,7 +694,7 @@ function WorkArtifacts({ work, overview = false }: { work: Row; overview?: boole
         const stageShowsRelease = stageAlerts.some(fact => fact.kind === 'deployment' && fact.environment === artifact?.delivery.environment && fact.verdict === deployment)
         const relationSummary = relationships.filter(relation => relationships.length > 1 || relation.relation !== 'produces' || relation.note)
         return <div className="planning-artifact-row work-evidence-row" key={id}>
-          <div className="row planning-wrap">{title}{original}{mergeLabel}
+          <div className="row planning-wrap">{title}{otherLink}{mergeLabel}
             {artifact && !artifact.observation_supported && <span className="small muted">手工记录</span>}
           </div>
           {artifact?.observation_supported && <>

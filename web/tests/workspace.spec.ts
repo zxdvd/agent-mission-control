@@ -41,6 +41,9 @@ test('authenticated shell navigates the workspace without visiting external serv
 
 test('a work detail link opens the persisted record on mobile and returns to the list', async ({ page, request }) => {
   const work = await seed(request, '/work', { title: '移动端交接记录', outcome: '跨设备查看真实记录' })
+  const today = new Date().toISOString().slice(0, 10)
+  const plan = await seed(request, '/plans', { title: '移动端交接计划', scope: 'week', period_start: today, period_end: today })
+  await seed(request, '/plans/' + plan.id + '/entries', { target_type: 'work', target_id: work.id, status: 'committed' })
   await page.setViewportSize({ width: 390, height: 844 })
   await connect(page, '#/work/work/' + work.id + '?status=open')
   const detail = page.getByRole('dialog', { name: '工作详情' })
