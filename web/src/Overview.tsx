@@ -347,8 +347,8 @@ function VerificationSuggestions({ rows }: { rows?: VerificationSuggestion[] }) 
 
 function savedStatus(row: ResumeWork) {
   if (row.foreign_run && row.last_run === 'finished') return '外部上轮已记录结束 · 当前状态未核实'
-  if (row.foreign_run || row.continuation || row.progress || row.evidence) return '外部状态未核实'
-  return row.last_run ? '已保存' : '已保存 · PMC 未登记启动'
+  if (row.foreign_run) return '外部状态未核实'
+  return row.last_run || row.continuation || row.progress || row.evidence ? '已保存' : '已保存 · PMC 未登记启动'
 }
 
 function ResumeSection({ rows }: { rows?: ResumeWork[] }) {

@@ -126,7 +126,7 @@ test('the overview links to results and the original Work retains the full recei
   await expect(detail.getByRole('button', { name: new RegExp(conclusion) })).toHaveText(summary)
 })
 
-test('a saved card and an external handoff remain readable without inventing an active execution', async ({ page, request }) => {
+test('ordinary Work shows its progress and handoff without claiming external execution', async ({ page, request }) => {
   const headers = { Authorization: 'Bearer browser-test-token' }
   expect(await (await request.get('/api/v1/feishu/status', { headers })).json()).toMatchObject({ enabled: false, bindings: 0 })
   const post = async (path: string, data: object) => {
@@ -134,7 +134,7 @@ test('a saved card and an external handoff remain readable without inventing an 
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.json()
   }
-  const handoff = await post('work', { title: '合成外部交接', continuation_md: '下次核对边界' })
+  const handoff = await post('work', { title: '普通样单交接', continuation_md: '下次核对边界' })
   await post('updates', { target_type: 'work', target_id: handoff.id, kind: 'progress', summary: '样单回读通过。' })
   const saved = await post('work', { title: '刚保存的样单' })
   await post('attentions', { question: '确认样单范围？' })
@@ -144,8 +144,10 @@ test('a saved card and an external handoff remain readable without inventing an 
   const next = page.getByRole('heading', { name: '接着做', exact: true })
   await expect(question).toBeVisible()
   expect((await question.boundingBox())!.y).toBeLessThan((await next.boundingBox())!.y)
-  const row = page.getByRole('button', { name: /合成外部交接/ })
-  await expect(row).toContainText('外部状态未核实')
+  const row = page.getByRole('button', { name: /普通样单交接/ })
+  await expect(row).toContainText('已保存')
+  await expect(row).not.toContainText('外部')
+  await expect(row).not.toContainText('执行中')
   await expect(row).toContainText('样单回读通过')
   await expect(row).toContainText('下次核对边界')
   const recent = page.getByRole('button', { name: /刚保存的样单/ })
