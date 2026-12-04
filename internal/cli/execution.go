@@ -36,7 +36,7 @@ var executionCommands = []command{
 		example: "pmc run dispatch --manager default --project PROJECT_ID --prompt 'Review the release plan' --request-id review-plan-1"},
 	{name: "run list", description: "List queued and recorded executions.", method: "GET", path: "/runs",
 		options: page("cursor", append(append([]option{}, targetFilters...), filter("status", "Execution status"),
-			toggleFilter("active", "Show active executions"), toggleFilter("reconcile", "Show runs that require reconciliation"),
+			toggleFilter("active", "Show queued, starting, running, or unknown runs and any run awaiting review, even after it ends. Use --in-progress for starting/running only or --reconcile for runs needing reconciliation."), toggleFilter("reconcile", "Show runs that require reconciliation"),
 			toggleFilter("in-progress", "Show starting and running executions"))...)},
 	{name: "run get", description: "Read the execution and its processing state.", method: "GET", path: "/runs/{id}", args: "id"},
 	{name: "run cancel", description: "Cancel the selected execution.", method: "POST", path: "/runs/{id}/cancel", args: "id"},
