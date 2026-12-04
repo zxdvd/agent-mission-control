@@ -200,3 +200,68 @@ func requireNativeOption(t *testing.T, args []string, option, value string) {
 	}
 	t.Fatalf("native argv does not include %s %s: %q", option, value, args)
 }
+
+func TestDSHWorkerSelectsUniqueConfiguredRoute(t *testing.T) {
+	root := t.TempDir()
+	harness := filepath.Join(root, "dsh")
+	fixture := `#!/bin/sh
+case " $* " in
+  *" --dump-config "*) ;;
+  *) # Capture what the prepared Worker actually receives.
+    while [ "$#" -gt 1 ]; do
+      if [ "$1" = "--patch" ]; then cp "$2" "$DSH_FIXTURE_PATCH"; exit $?; fi
+      shift
+    done
+    exit 1 ;;
+esac
+if [ "$3" = "--patch" ]; then
+  grep -Fq '"config":{"provider":"lab-gateway","model":"review-small"}' "$4" || exit 4
+  route=lab-gateway
+  model=review-small
+else
+  route=deepseek-official
+  model=deepseek-flash
+  effort=', reasoningEffort: high'
+fi
+cat <<END
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config: {provider: $route, model: $model$effort}
+- id: llm-deepseek
+  name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      lab-gateway: {api: openai-completions, baseURL: 'https://fixture.invalid/v1', models: [{id: review-small}]}
+END
+if [ -f ambiguous ]; then
+ echo "      other-gateway: {api: openai-completions, baseURL: 'https://other.invalid/v1', models: [{id: review-small}]}"
+fi
+`
+	if err := os.WriteFile(harness, []byte(fixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runtimeConfig{dsh: harness, hc: "/bin/sh", cli: "/bin/sh", dir: root}
+	run := Run{ID: "R_fixture", Attempt: 1, Dispatch: Dispatch{Profile: "dsh", CWD: root, Role: "worker", Prompt: "Inspect the sample"}}
+	run.ModelSelection = &ModelSelection{Profile: "dsh", Model: "review-small", PresetID: "review", Source: "explicit_preset"}
+	script, err := cfg.prepare(t.Context(), launchPlan{run: run, token: "fixture"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := filepath.Join(root, "worker-model.json")
+	t.Setenv("DSH_FIXTURE_PATCH", receipt)
+	if err := exec.CommandContext(t.Context(), "/bin/sh", script).Run(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(receipt)
+	if err != nil || !strings.Contains(string(data), `"config":{"provider":"lab-gateway","model":"review-small"}`) {
+		t.Fatalf("unexpected Worker model overlay: %s (%v)", data, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ambiguous"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.prepare(t.Context(), launchPlan{run: run, token: "fixture"}, nil); err == nil || !strings.Contains(err.Error(), "multiple") {
+		t.Fatalf("duplicate model on different routes: %v", err)
+	}
+}

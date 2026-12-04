@@ -16,6 +16,7 @@ const (
 	dshDefaultModelID     = "agent-default-model"
 	dshDefaultModelPlugin = "@deepseek-ai/dsh-agent-default-model"
 	dshDeepSeekPlugin     = "@deepseek-ai/dsh-llm-deepseek-api-key"
+	dshPiPlugin           = "@deepseek-ai/dsh-llm-pi-ai"
 	dshDeepSeekProvider   = "deepseek-official"
 )
 
@@ -26,6 +27,7 @@ type dshSelection struct {
 }
 
 type dshProviderConfig struct {
+	official bool
 	Thinking string            `yaml:"thinking"`
 	Models   []dshCatalogModel `yaml:"models"`
 }
@@ -50,21 +52,20 @@ func (e dshProfileEntry) enabled() bool {
 // before preparing its invocation. A patch targeting a missing row can be
 // skipped by DSH, so a successful exit alone is insufficient.
 func dshModelPatch(ctx context.Context, harness, cwd, attemptDir string, selection *ModelSelection) ([]byte, error) {
-	current, provider, err := readDSHProfile(ctx, harness, cwd, "")
+	current, providers, err := readDSHProfile(ctx, harness, cwd, "")
 	if err != nil {
 		return nil, err
 	}
-	known := selection.Model == current.Model || slices.ContainsFunc(provider.Models, func(model dshCatalogModel) bool {
-		return model.ID == selection.Model
-	})
-	if provider.Models == nil && (selection.Model == "deepseek-flash" || selection.Model == "deepseek-v4-pro") {
-		known = true
+	route, err := dshModelRoute(current, providers, selection.Model)
+	if err != nil {
+		return nil, err
 	}
-	if !known {
-		return nil, errors.New("selected model is absent from the configured DSH catalog")
+	provider := providers[route]
+	if !provider.official && selection.Effort != "" {
+		return nil, errors.New("explicit reasoning effort is not supported for configured DSH pi-ai routes")
 	}
-	requested := dshSelection{Provider: current.Provider, Model: selection.Model, Effort: selection.Effort}
-	if requested.Effort == "" {
+	requested := dshSelection{Provider: route, Model: selection.Model, Effort: selection.Effort}
+	if requested.Effort == "" && route == current.Provider && (provider.official || requested.Model == current.Model) {
 		// A Cordis overlay replaces this row's entire config. Preserve an
 		// operator's existing effort when the dispatch selected only a model.
 		requested.Effort = current.Effort
@@ -92,13 +93,17 @@ func dshModelPatch(ctx context.Context, harness, cwd, attemptDir string, selecti
 	if err := errors.Join(writeErr, temp.Close()); err != nil {
 		return nil, err
 	}
-	applied, providerAfter, err := readDSHProfile(ctx, harness, cwd, temp.Name())
+	applied, routesAfter, err := readDSHProfile(ctx, harness, cwd, temp.Name())
 	if err != nil {
 		return nil, err
 	}
-	if applied.Provider != requested.Provider || applied.Model != requested.Model ||
-		(requested.Effort != "" && applied.Effort != requested.Effort) ||
-		(providerAfter.Thinking == "disabled" && applied.Effort != "" && applied.Effort != "off") {
+	confirmed, err := dshModelRoute(applied, routesAfter, requested.Model)
+	if err != nil {
+		return nil, err
+	}
+	if confirmed != route || applied.Provider != requested.Provider || applied.Model != requested.Model ||
+		applied.Effort != requested.Effort ||
+		(routesAfter[route].Thinking == "disabled" && applied.Effort != "" && applied.Effort != "off") {
 		return nil, errors.New("DSH did not confirm the exact requested model and effort in its composed headless profile")
 	}
 	if err := validateNativeModel("dsh", applied.Model, applied.Effort); err != nil {
@@ -107,9 +112,32 @@ func dshModelPatch(ctx context.Context, harness, cwd, attemptDir string, selecti
 	return patch, nil
 }
 
-func readDSHProfile(ctx context.Context, harness, cwd, patch string) (dshSelection, dshProviderConfig, error) {
+// A PMC preset names a model, not a provider. Never break a tie by row order.
+func dshModelRoute(current dshSelection, providers map[string]dshProviderConfig, model string) (string, error) {
+	var match string
+	for route, provider := range providers {
+		known := slices.ContainsFunc(provider.Models, func(m dshCatalogModel) bool { return m.ID == model })
+		if provider.official && (current.Provider == route && current.Model == model ||
+			provider.Models == nil && (model == "deepseek-flash" || model == "deepseek-v4-pro")) {
+			known = true
+		}
+		if !known {
+			continue
+		}
+		if match != "" || current.Model == model && current.Provider != route {
+			return "", errors.New("selected model has multiple or conflicting DSH routes")
+		}
+		match = route
+	}
+	if match == "" {
+		return "", errors.New("selected model is absent from the configured DSH catalog")
+	}
+	return match, nil
+}
+
+func readDSHProfile(ctx context.Context, harness, cwd, patch string) (dshSelection, map[string]dshProviderConfig, error) {
 	var selection dshSelection
-	var provider dshProviderConfig
+	providers := make(map[string]dshProviderConfig)
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	args := []string{"--profile", "headless"}
@@ -120,34 +148,57 @@ func readDSHProfile(ctx context.Context, harness, cwd, patch string) (dshSelecti
 	cmd.Dir = cwd
 	output, err := cmd.Output()
 	if err != nil {
-		return selection, provider, errors.New("could not verify the installed DSH headless profile")
+		return selection, nil, errors.New("could not verify the installed DSH headless profile")
 	}
 	var rows []dshProfileEntry
 	// Native config can include credentials. Retain only the projected fields
 	// and never surface the dump or YAML diagnostics in a Run error.
 	if err := yaml.Unmarshal(output, &rows); err != nil {
-		return selection, provider, errors.New("DSH headless profile did not return a usable composed configuration")
+		return selection, nil, errors.New("DSH headless profile did not return a usable composed configuration")
 	}
-	var modelRows, providerRows int
+	var modelRows int
 	for _, row := range rows {
-		switch {
-		case row.ID == dshDefaultModelID:
+		if row.ID == dshDefaultModelID {
 			modelRows++
 			if row.Name != dshDefaultModelPlugin || !row.enabled() || row.Config.Decode(&selection) != nil {
-				return selection, provider, errors.New("installed DSH model selection is unsupported")
+				return selection, nil, errors.New("installed DSH model selection is unsupported")
 			}
-		case row.Name == dshDeepSeekPlugin:
-			if row.Disabled.Tag == "!!bool" && row.Disabled.Value == "true" {
-				continue
+			continue
+		}
+		if row.Name != dshDeepSeekPlugin && row.Name != dshPiPlugin {
+			continue
+		}
+		if row.Disabled.Tag == "!!bool" && row.Disabled.Value == "true" {
+			continue
+		}
+		if !row.enabled() {
+			return selection, nil, errors.New("DSH provider enablement could not be verified")
+		}
+		var routes map[string]dshProviderConfig
+		if row.Name == dshDeepSeekPlugin {
+			provider := dshProviderConfig{official: true}
+			if row.Config.Kind != 0 && row.Config.Decode(&provider) != nil {
+				return selection, nil, errors.New("DSH model catalog and reasoning capabilities could not be verified")
 			}
-			providerRows++
-			if !row.enabled() || (row.Config.Kind != 0 && row.Config.Decode(&provider) != nil) {
-				return selection, provider, errors.New("DSH model catalog and reasoning capabilities could not be verified")
+			routes = map[string]dshProviderConfig{dshDeepSeekProvider: provider}
+		} else {
+			var config struct {
+				Providers map[string]dshProviderConfig `yaml:"providers"`
 			}
+			if row.Config.Kind != 0 && row.Config.Decode(&config) != nil {
+				return selection, nil, errors.New("DSH pi-ai provider catalogs could not be verified")
+			}
+			routes = config.Providers
+		}
+		for name, provider := range routes {
+			if _, exists := providers[name]; exists || name == "" {
+				return selection, nil, errors.New("DSH provider route is unnamed or configured multiple times")
+			}
+			providers[name] = provider
 		}
 	}
-	if modelRows != 1 || providerRows != 1 || selection.Provider != dshDeepSeekProvider || selection.Model == "" {
-		return selection, provider, errors.New("explicit model selection requires the supported DSH DeepSeek API-key headless provider")
+	if modelRows != 1 || selection.Model == "" || selection.Provider == "" {
+		return selection, nil, errors.New("DSH headless default model selection is missing or ambiguous")
 	}
-	return selection, provider, nil
+	return selection, providers, nil
 }
