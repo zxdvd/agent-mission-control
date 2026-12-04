@@ -477,7 +477,7 @@ function HomeRail({ desk, highlights, showFocus }: { desk: ViewResult<Desk>; hig
                 onClick={() => row.kind === 'work.completed' ? open('work', row.target_id) : open('update', row.id)}>
                 <span className="home-result-icon"><Icon name="spark" size="sm" /></span>
                 <span className="home-result-main"><span className="home-result-title">{preview.first}</span>
-                  {preview.notes.map(note => <span key={note} className="home-result-desc">{note}</span>)}
+                  {preview.note && <span className="home-result-desc">{preview.note}</span>}
                 </span>
                 <time className="home-result-time" dateTime={row.created_at}>{timeText(row.created_at)}</time>
               </button>

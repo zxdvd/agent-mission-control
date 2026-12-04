@@ -55,6 +55,10 @@ export function resultPreview(row: Row) {
       .replace(/\b[0-9a-f]{40}\b|\bR_[0-9a-f]{16}\b/gi, '标识')
       .replace(/(?:^|\s)\/(?:[^\s/，。；]+\/)+[^\s，。；]*/g, ' 文件').trim())
     .filter(line => line && !/^(?:(?:head|commit|sha|run|执行|提交|补丁|证据|路径)\s*[:：]?\s*)?(?:标识|链接|文件)$/i.test(line))
-  const [first, ...notes] = new Set(sentences)
-  return { first: first || '查看成果原文', notes }
+  const cleaned = [...new Set(sentences)].join('\n')
+  const characters = Array.from(cleaned)
+  const limit = 120
+  const preview = characters.length > limit ? characters.slice(0, limit - 1).join('').trimEnd() + '…' : cleaned
+  const [first, ...notes] = preview.split('\n')
+  return { first: first || '查看成果原文', note: notes.join(' ') }
 }

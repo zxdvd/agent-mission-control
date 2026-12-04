@@ -155,3 +155,30 @@ test('the unarranged Work tab uses the candidate list and preserves the broader 
   await page.goto('/#/work?operational=other&q=' + encodeURIComponent(prefix))
   await expect(list.getByText(arranged, { exact: true })).toBeVisible()
 })
+
+test('a long result stays compact on the overview and opens the full result on its Work', async ({ page, request }) => {
+  const headers = { Authorization: 'Bearer browser-test-token' }
+  const title = '导出回读复核'
+  const conclusion = '已修复导出文件的空行，回读核对通过。'
+  const notes = Array.from({ length: 48 }, (_, i) => `probe_${i} returned protocol.frame.ack for sample_${i}`)
+  const summary = [conclusion, ...notes].join('\n')
+  expect(await (await request.get('/api/v1/feishu/status', { headers })).json()).toMatchObject({ enabled: false, bindings: 0 })
+  const response = await request.post('/api/v1/work', { headers, data: { title } })
+  expect(response.ok()).toBeTruthy()
+  const work = await response.json()
+  expect((await request.post('/api/v1/updates', { headers, data: { target_type: 'work', target_id: work.id, kind: 'result', summary } })).ok()).toBeTruthy()
+  expect((await request.patch('/api/v1/work/' + work.id, { headers, data: { status: 'done' } })).ok()).toBeTruthy()
+
+  await page.setViewportSize({ width: 1432, height: 767 })
+  await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
+  await page.goto('/#/overview')
+  const tile = page.getByRole('region', { name: '近期重要成果' }).getByRole('button', { name: new RegExp(conclusion) }).first()
+  await expect(tile).toBeVisible()
+  expect((await tile.boundingBox())!.height).toBeLessThanOrEqual(96)
+  await expect(tile).not.toContainText(notes[notes.length - 1])
+  await tile.click()
+  await expect(page).toHaveURL(new RegExp('/overview/work/' + work.id + '$'))
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  await detail.getByRole('button', { name: '动态与运行' }).click()
+  await expect(detail.getByRole('button', { name: new RegExp(conclusion) })).toHaveText(summary)
+})
