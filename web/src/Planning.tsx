@@ -917,7 +917,8 @@ function WorkProgressFacts({ work, history = false }: { work: Row; history?: boo
   const sources: Record<string, string> = { attention: '已答复', run: 'Agent 交接', update: '进展记录' }
   const facts = history ? latest.filter(f => f.kind === 'attention') : latest.slice(0, 1)
   if (!facts.length && (history || !stages.length)) return null
-  return <Section title={history ? '最近答复' : '当前进展'}>
+  const progressTitle = facts[0]?.kind === 'run' ? '已记录的进展' : '当前进展'
+  return <Section title={history ? '最近答复' : progressTitle}>
     {facts.map(f => <div className={history ? 'panel-row' : 'panel-row work-latest-result'} key={f.id}>
       <RichText value={f.summary} />
       <TargetLink kind={f.kind} id={f.id}>{f.source === 'pmc-readonly' ? 'PMC 只读核对' : sources[f.kind]} · {displayDate(f.recorded_at, true)}</TargetLink>

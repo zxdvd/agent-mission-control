@@ -42,7 +42,8 @@ type DetailPage = { items: DetailTurn[] }
 function receiptRefreshAfter(page?: DetailPage) {
   const turn = page?.items[0]
   if (turn && turnNeedsReply(turn)) return 1000
-  if (!page || runInProgress(turn?.worker?.status)) return 5000
+  // A different session can submit the next instruction after this turn settles.
+  return 5000
 }
 
 export function WorkInstruction({ workID, visible }: { workID: string; visible: boolean }) {
@@ -53,7 +54,10 @@ export function WorkInstruction({ workID, visible }: { workID: string; visible: 
   const sending = draft?.sending
   const path = '/manager/chat?' + new URLSearchParams({ detail_work_id: workID, limit: '1', include_display: 'true' })
   const { data, error: readError, reload } = useData<DetailPage>(path, signal => api(path, { signal }), visible, receiptRefreshAfter)
-  const turn = data?.items[0]
+  const [accepted, setAccepted] = useState<DetailTurn>()
+  const latest = data?.items[0]
+  // The POST receipt can arrive before the latest history read catches up.
+  const turn = accepted && (!latest || (accepted.sequence ?? 0) > (latest.sequence ?? 0)) ? accepted : latest
   const pending = turn && turnNeedsReply(turn)
   const worker = turn?.worker
   const runID = turn?.run_id || turn?.blocking_run_id
@@ -67,10 +71,11 @@ export function WorkInstruction({ workID, visible }: { workID: string; visible: 
     const attempt = draft.attempt?.action === action ? draft.attempt : { id: requestID(), action }
     save(workID, { text, attempt, sending: true })
     try {
-      await write('POST', managerMessagesPath, {
+      const receipt = await write<DetailTurn>('POST', managerMessagesPath, {
         request_id: attempt.id, detail_work_id: workID, text: text.trim(), allow_dispatch: action !== 'ask',
         ...(action === 'resume' && { require_prior_session: true }),
       })
+      setAccepted(receipt)
       save(workID)
       refresh()
     } catch (cause) {
@@ -95,11 +100,12 @@ export function WorkInstruction({ workID, visible }: { workID: string; visible: 
       {turn.error ? <p>{turn.error.message}</p> : turn.reply && <RichText value={worker ? turn.reply.split('\n')[0] : turn.display_reply || turn.reply} />}
       {worker && runID && <div className="small">
         <button type="button" className="link" onClick={() => open('run', runID)}>{runLabel} · {
-          active && !worker.started ? '已安排' : runInfo(worker)[0]
+          worker.status === 'queued' ? '已安排（排队中）' : active && !worker.started ? '已安排' : runInfo(worker)[0]
         }</button>
         {worker.requires_prior_session && !worker.native_session_mode && active && (resumeIssue ? ' · 已要求沿用原会话' : ' · 已要求沿用，等待原生会话回报')}
         {worker.native_session_mode && (worker.native_session_mode === 'new' ? ' · 新开原生会话' : ' · 沿用原生会话')}
-        {worker.selected_model && worker.selection_source && ` · 已选 ${worker.selected_model}（${modelSelectionSources[worker.selection_source] ?? worker.selection_source}）`}
+        {worker.selected_model && <> · 已选 {worker.selected_model}{worker.selection_source && `（${modelSelectionSources[worker.selection_source] ?? worker.selection_source}）`}</>}
+        {' · 实际使用模型未知（Runtime 未报告）'}
         {resumeIssue && <p>{resumeIssue}</p>}
       </div>}
       {blockingID && turn.run_id && blockingID !== turn.run_id && <button type="button" className="link" onClick={() => open('run', blockingID)}>查看阻塞执行 · {blockingID}</button>}

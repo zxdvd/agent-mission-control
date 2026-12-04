@@ -108,6 +108,7 @@ test('Work detail isolates questions, drafts, approvals and retry receipts on th
   expect(ids).toHaveLength(2)
   expect(ids[0]).toBe(ids[1])
   await expect(receipt).not.toContainText('原生会话')
+  await expect(receipt).toContainText('实际使用模型未知')
   const [run] = await runs(a.id)
   expect(run).toMatchObject({ target: a.id, role: 'worker', status: 'queued' })
   expect(run.prompt).toContain(instruction)
@@ -218,4 +219,84 @@ test('Work asks for the optional display wording and shows it on the original ca
   const card = page.getByRole('region', { name: '补充指令' })
   await expect(card.getByText('先给结论的答复', { exact: true })).toBeVisible()
   await expect(card.getByText('原始事实答复', { exact: true })).toHaveCount(0)
+})
+
+test('an open Work card follows a new instruction after a settled receipt', async ({ page, context, request }) => {
+  const { get, post } = workAPI(request)
+  const work = await post('/work', { title: '原卡继续核对回执' })
+  // Supply only the historical receipt. Both tabs submit and read the new Run from PMC.
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await context.route(url => url.pathname.endsWith('/manager/chat') && url.searchParams.get('detail_work_id') === work.id,
+    async route => {
+      const response = await route.fetch()
+      const history = await response.json()
+      if (history.items.length) {
+        if (route.request().frame().page() !== page) await delayed
+        return route.fulfill({ response })
+      }
+      return route.fulfill({ json: { ...history, items: [{
+        id: 'MC_prior', text: '上次已完成的核对', reply: '已记录上次的交接', state: 'dispatched',
+        run_id: 'R_prior', worker: { status: 'finished', started: true },
+      }] } })
+    })
+  const path = '/#/work/work/' + work.id
+  await connect(page, path)
+  const receipt = page.getByRole('region', { name: '补充指令' }).getByRole('status')
+  await expect(receipt).toContainText('已结算')
+
+  const other = await context.newPage()
+  await other.goto(path)
+  const instruction = other.getByRole('region', { name: '补充指令' })
+  await expect(instruction.getByRole('status')).toContainText('已结算')
+  await instruction.getByRole('textbox').fill('按已批准的范围核对样单。')
+  await instruction.getByRole('button', { name: '请 Worker 执行' }).click()
+  try {
+    await expect(instruction.getByRole('status')).toContainText('按已批准的范围核对样单。')
+    await expect(instruction.getByRole('status')).not.toContainText('已结算')
+  } finally {
+    release()
+  }
+  await expect(instruction.getByRole('status')).toContainText('已安排')
+  const [run] = (await get('/runs?target_kind=work&target=' + work.id)).items
+  expect(run.status).toBe('queued')
+  await other.close()
+  await expect(page.getByRole('group', { name: '当前执行' })).toContainText('核对样单', { timeout: 10000 })
+  await expect(receipt).toContainText('按已批准的范围核对样单。', { timeout: 10000 })
+  await expect(receipt).not.toContainText('已结算')
+  await expect(receipt).toContainText('排队中')
+  await openRun(page, receipt.getByRole('button', { name: /本条安排的执行/ }), run.id)
+})
+
+test('the Work receipt distinguishes the selected Worker default from its unreported actual model', async ({ page, request }) => {
+  const { get, post } = workAPI(request)
+  const work = await post('/work', { title: '原卡模型来源' })
+  const settings = '/settings/models'
+  const original = await get(settings)
+  const headers = { Authorization: 'Bearer browser-test-token' }
+  const preset = { id: 'receipt-worker', profile: 'codex', model: 'fixture-selected' }
+  const saved = await request.patch('/api/v1' + settings, { headers, data: {
+    revision: original.revision, presets: [preset], defaults: { worker: preset.id },
+  } })
+  expect(saved.ok(), await saved.text()).toBeTruthy()
+  try {
+    await connect(page, '/#/work/work/' + work.id)
+    const section = page.getByRole('region', { name: '补充指令' })
+    await section.getByRole('textbox').fill('按已批准的范围核对样单。')
+    await section.getByRole('button', { name: '请 Worker 执行' }).click()
+    const receipt = section.getByRole('status')
+    await expect(receipt).toContainText('已安排')
+    const [run] = (await get('/runs?target_kind=work&target=' + work.id)).items
+    expect(run.model_selection).toMatchObject({ model: preset.model, source: 'role_default' })
+    await expect(receipt).toContainText('已选 fixture-selected（角色默认预设）')
+    await expect(receipt).toContainText('实际使用模型未知')
+    await receipt.getByRole('button', { name: /本条安排的执行/ }).click()
+    await expect(page).toHaveURL(new RegExp('/run/' + run.id + '$'))
+    const detail = page.getByRole('dialog', { name: '执行详情' })
+    await expect(detail.getByText('未知（Runtime 未报告）', { exact: true })).toBeVisible()
+  } finally {
+    const { revision } = await get(settings)
+    const restored = await request.patch('/api/v1' + settings, { headers, data: { ...original, revision } })
+    expect(restored.ok(), await restored.text()).toBeTruthy()
+  }
 })
