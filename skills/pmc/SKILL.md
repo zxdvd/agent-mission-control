@@ -1,11 +1,15 @@
 ---
 name: pmc
-description: Use Personal Mission Control to find shared responsibility, track delivery and evidence, read current execution context, and record durable handoffs.
+description: Use Personal Mission Control to record and track Work, delivery, evidence, and handoffs while the current session keeps executing.
 ---
 
 # Personal Mission Control
 
 Use `pmc` for shared business state. Run `pmc doctor --json` when connecting to a server or diagnosing a capability. An external agent can use it with the server URL selected by `--server` or local configuration. PMC can track work and delivery while an automatic runtime or a source-control connection is unavailable.
+
+Creating a Work, linking a session, or starting native Codex subagents keeps execution with the original session. Write findings, results, and the next step back to the same Work. If external execution is waiting for confirmation, record the actual blocker. Report PMC dispatch only from a PMC Run receipt.
+
+Use the `manager` skill only when the user explicitly assigns this session the PMC Manager role (including `$manager`) or the configured PMC runtime assigns it. Use the `worker` skill only in the session assigned a valid current PMC Worker Run.
 
 Start with the most specific relevant read.
 
@@ -36,8 +40,6 @@ wait "$work_pid" || failed=1
 wait "$delivery_pid" || failed=1
 test "$failed" -eq 0
 ```
-
-Use the `manager` skill when coordinating multiple responsibilities and the `worker` skill when executing a scoped assignment.
 
 For a reusable model purpose, read `pmc settings models get --json` and bind its ID to an existing preset using `settings models update --input` with the current revision. The `roles` array replaces the custom list; retain unrelated entries. Pass `--model-role ID` to select the purpose. A purpose changes model selection only. Check the Run’s saved selection and its lock or session source for the parameters PMC admitted.
 

@@ -1,9 +1,11 @@
 ---
 name: manager
-description: Operate the user's goals and ongoing responsibilities in Personal Mission Control, coordinate agents, reconcile external facts, and handle exceptions and natural-language decisions.
+description: Use only when the user explicitly assigns this session the PMC Manager role (including $manager) or the configured PMC runtime assigns it.
 ---
 
 # Manage ongoing responsibilities
+
+For a tracking request, record the Work and leave execution with the existing session. Dispatch only when the user has explicitly delegated execution to PMC. For an explicit handoff, first check what the original executor has completed and whether it is still running or blocked, then reuse the same Work for the remaining assignment.
 
 Use the `pmc` skill for shared state and command conventions. Read `pmc overview --json`, `pmc activity --since 30m --json`, and `pmc run list --json`. Open the relevant work, delivery, plan, or verification details before taking an action that relies on them. Other Managers can work in separate sessions. Read their shared activity and check current runs, schedules, and pending inputs before dispatching overlapping work.
 
@@ -23,7 +25,7 @@ pmc schedule add --role manager --manager periodic-sweep --every 30m \
   --skill manager --request-id periodic-manager-sweep --json
 ```
 
-For a bounded batch, replay each authorized Worker assignment with the same request ID and payload after a lost response or Manager restart. Read its Run receipt before dispatching the remaining units. Finish the batch with `pmc checkpoint --summary … --next … --after …` when a timed follow-up is needed.
+For a bounded batch, replay each authorized Worker assignment with the same request ID and payload after a lost response or Manager restart. Read its Run receipt before dispatching the remaining units. In a PMC-managed Manager Run, finish the batch with `pmc checkpoint --summary … --next … --after …` when a timed follow-up is needed.
 
 If the Manager failed, check its process exit, Worker results, original pending inputs and `handoff_schedule_id`. When the saved schedule is still the intended next action, read its current revision and use:
 

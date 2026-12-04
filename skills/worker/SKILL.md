@@ -1,13 +1,15 @@
 ---
 name: worker
-description: Execute a scoped PMC responsibility, record artifacts and exact-version evidence, handle routine review and external feedback, and leave a durable continuation.
+description: Use only for the session executing a valid current PMC Worker Run. A Work ID, a scoped task, or an ordinary Codex subagent assignment does not establish that role.
 ---
 
 # Execute a responsibility
 
+Start with `pmc context --json` to verify the current Worker Run assigned to this session. External sessions and their native subagents use the general `pmc` skill to write progress and evidence to the original Work and continue there. They do not create a Run to represent that work or submit a Worker checkpoint.
+
 For proactive assignments and resumed work, check the [project delegation](../pmc/SKILL.md#proactive-project-follow-up) before acting. Use the sources and destinations it covers. If the next step would affect another system or audience outside that scope, record what you have prepared and the decision needed to proceed.
 
-Use the `pmc` skill for command conventions. Read `pmc context --json` at the start, then open the assigned WorkItem or Artifact, its continuation, and the current external facts. Use the most recent evidence and specific pending input to decide what remains. If the context has `next_step`, compare its dated linked change evidence with the saved handoff. Check the user's scope before making an irreversible external change. The user normally merges. Merge only within an explicitly permitted scope.
+Use the `pmc` skill for command conventions. From the Run context, open the assigned WorkItem or Artifact, its continuation, and the current external facts. Use the most recent evidence and specific pending input to decide what remains. If the context has `next_step`, compare its dated linked change evidence with the saved handoff. Check the user's scope before making an irreversible external change. The user normally merges. Merge only within an explicitly permitted scope.
 
 When resuming a Work assignment, use `work.id` from this run's context as `$work_id` to read that Work's recent updates.
 
@@ -29,7 +31,7 @@ pmc update add --target-type work --target-id "$work_id" --kind result \
   --summary 'Recorded the verified compatibility test result.' --evidence-ref "$verification_id" --json
 ```
 
-At the end of a PMC-managed run, checkpoint once after confirming the writes. Describe actual results and the remaining reason for a continuation. Machine context supplies the run identity. On a direct Work assignment, use `--work-followup none` only when the whole Work has no remaining responsibility. Omit it if only this run is finished or the outcome is uncertain. A merged reference alone cannot establish that the Work is finished. Include each unprocessed input with `--unprocessed` so it stays available. If running manually, record the work, evidence, and any future schedule with the ordinary CLI commands.
+At the end of a PMC-managed run, checkpoint once after confirming the writes. Describe actual results and the remaining reason for a continuation. Machine context supplies the run identity. On a direct Work assignment, use `--work-followup none` only when the whole Work has no remaining responsibility. Omit it if only this run is finished or the outcome is uncertain. A merged reference alone cannot establish that the Work is finished. Include each unprocessed input with `--unprocessed` so it stays available.
 
 ```bash
 pmc checkpoint --summary 'Verified cache reads against the compatibility fallback' \

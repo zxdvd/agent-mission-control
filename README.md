@@ -206,6 +206,8 @@ In Codex shells that expose them, `CODEX_THREAD_ID` identifies the current threa
 
 Install Herdr Core (`hc`) and configure a Codex CLI worker or a DSH headless manager on the server host. Install `pmc` beside `pmc-server`, add it to the server’s PATH, or set `PMC_CLI_BIN` to its executable path. The launcher gives the agent that absolute path. Confirm the agent shell can reach `PMC_SERVER`. Override binary paths with `PMC_HC_BIN`, `PMC_CODEX_BIN` or `PMC_DSH_BIN`. Run `pmc runtime status` to inspect profiles and concurrency. Use `PMC_RUNTIME_DISABLED=1` to operate in manual mode.
 
+When `pmc-server` and HC run as independent services, restarting PMC leaves HC-managed Workers running. Progress or delivery writes to the PMC API may fail during the restart. Once PMC is back, follow the original Run with `pmc run get RUN_ID --json` and check its checkpoint and recorded deliveries before retrying any missing write.
+
 For optional inbound chat messages and replies in the original conversation, see the [Feishu Manager setup](docs/feishu-manager.md).
 
 Open **Manager Chat** from the floating button on any workspace page, including inside a Work or artifact detail. The floating and full-page views show the same saved conversation. You can minimize the chat or switch pages and come back to your draft in the same tab.
@@ -224,7 +226,7 @@ You can also ask the Manager to open a record, filter a list, or change the them
 
 An accepted execution assignment links to its Work and Run. To continue or revise an existing assignment, refer to that Work, for example `继续 W_…，先核对最新评审意见。`. A verified Work ID or known artifact link also lets you refer to older records. Ask `先暂停这个工作。` to pause a linked responsibility. If an earlier execution still needs confirmation, its status stays visible while a replacement waits. The **加载更早消息** control opens older turns, and linked receipts show current Run state and recorded checkpoints.
 
-The Web conversation sends a bounded selection of recent messages and referenced workspace facts to the configured model provider. A reply-only turn is a tool-free model call. Work and explicit Manager Runs use the normal Herdr execution scheduler.
+The Web conversation sends a bounded selection of recent messages and referenced workspace facts to the configured model provider. A reply-only turn is a tool-free model call. PMC-dispatched Worker and Manager Runs use the Herdr execution scheduler.
 
 - **Codex conversation.** Install Codex so PMC can read its effective configuration through `app-server`. Configure a model and API-key access to a Responses API endpoint that accepts structured JSON output. PMC supports `OPENAI_API_KEY`, a native API-key login with file storage, or a compatible custom Responses provider with its configured bearer or `env_key` credential. The endpoint uses HTTPS, with HTTP available for loopback fixtures. A native ChatGPT or OAuth-only login requires a separate supported API-key provider for Web conversation.
 - **DSH conversation.** Use a compatible DSH Headless profile with a configured model provider. PMC verifies that the profile supports a model-only call with the headless Agent runner disabled. An unavailable or unsupported provider appears as a conversation error. Configure an available provider and retry the saved message.
