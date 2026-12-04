@@ -26,16 +26,19 @@ const DraftContext = createContext<{
 } | null>(null)
 
 export function WorkInstructionDrafts({ children }: { children: ReactNode }) {
-  const [drafts, setDrafts] = useState(new Map<string, Draft>())
+  const { authRevision } = useApp()
+  const [session, setSession] = useState(() => ({ authRevision, drafts: new Map<string, Draft>() }))
+  if (session.authRevision !== authRevision) setSession({ authRevision, drafts: new Map() })
   function save(workID: string, draft?: Draft) {
-    setDrafts(previous => {
-      const next = new Map(previous)
+    setSession(previous => {
+      if (previous.authRevision !== authRevision) return previous
+      const next = new Map(previous.drafts)
       if (draft) next.set(workID, draft)
       else next.delete(workID)
-      return next
+      return { authRevision, drafts: next }
     })
   }
-  return <DraftContext.Provider value={{ drafts, save }}>{children}</DraftContext.Provider>
+  return <DraftContext.Provider value={{ drafts: session.drafts, save }}>{children}</DraftContext.Provider>
 }
 
 type DetailPage = { items: DetailTurn[] }

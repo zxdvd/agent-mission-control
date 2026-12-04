@@ -326,7 +326,7 @@ test('the Work receipt labels the selected Worker default and links to execution
   }
 })
 
-test('a Work opens its own Manager Chat without sending an instruction', async ({ page, request }) => {
+test('a Work opens its own Manager Chat without sending an instruction', async ({ page, context, request }) => {
   const { post, get } = workAPI(request)
   const work = await post('/work', { title: '核对文档目录' })
   const sends: object[] = []
@@ -343,7 +343,19 @@ test('a Work opens its own Manager Chat without sending an instruction', async (
   await expect(page.getByRole('checkbox', { name: '新建独立委托' })).toHaveCount(0)
   await expect(page.getByRole('region', { name: '飞书测试对话' })).toHaveCount(0)
   expect(sends).toEqual([])
-  await page.getByRole('textbox', { name: '补充指令' }).fill('这张卡要交付什么？')
+  const instruction = page.getByRole('textbox', { name: '补充指令' })
+  await instruction.fill('仅限本次登录的草稿')
+  const settings = await context.newPage()
+  await settings.goto('/#/settings')
+  await settings.getByRole('button', { name: '退出登录' }).click()
+  const login = page.getByRole('dialog', { name: '连接 PMC 服务' })
+  await expect(login).toBeVisible()
+  await login.getByLabel('API 令牌').fill('browser-test-token')
+  await login.getByRole('button', { name: '连接', exact: true }).click()
+  await expect(login).toBeHidden()
+  await expect(instruction).toHaveValue('')
+  expect(sends).toEqual([])
+  await instruction.fill('这张卡要交付什么？')
   await page.keyboard.press('Enter')
   await expect.poll(() => sends.length).toBe(1)
   expect(sends[0]).toMatchObject({ detail_work_id: work.id, allow_dispatch: false })

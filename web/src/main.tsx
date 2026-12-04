@@ -491,7 +491,7 @@ function App() {
   }
 
   return <AppContext.Provider value={context}>
-    <WorkInstructionDrafts key={authRevision}>
+    <WorkInstructionDrafts>
     <ManagerSession enabled={!workChatID && (chatStarted || !View)} visible={!workChatID && (chatVisible || (!View && !layered))} watchUnread={!authOpen && !workChatID}>
     <div className={`app${route.page === 'overview' ? ' desk-shell' : ''}${docked ? ' desk-split' : ''}${chatAllowed && !detail ? ' with-manager-launcher' : ''}`} inert={blocked}>
       <aside id="sidebar" className={`sidebar ${menuOpen ? 'mobile-open' : ''}`} ref={setMenuPanel}
@@ -504,7 +504,7 @@ function App() {
           onSearch={showSearch} createAction={createAction.placement === 'topbar' ? createAction : undefined} />
         <div id="content" className="content" tabIndex={-1} ref={contentRef}>
           <div className={route.page === 'overview' ? 'page overview-page' : 'page'}>
-            {View ? <View /> : workChatID ? <ManagerSession key={workChatID} workID={workChatID} enabled visible={!layered} watchUnread={false}>
+            {View ? <View /> : workChatID ? <ManagerSession key={`${authRevision}:${workChatID}`} workID={workChatID} enabled visible={!layered} watchUnread={false}>
               <Manager workID={workChatID} onOpenDetail={open} onMinimize={minimizeChat} />
             </ManagerSession> : <Manager onOpenDetail={open} onMinimize={minimizeChat} />}
           </div>
