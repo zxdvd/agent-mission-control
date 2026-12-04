@@ -177,8 +177,9 @@ export function Work() {
           {rows.map(work => {
             const handoff = group === 'open' && work.next_step ? workNextStepText(work.next_step)
               : group !== 'done' && group !== 'cancelled' && recordLine(work.continuation_md)
-            const summary = (group === 'open' && work.health === 'blocked' && recordLine(work.health_reason)) ||
-              (group === 'cancelled' && recordLine(work.cancel_reason)) || handoff || recordLine(work.latest_update) || recordLine(work.phase) || (work.next_due_at && '下次安排 · ' + displayDate(work.next_due_at, true))
+            const blocker = group === 'open' && work.health === 'blocked' && recordLine(work.health_reason)
+            const fact = (group === 'cancelled' && recordLine(work.cancel_reason)) || recordLine(work.latest_update) ||
+              (!blocker && !handoff && (recordLine(work.phase) || (work.next_due_at && '下次安排 · ' + displayDate(work.next_due_at, true))))
             const showOperation = group === 'open' && work.operational && (work.operational !== 'other' || work.manual_started_at || unarranged || work.operational_reason === 'parked')
             return <button key={work.id} type="button" className="work-row planning-button-row" onClick={() => open('work', work.id)}>
               <span className={`status-icon ${item.color ?? ''}`}><Icon name={item.icon} /></span>
@@ -187,7 +188,9 @@ export function Work() {
                   {showOperation ? <WorkOperationalTag work={work} /> : <StateTag value={group} options={workStates} />}
                   {group === 'open' && work.health === 'blocked' && <span className="tag amber">受阻</span>}
                 </span>
-                {summary && <span className="work-list-summary">{summary}</span>}
+                {blocker && <span className="work-list-summary">{blocker}</span>}
+                {fact && fact !== blocker && <span className="work-list-summary">{fact}</span>}
+                {handoff && handoff !== blocker && handoff !== fact && <span className="work-list-summary">下一步 · {handoff}</span>}
                 <span className="meta">{missionTitles.get(work.mission_id)}
                   {work.created_at && <time dateTime={work.created_at}>创建于 {displayDate(work.created_at)}</time>}
                 </span>

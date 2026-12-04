@@ -11,6 +11,8 @@ test('all work keeps creation order, reports a blocker or recorded progress, and
   const older = await create('样单分页 · 较早')
   const newer = await create('样单分页 · 较新')
   await request.post('/api/v1/updates', { headers, data: { target_type: 'work', target_id: newer, kind: 'progress', summary: '=== RUN   TestSampleExport\n--- PASS: TestSampleExport (0.01s)\n已回读样单。\nRun: R_0011223344556677' } })
+  await request.patch('/api/v1/work/' + newer, { headers, data: { continuation_md: '核对跨月导出。' } })
+  await request.post('/api/v1/updates', { headers, data: { target_type: 'work', target_id: older, kind: 'progress', summary: '样单已送审。' } })
   await request.patch('/api/v1/work/' + older, { headers, data: { health: 'blocked', health_reason: '等待样单复核', continuation_md: '继续准备其他材料' } })
   const details: string[] = []
   page.on('request', req => { if (/\/api\/v1\/work\/W_/.test(req.url())) details.push(req.url()) })
@@ -23,7 +25,8 @@ test('all work keeps creation order, reports a blocker or recorded progress, and
   const rows = page.locator('.worklist').getByRole('button', { name: /样单分页/ })
   await expect(rows).toHaveCount(2)
   await expect(rows.nth(0)).toContainText('已回读样单')
-  await expect(rows.nth(1)).toContainText('等待样单复核')
+  await expect(rows.nth(0)).toContainText('下一步 · 核对跨月导出。')
+  await expect(rows.nth(1)).toContainText(/等待样单复核.*样单已送审。.*下一步 · 继续准备其他材料/)
   await expect(rows.nth(0)).not.toContainText('R_0011223344556677')
   expect(details).toEqual([])
   const first = await (await request.get('/api/v1/work?q=样单分页&limit=1', { headers })).json()
@@ -32,6 +35,35 @@ test('all work keeps creation order, reports a blocker or recorded progress, and
   expect(second.items[0].id).toBe(older)
   await rows.nth(1).click()
   await expect(page).toHaveURL(new RegExp('/work/work/' + older + '[?]'))
+})
+
+test('all work only displays distinct nonempty summary lines', async ({ page, request }) => {
+  for (const [title, progress, next, blocker] of [
+    ['摘要样例 · 交接重复', '等待样单回签。', '等待样单回签。', ''],
+    ['摘要样例 · 阻塞重复', '等待样单回签。', '等待样单回签。', '等待样单回签。'],
+    ['摘要样例 · 仅进展', '样单已归档。', '', ''],
+    ['摘要样例 · 仅下一步', '', '抽查第二批。', ''],
+    ['摘要样例 · 空', '', '', ''],
+  ]) {
+    const created = await request.post('/api/v1/work', { headers, data: { title, continuation_md: next,
+      ...(blocker && { health: 'blocked', health_reason: blocker }) } })
+    expect(created.ok()).toBeTruthy()
+    if (progress) {
+      const work = await created.json()
+      const update = await request.post('/api/v1/updates', { headers, data: { target_type: 'work', target_id: work.id, kind: 'progress', summary: progress } })
+      expect(update.ok()).toBeTruthy()
+    }
+  }
+  await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
+  await page.goto('/#/work?q=摘要样例')
+  const row = (name: string) => page.getByRole('button', { name: new RegExp('摘要样例 · ' + name) })
+  await expect(row('阻塞重复')).toContainText('受阻')
+  await expect(row('交接重复').locator('.work-list-summary')).toHaveText(['等待样单回签。'])
+  await expect(row('阻塞重复').locator('.work-list-summary')).toHaveText(['等待样单回签。'])
+  await expect(row('仅进展').locator('.work-list-summary')).toHaveText(['样单已归档。'])
+  await expect(row('仅下一步').locator('.work-list-summary')).toHaveText(['下一步 · 抽查第二批。'])
+  await expect(row('空')).toBeVisible()
+  await expect(row('空').locator('.work-list-summary')).toHaveCount(0)
 })
 
 test('all results distinguishes a recorded staging deployment from a Work result and opens the evidence', async ({ page, request }) => {
