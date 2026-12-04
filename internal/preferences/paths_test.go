@@ -55,9 +55,6 @@ func TestBrokenOrLinkedPublicationsAreRejected(t *testing.T) {
 	if _, err = s.Save("new", "sample"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ReadForReply(); err == nil {
-		t.Fatal("runtime accepted writable store")
-	}
 	files, err := filepath.Glob(filepath.Join(root, "*.md"))
 	if err != nil || len(files) != 1 {
 		t.Fatal(files, err)

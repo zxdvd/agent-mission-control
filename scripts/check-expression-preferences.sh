@@ -1,21 +1,34 @@
 #!/usr/bin/env bash
-# Two real OS privilege levels on a disposable Linux host with passwordless sudo.
+# Run as an ordinary user. --admin-store checks legacy publication on a disposable CI host.
 # Server and model fixture stay unprivileged. No provider or Feishu connection.
 set -euo pipefail
 server=$(realpath bin/pmc-server)
 scratch=$(mktemp -d)
-protected=$(sudo -n mktemp -d /etc/pmc-preferences-test.XXXXXXXX)
+prefs="$scratch/preferences"
+admin=()
+legacy_dir=
+case "${1:-}" in
+    "") mkdir -m 0700 "$prefs" ;;
+    --admin-store)
+        prefs=$(sudo -n mktemp -d /etc/pmc-preferences-test.XXXXXXXX)
+        legacy_dir="$prefs"
+        admin=(sudo -n)
+        ;;
+    *) echo "usage: $0 [--admin-store]" >&2; exit 2 ;;
+esac
 mkdir -p "$scratch/home"
 export HOME="$scratch/home" PMC_API_TOKEN= PMC_FEISHU_APP_ID= PMC_FEISHU_APP_SECRET=
 pid=
 cleanup() {
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
-    sudo -n rm -rf -- "$protected"
+    if [[ -n $legacy_dir ]]; then sudo -n rm -rf -- "$legacy_dir"; else chmod u+w "$scratch/preferences"; fi
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
-sudo -n chgrp "$(id -gn)" "$protected"
-sudo -n chmod 0750 "$protected"
+if (( ${#admin[@]} )); then
+    sudo -n chgrp "$(id -gn)" "$prefs"
+    sudo -n chmod 0750 "$prefs"
+fi
 db="$scratch/work.db"
 export PMC_RUNTIME_DISABLED=1 PMC_DSH_BIN="$scratch/dsh"
 export PMC_TEST_DSH_CONFIG="$(realpath internal/managerchat/testdata/dsh-conversation.sh)"
@@ -35,7 +48,7 @@ jq -er '
 '
 MODEL
 chmod 0700 "$PMC_DSH_BIN"
-admin() { sudo -n "$server" preferences "$1" --dir "$protected" --db "$db" "${@:2}"; }
+publish() { "${admin[@]}" "$server" preferences "$1" --dir "$prefs" --db "$db" "${@:2}"; }
 start() {
     : > "$scratch/server.log"
     setpriv --no-new-privs "$server" --listen 127.0.0.1:0 --db "$db" "$@" > "$scratch/server.log" 2>&1 &
@@ -70,19 +83,32 @@ CHECK
     done
     echo "Work reply did not match the expected fixture result" >&2; return 1
 }
-rev=$(printf '%s' 'Lead with the outcome.' | admin set --expect new | jq -er .revision)
-setpriv --no-new-privs "$server" preferences check --dir "$protected" --db "$db" | jq -e '.text=="Lead with the outcome."' >/dev/null
-if "$server" preferences clear --dir "$protected" --db "$db" --expect "$rev"; then exit 1; fi
-start --expression-preferences-dir "$protected"
+rev=$(printf '%s' 'Lead with the outcome.' | publish set --expect new | jq -er .revision)
+setpriv --no-new-privs "$server" preferences check --dir "$prefs" --db "$db" | jq -e '.text=="Lead with the outcome."' >/dev/null
+original="$prefs"
+if [[ -z $legacy_dir ]]; then chmod 0500 "$original"; fi
+if "$server" preferences clear --dir "$original" --db "$db" --expect "$rev" >/dev/null 2>&1; then exit 1; fi
+start --expression-preferences-dir "$original"
 ask 'Outcome first.'
-rev=$(printf '%s' 'Lead with the risk.' | admin set --expect "$rev" | jq -er .revision)
+stop
+prefs="$scratch/migrated"
+mkdir -m 0700 "$prefs"
+cp "$original"/*.md "$prefs/"
+"$server" preferences check --db "$db" --dir "$prefs" | jq -e --arg rev "$rev" '.revision==$rev and .text=="Lead with the outcome."' >/dev/null
+admin=()
+start --expression-preferences-dir "$prefs"
+ask 'Outcome first.'
+rev=$(printf '%s' 'Lead with the risk.' | publish set --expect "$rev" | jq -er .revision)
 ask 'Risk first.'
 stop
 start
 ask 'Original.'
 stop
-start --expression-preferences-dir "$protected"
+start --expression-preferences-dir "$prefs"
 ask 'Risk first.'
-admin clear --expect "$rev" | jq -e '.text==""' >/dev/null
+publish clear --expect "$rev" | jq -e '.text==""' >/dev/null
 ask 'Original.'
-echo 'Protected host CLI and fresh Work conversations passed.'
+stop
+start --expression-preferences-dir "$original"
+ask 'Outcome first.'
+echo 'Preference publication and fresh Work conversations passed.'

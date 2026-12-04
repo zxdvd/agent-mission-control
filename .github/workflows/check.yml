@@ -22,6 +22,7 @@ jobs:
           go-version: '1.26.x'
       - run: make check
       - run: scripts/check-expression-preferences.sh
+      - run: scripts/check-expression-preferences.sh --admin-store
   browser:
     runs-on: ubuntu-latest
     steps:

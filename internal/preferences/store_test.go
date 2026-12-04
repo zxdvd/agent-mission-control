@@ -3,6 +3,7 @@
 package preferences
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,5 +48,35 @@ func TestTwoEditorsCannotReplaceTheSameRevision(t *testing.T) {
 	snap, err := other.Read()
 	if err != nil || snap.Revision != "new" || snap.Text != "" {
 		t.Fatal(snap, err)
+	}
+}
+
+func TestOrdinaryPublisherCanReadForReply(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, filepath.Join(dir, "pmc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := s.Save("new", "Show the result first.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		if _, err := s.ReadForReply(); err == nil {
+			t.Fatal("accepted a privileged serving process")
+		}
+		return
+	}
+	if got, err := s.ReadForReply(); err != nil || got != published {
+		t.Fatalf("read published preference: %v", err)
+	}
+	if err := os.Chmod(dir, 0770); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadForReply(); err == nil {
+		t.Fatal("accepted group-writable preferences directory")
 	}
 }

@@ -167,28 +167,33 @@ To check a backup, start the server with `--db` pointing at a copy of the backup
 
 ## Work reply preferences
 
-The host administrator can publish one page of Markdown about how to present Work answers. For a read-only **询问 Manager** question on a Work, the Manager receives the current non-sensitive wording preference alongside the question and answers in one model call. The question takes priority. A preference grants no authority to dispatch or approve work. Successful read-only answers stay out of the group digest. If the Manager asks for clarification using a preference, the group reminder points to the question on the Work card. Chat messages never update the preference file.
+The PMC service account can publish one page of Markdown about how to present Work answers. For a read-only **询问 Manager** question on a Work, the Manager receives the current non-sensitive wording preference alongside the question and answers in one model call. The question takes priority. A preference grants no authority to dispatch or approve work. Successful read-only answers stay out of the group digest. If the Manager asks for clarification using a preference, the group reminder points to the question on the Work card. Chat messages never update the preference file.
 
 本 Memory 仅供 PMC Manager 调整答复风格，Worker 不作执行指令。
 
-Enable this only on a host where the existing runtimes cannot administer PMC or write to its preferences store. Use a separate root-owned directory per workspace, readable by the existing server group. The path must be absolute, free of symbolic links and have root-owned ancestors protected against runtime writes. On macOS use the physical path under `/private/etc`. The server must already run without root privileges. Running these commands as the administrator requires no change to Manager or Worker identities.
+Preferences are off by default. To enable them, use the ordinary account that runs PMC. Create a private directory alongside the workspace database. Use the physical absolute directory path, without symlinks. A Worker running as the same OS user can also change this file.
 
 ```sh
-# Use your trusted installed binary, workspace database, and existing server group.
-server_group=pmc
-db=/srv/pmc/workspace.db
-prefs=/etc/pmc-reply-preferences-workspace
-sudo install -d -m 0750 -o root -g "$server_group" "$prefs"
-sudo /usr/local/bin/pmc-server preferences show --db "$db" --dir "$prefs"
+db=/absolute/path/to/your/workspace.db
+prefs="$(dirname "$db")/reply-preferences"
+mkdir -m 0700 "$prefs"
 printf '%s\n' 'Lead with the conclusion and then give the evidence.' |
-  sudo /usr/local/bin/pmc-server preferences set --db "$db" --dir "$prefs" --expect new
+  pmc-server preferences set --db "$db" --dir "$prefs" --expect new
+pmc-server preferences check --db "$db" --dir "$prefs"
 ```
 
-Run `pmc-server preferences check --db "$db" --dir "$prefs"` as the existing service account, then add `--expression-preferences-dir "$prefs"` to the usual server command and restart once. Future questions read the current publication automatically. Use the revision from `show` with `set --expect REV` to revise or `clear --expect REV` to forget it. A stale revision fails. Published text is limited to 8 KiB. Store wording preferences only.
+Add `--expression-preferences-dir "$prefs"` to the server command and restart once. New questions read the current publication. For an explicit edit, run `preferences show` with the same `--db` and `--dir`, then use the returned revision with `set --expect REV` or `clear --expect REV`. A stale revision fails. The limit is 8 KiB. If the preference cannot be read, the Manager answers normally.
 
-The check verifies the server's file access. A full-access child running under the same account can read what its parent can read. If runners must be unable to read these files, the existing runner sandbox must hide this directory. Leave the feature off on a shared unrestricted host, or if a runner can elevate, change the service binary or alter startup options. If the preference cannot be read, the Manager answers normally.
+**Move an existing read-only publication.** You can keep the original administrator-owned directory and startup flag as they are. To move an existing workspace to ordinary-account maintenance, upgrade the binary and copy its publication as the service account. Use the same database path, the existing directory dedicated to that workspace, and a fresh destination. Keep the original intact.
 
-To roll back, remove the flag and restart this version. Future answers use the normal prompt. Previously saved answers and the publication are preserved. Back up the protected directory separately from the SQLite backup. Files are keyed by the physical database path; for a relocated workspace, read the saved text and republish for the new path.
+```sh
+old=/absolute/path/to/existing/reply-preferences
+mkdir -m 0700 "$prefs" &&
+  cp "$old"/*.md "$prefs/" &&
+  pmc-server preferences check --db "$db" --dir "$prefs"
+```
+
+Compare the returned text and revision with `pmc-server preferences check --db "$db" --dir "$old"`, then switch the startup flag to the new directory and restart. Copying preserves both the Markdown and its revision. To roll back, point the flag at the original directory and restart. Later edits remain in the new directory. To turn preferences off, remove the flag and restart. Back up the preference directory separately from SQLite. Publications are keyed by the physical database path.
 
 ## Project follow-up drafts
 

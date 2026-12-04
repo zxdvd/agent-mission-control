@@ -15,8 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Traverse by directory descriptor. A serving process only trusts directories
-// which an ordinary runtime account cannot replace, starting at the OS root.
+// Open each component without following symlinks. An administrator-owned store
+// also requires the entire path to stay outside the service account’s control.
 func (s Store) directory(serving bool) (*os.File, error) {
 	if serving && os.Geteuid() == 0 {
 		return nil, errors.New("preferences require an unprivileged PMC runtime")
@@ -27,6 +27,7 @@ func (s Store) directory(serving bool) (*os.File, error) {
 		return nil, err
 	}
 	parts := strings.Split(strings.TrimPrefix(s.dir, "/"), "/")
+	adminPath := true
 	for i, part := range parts {
 		next, err := unix.Openat(fd, part, flags, 0)
 		unix.Close(fd)
@@ -36,9 +37,14 @@ func (s Store) directory(serving bool) (*os.File, error) {
 		fd = next
 		if serving {
 			var st unix.Stat_t
-			if err := unix.Fstat(fd, &st); err != nil || st.Uid != 0 || st.Mode&0022 != 0 || !writeDenied(fd, ".") || (i == len(parts)-1 && st.Mode&0007 != 0) {
+			if err := unix.Fstat(fd, &st); err != nil {
 				unix.Close(fd)
-				return nil, errors.New("preferences require a root-owned directory tree with a private final directory and no runtime write access")
+				return nil, err
+			}
+			adminPath = adminPath && st.Uid == 0 && st.Mode&0022 == 0 && writeDenied(fd, ".")
+			if i == len(parts)-1 && (st.Mode&0027 != 0 || (st.Uid != uint32(os.Geteuid()) && !adminPath)) {
+				unix.Close(fd)
+				return nil, errors.New("preferences require a private service-owned directory or a protected administrator-owned directory")
 			}
 		}
 	}
@@ -65,8 +71,17 @@ func (s Store) read(dir *os.File, serving bool) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	stat := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || stat.Nlink != 1 || info.Mode().Perm()&0022 != 0 || (serving && (stat.Uid != 0 || info.Mode().Perm()&0007 != 0 || !writeDenied(int(dir.Fd()), s.name))) {
+	if !info.Mode().IsRegular() || stat.Nlink != 1 || info.Mode().Perm()&0022 != 0 {
 		return Snapshot{}, errors.New("unsafe preferences file")
+	}
+	if serving {
+		parent, err := dir.Stat()
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if stat.Uid != parent.Sys().(*syscall.Stat_t).Uid || info.Mode().Perm()&0007 != 0 || (stat.Uid == 0 && !writeDenied(int(dir.Fd()), s.name)) {
+			return Snapshot{}, errors.New("unsafe preferences file")
+		}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, MaxBytes+128))
 	if err != nil {
@@ -94,8 +109,7 @@ func (s Store) Read() (Snapshot, error) {
 	return s.read(d, false)
 }
 
-// ReadForReply rechecks isolation on every read. Absence and unsafe storage both
-// fall back to the original reply without making ordinary chat unavailable.
+// ReadForReply rechecks the publication owner and permissions on each read.
 func (s Store) ReadForReply() (Snapshot, error) {
 	d, err := s.directory(true)
 	if err != nil {
@@ -145,7 +159,8 @@ func (s Store) Save(expected, text string) (Snapshot, error) {
 	}
 	f := os.NewFile(uintptr(fd), temp)
 	defer unix.Unlinkat(dir, temp, 0)
-	if _, err = f.WriteString(header + next.Revision + " -->\n" + text); err == nil {
+	// Only administrator publications need to grant the directory group access.
+	if _, err = f.WriteString(header + next.Revision + " -->\n" + text); err == nil && os.Geteuid() == 0 {
 		err = f.Chown(-1, int(info.Sys().(*syscall.Stat_t).Gid))
 	}
 	if err == nil {
