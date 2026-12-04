@@ -746,3 +746,52 @@ test('looking up a GitLab IID without its repository offers both imported candid
   }
   await expect(turn).toContainText('你指的是哪个仓库？')
 })
+
+test('opening a long Manager conversation starts at the latest reply', async ({ page }) => {
+  const turns = Array.from({ length: 30 }, (_, i) => ({
+    id: 'MC_fixture_' + i, sequence: i + 1, text: '验收问题 ' + i, state: 'answered',
+    reply: '已记录本次核对结果 ' + i, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+  }))
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: turns } }))
+  const first = { ...turns[0], decision: 'clarify' }
+  turns[0] = first
+  const item = { id: 'fixture-clarify', kind: 'clarify', turn_id: first.id }
+  await page.route('**/api/v1/manager/chat/unread', route => route.fulfill({ json: { item } }))
+  await page.route('**/api/v1/manager/chat/messages/' + first.id, route => route.fulfill({ json: first }))
+  await connect(page, '/#/overview')
+  await expect(page.getByRole('button', { name: '打开 Manager Chat' })).toHaveAccessibleDescription('有未读结果或待处理事项')
+  await page.getByRole('button', { name: '打开 Manager Chat' }).click()
+  const log = page.getByRole('region', { name: 'Manager 对话记录' })
+  async function expectLatest() {
+    await expect(log.getByRole('article')).toHaveCount(30)
+    await expect.poll(() => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
+  }
+  await expectLatest()
+  await expect(page.getByRole('button', { name: '查看未读事项' })).toBeVisible()
+  await page.getByRole('button', { name: '完整页面' }).click()
+  await expectLatest()
+  await page.reload()
+  await expectLatest()
+  await page.getByRole('button', { name: '执行记录', exact: true }).click()
+  await page.goBack()
+  await expectLatest()
+})
+
+test('Manager composer sends with Enter and inserts a newline with Control+Enter', async ({ page }) => {
+  const posts: string[] = []
+  page.on('request', req => {
+    if (req.method() === 'POST' && req.url().endsWith('/manager/chat/messages')) posts.push(req.postDataJSON().text)
+  })
+  await connect(page)
+  const input = page.getByRole('textbox', { name: 'Manager 消息' })
+  await input.fill('第一段第二段')
+  await input.evaluate(el => (el as HTMLTextAreaElement).setSelectionRange(3, 3))
+  await input.press('Control+Enter')
+  await expect(input).toHaveValue('第一段\n第二段')
+  expect(await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'Enter', bubbles: true, cancelable: true, isComposing: true,
+  })))).toBe(true)
+  await input.press('Enter')
+  await expect(input).toHaveValue('')
+  expect(posts).toEqual(['第一段\n第二段'])
+})

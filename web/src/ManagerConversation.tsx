@@ -383,7 +383,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
   const panel = useRef<HTMLDivElement>(null)
   const followLatest = useRef(true)
   const lastSubmission = useRef(submissionRevision)
-  const viewed = useRef<Selection>(undefined)
+  const viewed = useRef<Selection>(history.unread.selection)
   const { head, cursor, visible, loadingOlder, olderError, loadOlder, retrying, retry, unread } = history
   const { selection, destination, markViewed } = unread
   const turns = useMemo(() => {

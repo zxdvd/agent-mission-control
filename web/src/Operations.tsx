@@ -1002,7 +1002,7 @@ export function ManagerLauncher({ drawer, buttonRef, onOpen }: {
   return <button className={drawer ? 'iconbtn drawer-chat-launcher' : 'manager-launcher btn'} type="button"
     aria-label="打开 Manager Chat" aria-description={unread.item ? '有未读结果或待处理事项' : undefined}
     title={drawer ? 'Manager Chat' : undefined} aria-haspopup="dialog" ref={buttonRef}
-    onClick={event => { unread.openUnread(); onOpen(event.currentTarget) }}>
+    onClick={event => onOpen(event.currentTarget)}>
     <span className="manager-launcher-icon" aria-hidden="true"><Icon name="chat" />
       {unread.item && <span className="manager-unread-dot" />}
     </span>
@@ -1077,7 +1077,19 @@ export function Manager({ floating = false, focus, onRemoveFocus, onOpenDetail, 
       <button className="link" type="button" aria-label="移除当前关联" onClick={onRemoveFocus} disabled={busy}><Icon name="x" size={13} /></button>
     </div>}
     <textarea aria-label="Manager 消息" data-autofocus={focusComposer || undefined} placeholder="查询记录、操作工作区或发起委托…"
-      value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required />
+      value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required
+      onKeyDown={event => {
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+            event.altKey || event.metaKey || event.shiftKey) return
+        event.preventDefault()
+        const input = event.currentTarget
+        if (event.ctrlKey) {
+          input.setRangeText('\n', input.selectionStart, input.selectionEnd, 'end')
+          setDraft(input.value)
+        } else if (!event.repeat && !busy && draft.trim()) {
+          input.form?.requestSubmit()
+        }
+      }} />
     {floating ? <details className="manager-float-options" open={optionsOpen}
       onToggle={event => setOptionsOpen(event.currentTarget.open)}>
       <summary>执行选项{profile && <span className="muted"> · {profileOf({ profile })}</span>}

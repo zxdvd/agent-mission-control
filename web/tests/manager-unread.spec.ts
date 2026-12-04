@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const headers = { Authorization: 'Bearer browser-test-token' }
 const unreadDescription = '有未读结果或待处理事项'
 
-test('the minimized chat opens an older work question and remembers the item viewed', async ({ page, request }) => {
+test('the unread action in chat opens an older work question and remembers the item viewed', async ({ page, request }) => {
   const prompt = '请安排工作并关注是否需要我决定。'
   const initial = await request.post('/api/v1/manager/chat/messages', { headers,
     data: { request_id: 'unread-work', text: prompt, independent: true } })
@@ -43,6 +43,7 @@ test('the minimized chat opens an older work question and remembers the item vie
   await expect(drawerLauncher).toHaveAccessibleDescription(unreadDescription)
   await drawerLauncher.click()
   const chat = page.getByRole('dialog', { name: 'Manager Chat' })
+  await chat.getByRole('button', { name: '查看未读事项' }).click()
   const original = chat.getByRole('article', { name: prompt, exact: true })
   await expect(original.getByText(question, { exact: true })).toBeInViewport()
   await original.getByRole('button', { name: '查看待决定事项' }).click()
