@@ -227,11 +227,7 @@ func closeCancelledAttempt(ctx context.Context, tx *sql.Tx, run Run) (Run, error
 	if err := cancelPreferredInputs(ctx, tx, run.ID, now); err != nil {
 		return Run{}, err
 	}
-	if err := cancelRetiredRunInputs(ctx, tx, run.ID, now); err != nil {
-		return Run{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='parked',preferred_run=?,updated_at=? WHERE state='claimed'
-		AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, run.ID, now, run.ID); err != nil {
+	if err := parkRunInputs(ctx, tx, run.ID, now); err != nil {
 		return Run{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',error='execution stopped. Review its result',slot='',

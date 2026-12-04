@@ -386,11 +386,7 @@ func settleChatWorkStop(ctx context.Context, db *sql.DB, run Run, terminal termi
 			!evidence.failed && evidence.nativeID != "" && len(current.Checkpoint) != 0 {
 			return struct{}{}, finishRun(ctx, tx, current, terminal.Address, current.SubmittedAt, current.StartedAt, now)
 		}
-		if err := cancelRetiredRunInputs(ctx, tx, current.ID, now); err != nil {
-			return struct{}{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='parked',preferred_run=?,updated_at=?
-			WHERE state='claimed' AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, current.ID, now, current.ID); err != nil {
+		if err := parkRunInputs(ctx, tx, current.ID, now); err != nil {
 			return struct{}{}, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',error=?,slot='',needs_review=0,ended_at=?,updated_at=? WHERE id=?`,

@@ -480,7 +480,7 @@ func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launc
 	if r.Role == "manager" && r.Attempt <= 1 {
 		settings, err := CurrentModelPolicy(ctx, db)
 		if err != nil {
-			return failRun(ctx, db, r, "failed", "Runtime preparation failed: model policy could not be loaded", true)
+			return failRun(ctx, db, r, "Runtime preparation failed: model policy could not be loaded", beforeLaunch)
 		}
 		policy = &settings
 	}
@@ -501,7 +501,7 @@ func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launc
 		return nil
 	}
 	if preparationErr != nil {
-		return failRun(ctx, db, r, "failed", "Runtime preparation failed: "+preparationErr.Error(), true)
+		return failRun(ctx, db, r, "Runtime preparation failed: "+preparationErr.Error(), beforeLaunch)
 	}
 	if plan.requiredNativeID != "" {
 		waiting, err := chatSessionWait(ctx, db, cfg, latest.Dispatch, plan.requiredNativeID)
@@ -510,7 +510,7 @@ func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launc
 			if err != nil {
 				return err
 			}
-			return failRun(ctx, db, r, "failed", waiting.Message, true)
+			return failRun(ctx, db, r, waiting.Message, beforeLaunch)
 		}
 	}
 	var currentInputs int
@@ -524,7 +524,7 @@ func startAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, plan launc
 	}
 	terminal, err := cfg.launch(ctx, r, script)
 	if err != nil {
-		return failRun(ctx, db, r, "unknown", "Runtime launch receipt is uncertain: "+err.Error(), false)
+		return failRun(ctx, db, r, "Runtime launch receipt is uncertain: "+err.Error(), launchUncertain)
 	}
 	_, err = db.ExecContext(ctx, `UPDATE runs SET status='running',execution_ref=?,submitted_at=?,updated_at=? WHERE id=? AND attempt=? AND status IN ('starting','unknown') AND manual_hold=0`, terminal.Address, nowStamp(), nowStamp(), r.ID, r.Attempt)
 	return err
@@ -554,7 +554,15 @@ func cancelBeforeLaunch(ctx context.Context, db *sql.DB, r Run) error {
 	return err
 }
 
-func failRun(ctx context.Context, db *sql.DB, stale Run, status, reason string, inactive bool) error {
+type failureEvidence int
+
+const (
+	launchUncertain failureEvidence = iota
+	beforeLaunch
+	processEnded
+)
+
+func failRun(ctx context.Context, db *sql.DB, stale Run, reason string, evidence failureEvidence) error {
 	_, err := record(ctx, db, func(tx *sql.Tx) (struct{}, error) {
 		r, err := getRun(ctx, tx, stale.ID)
 		if err != nil {
@@ -563,21 +571,32 @@ func failRun(ctx context.Context, db *sql.DB, stale Run, status, reason string, 
 		if r.Attempt != stale.Attempt || r.ManualHold || (r.Status != "starting" && r.Status != "running" && r.Status != "unknown") {
 			return struct{}{}, nil
 		}
-		return struct{}{}, recordRunFailure(ctx, tx, r, status, reason, inactive)
+		return struct{}{}, recordRunFailure(ctx, tx, r, reason, evidence)
 	})
 	return err
 }
 
-func recordRunFailure(ctx context.Context, tx *sql.Tx, r Run, status, reason string, inactive bool) error {
+func recordRunFailure(ctx context.Context, tx *sql.Tx, r Run, reason string, evidence failureEvidence) error {
+	status := "failed"
+	if evidence == launchUncertain {
+		status = "unknown"
+	}
 	if r.Status == status && r.Error == reason {
 		return nil
 	}
 	now := nowStamp()
 	slot, ended := r.slot, r.EndedAt
-	if inactive {
+	if evidence != launchUncertain {
 		slot, ended = "", now
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,error=?,needs_review=1,slot=?,ended_at=?,updated_at=? WHERE id=?", status, reason, slot, ended, now, r.ID); err != nil {
+	// A failed checkpoint reminder still owns inputs from the earlier attempt.
+	neverLaunched := evidence == beforeLaunch && r.Attempt == 1 && r.Status == "starting"
+	if neverLaunched {
+		if err := parkRunInputs(ctx, tx, r.ID, now); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,error=?,needs_review=?,slot=?,ended_at=?,updated_at=? WHERE id=?", status, reason, !neverLaunched, slot, ended, now, r.ID); err != nil {
 		return err
 	}
 	return platform.Activity(ctx, tx, "run."+status, r.ID, reason)
@@ -605,7 +624,7 @@ func checkRunning(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := failRun(ctx, db, r, "unknown", "Runtime evidence unavailable: "+err.Error(), false); err != nil {
+			if err := failRun(ctx, db, r, "Runtime evidence unavailable: "+err.Error(), launchUncertain); err != nil {
 				return err
 			}
 			continue
@@ -722,7 +741,7 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 			return empty, err
 		}
 		if len(r.Checkpoint) == 0 && e.channelError != "" {
-			return empty, recordRunFailure(ctx, tx, r, "failed", e.channelError, true)
+			return empty, recordRunFailure(ctx, tx, r, e.channelError, processEnded)
 		}
 		if t.ExitCode == nil || *t.ExitCode != 0 || !e.completed || e.failed || e.nativeID == "" {
 			switch {
@@ -782,11 +801,11 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 	if err != nil || errReason == "" {
 		return plan, err
 	}
-	status := "unknown"
+	evidence := launchUncertain
 	if inactive {
-		status = "failed"
+		evidence = processEnded
 	}
-	return launchPlan{}, failRun(ctx, db, stale, status, errReason, inactive)
+	return launchPlan{}, failRun(ctx, db, stale, errReason, evidence)
 }
 
 func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, started, now string) error {

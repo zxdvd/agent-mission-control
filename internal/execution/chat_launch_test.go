@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,5 +174,93 @@ esac
 	}
 	if _, err := os.Stat(filepath.Join(root, "unexpected-launch")); !os.IsNotExist(err) {
 		t.Fatalf("superseded preparation reached runtime launch: %v", err)
+	}
+}
+
+func TestFirstPreparationFailureReleasesOnlyItsWorkScope(t *testing.T) {
+	db, router, root := projectCWDRouter(t)
+	t.Setenv("PMC_AGENT_CWD", root)
+	t.Setenv("PMC_DSH_BIN", "/bin/false") // The explicit model's --dump-config probe fails.
+	launches := filepath.Join(root, "launches")
+	t.Setenv("PMC_TEST_LAUNCHES", launches)
+	putLaunchFixture(t, os.Getenv("PMC_HC_BIN"), `#!/bin/sh
+case "$1" in
+run) echo "$*" >> "$PMC_TEST_LAUNCHES"; exit 1 ;;
+ls) echo '{"terminals":[]}' ;;
+*) exit 1 ;;
+esac
+`)
+	work := request(t, router, "POST", "/work", `{"title":"Check a synthetic input"}`, "", 201)["id"].(string)
+	dispatch := func(prompt, model string) string {
+		return projectCWDRequest(t, router, "POST", "/runs", map[string]any{
+			"target_kind": "work", "target": work, "profile": "dsh", "prompt": prompt, "model": model,
+		}, 202)["id"].(string)
+	}
+	old := dispatch("Original input", "fixture-model")
+	startWorker(t, db)
+	var failed map[string]any
+	waitFor(t, func() bool {
+		failed = request(t, router, "GET", "/runs/"+old, "", "", 200)
+		return failed["status"] == "failed"
+	})
+	if _, err := os.Stat(launches); !os.IsNotExist(err) {
+		t.Fatalf("HC run was reached before preparation succeeded: %v", err)
+	}
+	if failed["needs_review"] != false || failed["retryable_parked_inputs"] != float64(1) ||
+		failed["execution_ref"] != nil || failed["ended_at"] == nil || !strings.Contains(failed["error"].(string), "Runtime preparation failed") {
+		t.Fatalf("unlaunched attempt did not retain its failure and park its input: %v", failed)
+	}
+	// New authorization reaches HC. Once launch is called, even a missing
+	// receipt with no execution_ref must keep its review and claimed input.
+	next := dispatch("New authorized input", "")
+	waitFor(t, func() bool {
+		run := request(t, router, "GET", "/runs/"+next, "", "", 200)
+		return run["status"] == "unknown" && run["needs_review"] == true && run["execution_ref"] == nil
+	})
+	calls, err := os.ReadFile(launches)
+	if err != nil || strings.Count(string(calls), "\n") != 1 || !strings.Contains(string(calls), "pmc.run_id="+next+" ") {
+		t.Fatalf("expected only the new launch, got %q (%v)", calls, err)
+	}
+	if got := request(t, router, "GET", "/runs/"+old, "", "", 200); got["status"] != "failed" || got["retryable_parked_inputs"] != float64(1) {
+		t.Fatalf("new dispatch replayed the original input: %v", got)
+	}
+}
+
+func TestReminderPreparationFailureKeepsClaimedInputForReview(t *testing.T) {
+	db, router, root := projectCWDRouter(t)
+	t.Setenv("PMC_AGENT_CWD", root)
+	// The Worker completes its first turn without a checkpoint. Reject only
+	// the reminder's preparation by making its attempt directory unavailable.
+	putLaunchFixture(t, os.Getenv("PMC_CODEX_BIN"), `#!/bin/sh
+echo '{"type":"thread.started","thread_id":"fixture-thread"}'
+echo '{"type":"turn.completed"}'
+`)
+	putLaunchFixture(t, os.Getenv("PMC_HC_BIN"), `#!/bin/sh
+case "$1" in
+run) until test "$1" = --; do shift; done; shift; "$@" >/dev/null && echo '{"address":"t1","state":"live"}' ;;
+ls) echo '{"terminals":[{"address":"t1"}]}' ;;
+get) echo '{"address":"t1","state":"finished","exit_code":0}' ;;
+esac
+`)
+	work := request(t, router, "POST", "/work", `{"title":"Reminder preparation"}`, "", 201)["id"].(string)
+	id := projectCWDRequest(t, router, "POST", "/runs", map[string]any{
+		"target_kind": "work", "target": work, "profile": "codex", "prompt": "Collect evidence",
+	}, 202)["id"].(string)
+	dir := filepath.Join(os.Getenv("PMC_RUNTIME_DIR"), id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	putLaunchFixture(t, filepath.Join(dir, "2"), "")
+	startWorker(t, db)
+	var run map[string]any
+	waitFor(t, func() bool {
+		run = request(t, router, "GET", "/runs/"+id, "", "", 200)
+		return run["status"] == "failed"
+	})
+	if run["attempt"] != float64(2) || run["needs_review"] != true || !strings.Contains(run["error"].(string), "Runtime preparation failed") {
+		t.Fatalf("failed reminder lost review of the already launched turn: %v", run)
+	}
+	if items := request(t, router, "GET", "/pending?target="+work+"&state=claimed", "", "", 200)["items"].([]any); len(items) != 1 {
+		t.Fatalf("first attempt's input should remain claimed: %v", items)
 	}
 }

@@ -259,6 +259,15 @@ func RetireObservations(ctx context.Context, tx *sql.Tx, artifact, kind, key str
 	return err
 }
 
+func parkRunInputs(ctx context.Context, tx *sql.Tx, runID, now string) error {
+	if err := cancelRetiredRunInputs(ctx, tx, runID, now); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='parked',preferred_run=?,updated_at=?
+		WHERE state='claimed' AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)`, runID, now, runID)
+	return err
+}
+
 func cancelRetiredRunInputs(ctx context.Context, tx *sql.Tx, runID, now string) error {
 	_, err := tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
 		WHERE state IN ('claimed','revoked') AND id IN (SELECT pending_id FROM run_inputs WHERE run_id=?)
