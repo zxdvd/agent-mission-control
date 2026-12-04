@@ -9,7 +9,7 @@ import { safeExternal } from './RichText'
 import type { Artifact, Coverage, DeliveryScope, Option } from './delivery-ui'
 import { retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import { useDeskStream } from './overview-work'
-import { resultGroups, resultPreview } from './overview-results'
+import { recordLine } from './overview-results'
 import type { WorkRow, WorkState } from './overview-work'
 import './overview.css'
 
@@ -17,7 +17,7 @@ export { AttentionDetail, UpdateDetail, AttentionCreate, UpdateCreate } from './
 
 type Page<T = Row> = { items: T[]; next_cursor?: string }
 
-type ResumeWork = Pick<WorkRow, 'id' | 'title' | 'continuation' | 'reason' | 'next_step'> & {
+type ResumeWork = Pick<WorkRow, 'created_at' | 'progress' | 'last_run' | 'foreign_run' | 'id' | 'title' | 'continuation' | 'reason' | 'next_step'> & {
   evidence?: {
     kind: 'update' | 'verification' | 'artifact' | 'run' | 'attention'
     id: string
@@ -50,6 +50,7 @@ type VerificationSuggestion = {
 }
 type Desk = {
   items: WorkRow[]
+  saved?: WorkRow[]
   resume: ResumeWork[]
   counts: Record<WorkState, number>
   focus: Focus[]
@@ -76,6 +77,7 @@ const coverageLabel: Record<string, string> = {
 const workLabels: Record<string, [string, string, string]> = {
   manual: ['我已开工', 'blue', 'progress'],
   plan: ['已列入计划', '', 'calendar'],
+  starting: ['启动中', 'blue', 'clock'],
   run: ['执行中', 'blue', 'progress'],
   reconcile: ['待核对', 'amber', 'alert'],
   queued_run: ['待执行', 'amber', 'clock'],
@@ -161,7 +163,7 @@ function readAttentions(max: number, signal?: AbortSignal) {
   return readPages<Row>('/attentions', { state: 'open' }, max, signal)
 }
 
-function DeskWithQuestions({ count, heading, children }: { count?: number; heading: ReactNode; children: ReactNode }) {
+function DeskWithQuestions({ count, children }: { count?: number; children: ReactNode }) {
   const { open, notify } = useApp()
   const [limit, setLimit] = useState(4)
   const [expanded, setExpanded] = useState(false)
@@ -205,7 +207,7 @@ function DeskWithQuestions({ count, heading, children }: { count?: number; headi
   const total = exactTotal ?? `≥ ${rows.length}`
   return <>
     <div className="home-desk-head overview-heading">
-      {heading}
+      <h2>需要你处理</h2>
       <section className="overview-attention-summary" aria-label="待回答问题">
         {list.error ? <button className="link" title={list.error} onClick={reload}>待回答读取失败 · 重试</button>
           : !list.data ? <span role="status">正在读取待回答问题…</span>
@@ -219,7 +221,6 @@ function DeskWithQuestions({ count, heading, children }: { count?: number; headi
           </> : <span>待回答 0</span>}
       </section>
     </div>
-    {children}
     <div id={panelID} ref={panel} tabIndex={-1} hidden={!expanded || (!rows.length && !batchOpen)}>
       {(expanded || batchOpen) && <HomeSection title="全部待回答问题" count={list.error ? undefined : exactTotal} countAction={list.data?.next_cursor && !list.error ? () => setLimit(limit + 32) : undefined}
         className="home-decisions" action={rows.length > 0 || batchOpen ? <>
@@ -253,6 +254,7 @@ function DeskWithQuestions({ count, heading, children }: { count?: number; headi
         {batchOpen && <BatchDecisions rows={rows} loading={list.loading && !list.data} onSaved={() => setBatchOpen(false)} />}
       </HomeSection>}
     </div>
+    {children}
   </>
 }
 
@@ -291,8 +293,10 @@ function HumanDelivery({ summary, scope, view, show }: { summary: ViewResult<Del
 }
 
 function WorkFact({ item }: { item: WorkRow }) {
-  const [label, color, icon] = workLabels[item.reason] ?? workLabels.unarranged
+  const [baseLabel, color, icon] = workLabels[item.reason] ?? workLabels.unarranged
+  const label = item.reason === 'unarranged' ? savedStatus(item) : baseLabel
   const next: Record<string, string> = {
+    starting: '等待启动回报',
     manual: '正在手动推进',
     plan: '已承诺的计划条目',
     run: '等待本轮执行结果',
@@ -303,12 +307,14 @@ function WorkFact({ item }: { item: WorkRow }) {
     schedule: item.next_due_at ? timeText(item.next_due_at) + ' · 计划接续' : '已记录接续安排',
     attention: '等待回复',
     external: '已绑定产物事件接续',
-    parked: item.next_step ? workNextStepText(item.next_step) : (item.continuation && '上次交接 · ' + item.continuation) || '等待后续安排',
-    unarranged: item.next_step ? workNextStepText(item.next_step) : (item.continuation && '上次交接 · ' + item.continuation) || '尚无明确接续安排',
+    parked: '等待后续安排',
+    unarranged: '',
   }
+  const progress = recordLine(item.progress)
+  const action = item.next_step ? workNextStepText(item.next_step) : recordLine(item.continuation) || next[item.reason]
   return <>
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
-    <span className="home-work-next" title={item.run_error || next[item.reason]}>{next[item.reason]}</span>
+    <span className="home-work-next">{[progress, action !== progress && action].filter(Boolean).join(' · ')}</span>
   </>
 }
 
@@ -339,27 +345,37 @@ function VerificationSuggestions({ rows }: { rows?: VerificationSuggestion[] }) 
   </HomeSection>
 }
 
+function savedStatus(row: ResumeWork) {
+  if (row.foreign_run && row.last_run === 'finished') return '外部上轮已记录结束 · 当前状态未核实'
+  if (row.foreign_run || row.continuation || row.progress || row.evidence) return '外部状态未核实'
+  return row.last_run ? '已保存' : '已保存 · PMC 未登记启动'
+}
+
 function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
   const { open } = useApp()
   if (!rows?.length) return null
-  return <HomeSection title="今天从哪里接着做" className="home-resume">
+  return <HomeSection title="最近保存与交接" className="home-resume">
     <ul className="home-resume-list" role="list">
-      {rows.map(({ id, title, continuation, reason, evidence, next_step: step }) => <li key={id} className="home-resume-row">
+      {rows.map(row => {
+        const { id, title, continuation, reason, evidence, next_step: step, progress } = row
+        return <li key={id} className="home-resume-row">
         <button type="button" className="home-resume-work" onClick={() => open('work', id)}>
-          <span className="grow"><span className="home-primary truncate" title={workDisplayName(title, '工作事项')}>{workDisplayName(title, '工作事项')}</span>
-            <span className="home-sub" title={step ? workNextStepText(step) : continuation || undefined}>{step ? workNextStepText(step) : (continuation && '上次交接 · ' + continuation) || workLabels[reason]?.[0]}</span>
+          <span className="grow"><span className="home-primary truncate" title={workDisplayName(recordLine(title), '工作事项')}>{workDisplayName(recordLine(title), '工作事项')}</span>
+            <span className="home-sub">{reason === 'unarranged' ? savedStatus(row) : workLabels[reason]?.[0]}</span>
+            <span className="home-work-next">{[recordLine(progress), step ? workNextStepText(step) : recordLine(continuation)]
+              .filter((line, index, lines) => line && lines.indexOf(line) === index).join(' · ')}</span>
           </span>
           <Icon name="chevron" size="sm" />
         </button>
         {step ? <button type="button" className="home-resume-evidence" onClick={() => open('artifact', step.artifact_id)}>
           <Icon name="git" size="sm" />
-          <span className="grow"><span className="home-primary truncate" title={step.artifact_title}>{step.artifact_title}</span>
+          <span className="grow"><span className="home-primary truncate">{recordLine(step.artifact_title) || '关联变更'}</span>
             <span className="home-sub">{[workLifecycleLabels[step.kind], workLifecycleSources[step.source], timeText(step.recorded_at)].filter(Boolean).join(' · ')}</span>
           </span>
           <Icon name="chevron" size="sm" />
         </button> : evidence && <button type="button" className="home-resume-evidence" onClick={() => open(evidence.kind, evidence.id)}>
           <Icon name={evidence.kind === 'artifact' ? 'git' : evidence.kind === 'verification' ? 'shield' : 'file'} size="sm" />
-          <span className="grow"><span className="home-primary truncate" title={evidence.summary}>{evidence.summary}</span>
+          <span className="grow"><span className="home-primary truncate">{recordLine(evidence.summary) || resumeFactLabels[evidence.fact] || '查看证据'}</span>
             <span className="home-sub">{[
               evidence.changed_while_waiting && '等待期间观察到',
               resumeChangeLabels[evidence.fact]?.[evidence.value ?? ''] ?? resumeFactLabels[evidence.fact] ?? '验证记录',
@@ -369,19 +385,29 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
           <Icon name="chevron" size="sm" />
         </button>}
         {step?.kind === 'merged' && continuation && step.merged + step.open + step.unknown + step.closed > 1 && <details className="home-resume-handoff">
-          <summary>查看原交接</summary><div>{continuation}</div>
+          <summary>查看原交接</summary><div>{recordLine(continuation)}</div>
         </details>}
-      </li>)}
+        </li>
+      })}
     </ul>
   </HomeSection>
 }
 
 const bandLabels = { human: '需要我处理', running: '进行中', scheduled: '已有明确安排' }
 
-function WorkDesk({ current, filter }: { current: WorkState; filter(value: WorkState): void }) {
+function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; filter(value: WorkState): void }) {
   const { open } = useApp()
   const { page, error, retry, viewport, sentinel } = useDeskStream(current)
   const counts = page?.counts
+  const visible = new Set(page?.items.map(row => row.id))
+  const candidates = new Map<string, ResumeWork>()
+  for (const row of desk?.saved ?? []) candidates.set(row.id, row)
+  for (const row of desk?.resume ?? []) candidates.set(row.id, { ...candidates.get(row.id), ...row })
+  const remaining = [...candidates.values()].filter(row => !visible.has(row.id)).sort((a, b) =>
+    (b.created_at ?? '').localeCompare(a.created_at ?? '') || b.id.localeCompare(a.id))
+  const continuation = <><h2 className="overview-continue" id="overview-work-tab">接着做</h2>
+    {current === 'all' && <ResumeSection rows={remaining} />}</>
+  const firstNonHuman = page?.items.findIndex(row => row.band !== 'human')
   return <div className="home-data-panel" aria-labelledby="overview-work-tab">
     <div className="home-list-controls" aria-label="开放工作事项">
       {workFilters.filter(([id]) => id === 'all' || id === current || Boolean(counts?.[id])).map(([id, label]) =>
@@ -391,16 +417,17 @@ function WorkDesk({ current, filter }: { current: WorkState; filter(value: WorkS
     </div>
     <div className="home-work-scroll" ref={viewport} role="region" aria-label="当前工作列表" tabIndex={0}>
       {page?.items.length ? <>
-        <div className="home-work-head"><span>事项</span><span>当前状态</span><span>下一步</span></div>
         {page.items.map((row, i) => <Fragment key={row.id}>
+          {i === firstNonHuman && continuation}
           {row.band && row.band !== page.items[i - 1]?.band && <h3 className="home-work-band">{bandLabels[row.band]}</h3>}
           <button type="button" className="home-work-row" data-work-id={row.id} onClick={() => open('work', row.id)}>
-            <span className="home-work-title"><span className="home-primary">{workDisplayName(row.title, '工作事项')}</span>
+            <span className="home-work-title"><span className="home-primary">{workDisplayName(recordLine(row.title), '工作事项')}</span>
               {row.mission_title && <span className="home-sub">{row.mission_title}</span>}</span>
-            <WorkFact item={row} /><Icon name="chevron" size="sm" />
+            <WorkFact item={{ ...row, ...desk?.resume?.find(item => item.id === row.id), reason: row.reason }} /><Icon name="chevron" size="sm" />
           </button>
         </Fragment>)}
-      </> : page && <div className="home-quiet">{current === 'all' ? '暂无当前工作' : '没有匹配的开放工作'}</div>}
+        {firstNonHuman === -1 && continuation}
+      </> : page && <>{continuation}<div className="home-quiet">{current === 'all' ? '暂无当前工作' : '没有匹配的开放工作'}</div></>}
       {error ? <LoadNote loading={false} error={error} reload={retry} /> : !page && <LoadNote loading error="" reload={retry} />}
       {page?.next_offset && !error ? <div ref={sentinel} className="home-work-sentinel" aria-hidden="true" /> : null}
     </div>
@@ -457,36 +484,15 @@ function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, co
   </div>
 }
 
-function HomeRail({ desk, highlights, showFocus }: { desk: ViewResult<Desk>; highlights: ViewResult<Page>; showFocus(offset: number): void }) {
+function HomeRail({ desk, showFocus }: { desk: ViewResult<Desk>; showFocus(offset: number): void }) {
   const { open } = useApp()
   const focusOffset = desk.data?.focus_offset ?? 0
   const nextFocus = focusOffset + (desk.data?.focus.length ?? 0)
   const focusCount = desk.error ? undefined : desk.data?.focus_count
   const hasNextFocus = focusCount !== undefined && nextFocus < focusCount
   return <aside className="home-rail">
-    <HomeSection title="近期重要成果" className="home-rail-section" action={<DeskLink page="activity" query={params({ tab: 'results' })}>全部成果</DeskLink>}>
-      <div className="home-rail-list">
-        {!highlights.data || highlights.error ? <LoadNote {...highlights} /> : highlights.data.items.length ? resultGroups(highlights.data.items).map(group => {
-          const patch = group.rows.length > 1 ? group.patches[0] : undefined
-          const label = patch && `CR ${patch.change} · PS ${patch.number}`
-          return <div key={group.rows[0].id} role={label ? 'group' : undefined} aria-label={label} className="overview-result-group">
-            {label && <h3>{label}</h3>}
-            {group.rows.map(row => {
-              const preview = resultPreview(row)
-              return <button type="button" className="home-result" key={row.id}
-                onClick={() => row.kind === 'work.completed' ? open('work', row.target_id) : open('update', row.id)}>
-                <span className="home-result-icon"><Icon name="spark" size="sm" /></span>
-                <span className="home-result-main"><span className="home-result-title">{preview.first}</span>
-                  {preview.note && <span className="home-result-desc">{preview.note}</span>}
-                </span>
-                <time className="home-result-time" dateTime={row.created_at}>{timeText(row.created_at)}</time>
-              </button>
-            })}
-          </div>
-        }) : <div className="home-quiet">暂无重要成果</div>}
-      </div>
-    </HomeSection>
-    <HomeSection title="本周已承诺条目" className="home-rail-section" count={focusCount}
+    <div className="overview-results-link"><strong>最近成果</strong><DeskLink page="activity" query={params({ tab: 'results' })}>全部成果</DeskLink></div>
+    {Boolean(focusCount || focusOffset || desk.error) && <HomeSection title="本周已承诺条目" className="home-rail-section" count={focusCount}
       countAction={hasNextFocus || focusOffset > 0 ? () => showFocus(hasNextFocus ? nextFocus : 0) : undefined}
       action={<DeskLink page="plans" query={params({ period: 'week' })}>周计划</DeskLink>}>
       <div className="home-rail-list">
@@ -509,7 +515,7 @@ function HomeRail({ desk, highlights, showFocus }: { desk: ViewResult<Desk>; hig
           </div>
         </div>}
       </div>
-    </HomeSection>
+    </HomeSection>}
   </aside>
 }
 
@@ -569,7 +575,6 @@ export function Overview() {
   const delivery = useData('overview-delivery:' + activeKey + ':' + limit, (signal) => isDelivery ?
     readPages<Artifact>('/delivery', { audience: scope, view, sort: 'attention' }, limit, signal) : Promise.resolve(undefined))
   useDiscoveryStatus(() => { summary.reload(); if (isDelivery) delivery.reload() })
-  const highlights = useData('overview-highlights', (signal) => api<Page>('/highlights?limit=3', { signal }))
   const reloadDesk = desk.reload
   const reloadReview = review.reload
   const supportsReview = review.data !== null
@@ -629,15 +634,17 @@ export function Overview() {
 
   return <>
     <h1 className="overview-sr">工作总览</h1>
-    <div className="home-desk-layout">
+    <div className="overview-single-column">
       <section className="home-section home-desk" aria-label="首页工作视图">
-        <DeskWithQuestions count={desk.error ? undefined : desk.data?.attention_count} heading={isDelivery ? <div role="tablist" className="home-desk-tabs" aria-label="首页工作视图">
+        <DeskWithQuestions count={desk.error ? undefined : desk.data?.attention_count}>
+          <HumanDelivery summary={summary} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
+          {isDelivery ? <div role="tablist" className="home-desk-tabs" aria-label="首页工作视图">
             <button type="button" id="overview-work-tab" role="tab" aria-selected={!isDelivery} className={'home-desk-tab ' + (!isDelivery ? 'on' : '')} onClick={() => showWork(work)}>当前工作</button>
             <button type="button" id="overview-delivery-tab" role="tab" aria-selected={isDelivery} className={'home-desk-tab ' + (isDelivery ? 'on' : '')} onClick={() => showDelivery('mine', 'all')}>代码交付</button>
-          </div> : <h2 id="overview-work-tab">当前工作</h2>}>
+          </div> : null}
           {isDelivery ? <DeliveryDesk result={delivery} summary={summary.error ? undefined : summary.data?.[scope]} scope={scope} view={view}
             show={showDelivery} expanded={expanded} expand={expand} collapse={collapse} /> :
-            <WorkDesk key={authRevision + ':' + work} current={work} filter={showWork} />}
+            !desk.data && !desk.error ? <LoadNote {...desk} /> : <WorkDesk key={authRevision + ':' + work} desk={desk.data} current={work} filter={showWork} />}
           <div className="overview-work-links">
             {isDelivery ? <DeskLink page="delivery" query={params({ audience: scope, view })}>打开代码交付</DeskLink> : <div className="row">
               <DeskLink page="work" query={work === 'all' ? params({ status: 'open' }) : params({ status: 'open', operational: work })}>
@@ -648,11 +655,9 @@ export function Overview() {
           </div>
         </DeskWithQuestions>
       </section>
-      <HomeRail desk={desk} highlights={highlights} showFocus={showFocus} />
+      <HomeRail desk={desk} showFocus={showFocus} />
     </div>
-    <HumanDelivery summary={summary} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
     <VerificationSuggestions rows={review.error ? undefined : review.data?.items} />
-    <ResumeSection rows={desk.data?.resume} />
     <OpsFooter desk={desk} summary={summary} />
   </>
 }

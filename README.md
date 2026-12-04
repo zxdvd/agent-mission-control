@@ -194,7 +194,7 @@ To roll back, remove the flag and restart this version. Future answers use the n
 
 Open a project, choose **编辑项目 → 主动跟进 → 自动准备工作草稿**, and save. Or run `pmc project update PROJECT_ID --followup-mode draft`. Existing projects start with follow-up off. Enabling it covers existing and newly imported open Work in that project. The running server checks without an open browser. It submits at most one Work per project per minute to the configured Manager model, using the project goal and context, the Work text and its latest saved updates. Model usage follows the configured provider.
 
-Look under **今天从哪里接着做** on the overview or open the project's **最近准备的工作**. The Work has a labelled Manager draft and a concrete next step. When the material is sparse, the model is asked to identify the specific missing input. Work that already has a next step, is blocked or has an execution or waiting arrangement is skipped. Each Work receives at most one automatic first draft. Model failure is visible on the project and delays its next attempt by ten minutes.
+Look under **最近保存与交接** on the overview or open the project's **最近准备的工作**. The Work has a labelled Manager draft and a concrete next step. When the material is sparse, the model is asked to identify the specific missing input. Work that already has a next step, is blocked or has an execution or waiting arrangement is skipped. Each Work receives at most one automatic first draft. Model failure is visible on the project and delays its next attempt by ten minutes.
 
 Use `pmc project update PROJECT_ID --followup-mode off` to stop. Pausing the project, manual mode (`PMC_RUNTIME_DISABLED=1`) and backup reconciliation also suspend drafting. An in-flight response is discarded if its source changes or the project is paused or switched off. The drafting path can only save text in PMC. External observation, execution and delivery require their own authorization and configuration. [Project follow-up decision](docs/adr/0006-project-drafts.md)
 
@@ -212,7 +212,7 @@ For optional inbound chat messages and replies in the original conversation, see
 
 Open **Manager Chat** from the floating button on any workspace page, including inside a Work or artifact detail. The floating and full-page views show the same saved conversation. You can minimize the chat or switch pages and come back to your draft in the same tab.
 
-The overview surfaces up to three open responsibilities under **今天从哪里接着做**, with their saved handoffs and links to available evidence. The Manager Chat launcher marks completed results and questions that need your attention. Opening the marked conversation takes you to the associated turn. Read state is saved in the workspace.
+The overview shows recently created open Work and saved handoffs under **最近保存与交接**, with their saved handoffs and links to available evidence. The Manager Chat launcher marks completed results and questions that need your attention. Opening the marked conversation takes you to the associated turn. Read state is saved in the workspace.
 
 For an open question linked to a Work, open the question and select **就本题询问 Manager** to compare the options in its text or context. The suggestion is visible in that form only. Enter your own answer and select **记录回复** to save the decision on the original Work.
 

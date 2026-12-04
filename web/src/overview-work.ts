@@ -12,6 +12,10 @@ export type WorkRow = {
   reason: string
   continuation: string
   next_due_at: string
+  created_at?: string
+  progress?: string
+  last_run?: string
+  foreign_run?: boolean
   run_error?: string
   next_step?: WorkNextStep
 }

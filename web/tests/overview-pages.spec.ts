@@ -17,7 +17,7 @@ test('overview handoff opens the current work and its linked CR', async ({ page,
   await page.addInitScript((credential) => window.sessionStorage.setItem('pmc.apiToken', credential), token)
   await page.goto('/#/overview')
 
-  const resume = page.getByRole('region', { name: '今天从哪里接着做' })
+  const resume = page.getByRole('region', { name: '最近保存与交接' })
   await expect(resume).toContainText('从预发布环境的验证记录开始')
   await resume.getByRole('button', { name: /继续核对发布验证/ }).click()
   await expect(page.getByRole('dialog', { name: '工作详情' }).getByRole('heading', { name: '继续核对发布验证' })).toBeVisible()
@@ -75,7 +75,7 @@ test('overview lists reach records past the first hundred and retain batch selec
   await page.getByRole('button', { name: '关闭批量记录' }).click()
 
   const stream = page.getByRole('region', { name: '当前工作列表' })
-  const targetWork = stream.getByRole('button', { name: /分页工作 104/ })
+  const targetWork = stream.getByRole('button', { name: /分页工作 000/ })
   await expect(targetWork).toHaveCount(0)
   await expect(stream.getByRole('button', { name: /显示更多/ })).toHaveCount(0)
   await stream.focus()
@@ -116,7 +116,7 @@ test('a merge check leads a multi-delivery Work while its saved instructions rem
   })
   await page.addInitScript(credential => sessionStorage.setItem('pmc.apiToken', credential), token)
   await page.goto('/#/overview')
-  const resume = page.getByRole('region', { name: '今天从哪里接着做' })
+  const resume = page.getByRole('region', { name: '最近保存与交接' })
   await expect(resume.getByRole('button', { name: /核对两项交付/ })).toContainText('关联代码已合并 · 核对后续安排')
   await expect(resume.getByText(continuation, { exact: true })).toBeHidden()
   await resume.getByText('查看原交接', { exact: true }).click()

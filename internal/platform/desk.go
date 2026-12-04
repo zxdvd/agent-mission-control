@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,10 @@ import (
 )
 
 type deskWork struct {
+	CreatedAt    string        `json:"created_at"`
+	Progress     string        `json:"progress,omitempty"`
+	LastRun      string        `json:"last_run,omitempty"`
+	ForeignRun   bool          `json:"foreign_run,omitempty"`
 	Band         string        `json:"band,omitempty"`
 	ID           string        `json:"id"`
 	Title        string        `json:"title"`
@@ -59,6 +64,7 @@ const PlanWindowSQL = `CASE WHEN scope IN ('week','month','half') THEN scope
 type deskPage struct {
 	OrderVersion   string         `json:"order_version"`
 	Items          []deskWork     `json:"items"`
+	Saved          []deskWork     `json:"saved,omitempty"`
 	Resume         []deskResume   `json:"resume"`
 	Counts         map[string]int `json:"counts"`
 	Focus          []deskFocus    `json:"focus"`
@@ -130,17 +136,26 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focu
   SELECT id, title, mission_id, mission_title, continuation, state,
    CASE WHEN band='human' AND attention THEN 'attention' WHEN band='human' THEN 'reconcile'
     WHEN band='running' AND manual_start<>'' AND reason<>'run' THEN 'manual'
+    WHEN reason='run' AND run_status='starting' THEN 'starting'
     WHEN band='scheduled' AND reason='unarranged' THEN 'plan' ELSE reason END,
-   next_due_at, run_error, band FROM desk_order ORDER BY `+deskSortSQL)
+   next_due_at, run_error, band, created_at,
+   CASE WHEN ? AND band='' AND reason='unarranged' THEN NOT EXISTS (
+     SELECT 1 FROM runs q WHERE q.scope='work:'||desk_order.id AND q.target_kind='work' AND q.target=desk_order.id
+       AND `+RunLocationSQL("q")+`='') ELSE 0 END
+   FROM desk_order ORDER BY `+deskSortSQL, includeResume)
 	if err != nil {
 		return result, err
 	}
 	for rows.Next() {
 		var row deskWork
+		var saved bool
 		if err := rows.Scan(&row.ID, &row.Title, &row.MissionID, &row.MissionTitle, &row.Continuation,
-			&row.State, &row.Reason, &row.NextDueAt, &row.RunError, &row.Band); err != nil {
+			&row.State, &row.Reason, &row.NextDueAt, &row.RunError, &row.Band, &row.CreatedAt, &saved); err != nil {
 			rows.Close()
 			return result, err
+		}
+		if saved && len(result.Saved) < 3 {
+			result.Saved = append(result.Saved, row)
 		}
 		result.Counts[row.State]++
 		result.Counts["all"]++
@@ -163,6 +178,9 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focu
 	result.OrderVersion = hex.EncodeToString(order.Sum(nil))
 	if len(result.Items) > 0 && offset+len(result.Items) < result.Counts[state] {
 		result.NextOffset = offset + len(result.Items)
+	}
+	if err := readDeskRowFacts(ctx, tx, result.Items, result.Saved); err != nil {
+		return result, err
 	}
 	for i := range result.Items {
 		row := &result.Items[i]
@@ -254,8 +272,50 @@ var deskOrderSQL = WorkOperationalSQL + `, open_work AS MATERIALIZED (
 ) `
 
 const deskSortSQL = `CASE band WHEN 'human' THEN 0 WHEN 'running' THEN 1 WHEN 'scheduled' THEN 2 ELSE 3 END,
- CASE WHEN band='running' THEN coalesce(nullif(manual_start,''),nullif(run_since,''),created_at)
- ELSE created_at END, id`
+ created_at DESC, id DESC`
+
+// Resolve only displayed rows, including the small saved-card preview, in one read.
+func readDeskRowFacts(ctx context.Context, tx *sql.Tx, pages ...[]deskWork) error {
+	var ids []string
+	byID := map[string][]*deskWork{}
+	for _, page := range pages {
+		for i := range page {
+			row := &page[i]
+			if len(byID[row.ID]) == 0 {
+				ids = append(ids, row.ID)
+			}
+			byID[row.ID] = append(byID[row.ID], row)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	keys, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT k.value,coalesce((SELECT substr(u.summary,1,240) FROM updates u
+	  WHERE u.target_type='work' AND u.target_id=k.value AND u.kind IN ('fact','progress','result','decision','highlight')
+	  ORDER BY u.created_at DESC,u.id DESC LIMIT 1),''),coalesce(r.status,''),
+	  r.id IS NOT NULL AND `+RunLocationSQL("r")+`<>''
+	  FROM json_each(?) k LEFT JOIN runs r ON r.id=(SELECT q.id FROM runs q WHERE q.scope='work:'||k.value
+	  AND q.target_kind='work' AND q.target=k.value ORDER BY q.created_at DESC,q.id DESC LIMIT 1)`, string(keys))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, progress, status string
+		var foreign bool
+		if err := rows.Scan(&id, &progress, &status, &foreign); err != nil {
+			return err
+		}
+		for _, row := range byID[id] {
+			row.Progress, row.LastRun, row.ForeignRun = progress, status, foreign
+		}
+	}
+	return rows.Err()
+}
 
 func readDeskFocus(ctx context.Context, tx *sql.Tx, result *deskPage, offset int) error {
 	rows, err := tx.QueryContext(ctx, `

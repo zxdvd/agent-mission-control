@@ -8,6 +8,7 @@ import (
 )
 
 type deskResume struct {
+	CreatedAt        string `json:"created_at"`
 	compareLifecycle bool
 	mergeReceiptRun  string
 	ID               string          `json:"id"`
@@ -93,7 +94,7 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 				ORDER BY julianday(recorded_at) DESC, recorded_at DESC, id DESC, fact) AS position
 			FROM evidence
 		)
-		SELECT w.id, substr(w.title,1,240), substr(w.continuation,1,240), w.reason, w.stage_next='',
+		SELECT w.created_at, w.id, substr(w.title,1,240), substr(w.continuation,1,240), w.reason, w.stage_next='',
 			CASE WHEN w.merge_receipt THEN w.receipt_id ELSE '' END,
 			coalesce(e.kind,''), coalesce(e.id,''), coalesce(substr(e.summary,1,240),''), coalesce(e.fact,''),
 			coalesce(e.value,''), coalesce(e.recorded_at,''),
@@ -108,8 +109,7 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 		WHERE w.continuation<>'' OR (e.id IS NOT NULL AND (
 			w.reason IN ('schedule','reconcile','parked') OR (NOT w.ended_handoff AND NOT w.merge_receipt
 				AND (w.reason='external' OR e.verified_at IS NOT NULL))))
-		ORDER BY julianday(CASE WHEN w.stage_next<>'' THEN w.stage_at WHEN w.continuation<>'' THEN w.handoff_at
-				ELSE coalesce(e.verified_at,w.created_at) END) DESC, w.id DESC
+		ORDER BY w.created_at DESC, w.id DESC
 		LIMIT 3`, MergeCheckProfile)
 	if err != nil {
 		return nil, err
@@ -119,7 +119,7 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 	for rows.Next() {
 		var row deskResume
 		var evidence resumeEvidence
-		if err := rows.Scan(&row.ID, &row.Title, &row.Continuation, &row.Reason, &row.compareLifecycle, &row.mergeReceiptRun,
+		if err := rows.Scan(&row.CreatedAt, &row.ID, &row.Title, &row.Continuation, &row.Reason, &row.compareLifecycle, &row.mergeReceiptRun,
 			&evidence.Kind, &evidence.ID, &evidence.Summary, &evidence.Fact, &evidence.Value,
 			&evidence.RecordedAt, &evidence.ChangedWhileWaiting); err != nil {
 			return nil, err

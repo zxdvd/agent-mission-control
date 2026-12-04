@@ -63,6 +63,7 @@ func TestCurrentDeskOrdersAllRecordsBeforePagingAndOnlyExplicitlyStartsOriginalW
 		}
 		return ids, version
 	}
+	slices.Reverse(scheduled)
 	want := append([]string{decide, worker, running}, scheduled...)
 	ids, version := read()
 	if !slices.Equal(ids, want) {
@@ -75,13 +76,17 @@ func TestCurrentDeskOrdersAllRecordsBeforePagingAndOnlyExplicitlyStartsOriginalW
 	}
 	artifact := request(t, app, "POST", "/artifacts", `{"title":"imported evidence","uri":"https://example.invalid/note"}`, 201)["id"].(string)
 	request(t, app, "POST", "/work/"+old+"/artifacts/"+artifact, `{"relation":"reference"}`, 200)
+	saved := request(t, app, "GET", "/overview/desk", "", 200)["saved"].([]any)
+	if len(saved) != 3 || saved[0].(map[string]any)["id"] != old {
+		t.Fatalf("recent saved cards before pagination: %v", saved)
+	}
 	patch(scheduled[2], `{"context_md":"updated by sync"}`)
 	if ids, v := read(); !slices.Equal(ids, want) || v != version {
 		t.Fatalf("ordinary edits promoted work: %v", ids)
 	}
 	patch(old, `{"start_work":true}`)
 	patch(old, `{"start_work":true}`)
-	want = slices.Insert(want, 3, old)
+	want = slices.Insert(want, 1, old)
 	if ids, _ := read(); !slices.Equal(ids, want) {
 		t.Fatalf("explicit start did not join running on original ID: %v", ids)
 	}
@@ -93,5 +98,32 @@ func TestCurrentDeskOrdersAllRecordsBeforePagingAndOnlyExplicitlyStartsOriginalW
 	patch(old, `{"status":"open"}`)
 	if ids, _ := read(); slices.Contains(ids, old) {
 		t.Fatal("old manual start survived a pause")
+	}
+}
+
+func TestDeskKeepsForeignRunRecordsOutOfCurrentExecution(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "external.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	for _, state := range []string{"running", "finished"} {
+		w := request(t, app, "POST", "/work", fmt.Sprintf(`{"title":"%s","continuation_md":"Compare the sample"}`, state), 201)["id"].(string)
+		_, err := db.Exec(`INSERT INTO runs(id,target_kind,target,scope,role,status,execution_host,created_at,updated_at)
+		VALUES(?,'work',?,'work:'||?,'worker',?,'other-fixture-host','2025-02-01','2025-02-01')`, "R_"+state, w, w, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := request(t, app, "GET", "/overview/desk", "", 200)
+	rows := page["saved"].([]any)
+	if len(rows) != 2 || page["counts"].(map[string]any)["running"] != float64(0) {
+		t.Fatal(page)
+	}
+	for _, raw := range rows {
+		row := raw.(map[string]any)
+		if row["last_run"] != row["title"] || row["foreign_run"] != true || row["state"] != "other" {
+			t.Fatal(row)
+		}
 	}
 }
