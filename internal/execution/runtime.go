@@ -469,6 +469,7 @@ type runtimeEvidence struct {
 	channelError         string
 	codexFailure         string
 	dshMissingCredential bool
+	dshMaxTokens         bool
 	started              bool
 	completed            bool
 	failed               bool
@@ -544,6 +545,7 @@ func (evidence *runtimeEvidence) readEvents(path, profile string, codexStdout bo
 			if profile == "dsh" {
 				evidence.completed = event.Reason.Kind == "completed"
 				evidence.failed = !evidence.completed
+				evidence.dshMaxTokens = event.Reason.Kind == "max-tokens"
 				var failure struct {
 					Code string `json:"code"`
 				}

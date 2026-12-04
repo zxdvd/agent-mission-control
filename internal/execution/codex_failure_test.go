@@ -39,12 +39,13 @@ echo '{"type":"item.completed","item":{"type":"turn.failed","error":{"message":"
 
 func TestDSHWorkerFailureReceipt(t *testing.T) {
 	const generic = "Process ended without confirmed successful Harness completion"
-	for _, tc := range []struct{ code, want string }{
-		{"MISSING_CREDENTIAL", "DSH：请在执行主机上为所选模型的提供方配置认证"},
-		{"UNKNOWN", generic},
+	for _, tc := range []struct{ reason, want string }{
+		{`{"kind":"error","error":{"code":"MISSING_CREDENTIAL","message":"private fixture"}}`, "DSH：请在执行主机上为所选模型的提供方配置认证"},
+		{`{"kind":"error","error":{"code":"UNKNOWN","message":"private fixture MISSING_CREDENTIAL"}}`, generic},
+		{`{"kind":"max-tokens"}`, "本轮达到模型输出上限，未完成交付。可缩小任务范围或调整模型输出上限。"},
 	} {
 		events := `echo '{"type":"session","sessionId":"fixture-session"}'
-echo '{"type":"final","sessionId":"fixture-session","reason":{"kind":"error","error":{"code":"` + tc.code + `","message":"private fixture MISSING_CREDENTIAL"}},"text":""}'
+echo '{"type":"final","sessionId":"fixture-session","reason":` + tc.reason + `,"text":""}'
 echo 'dsh: MISSING_CREDENTIAL: private fixture' >&2`
 		checkFailedWorkerReceipt(t, runFailedWorkerFixture(t, "dsh", events), tc.want)
 	}

@@ -732,6 +732,8 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 				errReason = "Codex could not find the original thread history in its session store"
 			case required != "" && e.nativeID == "":
 				errReason = "Codex ended without reporting the required original thread"
+			case r.Role == "worker" && e.dshMaxTokens && len(r.Checkpoint) == 0:
+				errReason = "本轮达到模型输出上限，未完成交付。可缩小任务范围或调整模型输出上限。"
 			case r.Role == "worker" && e.dshMissingCredential:
 				errReason = "DSH：请在执行主机上为所选模型的提供方配置认证"
 			case e.codexFailure != "":
