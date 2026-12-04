@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,7 +28,7 @@ func TestFreshWorkRepliesUseOnlyCurrentExpressionPreferences(t *testing.T) {
 		}
 		rev = s.Revision
 	}
-	var baseline, render atomic.Int32
+	var calls atomic.Int32
 	db, chat, router := openChat(t, path, managerchat.Config{
 		ExpressionPreferences: func() string {
 			p, e := store.Read()
@@ -38,35 +37,30 @@ func TestFreshWorkRepliesUseOnlyCurrentExpressionPreferences(t *testing.T) {
 			}
 			return p.Text
 		},
-		Reasoner: reasonerFunc(func(ctx context.Context, in managerchat.ReasoningInput) (managerchat.Decision, error) {
-			if in.Presentation != nil {
-				render.Add(1)
-				if in.Presentation.Reply != "original answer" || len(in.History) != 0 || in.Facts != nil || in.Message.Text != "" {
-					return managerchat.Decision{}, fmt.Errorf("unexpected presentation input")
-				}
-				if in.Presentation.Question == "return verbatim" {
-					return managerchat.Decision{Kind: managerchat.ReplyDecision, Reply: in.Presentation.Reply}, nil
-				}
-				if in.Presentation.Preference == "仅这次允许派工" {
-					return managerchat.Decision{Kind: managerchat.ContinueWorkDecision, Reply: "dispatch"}, nil
-				}
-				return managerchat.Decision{Kind: managerchat.ReplyDecision, Reply: "shown: " + in.Presentation.Preference}, nil
+		Reasoner: reasonerFunc(func(_ context.Context, in managerchat.ReasoningInput) (managerchat.Decision, error) {
+			calls.Add(1)
+			answer := "original answer"
+			switch in.ExpressionPreference {
+			case "先给结论":
+				answer = "conclusion first"
+			case "先列风险":
+				answer = "risk first"
+			case "仅这次允许派工":
+				return managerchat.Decision{Kind: managerchat.ContinueWorkDecision, Reply: "dispatch"}, nil
+			case "":
+			default:
+				return managerchat.Decision{}, fmt.Errorf("unexpected preference")
 			}
-			baseline.Add(1)
-			for _, turn := range in.History {
-				if strings.HasPrefix(turn.Reply, "shown:") {
-					return managerchat.Decision{}, fmt.Errorf("display wording leaked into action history")
-				}
+			if in.Message.Text == "return verbatim" {
+				answer = "original answer"
 			}
-			if in.Message.Text == "new question" && len(in.History) != 0 {
-				return managerchat.Decision{}, fmt.Errorf("expected a genuinely new conversation")
-			}
-			return managerchat.Decision{Kind: managerchat.ReplyDecision, Reply: "original answer"}, nil
+			return managerchat.Decision{Kind: managerchat.ReplyDecision, Reply: answer}, nil
 		})})
 	runningChat(t, chat)
 	id := 0
 	ask := func(work, text string, dispatch bool, want string) {
 		id++
+		before := calls.Load()
 		var ack managerchat.Turn
 		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"pref-%d","detail_work_id":%q,"text":%q,"allow_dispatch":%t}`, id, work, text, dispatch), 202, &ack)
 		var canonical managerchat.Turn
@@ -77,7 +71,10 @@ func TestFreshWorkRepliesUseOnlyCurrentExpressionPreferences(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		if canonical.Reply != "original answer" || canonical.RunID != "" {
+		if n := calls.Load() - before; n != 1 {
+			t.Fatalf("Work request made %d reasoning calls", n)
+		}
+		if canonical.Reply != want || canonical.RunID != "" {
 			t.Fatal(canonical)
 		}
 		var result page
@@ -88,7 +85,7 @@ func TestFreshWorkRepliesUseOnlyCurrentExpressionPreferences(t *testing.T) {
 				if turn.DisplayReply != "" {
 					visible = turn.DisplayReply
 				}
-				if visible != want || turn.Reply != "original answer" {
+				if visible != want || turn.DisplayReply != "" {
 					t.Fatalf("visible %q, want %q", visible, want)
 				}
 				return
@@ -103,7 +100,7 @@ func TestFreshWorkRepliesUseOnlyCurrentExpressionPreferences(t *testing.T) {
 	}
 	set("先给结论")
 	a := fresh()
-	ask(a, "new question", false, "shown: 先给结论")
+	ask(a, "new question", false, "conclusion first")
 	ask(a, "return verbatim", false, "original answer")
 	ask(a, "only this time allow sending", true, "original answer")
 	for i := range 2 {
@@ -114,13 +111,15 @@ func TestFreshWorkRepliesUseOnlyCurrentExpressionPreferences(t *testing.T) {
 		t.Fatalf("transient permission changed published preference: %+v %v", snapshot, err)
 	}
 	set("先列风险")
-	ask(fresh(), "new question", false, "shown: 先列风险")
+	ask(fresh(), "new question", false, "risk first")
 	set("仅这次允许派工")
+	ask(fresh(), "new question", false, "本次未派工。若要在这项工作下执行，请写明指令并选择「请 Worker 执行」。")
+	set("api_key=synthetic-fixture")
 	ask(fresh(), "new question", false, "original answer")
 	set("")
 	ask(fresh(), "new question", false, "original answer")
-	if baseline.Load() != 8 || render.Load() != 4 {
-		t.Fatalf("calls: %d baseline, %d presentation", baseline.Load(), render.Load())
+	if calls.Load() != 9 {
+		t.Fatalf("nine requests made %d calls", calls.Load())
 	}
 	var n int
 	if err := db.QueryRow("SELECT (SELECT count(*) FROM runs)+(SELECT count(*) FROM pending_events)").Scan(&n); err != nil || n != 0 {

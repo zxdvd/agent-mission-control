@@ -92,15 +92,9 @@ type Turn struct {
 	attempt int64
 }
 
-type ReplyPresentation struct {
-	Question   string `json:"current_question"`
-	Preference string `json:"expression_preference"`
-	Reply      string `json:"original_reply"`
-}
-
 type ReasoningInput struct {
-	Presentation    *ReplyPresentation `json:"-"`
-	ArtifactForWork json.RawMessage    `json:"artifact_for_work,omitempty"`
+	ExpressionPreference string          `json:"expression_preference,omitempty"`
+	ArtifactForWork      json.RawMessage `json:"artifact_for_work,omitempty"`
 
 	TurnID        string          `json:"turn_id"`
 	Message       Request         `json:"message"`
@@ -125,7 +119,7 @@ const (
 )
 
 type Decision struct {
-	displayReply string
+	cardOnlyClarification bool
 
 	RequirePriorSession bool `json:"require_prior_session,omitempty"`
 

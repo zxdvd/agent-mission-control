@@ -135,7 +135,7 @@ func historyMatches(ctx context.Context, q reader, before int64, text, detailWor
 	if len(terms) == 0 {
 		return matches, nil
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id,text,reply FROM manager_chat_turns
+	rows, err := q.QueryContext(ctx, `SELECT id,text,`+conversationReply+` FROM manager_chat_turns t
 		WHERE sequence<? AND `+detailWorkSQL+`=? AND state IN ('answered','dispatched') ORDER BY sequence DESC LIMIT 512`, before, detailWork)
 	if err != nil {
 		return nil, err

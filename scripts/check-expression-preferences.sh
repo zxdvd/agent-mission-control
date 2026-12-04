@@ -25,9 +25,12 @@ case "$*" in *--dump-config*) exec "$PMC_TEST_DSH_CONFIG" "$@";; esac
 # A fresh process per request. Fail if a previous Work supplies the preference.
 jq -er '
  (.user | fromjson) as $u |
- if $u.expression_preference then
-    if (.system | contains($u.expression_preference)) or $u.original_reply != "Original." then error("wrong presentation input") else $u.expression_preference end
- elif ($u.history|length)==0 then "Original." else error("unexpected conversation history") end |
+ if ($u.message.detail_work_id // "") == "" or ($u.history|length) != 0 then error("expected fresh Work input")
+ elif $u.expression_preference == null then "Original."
+ elif (.system | contains($u.expression_preference)) then error("preference belongs in user data")
+ elif $u.expression_preference == "Lead with the outcome." then "Outcome first."
+ elif $u.expression_preference == "Lead with the risk." then "Risk first."
+ else error("unexpected fixture input") end |
  {kind:"reply",reply:.} | tojson | @json | "PMC_CONVERSATION "+.
 '
 MODEL
@@ -53,7 +56,7 @@ ask() {
         curl -fsS -H 'Content-Type: application/json' -d @- "$base/manager/chat/messages" | jq -er .id)
     for _ in {1..100}; do
         result=$(curl -fsS "$base/manager/chat?detail_work_id=$work&include_display=true")
-        if jq -e --arg id "$turn" --arg want "$1" 'any(.items[]; .id==$id and .state=="answered" and .reply=="Original." and (.display_reply // .reply)==$want)' <<< "$result" >/dev/null; then
+        if jq -e --arg id "$turn" --arg want "$1" 'any(.items[]; .id==$id and .state=="answered" and .reply==$want and (.display_reply // "")=="")' <<< "$result" >/dev/null; then
             python3 - "$db" "$turn" <<'CHECK'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
@@ -65,21 +68,21 @@ CHECK
         if jq -e 'any(.items[]; .state=="failed")' <<< "$result" >/dev/null; then break; fi
         sleep .1
     done
-    echo "$result" >&2; return 1
+    echo "Work reply did not match the expected fixture result" >&2; return 1
 }
 rev=$(printf '%s' 'Lead with the outcome.' | admin set --expect new | jq -er .revision)
 setpriv --no-new-privs "$server" preferences check --dir "$protected" --db "$db" | jq -e '.text=="Lead with the outcome."' >/dev/null
 if "$server" preferences clear --dir "$protected" --db "$db" --expect "$rev"; then exit 1; fi
 start --expression-preferences-dir "$protected"
-ask 'Lead with the outcome.'
+ask 'Outcome first.'
 rev=$(printf '%s' 'Lead with the risk.' | admin set --expect "$rev" | jq -er .revision)
-ask 'Lead with the risk.'
+ask 'Risk first.'
 stop
 start
 ask 'Original.'
 stop
 start --expression-preferences-dir "$protected"
-ask 'Lead with the risk.'
+ask 'Risk first.'
 admin clear --expect "$rev" | jq -e '.text==""' >/dev/null
 ask 'Original.'
 echo 'Protected host CLI and fresh Work conversations passed.'

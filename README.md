@@ -167,7 +167,9 @@ To check a backup, start the server with `--db` pointing at a copy of the backup
 
 ## Work reply preferences
 
-The host administrator can publish one page of Markdown about how to present Work answers. On a new Work, **询问 Manager** answers normally, then makes one optional tool-free wording pass. The current question takes priority. Only the Work display gets this version. Conversation history, decisions, model selection and execution use the original answer. Successful read-only Work answers are excluded from the group digest. Chat messages never update the preference file.
+The host administrator can publish one page of Markdown about how to present Work answers. For a read-only **询问 Manager** question on a Work, the Manager receives the current non-sensitive wording preference alongside the question and answers in one model call. The question takes priority. A preference grants no authority to dispatch or approve work. Successful read-only answers stay out of the group digest. If the Manager asks for clarification using a preference, the group reminder points to the question on the Work card. Chat messages never update the preference file.
+
+本 Memory 仅供 PMC Manager 调整答复风格，Worker 不作执行指令。
 
 Enable this only on a host where the existing runtimes cannot administer PMC or write to its preferences store. Use a separate root-owned directory per workspace, readable by the existing server group. The path must be absolute, free of symbolic links and have root-owned ancestors protected against runtime writes. On macOS use the physical path under `/private/etc`. The server must already run without root privileges. Running these commands as the administrator requires no change to Manager or Worker identities.
 
@@ -184,9 +186,9 @@ printf '%s\n' 'Lead with the conclusion and then give the evidence.' |
 
 Run `pmc-server preferences check --db "$db" --dir "$prefs"` as the existing service account, then add `--expression-preferences-dir "$prefs"` to the usual server command and restart once. Future questions read the current publication automatically. Use the revision from `show` with `set --expect REV` to revise or `clear --expect REV` to forget it. A stale revision fails. Published text is limited to 8 KiB. Store wording preferences only.
 
-The check verifies the server's file access. A full-access child running under the same account can read what its parent can read. If runners must be unable to read these files, the existing runner sandbox must hide this directory. Leave the feature off on a shared unrestricted host, or if a runner can elevate, change the service binary or alter startup options. A failed read or wording pass falls back to the original answer.
+The check verifies the server's file access. A full-access child running under the same account can read what its parent can read. If runners must be unable to read these files, the existing runner sandbox must hide this directory. Leave the feature off on a shared unrestricted host, or if a runner can elevate, change the service binary or alter startup options. If the preference cannot be read, the Manager answers normally.
 
-To roll back, remove the flag and restart this version. Original answers reappear and the publication is preserved. Back up the protected directory separately from the SQLite backup. Files are keyed by the physical database path; for a relocated workspace, read the saved text and republish for the new path. This release appends a display column. An older binary requires a compatible pre-upgrade database backup.
+To roll back, remove the flag and restart this version. Future answers use the normal prompt. Previously saved answers and the publication are preserved. Back up the protected directory separately from the SQLite backup. Files are keyed by the physical database path; for a relocated workspace, read the saved text and republish for the new path.
 
 ## Project follow-up drafts
 

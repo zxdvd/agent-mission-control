@@ -166,6 +166,7 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "chat_context_unavailable", "Manager could not load the conversation context."))
 	}
+	input.ExpressionPreference = s.workReplyPreference(input.Message)
 	decision, err := s.config.Reasoner.Decide(reasonCtx, input)
 	if ctx.Err() != nil {
 		return true, ctx.Err()
@@ -182,6 +183,7 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
 	}
 	if current.Request.DetailWorkID != "" {
+		decision.cardOnlyClarification = input.ExpressionPreference != "" && decision.Kind == ClarifyDecision
 		decision = workDetailDecision(current.Request, decision)
 	} else if requestsArtifactWork(input) && observationOnly.MatchString(input.Message.Text) {
 		current.focus = input.CurrentFocus
@@ -199,7 +201,6 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 			return true, s.finishHandoff(ctx, current, ActionReceipt{Name: "secure_settings", Form: requestSecureForm(Request{Text: field})})
 		}
 	}
-	decision.displayReply = s.displayReply(reasonCtx, input.Message, decision)
 	if err := s.finish(ctx, current, input, decision); err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "action_failed", "The conversation action could not be saved."))
 	}
@@ -298,9 +299,14 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 			}
 			focusJSON = string(raw)
 		}
+		var displayReply string
+		if decision.cardOnlyClarification {
+			// Group digests include clarifications. Keep the model’s wording on the Work card.
+			displayReply, reply = reply, "请在原工作详情查看 Manager 的追问。"
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state=?,reply=?,display_reply=?,decision=?,disposition=?,
 			focus_json=?,project_id=NULLIF(?,''),work_id=?,run_id=?,blocking_run_id=?,updated_at=? WHERE id=? AND state='thinking' AND attempt=?`,
-			state, reply, decision.displayReply, kind, links.Disposition, focusJSON, links.ProjectID, links.WorkID,
+			state, reply, displayReply, kind, links.Disposition, focusJSON, links.ProjectID, links.WorkID,
 			links.RunID, links.BlockingRunID, now(), current.TurnID, current.Attempt)
 		return struct{}{}, err
 	})

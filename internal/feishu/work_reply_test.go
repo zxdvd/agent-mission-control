@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +25,17 @@ func TestWorkQuestionStaysOnCard(t *testing.T) {
 	work := call(t, router, "POST", "/work", map[string]string{"title": "Fixture"}, 201)["id"].(string)
 	// Identical wording for all three entry points, including an action-sounding answer.
 	const answer = "已完成核对，需要人工确认"
-	chat := managerchat.New(db, managerchat.Config{Reasoner: digestReasoner(func(in managerchat.ReasoningInput) managerchat.Decision {
+	const preference = "Synthetic style marker"
+	var published atomic.Bool
+	chat := managerchat.New(db, managerchat.Config{ExpressionPreferences: func() string {
+		if published.Load() {
+			return preference
+		}
+		return ""
+	}, Reasoner: digestReasoner(func(in managerchat.ReasoningInput) managerchat.Decision {
+		if in.Message.RequestID == "styled-clarification" {
+			return managerchat.Decision{Kind: managerchat.ClarifyDecision, Reply: "请确认样本。 " + in.ExpressionPreference}
+		}
 		if in.Message.RequestID == "work-failure" {
 			return managerchat.Decision{Kind: managerchat.ReplyDecision}
 		}
@@ -47,14 +58,20 @@ func TestWorkQuestionStaysOnCard(t *testing.T) {
 		{"work-execution-request", work, "answered", answer, true, true},
 		{"work-clarification", work, "answered", answer, false, true},
 		{"work-failure", work, "failed", "Manager 对话失败", false, true},
+		{"styled-clarification", work, "answered", "请在原工作详情查看 Manager 的追问。", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			published.Store(tc.name == "styled-clarification")
 			receipt := call(t, router, "POST", "/manager/chat/messages", managerchat.Request{RequestID: tc.name, DetailWorkID: tc.detail, AllowDispatch: tc.allow, Text: "请核对"}, 202)
 			id := receipt["id"].(string)
 			wait(t, func() bool {
 				return call(t, router, "GET", "/manager/chat/messages/"+id, nil, 200)["state"] == tc.state
 			})
-			if tc.state == "answered" && call(t, router, "GET", "/manager/chat/messages/"+id, nil, 200)["reply"] != answer {
+			if tc.name == "styled-clarification" {
+				if call(t, router, "GET", "/manager/chat/messages/"+id, nil, 200)["reply"] != "请确认样本。 "+preference {
+					t.Fatal("missing clarification in conversation history")
+				}
+			} else if tc.state == "answered" && call(t, router, "GET", "/manager/chat/messages/"+id, nil, 200)["reply"] != answer {
 				t.Fatal("missing saved answer")
 			}
 			var pending bool
@@ -69,7 +86,7 @@ func TestWorkQuestionStaysOnCard(t *testing.T) {
 			tickDigest(t, bridge, at)
 			sent := wire.recorded("group")[before:]
 			if tc.notify {
-				if len(sent) != 1 || !strings.Contains(sent[0].text, tc.wantText) {
+				if len(sent) != 1 || !strings.Contains(sent[0].text, tc.wantText) || strings.Contains(sent[0].text, preference) {
 					t.Fatalf("missing original reply: %+v", sent)
 				}
 			} else if len(sent) != 0 {

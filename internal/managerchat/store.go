@@ -64,7 +64,9 @@ const DisplayReplyMigration = `-- +goose Up
 ALTER TABLE manager_chat_turns ADD COLUMN display_reply TEXT NOT NULL DEFAULT '';
 `
 
-const turnPrefix = `SELECT t.sequence,t.attempt,t.id,t.request_id,t.text,t.state,t.reply,`
+// A styled clarification keeps its full question for the conversation; t.reply is the group reminder.
+const conversationReply = `CASE WHEN t.decision='clarify' AND t.display_reply<>'' THEN t.display_reply ELSE t.reply END`
+const turnPrefix = `SELECT t.sequence,t.attempt,t.id,t.request_id,t.text,t.state,` + conversationReply + ","
 const turnFields = turnPrefix + "''" + turnSuffix
 const detailDisplayFields = turnPrefix + "t.display_reply" + turnSuffix
 const turnSuffix = `,t.decision,
