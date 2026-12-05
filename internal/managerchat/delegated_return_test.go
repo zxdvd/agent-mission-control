@@ -11,11 +11,8 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
-// The fake native harness persists just its session identity. Only the resumed
-// Manager can read the result reference and decide what to record on the Work.
-func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
-	db, router := actionFixture(t)
-	root, start := chatWorkerFixture(t, db)
+func installDelegatingDSH(t *testing.T, root string) {
+	t.Helper()
 	dsh := filepath.Join(root, "dsh")
 	const harness = `#!/bin/sh
 set -eu
@@ -37,6 +34,14 @@ printf '{"type":"final","sessionId":"%s","reason":{"kind":"completed"}}\n' "$nat
 		t.Fatal(err)
 	}
 	t.Setenv("PMC_DSH_BIN", dsh)
+}
+
+// The fake native harness persists just its session identity. Only the resumed
+// Manager can read the result reference and decide what to record on the Work.
+func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
+	db, router := actionFixture(t)
+	root, start := chatWorkerFixture(t, db)
+	installDelegatingDSH(t, root)
 	start()
 	call := func(method, path, body, token string, status int) map[string]any {
 		return actionJSON(t, router, method, path, body, token, status)
@@ -129,5 +134,102 @@ printf '{"type":"final","sessionId":"%s","reason":{"kind":"completed"}}\n' "$nat
 	settle(successor, managerToken, "Recorded the next step")
 	if len(pending()) != 2 || len(runs(work)) != 2 || len(runs("audit")) != 2 {
 		t.Fatal("unexpected repeat dispatch or return")
+	}
+}
+
+func TestProjectManagerReceivesConfirmedWorkerFailureOnce(t *testing.T) {
+	db, router := actionFixture(t)
+	root, start := chatWorkerFixture(t, db)
+	installDelegatingDSH(t, root)
+	// Let two observers read the same confirmed exit before either can record it.
+	hc := filepath.Join(root, "hc-failure")
+	const observer = `#!/bin/sh
+if [ "$1" = get ] && [ -f "$CHAT_FIXTURE_DIR/failed-$3" ]; then
+  touch "$CHAT_FIXTURE_DIR/observed-$$"
+  while [ ! -f "$CHAT_FIXTURE_DIR/release" ]; do sleep 0.05; done
+  printf '{"address":"%s","state":"finished","exit_code":17,"reason":"untrusted terminal text"}\n' "$3"
+  exit 0
+fi
+exec "$CHAT_FIXTURE_DIR/hc" "$@"
+`
+	if err := os.WriteFile(hc, []byte(observer), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_HC_BIN", hc)
+	start()
+	call := func(method, path, body, token string, status int) map[string]any {
+		return actionJSON(t, router, method, path, body, token, status)
+	}
+	project := call("POST", "/missions", `{"kind":"project","title":"Audit"}`, "", 201)["id"].(string)
+	work := call("POST", "/work", fmt.Sprintf(`{"title":"Check samples","mission_id":%q}`, project), "", 201)["id"].(string)
+	parent := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"manager","target":"audit","project_id":%q,"profile":"dsh","prompt":"Delegate the sample check"}`, project), "", 202)["id"].(string)
+	parentToken := waitChatToken(t, root, router, parent)
+	child := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"profile":"codex","prompt":"Check the samples","return_to_manager":true}`, work), parentToken, 202)["id"].(string)
+	childToken := waitChatToken(t, root, router, child)
+	input := call("GET", "/context", "", childToken, 200)["inputs"].([]any)[0].(map[string]any)["id"]
+	status := func(id string) map[string]any { return call("GET", "/runs/"+id, "", "", 200) }
+	call("POST", "/checkpoint", `{"summary":"Delegated the sample check"}`, parentToken, 200)
+	fixtureMarker(t, root, "natural-t-"+strings.ToLower(parent))
+	waitAction(t, func() bool { return status(parent)["status"] == "finished" })
+	fixtureMarker(t, root, "unknown-t-"+strings.ToLower(child))
+	waitAction(t, func() bool { return status(child)["status"] == "unknown" })
+	pending := func() []any { return call("GET", "/pending?target=audit&state=all", "", "", 200)["items"].([]any) }
+	if len(pending()) != 1 {
+		t.Fatal("unconfirmed exit woke the Manager")
+	}
+	fixtureMarker(t, root, "failed-t-"+strings.ToLower(child))
+	observed := func() int {
+		names, err := filepath.Glob(filepath.Join(root, "observed-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(names)
+	}
+	waitAction(t, func() bool { return observed() == 1 })
+	start()
+	waitAction(t, func() bool { return observed() >= 2 })
+	fixtureMarker(t, root, "release")
+	waitAction(t, func() bool { return status(child)["status"] == "failed" })
+	if got := len(pending()); got != 2 {
+		t.Fatalf("after confirmed exit, got %d Manager inputs including the original, want 2", got)
+	}
+	var resumed string
+	waitAction(t, func() bool {
+		for _, item := range call("GET", "/runs?target=audit", "", "", 200)["items"].([]any) {
+			r := item.(map[string]any)
+			if r["status"] == "running" && r["id"] != parent {
+				resumed = r["id"].(string)
+				return true
+			}
+		}
+		return false
+	})
+	token := waitChatToken(t, root, router, resumed)
+	ctx := call("GET", "/context", "", token, 200)
+	inputs := ctx["inputs"].([]any)
+	if len(inputs) != 1 || ctx["run"].(map[string]any)["session_id"] != status(parent)["session_id"] {
+		t.Fatalf("wrong resumed Manager: %v", ctx["run"])
+	}
+	receipt := inputs[0].(map[string]any)["payload"].(map[string]any)
+	failed := status(child)
+	if receipt["delegated_input_id"] != input || receipt["child_run_id"] != child || receipt["child_attempt"] != failed["attempt"] || receipt["work_id"] != work || receipt["parent_run_id"] != parent {
+		t.Fatalf("wrong failure reference: %v", receipt)
+	}
+	failure := receipt["failure"].(map[string]any)
+	if failure["needs_review"] != true || failure["ended_at"] != failed["ended_at"] || failure["reason"] != failed["error"] || !strings.Contains(failed["error"].(string), "(exit 17)") {
+		t.Fatalf("missing recorded failure facts: %v", failure)
+	}
+	envelope, _ := json.Marshal(ctx)
+	if strings.Contains(string(envelope), "untrusted terminal text") {
+		t.Fatal("raw terminal text reached Manager context")
+	}
+	note := call("POST", "/updates", fmt.Sprintf(`{"kind":"progress","target_type":"work","target_id":%q,"summary":"Inspect one saved sample before expanding the check"}`, receipt["work_id"]), token, 201)
+	notes := call("GET", "/updates?target_type=work&target_id="+work+"&kind=progress", "", "", 200)["items"].([]any)
+	if len(notes) != 1 || notes[0].(map[string]any)["id"] != note["id"] {
+		t.Fatalf("missing narrower next step on original Work: %v", notes)
+	}
+	failed = status(child)
+	if failed["status"] != "failed" || failed["needs_review"] != true || failed["ended_at"] == "" || len(call("GET", "/runs?target="+work, "", "", 200)["items"].([]any)) != 1 || len(pending()) != 2 {
+		t.Fatalf("unexpected retry, reconciliation or repeated delivery: %v", failed)
 	}
 }

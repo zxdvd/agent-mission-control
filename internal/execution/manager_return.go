@@ -27,10 +27,17 @@ type manualDispatch struct {
 
 type managerResult struct {
 	managerReturn
-	Native       string `json:"parent_native_id"`
-	Input        string `json:"delegated_input_id"`
-	Child        string `json:"child_run_id"`
-	ChildAttempt int    `json:"child_attempt"`
+	Native       string          `json:"parent_native_id"`
+	Input        string          `json:"delegated_input_id"`
+	Child        string          `json:"child_run_id"`
+	ChildAttempt int             `json:"child_attempt"`
+	Failure      *managerFailure `json:"failure,omitempty"`
+}
+
+type managerFailure struct {
+	EndedAt     string `json:"ended_at"`
+	NeedsReview bool   `json:"needs_review"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 func requestedReturn(ctx context.Context, tx *sql.Tx, d Dispatch, authority modelAuthority) (*managerReturn, error) {
@@ -91,7 +98,25 @@ func (ref managerReturn) destination(ctx context.Context, tx *sql.Tx) (Run, stri
 	return parent, session.NativeID, nil
 }
 
-func queueManagerResult(ctx context.Context, tx *sql.Tx, child Run, p Pending, now string) error {
+// Failed inputs stay claimed for reconciliation. Only report this attempt's
+// still-owned delegations, excluding any it explicitly left unprocessed.
+func queueFailedDelegations(ctx context.Context, tx *sql.Tx, child Run, failure managerFailure) error {
+	pending, err := scanList(ctx, tx, "SELECT "+pendingColumns+pendingJoin+`
+		JOIN run_inputs i ON i.pending_id=p.id WHERE i.run_id=? AND p.state='claimed' AND NOT e.retired
+		AND e.kind='manual' AND json_type(e.payload,'$.manager_return')='object'
+		AND NOT EXISTS (SELECT 1 FROM json_each(NULLIF(?,''),'$.unprocessed') WHERE value=p.id)`, scanPending, child.ID, string(child.Checkpoint))
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if err := queueManagerResult(ctx, tx, child, p, &failure, failure.EndedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func queueManagerResult(ctx context.Context, tx *sql.Tx, child Run, p Pending, failure *managerFailure, now string) error {
 	if p.Kind != "manual" || child.Role != "worker" || child.TargetKind != "work" || p.TargetKind != "work" || child.Target != p.Target || child.scope != p.scope {
 		return nil
 	}
@@ -108,13 +133,20 @@ func queueManagerResult(ctx context.Context, tx *sql.Tx, child Run, p Pending, n
 	if err != nil || native == "" {
 		return err
 	}
-	result := managerResult{managerReturn: *manual.Return, Native: native, Input: p.ID, Child: child.ID, ChildAttempt: child.Attempt}
-	event, created, err := insertEvent(ctx, tx, "manager-result:"+p.ID, managerResultInput, "", marshal(result), true, now)
+	result := managerResult{managerReturn: *manual.Return, Native: native, Input: p.ID, Child: child.ID, ChildAttempt: child.Attempt, Failure: failure}
+	key := "manager-result:" + p.ID
+	d := parent.Dispatch
+	if failure == nil {
+		d.Prompt = fmt.Sprintf("Your delegated input %s was handled on Work %s. Read the checkpoint of Worker Run %s (attempt %d) and record the next step on that Work within the original assignment.", p.ID, p.Target, child.ID, child.Attempt)
+	} else {
+		// An explicitly reconciled retry may later return a successful result for this input.
+		key += fmt.Sprintf(":failed:%s:%d", child.ID, child.Attempt)
+		d.Prompt = fmt.Sprintf("Worker Run %s (attempt %d) ended unsuccessfully while assigned input %s on Work %s. Review the failure receipt and decide the next step within the original assignment.", child.ID, child.Attempt, p.ID, p.Target)
+	}
+	event, created, err := insertEvent(ctx, tx, key, managerResultInput, "", marshal(result), true, now)
 	if err != nil || !created {
 		return err
 	}
-	d := parent.Dispatch
-	d.Prompt = fmt.Sprintf("Your delegated input %s was handled on Work %s. Read the checkpoint of Worker Run %s (attempt %d) and record the next step on that Work within the original assignment.", p.ID, p.Target, child.ID, child.Attempt)
 	_, err = enqueue(ctx, tx, d, parent.scope, event, "", 0, "", now)
 	return err
 }

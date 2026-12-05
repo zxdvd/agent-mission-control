@@ -604,8 +604,15 @@ func recordRunFailure(ctx context.Context, tx *sql.Tx, r Run, reason string, evi
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,error=?,needs_review=?,slot=?,ended_at=?,updated_at=? WHERE id=?", status, reason, !neverLaunched, slot, ended, now, r.ID); err != nil {
+	needsReview := !neverLaunched
+	if _, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,error=?,needs_review=?,slot=?,ended_at=?,updated_at=? WHERE id=?", status, reason, needsReview, slot, ended, now, r.ID); err != nil {
 		return err
+	}
+	if evidence == processEnded && r.Role == "worker" && r.TargetKind == "work" {
+		failure := managerFailure{EndedAt: ended, NeedsReview: needsReview, Reason: WorkerFailureReason(reason)}
+		if err := queueFailedDelegations(ctx, tx, r, failure); err != nil {
+			return err
+		}
 	}
 	return platform.Activity(ctx, tx, "run."+status, r.ID, reason)
 }
@@ -845,7 +852,7 @@ func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, start
 			return err
 		}
 		if state == "handled" && p.State == "claimed" && !p.retired {
-			if err := queueManagerResult(ctx, tx, r, p, now); err != nil {
+			if err := queueManagerResult(ctx, tx, r, p, nil, now); err != nil {
 				return err
 			}
 		}
