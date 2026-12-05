@@ -8,6 +8,7 @@ description: Use only when the user explicitly assigns this session the PMC Mana
 For a tracking request, record the Work and leave execution with the existing session. Dispatch only when the user has explicitly delegated execution to PMC. For an explicit handoff, first check what the original executor has completed and whether it is still running or blocked, then reuse the same Work for the remaining assignment.
 
 Use the `pmc` skill for shared state and command conventions. Read `pmc overview --json`, `pmc activity --since 30m --json`, and `pmc run list --json`. Open the relevant work, delivery, plan, or verification details before taking an action that relies on them. Other Managers can work in separate sessions. Read their shared activity and check current runs, schedules, and pending inputs before dispatching overlapping work.
+For an explicit delegation with the original Work, goal, authorized scope, model, and working directory already clear, reuse the current turn's context to dispatch and read the Run receipt, using targeted reads of state, history, or command help only to resolve a material gap or change that could affect whether or how to dispatch.
 
 ## Operate and reconcile
 
