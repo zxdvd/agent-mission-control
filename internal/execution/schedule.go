@@ -216,6 +216,20 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 			return s, conflict("schedule revision has changed")
 		}
 	}
+	if c.modelAuthority.runID != "" && (c.After != nil || c.At != nil || c.Every != nil || c.Cron != nil || (c.State != nil && *c.State == "active")) {
+		if err := preventDelegationCheckFollowup(ctx, tx, c.modelAuthority.runID); err != nil {
+			return s, err
+		}
+	}
+	if !created && (c.Every != nil || c.Cron != nil) {
+		scope, err := delegationCheckScope(ctx, tx, s.ID)
+		if err != nil {
+			return s, err
+		}
+		if scope != "" {
+			return s, invalid("a delegation check must be one-time")
+		}
+	}
 	initial := s
 	var changed bool
 	var err error
@@ -332,7 +346,16 @@ func dispatchSchedule(ctx context.Context, tx *sql.Tx, s Schedule, now time.Time
 		return err
 	}
 	key := fmt.Sprintf("schedule:%s:%d:%s", s.ID, s.Revision, s.NextDueAt)
-	event, created, err := insertEvent(ctx, tx, key, "schedule.due", "", marshal(map[string]any{"schedule_id": s.ID, "planned_at": s.NextDueAt, "missed": missed, "coalesced": queued != 0, "instruction": s.Prompt, "skill": s.Skill}), true, nowText)
+	kind := "schedule.due"
+	checkScope, err := delegationCheckScope(ctx, tx, s.ID)
+	if err != nil {
+		return err
+	}
+	if checkScope != "" {
+		kind = delegationCheckInput
+		s.Prompt, s.Skill = delegationCheckPrompt, ""
+	}
+	event, created, err := insertEvent(ctx, tx, key, kind, "", marshal(map[string]any{"schedule_id": s.ID, "planned_at": s.NextDueAt, "missed": missed, "coalesced": queued != 0, "instruction": s.Prompt, "skill": s.Skill}), true, nowText)
 	if err != nil {
 		return err
 	}
@@ -356,8 +379,18 @@ func dispatchSchedule(ctx context.Context, tx *sql.Tx, s Schedule, now time.Time
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err = enqueue(ctx, tx, d, scope, event, s.ID, s.Revision, "", nowText); err != nil {
+		if checkScope != "" {
+			scope = checkScope
+		}
+		pending, err := enqueue(ctx, tx, d, scope, event, s.ID, s.Revision, "", nowText)
+		if err != nil {
 			return err
+		}
+		if checkScope != "" {
+			_, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='handled' WHERE id=? AND NOT EXISTS (SELECT 1`+outstandingDelegations+`)`, pending, "delegation-check:"+s.ID, scope, managerResultInput)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE schedules SET next_due_at=?,state=?,last_dispatch_at=?,updated_at=? WHERE id=?", next, state, nowText, nowText, s.ID); err != nil {

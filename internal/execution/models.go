@@ -120,6 +120,8 @@ type checkpoint struct {
 	Immediate    bool     `json:"immediate,omitempty"`
 	Unprocessed  []string `json:"unprocessed,omitempty"`
 	Replace      bool     `json:"replace,omitempty"`
+
+	CheckDelegations bool `json:"check_delegations,omitempty"`
 }
 
 const timestamp = "2006-01-02T15:04:05.000000000Z"

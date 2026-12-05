@@ -311,6 +311,11 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 				return prior, err
 			}
 		}
+		if authority.runID != "" {
+			if err := preventDelegationCheckFollowup(ctx, tx, authority.runID); err != nil {
+				return Run{}, err
+			}
+		}
 		d, err = prepareDispatch(ctx, tx, request, authority, false)
 		if err != nil {
 			return Run{}, err

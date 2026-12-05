@@ -24,6 +24,12 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 	if noWorkFollowup && (cp.Next != "" || cp.Immediate || cp.After != "" || len(cp.Unprocessed) != 0) {
 		return Run{}, invalid("work_followup none conflicts with continuation instructions or unprocessed inputs")
 	}
+	if cp.CheckDelegations {
+		if cp.After == "" || cp.Next != "" {
+			return Run{}, invalid("use check_delegations with after and without next")
+		}
+		cp.Next = delegationCheckPrompt
+	}
 	if cp.Immediate && cp.After != "" {
 		return Run{}, invalid("choose immediate or after")
 	}
@@ -48,6 +54,11 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		}
 		if len(r.Checkpoint) != 0 && !replace {
 			return Run{}, conflict("checkpoint already exists; use replace to amend it")
+		}
+		if cp.Immediate || cp.After != "" || len(cp.Unprocessed) > 0 {
+			if err := preventDelegationCheckFollowup(ctx, tx, r.ID); err != nil {
+				return Run{}, err
+			}
 		}
 		writeContinuation := true
 		if noWorkFollowup {
@@ -141,6 +152,11 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 				return Run{}, err
 			}
 			scheduleID = schedule.ID
+			if cp.CheckDelegations {
+				if err := armDelegationCheck(ctx, tx, r, scheduleID, nowText); err != nil {
+					return Run{}, err
+				}
+			}
 		}
 		if cp.Immediate {
 			d := r.Dispatch

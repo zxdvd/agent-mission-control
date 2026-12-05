@@ -23,7 +23,7 @@ const (
 const chatInputKindsSQL = "('" + chatWorkInput + "','" + chatRevisionInput + "')"
 
 func isDistinctInput(kind string) bool {
-	return kind == managerResultInput || kind == channelInput || kind == chatWorkInput || kind == chatRevisionInput
+	return kind == delegationCheckInput || kind == managerResultInput || kind == channelInput || kind == chatWorkInput || kind == chatRevisionInput
 }
 
 const ownsChatInputSQL = `EXISTS(SELECT 1 FROM pending_events p JOIN events e ON e.id=p.event_id

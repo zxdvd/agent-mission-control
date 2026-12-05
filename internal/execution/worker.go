@@ -55,7 +55,10 @@ var pendingScopeFree = `NOT EXISTS (SELECT 1 FROM runs r WHERE ` + blocksScopeOn
         OR (p.session_id<>'' AND r.session_id=p.session_id) OR ` + activeArtifactRun + ` OR ` +
 	managerFamilyBlock("p.target_kind", "p.target", "p.scope") + `)
     AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
-    AND NOT ` + revokedInputBlock
+    AND NOT ` + revokedInputBlock + `
+	AND (e.kind<>'` + delegationCheckInput + `' OR NOT EXISTS (SELECT 1 FROM pending_events received
+		JOIN events re ON re.id=received.event_id WHERE received.scope=p.scope AND received.session_id=p.session_id
+		AND received.state='queued' AND NOT re.retired AND re.kind='` + managerResultInput + `'))`
 
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput
@@ -278,11 +281,16 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			return empty, err
 		}
 		valid, err := validInput(ctx, tx, live)
-		if err == nil && !valid && live.kind == managerResultInput {
+		if err == nil && !valid && (live.kind == managerResultInput || live.kind == delegationCheckInput) {
 			_, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=? AND state='queued'", nowStamp(), live.id)
 		}
 		if err != nil || !valid {
 			return empty, err
+		}
+		if live.kind == delegationCheckInput {
+			if ready, err := prepareDelegationCheck(ctx, tx, &live); err != nil || !ready {
+				return empty, err
+			}
 		}
 		if isMergeInput(live.kind) {
 			slot, err := availableSlot(ctx, tx, cfg, live.Dispatch)
@@ -399,10 +407,10 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
             AND COALESCE(NULLIF(p.cwd,''),?)=?
             AND p.model_selection=?
             AND (p.preferred_run='' OR p.preferred_run=? OR p.id=?)
-            AND e.kind NOT IN `+mergeInputKindsSQL+` AND (p.id=? OR (e.kind<>? AND e.kind<>? AND e.kind NOT IN `+chatInputKindsSQL+` AND ?=0))
+            AND e.kind NOT IN `+mergeInputKindsSQL+` AND (p.id=? OR (e.kind NOT IN (?,?,?) AND e.kind NOT IN `+chatInputKindsSQL+` AND ?=0))
             AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+blocksScopeOnThisHost+` AND `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT `+revokedInputBlock+`
-          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, managerResultInput, isDistinctInput(live.kind))
+          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, managerResultInput, delegationCheckInput, isDistinctInput(live.kind))
 		if err != nil {
 			return empty, err
 		}
