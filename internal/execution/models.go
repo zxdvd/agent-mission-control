@@ -114,7 +114,7 @@ type Session struct {
 
 type checkpoint struct {
 	Summary      string   `json:"summary"`
-	Next         string   `json:"next,omitempty"`
+	Next         *string  `json:"next,omitempty"`
 	WorkFollowup string   `json:"work_followup,omitempty"`
 	After        string   `json:"after,omitempty"`
 	Immediate    bool     `json:"immediate,omitempty"`

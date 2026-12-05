@@ -109,11 +109,15 @@ func runMergeFollowup(ctx context.Context, tx *sql.Tx, input queuedInput, gerrit
 	}
 	id := platform.ID("R")
 	ended := nowStamp()
+	cp := checkpoint{Summary: summary}
+	if receipt.next != "" {
+		cp.Next = &receipt.next
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO runs
 		(id,target_kind,target,scope,role,profile,prompt,status,attempt,requested_at,started_at,ended_at,created_at,updated_at,checkpoint)
 		VALUES(?,'work',?,?,'worker',?,?,'finished',1,(SELECT created_at FROM pending_events WHERE id=?),?,?,?,?,?)`,
 		id, input.Target, input.scope, platform.MergeCheckProfile, prompt, input.id,
-		started, ended, started, ended, marshal(checkpoint{Summary: summary, Next: receipt.next}))
+		started, ended, started, ended, marshal(cp))
 	if err != nil {
 		return err
 	}

@@ -398,7 +398,7 @@ func TestSteeredInstructionsRemainAfterCheckpointWithoutNext(t *testing.T) {
 		return actionJSON(t, router, "GET", "/runs/"+revised.RunID, "", "", 200)["status"] == "finished"
 	})
 	work := actionJSON(t, router, "GET", "/work/"+original.WorkID, "", "", 200)
-	if work["context_md"] != scope || work["continuation_md"] != "" {
+	if work["context_md"] != scope || work["continuation_md"] != scope {
 		t.Fatalf("checkpoint erased the effective revised scope: %v", work)
 	}
 	input.TurnID, input.CurrentRunID = "durable-continue", revised.RunID

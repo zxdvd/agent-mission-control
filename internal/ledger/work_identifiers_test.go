@@ -85,15 +85,7 @@ func TestWorkIdentifiersSurviveEditingAndCheckpoint(t *testing.T) {
 
 func saveWorkIdentifierCheckpoint(t *testing.T, db *sql.DB, app http.Handler, work, next string) {
 	t.Helper()
-	run := request(t, app, "POST", "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"prompt":"核对当前接续"}`, work), 202)["id"].(string)
-	token := executionchannel.ContextHash(run)
-	hash := executionchannel.ContextHash(token)
-	if _, err := db.ExecContext(t.Context(), "UPDATE runs SET status='running',attempt=1,context_hash=? WHERE id=?", hash, run); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(t.Context(), "INSERT INTO run_contexts(hash,run_id,attempt) VALUES(?,?,1)", hash, run); err != nil {
-		t.Fatal(err)
-	}
+	_, token := startWorkCheckpointRun(t, db, app, work)
 	checkpoint := fmt.Sprintf(`{"summary":"现场验证已完成","next":%q}`, next)
 	req := httptest.NewRequest("POST", "/checkpoint", strings.NewReader(checkpoint))
 	req.Header.Set(execution.Header, token)
@@ -102,6 +94,20 @@ func saveWorkIdentifierCheckpoint(t *testing.T, db *sql.DB, app http.Handler, wo
 	if result.Code != 200 {
 		t.Fatalf("checkpoint failed: %d %s", result.Code, result.Body)
 	}
+}
+
+func startWorkCheckpointRun(t *testing.T, db *sql.DB, app http.Handler, work string) (run, token string) {
+	t.Helper()
+	run = request(t, app, "POST", "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"prompt":"核对当前接续"}`, work), 202)["id"].(string)
+	token = executionchannel.ContextHash(run)
+	hash := executionchannel.ContextHash(token)
+	if _, err := db.ExecContext(t.Context(), "UPDATE runs SET status='running',attempt=1,context_hash=? WHERE id=?", hash, run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO run_contexts(hash,run_id,attempt) VALUES(?,?,1)", hash, run); err != nil {
+		t.Fatal(err)
+	}
+	return run, token
 }
 
 func TestWorkIdentifierUpgradeKeepsOnlyRecordedReferences(t *testing.T) {

@@ -13,7 +13,11 @@ import (
 
 func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint) (Run, error) {
 	cp.Summary = strings.TrimSpace(cp.Summary)
-	cp.Next = strings.TrimSpace(cp.Next)
+	var next string
+	if cp.Next != nil {
+		next = strings.TrimSpace(*cp.Next)
+		cp.Next = &next
+	}
 	if cp.Summary == "" {
 		return Run{}, invalid("summary is required")
 	}
@@ -21,19 +25,20 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		return Run{}, invalid("work_followup must be none or omitted")
 	}
 	noWorkFollowup := cp.WorkFollowup == "none"
-	if noWorkFollowup && (cp.Next != "" || cp.Immediate || cp.After != "" || len(cp.Unprocessed) != 0) {
+	if noWorkFollowup && (next != "" || cp.Immediate || cp.After != "" || len(cp.Unprocessed) != 0) {
 		return Run{}, invalid("work_followup none conflicts with continuation instructions or unprocessed inputs")
 	}
 	if cp.CheckDelegations {
-		if cp.After == "" || cp.Next != "" {
+		if cp.After == "" || next != "" {
 			return Run{}, invalid("use check_delegations with after and without next")
 		}
-		cp.Next = delegationCheckPrompt
+		next = delegationCheckPrompt
+		cp.Next = &next
 	}
 	if cp.Immediate && cp.After != "" {
 		return Run{}, invalid("choose immediate or after")
 	}
-	if (cp.Immediate || cp.After != "") && cp.Next == "" {
+	if (cp.Immediate || cp.After != "") && next == "" {
 		return Run{}, invalid("an execution arrangement requires next instructions")
 	}
 	slices.Sort(cp.Unprocessed)
@@ -60,7 +65,8 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 				return Run{}, err
 			}
 		}
-		writeContinuation := true
+		workID, workScoped := strings.CutPrefix(r.scope, "work:")
+		writeContinuation := !workScoped || cp.Next != nil
 		if noWorkFollowup {
 			if r.Role != "worker" || r.TargetKind != "work" || r.scope != "work:"+r.Target {
 				return Run{}, invalid("work_followup requires a Worker directly assigned to the Work")
@@ -147,7 +153,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		}
 		if cp.After != "" {
 			role, kind, target, session, profile, cwd := r.Role, r.TargetKind, r.Target, r.SessionID, r.Profile, r.CWD
-			schedule, err := upsertSchedule(ctx, tx, "", scheduleChange{TargetKind: &kind, Target: &target, ProjectID: &r.ProjectID, Role: &role, Profile: &profile, SessionID: &session, CWD: &cwd, Prompt: &cp.Next, After: &cp.After, modelFromRun: r.ModelSelection}, now)
+			schedule, err := upsertSchedule(ctx, tx, "", scheduleChange{TargetKind: &kind, Target: &target, ProjectID: &r.ProjectID, Role: &role, Profile: &profile, SessionID: &session, CWD: &cwd, Prompt: &next, After: &cp.After, modelFromRun: r.ModelSelection}, now)
 			if err != nil {
 				return Run{}, err
 			}
@@ -160,8 +166,8 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		}
 		if cp.Immediate {
 			d := r.Dispatch
-			d.Prompt = cp.Next
-			event, _, err := insertEvent(ctx, tx, platform.ID("checkpoint:"+r.ID), "run.continuation", "", marshal(map[string]string{"run_id": r.ID, "instruction": cp.Next}), true, nowText)
+			d.Prompt = next
+			event, _, err := insertEvent(ctx, tx, platform.ID("checkpoint:"+r.ID), "run.continuation", "", marshal(map[string]string{"run_id": r.ID, "instruction": next}), true, nowText)
 			if err != nil {
 				return Run{}, err
 			}
@@ -173,12 +179,11 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		// A Work-level receipt leaves independent instructions intact. Replacement
 		// may withdraw an earlier handoff only while this Run still owns it.
 		if writeContinuation {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO continuations(scope,text,run_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET text=excluded.text,run_id=excluded.run_id,updated_at=excluded.updated_at`, continuationScope(r), cp.Next, r.ID, nowText); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO continuations(scope,text,run_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET text=excluded.text,run_id=excluded.run_id,updated_at=excluded.updated_at`, continuationScope(r), next, r.ID, nowText); err != nil {
 				return Run{}, err
 			}
-			if strings.HasPrefix(r.scope, "work:") {
-				workID := strings.TrimPrefix(r.scope, "work:")
-				if _, err := tx.ExecContext(ctx, "UPDATE work_items SET continuation_md=?,revision=revision+1,updated_at=? WHERE id=?", cp.Next, nowText, workID); err != nil {
+			if workScoped {
+				if _, err := tx.ExecContext(ctx, "UPDATE work_items SET continuation_md=?,revision=revision+1,updated_at=? WHERE id=?", next, nowText, workID); err != nil {
 					return Run{}, err
 				}
 				// A negative Work receipt cannot supersede a stage owner's explicit action.
