@@ -12,6 +12,17 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
+func TestProjectFailureInboxSchemaAvoidsJSONOperators(t *testing.T) {
+	db, _, _ := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), managerchat.Config{})
+	var schema string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='manager_project_failure_inbox'`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(schema, "->") {
+		t.Fatal("persisted failure inbox trigger uses a JSON operator that SQLite before 3.38 cannot parse")
+	}
+}
+
 func TestGlobalManagerReceivesEndedProjectFailure(t *testing.T) {
 	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), managerchat.Config{
 		GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts,
