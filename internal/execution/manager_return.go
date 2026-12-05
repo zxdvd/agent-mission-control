@@ -166,3 +166,26 @@ func validManagerResult(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, e
 	parent, native, err := result.destination(ctx, tx)
 	return native == result.Native && parent.scope == p.scope && parent.SessionID == p.SessionID && parent.ProjectID == p.ProjectID && parent.Target == p.Target, err
 }
+
+// The chat inbox consumes this fact in the same transaction. Only the input
+// actually claimed by this Run can identify a returned Work and its Worker.
+func recordProjectManagerFailure(ctx context.Context, tx *sql.Tx, run Run, ended string) error {
+	resultInput, err := optionalString(tx.QueryRowContext(ctx, `SELECT p.id`+pendingJoin+`
+		JOIN run_inputs i ON i.pending_id=p.id WHERE i.run_id=? AND e.kind=?
+		AND p.state='claimed' AND NOT e.retired
+		AND NOT EXISTS (SELECT 1 FROM json_each(NULLIF(?,''),'$.unprocessed') WHERE value=p.id)`,
+		run.ID, managerResultInput, string(run.Checkpoint)))
+	if err != nil {
+		return err
+	}
+	fact := struct {
+		Run         string `json:"run_id"`
+		Attempt     int    `json:"attempt"`
+		Project     string `json:"project_id"`
+		Session     string `json:"session_id"`
+		ResultInput string `json:"result_input_id,omitempty"`
+	}{run.ID, run.Attempt, run.ProjectID, run.SessionID, resultInput}
+	_, _, err = insertEvent(ctx, tx, fmt.Sprintf("project-manager-failure/%s/%d", run.ID, run.Attempt),
+		"manager.project_failed", "", marshal(fact), false, ended)
+	return err
+}

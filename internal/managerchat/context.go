@@ -214,6 +214,7 @@ func retainsWorkAssignment(focus *Reference, workID string) bool {
 }
 
 type conversationFacts struct {
+	ProjectFailure       json.RawMessage    `json:"project_manager_failure,omitempty"`
 	ProjectGroupSample   map[string]any     `json:"project_group_sample,omitempty"`
 	WorkingDirectoryName string             `json:"verified_working_directory_name,omitempty"`
 	ReadAt               string             `json:"read_at"`
@@ -371,6 +372,12 @@ func loadFacts(ctx context.Context, db *sql.DB, input ReasoningInput, read RunRe
 	}
 	defer tx.Rollback()
 	facts := conversationFacts{ReadAt: time.Now().UTC().Format(time.RFC3339Nano), CurrentWorkID: input.CurrentWorkID, CurrentRunID: input.CurrentRunID}
+	if input.Message.isProjectFailure() {
+		facts.ProjectFailure, err = projectFailureFact(ctx, tx, input.Message.RequestID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	facts.WorkingDirectoryName, err = execution.ManagerDirectoryName(ctx, tx, input.Message.ProjectID, input.Message.CWD)
 	if err != nil {
 		return nil, err

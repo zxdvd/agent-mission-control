@@ -622,6 +622,11 @@ func recordRunFailure(ctx context.Context, tx *sql.Tx, r Run, reason string, evi
 			return err
 		}
 	}
+	if evidence == processEnded && r.Role == "manager" && r.TargetKind == "manager" && r.ProjectID != "" && !strings.HasPrefix(r.scope, managerChannelScope) {
+		if err := recordProjectManagerFailure(ctx, tx, r, ended); err != nil {
+			return err
+		}
+	}
 	return platform.Activity(ctx, tx, "run."+status, r.ID, reason)
 }
 

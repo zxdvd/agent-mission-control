@@ -112,6 +112,12 @@ func (s *Service) claim(ctx context.Context) (job, error) {
 func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInput, error) {
 	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request}
 	input, err := transaction(ctx, s.db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (ReasoningInput, error) {
+		if current.Request.isProjectFailure() {
+			// The failed assignment has its own explicit references. An unrelated
+			// operator turn must not supply its focus, proposal or authority.
+			input.CurrentFocus = current.Request.Focus
+			return input, nil
+		}
 		before := current.Sequence
 		if current.Request.ReplyToTurn != "" {
 			if err := tx.QueryRowContext(ctx, "SELECT sequence+1 FROM manager_chat_turns WHERE id=? AND sequence<?", current.Request.ReplyToTurn, current.Sequence).Scan(&before); err != nil {
