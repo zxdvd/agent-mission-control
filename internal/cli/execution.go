@@ -31,7 +31,7 @@ var scheduleStateRevision = []option{keyedNumber("expected-revision", "revision"
 var executionCommands = []command{
 	{name: "run dispatch", description: "Queue an execution or a batch of executions.", method: "POST", path: "/runs", bulk: "/runs/bulk",
 		options: append(append([]option{}, executionFields...),
-			toggle("return-to-manager", "Return the settled result or confirmed Worker failure to this project Manager session"),
+			toggle("return-to-manager", "Resume this project Manager session on a settled result or confirmed Worker failure. When only results remain, checkpoint the batch and end this turn."),
 			toggle("urgent", "Prioritize this dispatch"), toggle("independent", "Request a separate manual Manager run"),
 			field("request-id", "Stable identifier for retrying the same request")),
 		example: "pmc run dispatch --manager default --project PROJECT_ID --prompt 'Review the release plan' --request-id review-plan-1"},
