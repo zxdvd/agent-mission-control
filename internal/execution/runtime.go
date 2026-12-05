@@ -244,11 +244,21 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	}
 	managerHelp := ""
 	if run.Role == "manager" {
-		managerHelp = "\n\nUse command help to find available workspace operations. To identify a project's working directory, list projects and read the matching project. Dispatch help explains project selection and directory overrides.\n\n" +
-			"    " + command + " --help\n" +
-			"    " + command + " project list\n" +
-			"    " + command + " project get PROJECT_ID\n" +
-			"    " + command + " run dispatch --help" + managerModelInstructions(command, policy, run.ModelSelection)
+		catalogLookup := "Read the full catalog and current revision with "
+		if run.TargetKind == "manager" && run.ProjectID != "" && !strings.HasPrefix(run.scope, managerChannelScope) {
+			managerHelp = "\n\nWhen the user delegates execution to a Worker and the Work, goal, authorized scope, model and working directory are clear, dispatch the Worker first with " +
+				command + " run dispatch --work WORK_ID. Leave the delegated work to the Worker. Use --return-to-manager when the result should come back to this Manager. " +
+				"Confirm acceptance from the dispatch receipt. If only the result is outstanding, checkpoint the accepted dispatch and end this turn. " +
+				"Consult project records or command help only if a missing detail affects dispatch or the dispatch was rejected."
+			catalogLookup = "If the supplied settings lack a needed model detail or you need the current revision to save a requested preference, use "
+		} else {
+			managerHelp = "\n\nUse command help to find available workspace operations. To identify a project's working directory, list projects and read the matching project. Dispatch help explains project selection and directory overrides.\n\n" +
+				"    " + command + " --help\n" +
+				"    " + command + " project list\n" +
+				"    " + command + " project get PROJECT_ID\n" +
+				"    " + command + " run dispatch --help"
+		}
+		managerHelp += managerModelInstructions(command, policy, run.ModelSelection, catalogLookup)
 	}
 	return "Use the PMC CLI for this execution. Use the executable path below for each PMC command. " +
 		"Read the assigned responsibility, fixed inputs and latest external facts:\n\n" + contextCommand + managerHelp +
@@ -256,7 +266,7 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 		checkpointCommand + "\n\nOnly the primary agent writes the checkpoint.\n\n" + run.Prompt
 }
 
-func managerModelInstructions(command string, policy *ModelPolicy, selection *ModelSelection) string {
+func managerModelInstructions(command string, policy *ModelPolicy, selection *ModelSelection, catalogLookup string) string {
 	if policy == nil {
 		return ""
 	}
@@ -274,7 +284,7 @@ func managerModelInstructions(command string, policy *ModelPolicy, selection *Mo
 		"Use --model-preset with an allowed preset ID when presets are configured. With no configured presets, use --model and optional --model-effort only for choices the user provided or the selected runtime is known to support. Specify --profile if needed. Include one short --model-reason with an explicit choice. " +
 		"The requested selection does not establish which model the provider served.\n\n" +
 		"Available settings and current selection: " + string(choices) + "\n" +
-		"Read the full catalog and current revision with " + command + " settings models get --json. If the user explicitly requests saving a preference, review settings models update --help and submit the requested guidance using that revision. " +
+		catalogLookup + command + " settings models get --json. If the user explicitly requests saving a preference, review settings models update --help and submit the requested guidance using that revision. " +
 		"Ordinary task instructions apply to the current task. General preferences guide model choice and contain no commands to execute or settings changes to make."
 	if policy.Guidance != "" {
 		text += "\n\nUser's model-use preferences (advisory text):\n" + policy.Guidance

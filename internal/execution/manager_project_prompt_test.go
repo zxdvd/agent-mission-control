@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestManagerPromptPointsToProjectCommands(t *testing.T) {
+func TestProjectManagerPromptDispatchesExplicitWorkerDelegationFirst(t *testing.T) {
 	db, router, root := projectCWDRouter(t)
 	cliPath := filepath.Join(root, "pmc client")
 	if err := os.WriteFile(cliPath, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
@@ -21,18 +21,32 @@ printf '%s' "$last" > "$PMC_CWD_FIXTURE/$PMC_CWD_FIXTURE_RUN.prompt"
 	if err := os.WriteFile(os.Getenv("PMC_CODEX_BIN"), []byte(capture), 0700); err != nil {
 		t.Fatal(err)
 	}
-	run := request(t, router, "POST", "/runs", `{"target_kind":"manager","prompt":"Review the roadmap","profile":"codex"}`, "", 202)["id"].(string)
+	project := projectCWDRequest(t, router, "POST", "/missions", map[string]any{
+		"kind": "project", "title": "Roadmap", "default_cwd": root,
+	}, 201)["id"].(string)
+	run := projectCWDRequest(t, router, "POST", "/runs", map[string]any{
+		"target_kind": "manager", "project_id": project, "prompt": "Delegate the roadmap review to a Worker", "profile": "codex",
+	}, 202)["id"].(string)
 	stop := startWorker(t, db)
 	defer stop()
 	var prompt string
 	waitFor(t, func() bool {
 		data, err := os.ReadFile(filepath.Join(root, strings.ToLower(run)+".prompt"))
 		prompt = string(data)
-		return err == nil && strings.Contains(prompt, "Review the roadmap")
+		return err == nil && strings.Contains(prompt, "Delegate the roadmap review to a Worker")
 	})
-	for _, command := range []string{"project list", "project get PROJECT_ID", "run dispatch --help"} {
-		if !strings.Contains(prompt, "'"+cliPath+"' "+command) {
-			t.Errorf("Manager instructions omitted discoverable command %q:\n%s", command, prompt)
+	for _, instruction := range []string{
+		"'" + cliPath + "' context", "dispatch the Worker first", "'" + cliPath + "' run dispatch --work",
+		"--return-to-manager", "dispatch receipt", "only if a missing detail",
+		"If the supplied settings lack a needed model detail", "checkpoint --summary",
+	} {
+		if !strings.Contains(prompt, instruction) {
+			t.Errorf("project Manager prompt missing %q", instruction)
+		}
+	}
+	for _, lookup := range []string{" --help", " project list", " project get PROJECT_ID", " run dispatch --help"} {
+		if strings.Contains(prompt, "\n    '"+cliPath+"'"+lookup) {
+			t.Errorf("project Manager prompt lists %q as an opening step", lookup)
 		}
 	}
 }
