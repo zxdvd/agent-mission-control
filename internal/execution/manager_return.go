@@ -1,0 +1,136 @@
+package execution
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+const managerResultInput = "manager.delegation_result"
+
+// Stored on the delegated manual event. The caller supplies only the opt-in;
+// the execution token identifies the parent, and run_inputs identifies the child.
+type managerReturn struct {
+	ParentID string `json:"parent_run_id"`
+	Attempt  int    `json:"parent_attempt"`
+	Session  string `json:"parent_session_id"`
+	Project  string `json:"project_id"`
+	Work     string `json:"work_id"`
+}
+
+type manualDispatch struct {
+	Dispatch
+	Return *managerReturn `json:"manager_return,omitempty"`
+}
+
+type managerResult struct {
+	managerReturn
+	Native       string `json:"parent_native_id"`
+	Input        string `json:"delegated_input_id"`
+	Child        string `json:"child_run_id"`
+	ChildAttempt int    `json:"child_attempt"`
+}
+
+func requestedReturn(ctx context.Context, tx *sql.Tx, d Dispatch, authority modelAuthority) (*managerReturn, error) {
+	if !d.ReturnToManager {
+		return nil, nil
+	}
+	if authority.runID == "" || d.TargetKind != "work" || (d.Role != "" && d.Role != "worker" && d.Role != "work") {
+		return nil, invalid("return_to_manager requires a project Manager delegating to a Work")
+	}
+	parent, err := getRun(ctx, tx, authority.runID)
+	if err != nil {
+		return nil, err
+	}
+	if parent.Role != "manager" || parent.TargetKind != "manager" || parent.ProjectID == "" || parent.SessionID == "" {
+		return nil, conflict("return_to_manager requires the current project Manager session")
+	}
+	project, _, err := workProject(ctx, tx, d.Target)
+	if err != nil {
+		return nil, err
+	}
+	if project != parent.ProjectID || parent.ManualHold || parent.NeedsReview {
+		return nil, conflict("return_to_manager requires a Work in the live Manager's project")
+	}
+	return &managerReturn{ParentID: parent.ID, Attempt: parent.Attempt, Session: parent.SessionID, Project: project, Work: d.Target}, nil
+}
+
+// Recheck at settlement and claim. A move, takeover or incompatible session
+// leaves the original Worker receipt intact.
+func (ref managerReturn) destination(ctx context.Context, tx *sql.Tx) (Run, string, error) {
+	parent, err := getRun(ctx, tx, ref.ParentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Run{}, "", nil
+	}
+	if err != nil {
+		return Run{}, "", err
+	}
+	matches := parent.Role == "manager" && parent.TargetKind == "manager" && parent.ProjectID == ref.Project && parent.Attempt == ref.Attempt && parent.SessionID == ref.Session
+	available := parent.Status == "running" || parent.Status == "starting" || parent.Status == "finished"
+	if !matches || !available || parent.LocationReason != "" || parent.ManualHold || parent.NeedsReview {
+		return parent, "", nil
+	}
+	project, _, err := workProject(ctx, tx, ref.Work)
+	if err != nil || project != parent.ProjectID {
+		return parent, "", err
+	}
+	session, ok, err := compatibleSession(ctx, tx, loadRuntime(), parent.Dispatch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return parent, "", nil
+	}
+	if err != nil || !ok || session.NativeID == "" {
+		return parent, "", err
+	}
+	// Codex also accepts thread names, which can start a new thread.
+	if session.Harness != "dsh" && !(session.Harness == "codex" && codexThreadUUID.MatchString(session.NativeID)) {
+		return parent, "", nil
+	}
+	// The native ID is write-once and may be observed after dispatch.
+	return parent, session.NativeID, nil
+}
+
+func queueManagerResult(ctx context.Context, tx *sql.Tx, child Run, p Pending, now string) error {
+	if p.Kind != "manual" || child.Role != "worker" || child.TargetKind != "work" || p.TargetKind != "work" || child.Target != p.Target || child.scope != p.scope {
+		return nil
+	}
+	var manual struct {
+		Return *managerReturn `json:"manager_return"`
+	}
+	if err := json.Unmarshal(p.Payload, &manual); err != nil {
+		return err
+	}
+	if manual.Return == nil || manual.Return.Work != p.Target {
+		return nil
+	}
+	parent, native, err := manual.Return.destination(ctx, tx)
+	if err != nil || native == "" {
+		return err
+	}
+	result := managerResult{managerReturn: *manual.Return, Native: native, Input: p.ID, Child: child.ID, ChildAttempt: child.Attempt}
+	event, created, err := insertEvent(ctx, tx, "manager-result:"+p.ID, managerResultInput, "", marshal(result), true, now)
+	if err != nil || !created {
+		return err
+	}
+	d := parent.Dispatch
+	d.Prompt = fmt.Sprintf("Your delegated input %s was handled on Work %s. Read the checkpoint of Worker Run %s (attempt %d) and record the next step on that Work within the original assignment.", p.ID, p.Target, child.ID, child.Attempt)
+	_, err = enqueue(ctx, tx, d, parent.scope, event, "", 0, "", now)
+	return err
+}
+
+func validManagerResult(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
+	payload, err := scanString(tx.QueryRowContext(ctx, "SELECT payload FROM events WHERE id=?", p.event))
+	if err != nil {
+		return false, err
+	}
+	var result managerResult
+	if err := json.Unmarshal([]byte(payload), &result); err != nil {
+		return false, err
+	}
+	if result.Native == "" {
+		return false, nil
+	}
+	parent, native, err := result.destination(ctx, tx)
+	return native == result.Native && parent.scope == p.scope && parent.SessionID == p.SessionID && parent.ProjectID == p.ProjectID && parent.Target == p.Target, err
+}

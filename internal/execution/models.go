@@ -34,6 +34,8 @@ type Dispatch struct {
 	Independent bool   `json:"independent,omitempty"`
 	modelRequest
 	model *ModelSelection
+
+	ReturnToManager bool `json:"return_to_manager,omitempty"`
 }
 
 type Run struct {

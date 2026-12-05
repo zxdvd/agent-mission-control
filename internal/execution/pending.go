@@ -288,14 +288,20 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		if err != nil {
 			return Run{}, err
 		}
+		ref, err := requestedReturn(ctx, tx, request, authority)
+		if err != nil {
+			return Run{}, err
+		}
+		var requestBody string
 		if d.RequestID != "" {
+			requestBody = marshal(manualDispatch{request, ref})
 			var body, id string
 			err := tx.QueryRowContext(ctx, "SELECT request_json,run_id FROM dispatch_requests WHERE request_id=?", d.RequestID).Scan(&body, &id)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return Run{}, err
 			}
 			if err == nil {
-				if body != marshal(request) {
+				if body != requestBody {
 					return Run{}, conflict("request_id already belongs to a different dispatch")
 				}
 				prior, err := getRun(ctx, tx, id)
@@ -335,7 +341,7 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 			return Run{}, err
 		}
 		if d.RequestID != "" {
-			if _, err = tx.ExecContext(ctx, "INSERT INTO dispatch_requests(request_id,request_json,run_id) VALUES(?,?,?)", d.RequestID, marshal(request), r.ID); err != nil {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO dispatch_requests(request_id,request_json,run_id) VALUES(?,?,?)", d.RequestID, requestBody, r.ID); err != nil {
 				return Run{}, err
 			}
 		}
@@ -345,6 +351,12 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
               AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
               AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=? AND p.project_id=? AND p.model_selection=?`
 		duplicateArgs := []any{scope, d.Prompt, d.Role, roleProfile(d), defaultCWD, effectiveCWD(d.CWD, defaultCWD), d.SessionID, d.ProjectID, modelSelectionJSON(d.model)}
+		if ref != nil {
+			duplicate += " AND json_extract(e.payload,'$.manager_return')=?"
+			duplicateArgs = append(duplicateArgs, marshal(ref))
+		} else {
+			duplicate += " AND json_extract(e.payload,'$.manager_return') IS NULL"
+		}
 		if d.TargetKind == "manager" {
 			duplicate += ` AND (p.preferred_run=? OR (p.preferred_run='' AND p.state='queued')
                 OR EXISTS (SELECT 1 FROM run_inputs i WHERE i.run_id=? AND i.pending_id=p.id))`
@@ -354,7 +366,7 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 			return Run{}, err
 		}
 		if exists == 0 {
-			event, _, err := insertEvent(ctx, tx, "manual:"+id, "manual", "", marshal(d), true, now)
+			event, _, err := insertEvent(ctx, tx, "manual:"+id, "manual", "", marshal(manualDispatch{d, ref}), true, now)
 			if err != nil {
 				return Run{}, err
 			}

@@ -25,6 +25,8 @@ pmc schedule add --role manager --manager periodic-sweep --every 30m \
   --skill manager --request-id periodic-manager-sweep --json
 ```
 
+When this project Manager needs to receive a delegated Work result, add `--return-to-manager` to `pmc run dispatch --work …`. After the Worker settles the delegated input, read the referenced Run checkpoint in the resumed Manager session and record the next step on the same Work.
+
 For a bounded batch, replay each authorized Worker assignment with the same request ID and payload after a lost response or Manager restart. Read its Run receipt before dispatching the remaining units. In a PMC-managed Manager Run, finish the batch with `pmc checkpoint --summary … --next … --after …` when a timed follow-up is needed.
 
 If the Manager failed, check its process exit, Worker results, original pending inputs and `handoff_schedule_id`. When the saved schedule is still the intended next action, read its current revision and use:

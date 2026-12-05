@@ -203,6 +203,11 @@ func retireInactiveWorkSchedules(ctx context.Context, db *sql.DB) error {
 }
 
 func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
+	if p.kind == managerResultInput {
+		if ok, err := validManagerResult(ctx, tx, p); err != nil || !ok {
+			return false, err
+		}
+	}
 	if p.schedule != "" {
 		var count int
 		err := tx.QueryRowContext(ctx, "SELECT count(*) FROM schedules WHERE id=? AND revision=? AND state IN ('active','completed')", p.schedule, p.revision).Scan(&count)
@@ -273,6 +278,9 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			return empty, err
 		}
 		valid, err := validInput(ctx, tx, live)
+		if err == nil && !valid && live.kind == managerResultInput {
+			_, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=? AND state='queued'", nowStamp(), live.id)
+		}
 		if err != nil || !valid {
 			return empty, err
 		}
@@ -391,10 +399,10 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
             AND COALESCE(NULLIF(p.cwd,''),?)=?
             AND p.model_selection=?
             AND (p.preferred_run='' OR p.preferred_run=? OR p.id=?)
-            AND e.kind NOT IN `+mergeInputKindsSQL+` AND (p.id=? OR (e.kind<>? AND e.kind NOT IN `+chatInputKindsSQL+` AND ?=0))
+            AND e.kind NOT IN `+mergeInputKindsSQL+` AND (p.id=? OR (e.kind<>? AND e.kind<>? AND e.kind NOT IN `+chatInputKindsSQL+` AND ?=0))
             AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+blocksScopeOnThisHost+` AND `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT `+revokedInputBlock+`
-          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, isDistinctInput(live.kind))
+          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, managerResultInput, isDistinctInput(live.kind))
 		if err != nil {
 			return empty, err
 		}
@@ -835,6 +843,11 @@ func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, start
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state=?,preferred_run='',updated_at=? WHERE id=?", state, until, p.ID); err != nil {
 			return err
+		}
+		if state == "handled" && p.State == "claimed" && !p.retired {
+			if err := queueManagerResult(ctx, tx, r, p, now); err != nil {
+				return err
+			}
 		}
 		if state == "handled" && p.State == "revoked" && p.ArtifactID != "" {
 			if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE event_id=? AND state='queued'", now, p.EventID); err != nil {
