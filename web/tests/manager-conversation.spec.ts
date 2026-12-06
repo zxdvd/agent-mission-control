@@ -541,14 +541,19 @@ test('earlier pages prepend once and their live Work card updates without resend
 })
 
 test('a loaded message that leaves the newest page still receives its saved reply and work receipt', async ({ page }) => {
+  const conclusion = '后台执行已核对并记录结果。'
+  const mr = 'https://gitlab.example.test/demo/sdk/-/merge_requests/42'
+  const pr = 'https://github.example.test/demo/sdk/pull/17?view=changes'
+  const summary = `${conclusion}证据 ${'a'.repeat(40)} 和 ${'b'.repeat(40)}，/workspace/demo/check.go，更新 U_0123456789abcdef。[MR !42](${mr}) ${pr}。`
   const initial = { id: 'MC_paged_thinking', sequence: 1, request_id: 'paged-thinking', text: '跨标签继续原来的工作', state: 'thinking',
     created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
   const newer = Array.from({ length: 30 }, (_, index) => ({ id: `MC_newer_${index}`, sequence: index + 2,
-    request_id: `newer-${index}`, text: `另一标签发送的消息 ${index + 1}`, state: 'answered',
+    request_id: index === 29 ? 'global-work-result/PE_fixture' : `newer-${index}`, text: `另一标签发送的消息 ${index + 1}`, state: 'answered',
+    decision: 'reply', reply: index >= 28 ? summary : undefined,
     created_at: '2026-01-01T00:00:01Z', updated_at: '2026-01-01T00:00:01Z' }))
   const saved = { ...initial, state: 'dispatched', updated_at: '2026-01-01T00:00:02Z', reply: '已在原工作下保存执行回执。',
     work_id: 'W_paged_thinking', work_title: '后台接续工作', run_id: 'R_paged_thinking', run_status: 'finished',
-    run_summary: '后台执行已核对并记录结果。' }
+    run_summary: summary }
   let newestPageMoved = false
   let ready = false
   let newSends = 0
@@ -571,7 +576,17 @@ test('a loaded message that leaves the newest page still receives its saved repl
   ready = true
   await page.clock.fastForward(5200)
   await expect(turn.getByText(saved.reply)).toBeVisible()
-  await expect(turn.getByText(saved.run_summary)).toBeVisible()
+  const completion = page.getByRole('article', { name: '另一标签发送的消息 30', exact: true })
+  const evidence = /\/workspace\/demo\/check\.go/
+  for (const result of [turn, completion]) {
+    await expect(result.getByText(conclusion, { exact: true })).toBeVisible()
+    await expect(result.getByText(evidence)).toBeHidden()
+    await result.getByText('查看完整结果', { exact: true }).press('Enter')
+    await expect(result.getByText(evidence)).toBeVisible()
+    await expect(result.getByRole('link', { name: 'MR !42' })).toHaveAttribute('href', mr)
+    await expect(result.getByRole('link', { name: pr, exact: true })).toHaveAttribute('href', pr)
+  }
+  await expect(page.getByRole('article', { name: '另一标签发送的消息 29', exact: true }).getByText(evidence)).toBeVisible()
   await expect(turn.getByRole('button', { name: '查看工作' })).toBeVisible()
   await expect(turn.getByText('Manager 正在处理')).toHaveCount(0)
   expect(newSends).toBe(0)

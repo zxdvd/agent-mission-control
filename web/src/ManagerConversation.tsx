@@ -6,6 +6,7 @@ import { ManagerActionReceipt } from './ManagerActions'
 import type { BrowserAction, ManagerAction } from './ManagerActions'
 import { details } from './navigation'
 import type { DetailKind } from './navigation'
+import { recordLine } from './overview-results'
 
 export const managerMessagesPath = '/manager/chat/messages'
 const unreadPath = '/manager/chat/unread'
@@ -374,6 +375,19 @@ function matchingRun(item: UnreadItem | undefined, run: LiveRun | undefined) {
       item.kind === 'run_review' && (run.needs_review || run.status === 'unknown')) ? run : undefined
 }
 
+function WorkerResultText({ value }: { value: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const preview = recordLine(value)
+  if (preview === value.trim()) return <p className="operations-preserve">{value}</p>
+  return <>
+    {!expanded && preview && <p>{preview}</p>}
+    <details className="planning-evidence-details" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{expanded ? '收起完整结果' : '查看完整结果'}</summary>
+      <RichText value={value} linkURLs />
+    </details>
+  </>
+}
+
 export function ManagerHistory({ history, floating, submissionRevision, onOpenDetail, onConfirm, confirmation, confirmed, busy, applyBrowserAction }: {
   history: ReturnType<typeof useManagerConversation>; floating: boolean; submissionRevision: number
   onOpenDetail(kind: ManagerDetailKind, id: string): void
@@ -459,6 +473,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       const isRetrying = retrying?.id === turn.id && !retrying.error
       const projectID = turn.project_id
       const reference = turn.focus
+      const workerResultReply = turn.decision === 'reply' && turn.request_id?.startsWith('global-work-result/')
       const queryReceipt = turn.action?.status === 'completed' && ['list_artifacts', 'list_delivery', 'get_overview'].includes(turn.action.name)
       const receipt = turn.action && <ManagerActionReceipt
         action={confirmed.has(turn.id) ? { ...turn.action, confirmation_pending: false } : turn.action}
@@ -470,7 +485,8 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
           <div className="chat-bubble operations-preserve" aria-live={latest?.id === turn.id ? 'polite' : undefined}
             data-manager-unread-target={focus?.kind === 'clarify' || undefined} tabIndex={focus?.kind === 'clarify' ? -1 : undefined}
             data-manager-readable-notice={readable?.kind === 'clarify' || undefined}>
-            <span className="manager-speaker">{turn.work_id || projectID || (turn.action && !queryReceipt) ? 'Manager · 提交回执' : 'Manager'}</span><RichText value={turn.reply} />
+            <span className="manager-speaker">{turn.work_id || projectID || (turn.action && !queryReceipt) ? 'Manager · 提交回执' : 'Manager'}</span>
+            {workerResultReply ? <WorkerResultText value={turn.reply} /> : <RichText value={turn.reply} />}
           </div>
         </div>}
         {turnNeedsReply(turn) && <p className="source-note" role="status">
@@ -507,7 +523,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
               <span>关联执行状态</span><RunTag run={{ status: card.run_status, needs_review: card.run_needs_review }} showStatus />
             </div>}
           </div>
-          {card.run_summary && <p className="operations-preserve">{card.run_summary}</p>}
+          {card.run_summary && (card.run_status === 'finished' ? <WorkerResultText value={card.run_summary} /> : <p className="operations-preserve">{card.run_summary}</p>)}
           {card.run_error && (card.run_status === 'failed' ? <ErrorNote>{card.run_error}</ErrorNote> :
             <p className="source-note operations-preserve">{card.run_error}</p>)}
           <div className="row operations-targets">
@@ -519,7 +535,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
         </section>}
         {result && <section className="panel manager-task" aria-label="相关执行结果" data-manager-unread-target tabIndex={-1}>
           <div className="row operations-targets"><RunTag run={result} showStatus /></div>
-          {result.checkpoint?.summary && <p className="operations-preserve">{result.checkpoint.summary}</p>}
+          {result.checkpoint?.summary && (result.status === 'finished' ? <WorkerResultText value={result.checkpoint.summary} /> : <p className="operations-preserve">{result.checkpoint.summary}</p>)}
           {result.error && (result.status === 'failed' ? <ErrorNote>{result.error}</ErrorNote> :
             <p className="source-note operations-preserve">{result.error}</p>)}
           <button className="btn small" type="button" onClick={() => onOpenDetail('run', result.id)}>查看执行 <Icon name="chevron" size={13} /></button>
