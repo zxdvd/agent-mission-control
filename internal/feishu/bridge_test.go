@@ -441,12 +441,17 @@ func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {
 	const tail = "末段工程证据"
 	long := conclusion + strings.Repeat("\n"+strings.Repeat("证", 125), 11)
 	long += strings.Repeat("证", 1521-len([]rune(long))-len([]rune(tail))) + tail
+	const singleConclusion = "按 https://example.invalid/rules/v1.2?view=public 核对，现有资料无法定位到任何已发布规则。"
+	const evidence = "已核对的完整链路与证据：(1)"
+	single := singleConclusion + evidence
+	single += strings.Repeat("证", 1262-len([]rune(single))-len([]rune(tail))) + tail
 	const next = "待你处理：这段续办是测试标记，保留在原卡和 Worker 详情。"
 	for _, tc := range []struct {
 		id, summary, preview string
 		openAttention        bool
 	}{
 		{"long", long, "REL-432 核对完成。\n两项结果与原范围一致。", false},
+		{"single-line", single, singleConclusion, false},
 		{"short", "已核对。匹配项为零。", "已核对。\n匹配项为零。", true},
 		{"metadata", "工作目录：" + cwd, "详情请在工作台查看", false},
 	} {
@@ -473,10 +478,10 @@ func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {
 			settleCheckpoint(t, db, rid, map[string]string{"summary": tc.summary, "next": next}, true)
 			wait(t, func() bool { return len(wire.recorded(tc.id)) == 2 })
 			result := wire.recorded(tc.id)[1]
-			if !strings.HasPrefix(result.text, tc.preview) || !strings.Contains(result.text, "原工作：核对发布") || strings.Contains(result.text, "https://") || strings.Contains(result.text, workID) {
+			if !strings.HasPrefix(result.text, tc.preview+"\n") || !strings.Contains(result.text, "原工作：核对发布") || strings.Count(result.text, "https://") != strings.Count(tc.preview, "https://") || strings.Contains(result.text, workID) {
 				t.Errorf("missing conclusion or original Work title: prefix=%t title=%t", strings.HasPrefix(result.text, tc.preview), strings.Contains(result.text, "原工作：核对发布"))
 			}
-			if strings.Contains(result.text, tail) || strings.Contains(result.text, next) || strings.Contains(result.text, "无事需你处理") || strings.Contains(result.text, "待你处理") != tc.openAttention {
+			if strings.Contains(result.text, evidence) || strings.Contains(result.text, tail) || strings.Contains(result.text, next) || strings.Contains(result.text, "无事需你处理") || strings.Contains(result.text, "待你处理") != tc.openAttention {
 				t.Errorf("evidence, continuation or unverified action reached private result (%d runes)", len([]rune(result.text)))
 			}
 			saved := call(t, api, "GET", "/runs/"+rid, nil, 200)["checkpoint"].(map[string]any)

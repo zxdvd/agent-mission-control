@@ -5,17 +5,19 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 )
 
 var (
 	// Copy provider links intact, even when their paths or revisions look like local metadata.
-	deliveryURL    = regexp.MustCompile(`https?://[^\s<>"\x60。，；）]+`)
-	workRunID      = regexp.MustCompile(`(?i)\b(?:(?:Work|Run)[ \t]+)?[WR]_[0-9a-f]{16}\b`)
-	gitRevision    = regexp.MustCompile(`(?i)(?:\b(?:commit(?:[ \t]+sha)?|sha(?:-?1|-?256)?|head)[ \t]*[:=：]?[ \t]*\x60?\b[0-9a-f]{7,64}\b\x60?|\b(?:[a-f0-9]{40}|[a-f0-9]{64})\b)`)
-	directoryField = regexp.MustCompile(`(?im)(?:工作目录|工作路径|working directory|workdir|cwd)[ \t]*[:=：][ \t]*(?:启动时使用执行主机的默认目录。|"[^"\n]*"|(?:/|~/|[a-z]:\\)[^\s,;，。；]*|$)`)
-	localPath      = regexp.MustCompile(`(?:/(?:workspace|workspaces|home|Users|tmp|private|mnt|opt|srv|var|data)/|~/|[A-Za-z]:\\)[^\s，。；,;)\x60]+`)
+	deliveryURL     = regexp.MustCompile(`https?://[^\s<>"\x60。，；）]+`)
+	workRunID       = regexp.MustCompile(`(?i)\b(?:(?:Work|Run)[ \t]+)?[WR]_[0-9a-f]{16}\b`)
+	gitRevision     = regexp.MustCompile(`(?i)(?:\b(?:commit(?:[ \t]+sha)?|sha(?:-?1|-?256)?|head)[ \t]*[:=：]?[ \t]*\x60?\b[0-9a-f]{7,64}\b\x60?|\b(?:[a-f0-9]{40}|[a-f0-9]{64})\b)`)
+	directoryField  = regexp.MustCompile(`(?im)(?:工作目录|工作路径|working directory|workdir|cwd)[ \t]*[:=：][ \t]*(?:启动时使用执行主机的默认目录。|"[^"\n]*"|(?:/|~/|[a-z]:\\)[^\s,;，。；]*|$)`)
+	localPath       = regexp.MustCompile(`(?:/(?:workspace|workspaces|home|Users|tmp|private|mnt|opt|srv|var|data)/|~/|[A-Za-z]:\\)[^\s，。；,;)\x60]+`)
+	previewBoundary = regexp.MustCompile(deliveryURL.String() + `|[。！？]+|[.!?]+(?:[ \t]+|$)`)
 )
 
 // Format the delivery copy only. Preserve business references, URLs and list order.
@@ -61,8 +63,19 @@ func withDeliveryNext(summary, next string) string {
 }
 
 func privateWorkerResult(summary, title, cwd string, needsUser bool) string {
+	const previewLimit = 480
 	first, _, _ := strings.Cut(strings.TrimSpace(summary), "\n")
-	text := deliveryExcerpt(first, cwd, 480)
+	if utf8.RuneCountInString(first) > previewLimit {
+		for _, loc := range previewBoundary.FindAllStringIndex(first, -1) {
+			token := first[loc[0]:loc[1]]
+			// Keep URLs together, including a link at the end of a sentence.
+			if !strings.HasPrefix(token, "http") || strings.ContainsAny(token[len(token)-1:], ".!") {
+				first = first[:loc[1]]
+				break
+			}
+		}
+	}
+	text := deliveryExcerpt(first, cwd, previewLimit)
 	if needsUser {
 		text += "\n待你处理：请查看原卡上的待决定事项。"
 	}
