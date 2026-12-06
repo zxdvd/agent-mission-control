@@ -309,6 +309,53 @@ test('Work distinguishes the saved handoff, answered question, release and outst
   await expect(page).toHaveURL(new RegExp('/verification/' + acceptance.id + '$'))
 })
 
+test('Work overview only collapses long backgrounds when it shows a Run result', async ({ page, request }) => {
+  const opening = '本次只核对演练版本的发布说明。'
+  const tail = '背景后半段的原始核对范围'
+  const url = 'https://evidence.example.test/background/42'
+  const long = `${opening}\n\n${'逐项对照预览版的接续记录和原始要求。'.repeat(16)}\n\n**${tail}**\n\n[背景原始引用](${url})`
+  const short = '只需核对公开清单。'
+  const settled = await create(request, '/work', { title: '有结果的长背景', context_md: long })
+  const concise = await create(request, '/work', { title: '有结果的短背景', context_md: short })
+  const pending = await create(request, '/work', { title: '待执行的长背景', context_md: long })
+  const summary = '演练版的三项检查全部通过。'
+  for (const card of [settled, concise]) {
+    const response = await request.get('/api/v1/work/' + card.id, { headers })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const work = await response.json()
+    await page.route('**/api/v1/work/' + card.id, route => route.fulfill({ json: {
+      ...work, progress: { ...work.progress, latest: [{ kind: 'run', id: 'R_background_fixture', summary, recorded_at: '2026-06-01T12:00:00Z' }] },
+    } }))
+  }
+
+  await connect(page, '#/work/work/' + settled.id)
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  const disclosure = detail.getByText('查看完整背景', { exact: true })
+  const tailText = detail.getByText(tail, { exact: true })
+  const originalLink = detail.getByRole('link', { name: '背景原始引用', exact: true })
+  await expect(detail.getByText(summary, { exact: true })).toBeInViewport()
+  await expect(detail.getByText(opening).filter({ visible: true })).toBeVisible()
+  await expect(tailText).toBeHidden()
+  await expect(originalLink).toHaveCount(0)
+  await detail.getByRole('button', { name: /^Agent 交接/ }).focus()
+  await page.keyboard.press('Tab')
+  await expect(disclosure).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(tailText).toBeVisible()
+  await expect(originalLink).toHaveAttribute('href', url)
+
+  await page.goto('/#/work/work/' + concise.id)
+  await expect(detail.getByText(summary, { exact: true })).toBeVisible()
+  await expect(detail.getByText(short, { exact: true })).toBeVisible()
+  await expect(disclosure).toHaveCount(0)
+
+  await page.goto('/#/work/work/' + pending.id)
+  await expect(detail.getByRole('heading', { name: pending.title })).toBeVisible()
+  await expect(tailText).toBeVisible()
+  await expect(detail.getByText(summary, { exact: true })).toHaveCount(0)
+  await expect(disclosure).toHaveCount(0)
+})
+
 test('a sparse Work keeps its links and editing controls without invented progress', async ({ page, context, request }, info) => {
   const work = await create(request, '/work', { title: 'DOC-218 · 整理发布说明' })
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])

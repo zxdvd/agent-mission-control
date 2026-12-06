@@ -928,6 +928,17 @@ function WorkProgressFacts({ work, history = false }: { work: Row; history?: boo
   </Section>
 }
 
+function WorkBackgroundDisclosure({ value, preview }: { value: string; preview: string }) {
+  const [expanded, setExpanded] = useState(false)
+  return <>
+    {!expanded && <RichText value={preview + '…'} />}
+    <details className="planning-evidence-details" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>{expanded ? '收起完整背景' : '查看完整背景'}</summary>
+      <RichText value={value} />
+    </details>
+  </>
+}
+
 function subscribeVisibility(notify: () => void) {
   document.addEventListener('visibilitychange', notify)
   return () => document.removeEventListener('visibilitychange', notify)
@@ -948,6 +959,11 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
   const mutation = useMutation()
   const work = data.data
   if (!work) return <State loading={data.loading} error={data.error} retry={data.reload} />
+  const background: string = work.context_md ?? ''
+  const backgroundCharacters = [...background.trim().replace(/\s+/g, ' ')]
+  const latestFact: Row | undefined = work.progress?.latest?.[0]
+  const backgroundPreview = backgroundCharacters.length > 160 && latestFact?.kind === 'run' && latestFact.summary?.trim()
+    ? backgroundCharacters.slice(0, 100).join('').trimEnd() : ''
   const step: WorkNextStep | undefined = work.next_step
   const linkedIDs = new Set((work.artifacts ?? []).map((link: Row) => link.artifact_id))
   const otherStages: Row[] = (work.progress?.stages ?? []).filter((f: Row) => f.target !== work.id && !linkedIDs.has(f.target))
@@ -1013,7 +1029,9 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
         {!docked && <WorkProgressFacts work={work} />}
         <WorkArtifacts work={work} overview />
         {work.outcome && <Section title="预期成果"><RichText value={work.outcome} /></Section>}
-        {work.context_md && <Section title="背景"><RichText value={work.context_md} /></Section>}
+        {background && <Section title="背景">{backgroundPreview
+          ? <WorkBackgroundDisclosure key={work.id} value={background} preview={backgroundPreview} />
+          : <RichText value={background} />}</Section>}
         {work.acceptance_md && <Section title="验收说明"><RichText value={work.acceptance_md} /></Section>}
         {work.parent_id && <TargetLink kind="work" id={work.parent_id}>查看上级工作</TargetLink>}
       </>}
