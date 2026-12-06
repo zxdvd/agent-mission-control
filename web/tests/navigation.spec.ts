@@ -38,9 +38,19 @@ test('sidebar counts open records and marks unavailable SCM coverage as unknown'
 })
 
 test('Overview links to schedules and execution diagnostics without adding primary entries', async ({ page }) => {
+  await page.route('**/api/v1/overview/desk*', route => route.fulfill({ json: {
+    items: [{ id: 'W_reconcile_fixture', title: '待确认执行结果', state: 'reconcile', reason: 'reconcile', band: 'human' }],
+    counts: { current: 1, reconcile: 1 }, resume: [], focus: [], operations: { reconcile: 2 },
+  } }))
   await page.goto('/#/overview')
   await connect(page)
   const main = page.getByRole('main')
+  await expect(main.getByRole('button', { name: '待核对 1', exact: true })).toBeVisible()
+  const reconcile = main.getByRole('button', { name: '查看未核对执行记录（2）', exact: true })
+  await expect(reconcile).toBeVisible()
+  await reconcile.click()
+  await expect(page).toHaveURL('/#/activity?tab=runs&runs=reconcile')
+  await page.goBack()
   await main.getByRole('button', { name: '定时接续', exact: true }).click()
   await expect(page).toHaveURL('/#/schedules')
   await expect(main.getByRole('button', { name: '新建安排' })).toBeVisible()

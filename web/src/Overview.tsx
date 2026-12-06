@@ -543,9 +543,9 @@ function OpsFooter({ desk, summary }: { desk: ViewResult<Desk>; summary: ViewRes
       {operations && !desk.error && <>
         {operations.active > 0 && <button type="button" onClick={() => navigate('activity', params({ tab: 'runs', runs: 'in-progress' }))}><span className="dot blue" />{operations.active} 个执行进行中</button>}
         {operations.waiting_inputs > 0 && <button type="button" onClick={() => navigate('activity', params({ tab: 'pending' }))}>{operations.waiting_inputs} 待执行输入</button>}
-        {operations.reconcile > 0 && <button type="button" className="amber" onClick={() => navigate('activity', params({ tab: 'runs', runs: 'reconcile' }))}>
-          {operations.reconcile} 个执行待核对
-        </button>}
+        {operations.reconcile > 0 && <DeskLink page="activity" query={params({ tab: 'runs', runs: 'reconcile' })}>
+          查看未核对执行记录（{operations.reconcile}）
+        </DeskLink>}
       </>}
       {Boolean(sync) && <button type="button" className="amber" onClick={() => navigate('delivery', params({ audience: 'all', view: 'sync' }))}>{sync} 个产物同步待核对</button>}
       <span className="grow" /><DeskLink page="schedules">定时接续</DeskLink><DeskLink page="activity" query={diagnostics}>运行与诊断</DeskLink>
