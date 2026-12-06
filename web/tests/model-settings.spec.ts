@@ -122,6 +122,42 @@ test('a Codex Worker preset saves its host launcher without changing the Manager
     await expect(batch).toBeEnabled()
     await form.getByLabel('执行角色').selectOption('manager')
     await expect(batch).toBeDisabled()
+
+    // The browser ACP fixture uses its native default and exposes no model selector.
+    await manager.selectOption('')
+    await page.getByRole('button', { name: '保存角色默认预设' }).click()
+    await expect.poll(async () => (await read()).defaults.manager).toBeUndefined()
+    await dispatch.goto('/#/manager')
+    await dispatch.getByText('模型选项', { exact: true }).click()
+    const preset = dispatch.getByLabel('模型预设')
+    const purpose = dispatch.getByLabel('模型用途')
+    const runtime = dispatch.getByLabel('执行 Runtime')
+    const send = dispatch.getByRole('button', { name: '发送消息' })
+    await preset.selectOption('batch')
+    await expect(purpose.locator('option:checked')).toHaveText('Work Agent（随预设）')
+    await preset.selectOption(standard.id)
+    await expect(purpose.locator('option:checked')).toHaveText('沿用执行角色')
+
+    await dispatch.getByLabel('Manager 消息').fill('模型用途表单验收。')
+    await purpose.selectOption('manager')
+    await preset.selectOption('batch')
+    await expect(purpose).toHaveValue('manager')
+    await expect(dispatch.getByText('Manager 不能使用此 Worker 入口预设。', { exact: true })).toBeVisible()
+    await expect(send).toBeDisabled()
+
+    await purpose.selectOption('')
+    await runtime.selectOption('dsh')
+    await expect(runtime).toHaveValue('dsh')
+    await expect(dispatch.getByText('该预设要求 Codex Runtime。', { exact: true })).toBeVisible()
+    await expect(send).toBeDisabled()
+
+    await runtime.selectOption('')
+    const accepted = dispatch.waitForResponse(response => response.url().endsWith('/manager/chat/messages') && response.request().method() === 'POST')
+    await send.click()
+    const reply = await accepted
+    expect(reply.status(), await reply.text()).toBe(202)
+    expect(reply.request().postDataJSON()).toMatchObject({ profile: '', model_preset: 'batch', model_role: 'worker' })
+    await expect(dispatch.getByRole('article', { name: '模型用途表单验收。' })).toContainText('收到这条测试消息。')
     await dispatch.close()
 
     await row.getByLabel('Runtime').selectOption('dsh')

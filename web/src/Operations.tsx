@@ -18,7 +18,7 @@ import { activityTabs, readActivityView } from './navigation'
 import type { DetailTab } from './navigation'
 import { useBrowserAction } from './ManagerActions'
 import type { BrowserAction } from './ManagerActions'
-import { modelSelectionSources, modelDispatchFields, modelDraftFrom, ModelOptions, useModelSettings } from './model-options'
+import { modelSelectionSources, modelDispatchFields, modelDraftFrom, modelProfileLabels, ModelOptions, useModelSettings } from './model-options'
 import type { ModelProfile } from './model-options'
 import { artifactRef, deploymentVerdicts, Freshness, optionLabel, platformName, verificationKinds, verificationVerdicts } from './delivery-ui'
 import type { Artifact } from './delivery-ui'
@@ -894,6 +894,15 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
   const activeAuth = useRef(authRevision)
   activeAuth.current = authRevision
 
+  const launcherPreset = !workID ? modelSettings.data?.presets.find(preset => preset.id === model.model_preset && preset.launcher) : undefined
+  const presetRole = launcherPreset ? 'worker' as const : undefined
+  let modelConflict = ''
+  if (launcherPreset && model.model_role === 'manager') {
+    modelConflict = 'Manager 不能使用此 Worker 入口预设。'
+  } else if (launcherPreset && profile && profile !== launcherPreset.profile) {
+    modelConflict = `该预设要求 ${modelProfileLabels[launcherPreset.profile]} Runtime。`
+  }
+
   useEffect(() => {
     localRequests.current.clear()
     setBrowserActions([])
@@ -919,14 +928,14 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
   async function submit(event: FormEvent<HTMLFormElement>, focus?: ManagerFocus) {
     event.preventDefault()
     const text = draft.trim()
-    if (!text || busy) return
+    if (!text || busy || modelConflict) return
     if ([...text].length > 8000) {
       setError('消息最多 8,000 字符。')
       return
     }
     const body = {
       text, profile,
-      ...modelDispatchFields(model),
+      ...modelDispatchFields({ ...model, model_role: model.model_role || presetRole || '' }),
       ...(focus ? { focus } : {}),
       ...(projectID ? { project_id: projectID } : {}),
     }
@@ -975,7 +984,7 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
     }
   }
 
-  return { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel,
+  return { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel, presetRole, modelConflict,
     busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision, confirmation, confirm, confirmed, browserActions, setBrowserActions }
 }
 
@@ -1014,7 +1023,7 @@ export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpen
   const { navigate } = useApp()
   const session = useContext(ManagerContext)
   if (!session) throw new Error('Manager session is missing')
-  const { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel,
+  const { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel, presetRole, modelConflict,
     busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision, confirmation, confirm, confirmed, browserActions, setBrowserActions } = session
   const applyBrowserAction = useBrowserAction(onOpenDetail)
   useEffect(() => {
@@ -1050,7 +1059,7 @@ export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpen
       </label>
       {projects.error && <div className="operations-field-wide"><State error={projects.error} retry={projects.reload} /></div>}
     </div>
-    <ModelOptions draft={model} change={setModel} settings={modelSettings} profile={profile || 'dsh'} disabled={busy} />
+    <ModelOptions draft={model} change={setModel} settings={modelSettings} profile={profile || 'dsh'} disabled={busy} presetRole={presetRole} />
   </>
   const composer = <form className="chat-composer" onSubmit={event => void submit(event, focus)}>
     {focus && <div className="tag manager-focus-chip"><span>关联{managerFocusLabel[focus.kind]} · <code>{focus.id}</code></span>
@@ -1067,9 +1076,9 @@ export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpen
       </summary>
       <div className="manager-float-options-fields">{options}</div>
     </details> : options}
-    {error && <ErrorNote>{error}</ErrorNote>}
+    {(modelConflict || error) && <ErrorNote>{modelConflict || error}</ErrorNote>}
     <footer>
-      <button className="btn primary" type="submit" disabled={busy || !draft.trim()}><Icon name="send" size={14} /> {busy ? '正在发送…' : '发送消息'}</button>
+      <button className="btn primary" type="submit" disabled={busy || !draft.trim() || Boolean(modelConflict)}><Icon name="send" size={14} /> {busy ? '正在发送…' : '发送消息'}</button>
     </footer>
   </form>
 

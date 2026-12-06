@@ -58,9 +58,9 @@ export function modelDispatchFields(draft: ModelDraft, previous?: ModelDraft) {
   return Object.fromEntries(keys.filter(key => previous ? normalized[key] !== previous[key] : normalized[key]).map(key => [key, normalized[key]]))
 }
 
-export function ModelOptions({ draft, change, settings, profile, disabled, managerRun }: {
+export function ModelOptions({ draft, change, settings, profile, disabled, managerRun, presetRole }: {
   draft: ModelDraft; change(value: ModelDraft): void; settings: ReturnType<typeof useModelSettings>
-  profile: ModelProfile; disabled: boolean; managerRun?: boolean
+  profile: ModelProfile; disabled: boolean; managerRun?: boolean; presetRole?: ModelRole
 }) {
   const presets = settings.data?.presets ?? []
   const purposes = [
@@ -78,7 +78,7 @@ export function ModelOptions({ draft, change, settings, profile, disabled, manag
       <label className="model-field"><span>模型用途</span>
         <select aria-label="模型用途" value={draft.model_role} disabled={disabled}
           onChange={event => change({ ...draft, model_role: event.target.value })}>
-          <option value="">沿用执行角色</option>
+          <option value="">{presetRole ? `${modelRoleLabels[presetRole]}（随预设）` : '沿用执行角色'}</option>
           {draft.model_role && !purposes.some(role => role.id === draft.model_role) && <option value={draft.model_role}>{draft.model_role}（用途不可用）</option>}
           {purposes.map(role => <option key={role.id} value={role.id}>{role.label}</option>)}
         </select>
