@@ -92,19 +92,23 @@ func TestGlobalManagerResumesDeferredStagesOnNaturalWakes(t *testing.T) {
 		t.Helper()
 		return actionJSON(t, router, "GET", "/runs?target="+work, "", "", 200)["items"].([]any)
 	}
-	settle := func(run, summary, next string) {
+	checkpoint := func(run, cp string) {
 		t.Helper()
 		token := waitChatToken(t, root, router, run)
-		cp := fmt.Sprintf(`{"summary":%q,"next":%q}`, summary, next)
-		if next == "" {
-			cp = fmt.Sprintf(`{"summary":%q,"work_followup":"none"}`, summary)
-		}
 		actionJSON(t, router, "POST", "/checkpoint", cp, token, 200)
 		fixtureMarker(t, root, "natural-t-"+strings.ToLower(run))
 		waitAction(t, func() bool {
 			return actionJSON(t, router, "GET", "/runs/"+run, "", "", 200)["status"] == "finished"
 		})
 		actionJSON(t, router, "POST", "/checkpoint", cp, token, 200)
+	}
+	settle := func(run, summary, next string) {
+		t.Helper()
+		cp := fmt.Sprintf(`{"summary":%q,"next":%q}`, summary, next)
+		if next == "" {
+			cp = fmt.Sprintf(`{"summary":%q,"work_followup":"none"}`, summary)
+		}
+		checkpoint(run, cp)
 	}
 	accept := func(source, text string) managerchat.Turn {
 		t.Helper()
@@ -153,7 +157,8 @@ func TestGlobalManagerResumesDeferredStagesOnNaturalWakes(t *testing.T) {
 	settle(web.RunID, "The public record shows 35 samples.", "")
 	waitTurn(t, router, wakeFor(web.RunID), "answered")
 	alternate := accept("alternate", "Read the alternate sample source now. You may follow up on its stored comparison another time if useful. Only read.")
-	processResult(alternate, "The alternate record shows 54 samples.")
+	checkpoint(alternate.RunID, `{"summary":"The alternate record shows 54 samples."}`)
+	waitTurn(t, router, wakeFor(alternate.RunID), "answered")
 	paused := accept("pause", "Read this sample source now. You may read its stored comparison another time if useful. Only read.")
 	processResult(paused, "The third record shows 61 samples.")
 	zero := sendTurn(t, router, "ordinary-declines", "What day comes after Sunday?")
@@ -213,7 +218,7 @@ func TestGlobalManagerResumesDeferredStagesOnNaturalWakes(t *testing.T) {
 	assertScope(webRun, "Read the stored comparison for web, read-only", "The public record shows 35 samples.", privateA)
 	settle(webRun, webB, "")
 	assertScope(alternateRun, "Read the stored comparison for alternate, read-only", "The alternate record shows 54 samples.", webB)
-	settle(alternateRun, alternateB, "")
+	checkpoint(alternateRun, fmt.Sprintf(`{"summary":%q}`, alternateB))
 
 	trigger := accept("trigger", "Read the independent inventory now.")
 	processResult(trigger, "The independent count is 42 samples.")

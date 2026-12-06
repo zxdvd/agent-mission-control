@@ -226,7 +226,11 @@ func checkSiblingSettlement(t *testing.T, router http.Handler, root, wire string
 		token := waitChatToken(t, root, router, x.Run)
 		cp := fmt.Sprintf(`{"summary":%q,"next":"Verify on this card"}`, first)
 		if index == 1 {
-			cp = fmt.Sprintf(`{"summary":%q,"work_followup":"none"}`, second+" /tmp/internal-sample "+b.Run)
+			value := second + " /tmp/internal-sample " + b.Run
+			cp = fmt.Sprintf(`{"summary":%q}`, value)
+			if siblingFirst {
+				cp = fmt.Sprintf(`{"summary":%q,"work_followup":"none"}`, value)
+			}
 		}
 		actionJSON(t, router, "POST", "/checkpoint", cp, token, 200)
 		if got := readSummary(index); got != "" {

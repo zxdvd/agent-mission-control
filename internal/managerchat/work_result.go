@@ -124,7 +124,7 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 			return input, err
 		}
 		fact.Summary, fact.Next = run.CheckpointSummary, run.CheckpointNext
-		if err := q.QueryRowContext(ctx, `SELECT prompt,coalesce(json_extract(checkpoint,'$.work_followup')='none',0) FROM runs WHERE id=?`, fact.Run).Scan(&fact.Assignment, &fact.RetainOnly); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT prompt,coalesce(json_extract(checkpoint,'$.next'),'')='' FROM runs WHERE id=?`, fact.Run).Scan(&fact.Assignment, &fact.RetainOnly); err != nil {
 			return input, err
 		}
 		fact.Assignment = historyExcerpt(fact.Assignment, 2400)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/zxdvd/agent-mission-control/internal/execution"
@@ -45,8 +46,29 @@ CREATE VIEW manager_current_work_result AS
 
 // StageCompletionMigration lets the same settlement projection admit either a
 // current Worker handoff or a still-authorized later stage on the original input.
-const StageCompletionMigration = `-- +goose Up
-CREATE VIEW manager_settled_result_inputs AS
+var StageCompletionMigration = `-- +goose Up
+` + stageCompletionSchema("json_extract(r.checkpoint,'$.work_followup')='none'",
+	"CASE WHEN json_valid(NEW.checkpoint) THEN json_extract(NEW.checkpoint,'$.work_followup') END='none'")
+
+// Replace the live eligibility check on upgrade, without replaying past settlements.
+var SummaryStageCompletionMigration = `-- +goose Up
+DROP TRIGGER manager_completed_stage_result;
+DROP VIEW manager_settled_result_inputs;
+` + stageCompletionSchema(checkpointWithoutHandoff("r"), checkpointWithoutHandoff("NEW"))
+
+// A validated checkpoint has a summary. Only a settled result with no Worker
+// arrangement or returned inputs can leave a user-authorized stage for later.
+func checkpointWithoutHandoff(row string) string {
+	return fmt.Sprintf(`%[1]s.ended_at<>'' AND CASE WHEN json_valid(%[1]s.checkpoint) THEN
+	 json_type(%[1]s.checkpoint,'$.summary')='text' AND trim(json_extract(%[1]s.checkpoint,'$.summary'))<>''
+	 AND coalesce(json_extract(%[1]s.checkpoint,'$.next'),'')=''
+	 AND coalesce(json_extract(%[1]s.checkpoint,'$.after'),'')=''
+	 AND NOT coalesce(json_extract(%[1]s.checkpoint,'$.immediate'),0)
+	 AND coalesce(json_array_length(%[1]s.checkpoint,'$.unprocessed'),0)=0 END`, row)
+}
+
+func stageCompletionSchema(settled, finishing string) string {
+	return `CREATE VIEW manager_settled_result_inputs AS
  SELECT p.id AS input,t.id AS original_turn,t.request_json AS original,prompt.session_id,w.id AS work,w.revision,r.id AS run,r.attempt
  FROM run_inputs owned JOIN runs r ON r.id=owned.run_id
  JOIN pending_events p ON p.id=owned.pending_id
@@ -59,7 +81,7 @@ CREATE VIEW manager_settled_result_inputs AS
  JOIN work_items w ON w.id=d.work_id AND w.id=r.target
  WHERE (EXISTS(SELECT 1 FROM continuations c WHERE c.scope=p.scope AND c.run_id=r.id AND c.updated_at=w.updated_at
     AND c.text<>'' AND c.text=w.continuation_md AND c.text=json_extract(r.checkpoint,'$.next'))
- OR (json_extract(r.checkpoint,'$.work_followup')='none' AND w.updated_at<=r.created_at AND p.updated_at=r.ended_at
+ OR (` + settled + ` AND w.updated_at<=r.created_at AND p.updated_at=r.ended_at
    AND EXISTS(SELECT 1 FROM manager_work_result_stages s
      LEFT JOIN manager_chat_turns kept ON kept.id=s.retained_by
      WHERE s.original_turn=t.id AND s.work=w.id AND s.allow_later AND s.consumed_by IS NULL AND s.resumed_by IS NULL
@@ -75,7 +97,7 @@ CREATE VIEW manager_current_work_result AS
 -- +goose StatementBegin
 CREATE TRIGGER manager_completed_stage_result AFTER UPDATE OF status ON runs
 WHEN NEW.status='finished' AND OLD.status<>NEW.status AND NEW.role='worker' AND NEW.target_kind='work'
- AND CASE WHEN json_valid(NEW.checkpoint) THEN json_extract(NEW.checkpoint,'$.work_followup') END='none'
+ AND ` + finishing + `
 BEGIN
  INSERT INTO events(id,source_key,kind,payload,observed_at)
  SELECT 'E_'||lower(hex(randomblob(8))),'global-work-result/'||input,'manager_chat.work_result',
@@ -85,6 +107,7 @@ BEGIN
 END;
 -- +goose StatementEnd
 `
+}
 
 // The originating decision supplies the scope. PMC alone issues and consumes its ID.
 type workerStage struct {
