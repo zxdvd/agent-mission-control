@@ -235,7 +235,8 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	command := shellQuote(cli)
 	contextCommand := "    " + command + " context"
 	checkpointCommand := "    " + command + " checkpoint --summary 'actual result'"
-	if run.Role == "worker" && run.TargetKind == "work" {
+	workerOnWork := run.Role == "worker" && run.TargetKind == "work"
+	if workerOnWork {
 		checkpointCommand += "\n\nUse the first 1–3 sentences of --summary to answer the assignment directly with the results the user needs, key limits, and any necessary next step. " +
 			"Put writeback details, versions, and evidence references afterward. Keep full details on the Work.\n\n" +
 			"Add --work-followup none only if the whole Work has no remaining responsibility. Omit it if only this run has finished or the outcome is uncertain."
@@ -243,6 +244,14 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	if run.Attempt > 1 {
 		return "Only record the outcome of the original PMC execution task. Do not perform it again. Read the current context:\n\n" +
 			contextCommand + "\n\nVerify known results, then record what actually happened or identify unprocessed work:\n\n" + checkpointCommand
+	}
+	readContext := "Read the assigned responsibility, fixed inputs and latest external facts:\n\n" + contextCommand
+	if workerOnWork {
+		readContext = "Read the current assignment and its fixed inputs:\n\n" + contextCommand +
+			"\n\nIf the current context supplies the assignment and all necessary facts, complete it directly. " +
+			"If the result only needs to be reported for this run, use the checkpoint below. " +
+			"If the user explicitly asks for a result on the Work, use " + command + " update add --kind result --summary 'actual result' --json and verify the returned record before checkpointing. " +
+			"Read further records or command help only to resolve a missing fact, a resumed handoff, or a command error that affects this assignment."
 	}
 	managerHelp := ""
 	if run.Role == "manager" {
@@ -266,7 +275,7 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 		managerHelp += managerModelInstructions(command, policy, run.ModelSelection, catalogLookup)
 	}
 	return "Use the PMC CLI for this execution. Use the executable path below for each PMC command. " +
-		"Read the assigned responsibility, fixed inputs and latest external facts:\n\n" + contextCommand + managerHelp +
+		readContext + managerHelp +
 		"\n\nBefore finishing, record the actual result and include any real follow-up or unprocessed inputs:\n\n" +
 		checkpointCommand + "\n\nOnly the primary agent writes the checkpoint.\n\n" + run.Prompt
 }
