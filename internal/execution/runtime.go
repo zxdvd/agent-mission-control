@@ -236,7 +236,9 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	contextCommand := "    " + command + " context"
 	checkpointCommand := "    " + command + " checkpoint --summary 'actual result'"
 	if run.Role == "worker" && run.TargetKind == "work" {
-		checkpointCommand += "\n\nAdd --work-followup none only if the whole Work has no remaining responsibility. Omit it if only this run has finished or the outcome is uncertain."
+		checkpointCommand += "\n\nUse the first 1–3 sentences of --summary to answer the assignment directly with the results the user needs, key limits, and any necessary next step. " +
+			"Put writeback details, versions, and evidence references afterward. Keep full details on the Work.\n\n" +
+			"Add --work-followup none only if the whole Work has no remaining responsibility. Omit it if only this run has finished or the outcome is uncertain."
 	}
 	if run.Attempt > 1 {
 		return "Only record the outcome of the original PMC execution task. Do not perform it again. Read the current context:\n\n" +
