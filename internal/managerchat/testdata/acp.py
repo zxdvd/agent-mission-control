@@ -93,7 +93,8 @@ for line in sys.stdin:
             if "Then stop." in text:
                 decision["instruction"] = "Read the key, read-only"
                 decision["followup_stages"] = [{"instruction":"Read the sample identified by the returned key, read-only"}]
-        if text.removeprefix("Use Worker preset: worker-choice\n").startswith("Delegate independent measurements"):
+        lookup_request = text.removeprefix("Use Worker preset: worker-choice\n")
+        if lookup_request.startswith(("Delegate a single measurement", "Delegate independent measurements")):
             with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
                 config = next(row["insert"][0]["config"] for row in json.load(patch) if "insert" in row)
             def lookup(term, session=None, **extra):
@@ -110,6 +111,13 @@ for line in sys.stdin:
                     return json.load(res)
                 finally:
                     conn.close()
+        if lookup_request.startswith("Delegate a single measurement"):
+            assert lookup("Sample latency") == []
+            with open(os.environ["ACP_TEST_LOG"] + ".instructions", "w") as saved:
+                saved.write(config["instructions"])
+            decision = {"kind":"create_work","reply":"Delegate the check","title":"Sample latency",
+                        "instruction":"Read-only latency check","model_preset":"worker-choice"}
+        if lookup_request.startswith("Delegate independent measurements"):
             lookup("Sample inventory", session="foreign-session")
             lookup("Sample inventory", project_id="foreign-project")
             inventory, = lookup("Sample inventory")

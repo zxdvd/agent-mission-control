@@ -11,6 +11,40 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 )
 
+func TestOriginLooksUpAndDelegatesSingleWork(t *testing.T) {
+	root := t.TempDir()
+	peer, err := filepath.Abs("testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(root, "wire")
+	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("PMC_RUNTIME_DISABLED", "1")
+	t.Setenv("ACP_TEST_LOG", log)
+
+	cfg := managerchat.Config{GlobalACP: true, ApplyAction: managerchat.ApplyAction}
+	_, chat, router := openChat(t, filepath.Join(root, "pmc.db"), cfg)
+	actionJSON(t, router, "PATCH", "/settings/models", `{"revision":0,"presets":[{"id":"worker-choice","profile":"dsh","model":"fixture-worker"}]}`, "", 200)
+	runningChat(t, chat)
+	turn := sendTurn(t, router, "single-lookup", "Delegate a single measurement: check Sample latency only if no matching Work exists. Use worker-choice and inspect read-only.")
+	turn = waitTurn(t, router, turn.ID, "dispatched")
+	run := actionJSON(t, router, "GET", "/runs/"+turn.RunID, "", "", 200)
+	selection, _ := run["model_selection"].(map[string]any)
+	if turn.Decision != managerchat.CreateWorkDecision || turn.WorkTitle != "Sample latency" || selection["preset_id"] != "worker-choice" ||
+		len(actionJSON(t, router, "GET", "/runs", "", "", 200)["items"].([]any)) != 1 {
+		t.Fatal("expected one ordinary dispatch after lookup", turn, run)
+	}
+	contract, err := os.ReadFile(log + ".instructions")
+	if err != nil || !strings.Contains(string(contract), "a single assignment uses only the existing create_work or continue_work fields") ||
+		!strings.Contains(string(contract), "The lookup field belongs only inside a delegate_work assignment.") {
+		t.Fatal("the ACP prompt does not distinguish the single decision from the batch lookup field", err)
+	}
+	if wire, err := os.ReadFile(log); err != nil || strings.Count(string(wire), `"session/prompt"`) != 1 {
+		t.Fatal("lookup and dispatch did not share exactly one prompt", err)
+	}
+}
+
 func TestOriginLooksUpAndDelegatesIndependentWork(t *testing.T) {
 	for _, origin := range []string{"web", "private"} {
 		t.Run(origin, func(t *testing.T) { checkIndependentWork(t, origin) })
