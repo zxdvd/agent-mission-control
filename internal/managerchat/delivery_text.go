@@ -8,9 +8,12 @@ import (
 // DeliveryURLPattern preserves business links when removing local execution metadata.
 const DeliveryURLPattern = `https?://[^\s<>"\x60。，；）]+`
 
+// Use PMC's uppercase prefixes and its session/stage forms. Arbitrary lowercase
+// prefixes can be part of business evidence. Retain lowercase Work/Run aliases.
+var internalID = regexp.MustCompile(`\b(?:(?i:Work|Run)[ \t]+)?(?:[A-Z]+|Ssn|stage|[wr])_[0-9a-fA-F]{16}\b`)
+
 var (
 	deliveryURL    = regexp.MustCompile(DeliveryURLPattern)
-	workRunID      = regexp.MustCompile(`(?i)\b(?:(?:Work|Run)[ \t]+)?[WR]_[0-9a-f]{16}\b`)
 	gitRevision    = regexp.MustCompile(`(?i)(?:\b(?:commit(?:[ \t]+sha)?|sha(?:-?1|-?256)?|head)[ \t]*[:=：]?[ \t]*\x60?\b[0-9a-f]{7,64}\b\x60?|\b(?:[a-f0-9]{40}|[a-f0-9]{64})\b)`)
 	directoryField = regexp.MustCompile(`(?im)(?:工作目录|工作路径|working directory|workdir|cwd)[ \t]*[:=：][ \t]*(?:启动时使用执行主机的默认目录。|"[^"\n]*"|(?:/|~/|[a-z]:\\)[^\s,;，。；]*|$)`)
 	localPath      = regexp.MustCompile(`(?:/(?:workspace|workspaces|home|Users|tmp|private|mnt|opt|srv|var|data)/|~/|[A-Za-z]:\\)[^\s，。；,;)\x60]+`)
@@ -25,7 +28,7 @@ func DeliveryText(value, cwd string) string {
 			s = strings.ReplaceAll(s, cwd, "")
 		}
 		s = directoryField.ReplaceAllString(s, "")
-		s = workRunID.ReplaceAllString(s, "")
+		s = internalID.ReplaceAllString(s, "")
 		s = gitRevision.ReplaceAllString(s, "")
 		s = localPath.ReplaceAllString(s, "")
 		s = strings.NewReplacer("；", "；\n", "。", "。\n").Replace(s)

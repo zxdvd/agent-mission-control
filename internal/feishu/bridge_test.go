@@ -445,6 +445,17 @@ func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {
 	const evidence = "已核对的完整链路与证据：(1)"
 	single := singleConclusion + evidence
 	single += strings.Repeat("证", 1262-len([]rune(single))-len([]rune(tail))) + tail
+	const updateID = "U_0011223344556677"
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	const registration = "已登记核对来源，保留对照码 abcd123。"
+	const version = "已核对发布版本 v2.8.1。"
+	const finding = "核对确认公开规则已发布，私有接口未启用。"
+	const links = "MR !42 https://git.example.invalid/app/-/merge_requests/42?note=" + updateID + "\n" +
+		"CR 81，PR #7\n原卡 https://pmc.example.invalid/#/work/work/W_0011223344556677"
+	const overflowURL = "https://example.invalid/long-evidence/"
+	multiline := registration + " " + updateID + " U_fedcba9876543210\n\n" +
+		version + "\ncommit SHA " + revision + "\n\n" + finding + "\n" + links + "\n" +
+		overflowURL + strings.Repeat("a", 500) + "\n" + tail
 	const next = "待你处理：这段续办是测试标记，保留在原卡和 Worker 详情。"
 	for _, tc := range []struct {
 		id, summary, preview string
@@ -452,6 +463,7 @@ func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {
 	}{
 		{"long", long, "REL-432 核对完成。\n两项结果与原范围一致。", false},
 		{"single-line", single, singleConclusion, false},
+		{"multi-paragraph", multiline, registration + "\n" + version + "\n" + finding + "\n" + links, false},
 		{"short", "已核对。匹配项为零。", "已核对。\n匹配项为零。", true},
 		{"metadata", "工作目录：" + cwd, "详情请在工作台查看", false},
 	} {
@@ -483,6 +495,13 @@ func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {
 			}
 			if strings.Contains(result.text, evidence) || strings.Contains(result.text, tail) || strings.Contains(result.text, next) || strings.Contains(result.text, "无事需你处理") || strings.Contains(result.text, "待你处理") != tc.openAttention {
 				t.Errorf("evidence, continuation or unverified action reached private result (%d runes)", len([]rune(result.text)))
+			}
+			if tc.id == "multi-paragraph" {
+				body, _, _ := strings.Cut(result.text, "\n原工作：")
+				if strings.Count(body, updateID) != 1 || strings.Contains(body, "U_fedcba9876543210") || strings.Contains(body, revision) ||
+					strings.Contains(body, overflowURL) || !strings.HasSuffix(body, "\n…") || len([]rune(body)) > 482 {
+					t.Errorf("expected a bounded preview with IDs only inside links, got %q", body)
+				}
 			}
 			saved := call(t, api, "GET", "/runs/"+rid, nil, 200)["checkpoint"].(map[string]any)
 			work := call(t, domain, "GET", "/work/"+workID, nil, 200)
