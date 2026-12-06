@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -293,6 +294,11 @@ func firstInstruction(options ...string) string {
 	return ""
 }
 
+// Read the leading affirmative clause from the current paired user's message.
+var privateWorkerPreset = regexp.MustCompile(`(?i)^(?:` +
+	`(?:请[ \t]*)?(?:给[ \t]*)?(?:本次|这次)[ \t]*worker[ \t]*(?:使用|用|选择|选)[ \t]*(?:模型)?预设` +
+	`|use[ \t]+worker[ \t]+preset)[ \t]*[:：]?[ \t]*([a-z0-9][a-z0-9_.-]*)[ \t]*(?:[。\r\n]|$)`)
+
 func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision, workID, instruction string, revised bool) (execution.Run, error) {
 	message := input.Message
 	d := execution.Dispatch{Target: workID, Profile: message.executionProfile(), CWD: message.CWD, Prompt: instruction}
@@ -302,9 +308,19 @@ func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decisi
 	if !explicitModel && d.ModelRole == "" {
 		d.ModelRole = strings.TrimSpace(decision.ModelRole)
 	}
+	usePrivatePreset := false
+	if !explicitModel && message.origin == "private" && message.WorkerProfile != "" {
+		if match := privateWorkerPreset.FindStringSubmatch(message.Text); match != nil {
+			if strings.TrimSpace(decision.ModelPreset) != match[1] || decision.Kind != CreateWorkDecision && !decision.ChangeModel {
+				return execution.Run{}, &Failure{Code: "model_choice_required", Message: "本轮 Worker 的预设选择与派工决定未能核对一致。本次没有派工。"}
+			}
+			// Let the registered preset supply the runtime through normal dispatch validation.
+			d.Profile, usePrivatePreset = "", true
+		}
+	}
 	// Before custom purposes, a reviewer request could refine its default with
 	// a concrete model proposed by the Manager.
-	if !explicitModel && (d.ModelRole == "" || d.ModelRole == "reviewer") {
+	if !explicitModel && (usePrivatePreset || d.ModelRole == "" || d.ModelRole == "reviewer") {
 		d.ModelPreset, d.Model, d.ModelEffort = decision.ModelPreset, decision.Model, decision.ModelEffort
 		if d.Model != "" {
 			policy, err := execution.CurrentModelPolicy(ctx, tx)

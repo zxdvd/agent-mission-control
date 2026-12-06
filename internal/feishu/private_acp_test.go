@@ -12,10 +12,101 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/feishu"
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 	"github.com/zxdvd/agent-mission-control/internal/mission"
 )
+
+func TestPrivateWorkerPresetAppliesOnlyToCurrentExplicitChoice(t *testing.T) {
+	root := t.TempDir()
+	peer, err := filepath.Abs("../managerchat/testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(root, "acp-wire")
+	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", log)
+	t.Setenv("ACP_TEST_PRIVATE_PRESET", "1")
+	t.Setenv("PMC_RUNTIME_DISABLED", "1")
+
+	wire := &transportFixture{appID: "private-preset"}
+	db, bridge, admin := openBridge(t, filepath.Join(root, "chat.db"), wire)
+	defer db.Close()
+	web := chi.NewRouter()
+	chat := managerchat.New(db, managerchat.Config{GlobalACP: true, ApplyAction: managerchat.ApplyAction})
+	chat.Register(web)
+	execution.Register(web, db)
+	call(t, web, "PATCH", "/settings/models", map[string]any{
+		"revision": 0,
+		"presets": []map[string]string{
+			{"id": "manager-choice", "profile": "dsh", "model": "fixture-manager"},
+			{"id": "worker-choice", "profile": "dsh", "model": "fixture-worker"},
+		},
+		"defaults": map[string]string{"manager": "manager-choice"},
+	}, 200)
+	private := func(id, text string) feishu.IncomingMessage {
+		msg := event(id, "private", text)
+		msg.ChatType = "p2p"
+		return msg
+	}
+	code := call(t, admin, "POST", "/feishu/pairing", map[string]string{"label": "local", "profile": "codex", "cwd": root}, 201)
+	receive(t, bridge, private("bind", code["command"].(string)))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := chat.Start(ctx)
+	defer func() { cancel(); <-done }()
+	defer runBridge(t, bridge)()
+
+	const assign = "派工，只读核对测试样本。"
+	turnCases := []struct{ id, text, profile string }{
+		{"explicit", "本次 Worker 使用预设：worker-choice。" + assign, "dsh"},
+		{"default", assign, "codex"},
+		{"negative", "不要给本次 Worker 使用预设：worker-choice。" + assign, ""},
+		{"recommendation", "此前推荐 worker-choice。" + assign, ""},
+		{"quoted", "> 本次 Worker 使用预设：worker-choice\n" + assign, ""},
+		{"different", "本次 Worker 使用预设：manager-choice。" + assign, ""},
+	}
+	for _, tc := range turnCases {
+		receive(t, bridge, private(tc.id, tc.text))
+		wait(t, func() bool { return len(wire.recorded(tc.id)) == 1 })
+		turns := items(t, web, "/manager/chat")
+		turn := turns[len(turns)-1].(map[string]any)
+		if turn["text"] != tc.text {
+			t.Fatal("missing latest paired turn", turn)
+		}
+		if tc.profile == "" {
+			if turn["state"] != "failed" || turn["run_id"] != nil || turn["work_id"] != nil {
+				t.Fatalf("%s unexpectedly accepted a preset: %v", tc.id, turn)
+			}
+			continue
+		}
+		runID, ok := turn["run_id"].(string)
+		if turn["state"] != "dispatched" || !ok || turn["disposition"] != "queued" {
+			t.Fatalf("%s did not queue a Worker: %v", tc.id, turn)
+		}
+		run := call(t, web, "GET", "/runs/"+runID, nil, 200)
+		if run["role"] != "worker" || run["profile"] != tc.profile || run["status"] != "queued" {
+			t.Fatalf("%s queued the wrong execution: %v", tc.id, run)
+		}
+		if tc.id == "explicit" {
+			model, _ := run["model_selection"].(map[string]any)
+			if model["preset_id"] != "worker-choice" || model["model"] != "fixture-worker" {
+				t.Fatal("queued Worker did not use the exact preset", run)
+			}
+		}
+	}
+	if runs := items(t, web, "/runs"); len(runs) != 2 {
+		t.Fatal("unexpected persisted executions", runs)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wire := string(data); strings.Count(wire, `"session/new"`) != 1 || strings.Count(wire, `"value":"fixture-manager"`) != len(turnCases) || strings.Contains(wire, `"value":"fixture-worker"`) {
+		t.Fatal("expected the configured Manager model throughout the same ACP session", wire)
+	}
+}
 
 // One shared conversation, one local mutation. Lose the server after the
 // operation commits but before its reply can be recorded or delivered.

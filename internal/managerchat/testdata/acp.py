@@ -8,6 +8,9 @@ import os
 import sys
 import time
 
+private_preset = os.environ.get("ACP_TEST_PRIVATE_PRESET")
+model = {"id": "model", "currentValue": "native-default",
+         "options": [{"value": name} for name in ("fixture-manager", "fixture-worker")]}
 for line in sys.stdin:
     call = json.loads(line)
     with open(os.environ["ACP_TEST_LOG"], "a") as log:
@@ -19,7 +22,11 @@ for line in sys.stdin:
         result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}
     elif method == "session/new":
         result = {"sessionId": "native-" + os.path.basename(params["cwd"])}
-    elif method == "session/prompt":
+    if private_preset and method in ("session/new", "session/resume", "session/set_config_option"):
+        if method == "session/set_config_option":
+            model["currentValue"] = params["value"]
+        result["configOptions"] = [model]
+    if method == "session/prompt":
         payload = json.loads(params["prompt"][0]["text"])
         text = payload["message"]["text"]
         if text.startswith("early reply fixture"):
@@ -54,6 +61,10 @@ for line in sys.stdin:
         if "interrupt-before-decision" in text:
             time.sleep(60)
         decision = {"kind": "reply", "reply": "fixture answer"}
+        if private_preset:
+            decision = {"kind": "create_work", "reply": "Delegate sample", "title": "Sample", "instruction": "Read one local sample"}
+            if text != "派工，只读核对测试样本。":
+                decision["model_preset"] = "worker-choice"
         facts = payload.get("facts", {})
         if text.startswith("Review sample "):
             work = text.split()[2]
