@@ -45,6 +45,7 @@ CREATE VIEW manager_current_work_result AS
 
 // The originating decision supplies the scope. PMC alone issues and consumes its ID.
 type workerStage struct {
+	AllowLater          bool   `json:"allow_later,omitempty"`
 	Instruction         string `json:"instruction"`
 	RequirePriorSession bool   `json:"require_prior_session,omitempty"`
 }
@@ -70,9 +71,10 @@ func registerResultStages(ctx context.Context, tx *sql.Tx, input ReasoningInput,
 		if !validResultInstruction(scope) {
 			return errors.New("invalid authorized Worker stage")
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO manager_work_result_stages(id,original_turn,work,instruction,require_prior_session)
-			VALUES(?,?,?,?,?) ON CONFLICT(original_turn,work,instruction) DO UPDATE SET
-			require_prior_session=max(require_prior_session,excluded.require_prior_session)`, platform.ID("stage"), input.TurnID, links.WorkID, scope, stage.RequirePriorSession)
+		_, err := tx.ExecContext(ctx, `INSERT INTO manager_work_result_stages(id,original_turn,work,instruction,require_prior_session,allow_later)
+			VALUES(?,?,?,?,?,?) ON CONFLICT(original_turn,work,instruction) DO UPDATE SET
+			require_prior_session=max(require_prior_session,excluded.require_prior_session),
+                allow_later=min(allow_later,excluded.allow_later)`, platform.ID("stage"), input.TurnID, links.WorkID, scope, stage.RequirePriorSession, stage.AllowLater)
 		if err != nil {
 			return err
 		}
@@ -81,8 +83,8 @@ func registerResultStages(ctx context.Context, tx *sql.Tx, input ReasoningInput,
 }
 
 func availableResultStages(ctx context.Context, tx *sql.Tx, fact workResult) ([]availableStage, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,instruction,require_prior_session FROM manager_work_result_stages
-			WHERE original_turn=? AND work=? AND consumed_by IS NULL ORDER BY rowid`, fact.originalTurn, fact.Work)
+	rows, err := tx.QueryContext(ctx, `SELECT id,instruction,require_prior_session,allow_later FROM manager_work_result_stages
+			WHERE original_turn=? AND work=? AND consumed_by IS NULL AND retained_by IS NULL ORDER BY rowid`, fact.originalTurn, fact.Work)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +92,7 @@ func availableResultStages(ctx context.Context, tx *sql.Tx, fact workResult) ([]
 	var stages []availableStage
 	for rows.Next() {
 		var stage availableStage
-		if err := rows.Scan(&stage.ID, &stage.Instruction, &stage.RequirePriorSession); err != nil {
+		if err := rows.Scan(&stage.ID, &stage.Instruction, &stage.RequirePriorSession, &stage.AllowLater); err != nil {
 			return nil, err
 		}
 		stages = append(stages, stage)
@@ -105,15 +107,20 @@ func dispatchResultStage(ctx context.Context, tx *sql.Tx, turn string, fact work
 		return outside, nil
 	}
 	var stage workerStage
-	err := tx.QueryRowContext(ctx, `UPDATE manager_work_result_stages SET consumed_by=?
-			WHERE id=? AND original_turn=? AND work=? AND consumed_by IS NULL RETURNING instruction,require_prior_session`,
-		turn, decision.StageID, fact.originalTurn, fact.Work).Scan(&stage.Instruction, &stage.RequirePriorSession)
+	err := tx.QueryRowContext(ctx, `UPDATE manager_work_result_stages SET consumed_by=?,delivery_stage=coalesce((SELECT d.delivery_stage FROM manager_chat_result_dispatches d JOIN events src ON src.source_key=d.source_key
+                    JOIN pending_events p ON p.event_id=src.id WHERE p.id=? AND d.original_turn=? AND d.work_id=?),'')
+			WHERE id=? AND original_turn=? AND work=? AND consumed_by IS NULL AND retained_by IS NULL RETURNING instruction,require_prior_session`,
+		turn, strings.TrimPrefix(fact.sourceKey, "global-work-result/"), fact.originalTurn, fact.Work, decision.StageID, fact.originalTurn, fact.Work).Scan(&stage.Instruction, &stage.RequirePriorSession)
 	if errors.Is(err, sql.ErrNoRows) {
 		return outside, nil
 	}
 	if err != nil {
 		return Links{}, err
 	}
+	return queueAuthorizedStage(ctx, tx, turn, fact, stage)
+}
+
+func queueAuthorizedStage(ctx context.Context, tx *sql.Tx, inputKey string, fact workResult, stage workerStage) (Links, error) {
 	evidence, err := json.Marshal(map[string]string{"run": fact.Run, "summary": NotificationText(fact.Summary)})
 	if err != nil {
 		return Links{}, err
@@ -123,7 +130,7 @@ func dispatchResultStage(ctx context.Context, tx *sql.Tx, turn string, fact work
 	if stage.RequirePriorSession {
 		queue = execution.QueueChatWorkInPriorSession
 	}
-	run, err := queue(ctx, tx, turn, execution.Dispatch{Target: fact.Work, Prompt: prompt}, fact.Run, false, false)
+	run, err := queue(ctx, tx, inputKey, execution.Dispatch{Target: fact.Work, Prompt: prompt}, fact.Run, false, false)
 	if err != nil {
 		if code, message, ok := execution.ChatWorkError(err); ok {
 			return Links{}, &Failure{Code: code, Message: message}

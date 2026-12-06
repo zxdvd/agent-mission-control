@@ -30,6 +30,7 @@ export type ManagerTurn = {
   work_status?: string
   run_id?: string
   run_status?: string
+  deferred_results?: {work_id: string; run_id: string; summary: string}[]
   run_summary?: string
   run_error?: string
   run_needs_review?: boolean
@@ -489,6 +490,10 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
             {workerResultReply ? <WorkerResultText value={turn.reply} /> : <RichText value={turn.reply} />}
           </div>
         </div>}
+        {turn.deferred_results?.map(item => <section className="panel manager-task" key={item.run_id}>
+          <strong>后续阶段已交付</strong><p>{item.summary}</p>
+          <button className="btn small" onClick={() => onOpenDetail('work', item.work_id)}>查看原工作</button>
+        </section>)}
         {turnNeedsReply(turn) && <p className="source-note" role="status">
           {turn.state === 'queued' ? '等待 Manager 处理' : 'Manager 正在处理'}
         </p>}

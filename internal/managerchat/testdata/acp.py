@@ -7,8 +7,94 @@ import urllib.request
 import os
 import sys
 import time
+import traceback
+
+
+def deferred_decision(payload, session):
+    text = payload["message"]["text"]
+    facts = payload.get("facts", {})
+    receipt = facts.get("delegated_work_result")
+    wire = os.environ["ACP_TEST_LOG"]
+
+    def stage_id(source):
+        with open(wire + ".stage-" + source) as saved:
+            return saved.read()
+
+    if text.startswith("Deferred inspection "):
+        source = text.split()[2].rstrip(":")
+        decision = {"kind":"create_work", "reply":"Inspect local samples",
+                    "title":source.capitalize() + " sample inspection", "instruction":"Read the samples, read-only"}
+        if source != "trigger":
+            decision["followup_stages"] = [{
+                "instruction":"Read the stored comparison for " + source + ", read-only",
+                "allow_later":source in ("web", "alternate", "private", "pause"),
+            }]
+        if source == "private":
+            decision["followup_stages"].append({"instruction":"Verify the count in the audit ledger, read-only"})
+        return decision
+
+    if receipt:
+        source = receipt["original_request"].split()[2].rstrip(":")
+        if source == "trigger":
+            # The trigger's own result is handled first. Repeating the consumed
+            # Web stage ID must not affect either this Work or the private one.
+            assert facts["deferred_stages"] == [stage_id("private")], facts
+            assert "sealed record" not in json.dumps(payload)
+            return {"kind":"update_work", "work_id":receipt["work_id"],
+                    "reply":"Record the independent count", "instruction":"Compare the independently confirmed 42 samples",
+                    "resume_stage_ids":[stage_id("private"), stage_id("web")]}
+        if source == "private" and "sealed comparison" in receipt["summary"]:
+            stage, = receipt["available_stages"]
+            assert stage["instruction"] == "Verify the count in the audit ledger, read-only"
+            return {"kind":"continue_work", "work_id":receipt["work_id"], "stage_id":stage["id"],
+                    "reply":"Verify the count in the audit ledger"}
+        stage = receipt["available_stages"][0]
+        assert stage["instruction"] == "Read the stored comparison for " + source + ", read-only"
+        with open(wire + ".stage-" + source, "w") as saved:
+            saved.write(stage["id"])
+        return {"kind":"reply", "reply":receipt["summary"], "retain_stage_ids":[stage["id"]]}
+
+    with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
+        config = next(row["insert"][0]["config"] for row in json.load(patch) if "insert" in row)
+    if text in ("What day comes after Sunday?", "What day comes after Monday?"):
+        answer = "Monday." if "Sunday" in text else "Tuesday."
+        assert config.get("deferredDue") == "true", "the candidate availability hint was absent"
+        assert not facts.get("deferred_stages")
+        assert "sealed record" not in json.dumps(payload)
+
+        def reply():
+            conn = http.client.HTTPConnection("localhost")
+            conn.sock = socket.socket(socket.AF_UNIX)
+            conn.sock.connect(config["originSocket"])
+            try:
+                conn.request("POST", "/reply", json.dumps({"text":answer}), {"X-PMC-Session":session})
+                with conn.getresponse() as res:
+                    assert res.status == 200
+                    return res.read().decode().strip()
+            finally:
+                conn.close()
+
+        outcome = reply()
+        status, offer = outcome.split("\n", 1)
+        assert status == "visible" and reply() == outcome
+        assert sorted(json.loads(offer)["deferred_stages"]) == sorted(
+            [stage_id("web"), stage_id("alternate"), stage_id("private"), stage_id("pause")]
+        ), offer
+        if "Sunday" in text:
+            return {"kind":"reply", "reply":answer}
+        with urllib.request.urlopen(os.environ["ACP_TEST_GATE"], data=outcome.encode()) as gate:
+            gate.read()
+        return {"kind":"reply", "reply":answer,
+                "resume_stage_ids":[stage_id("pause"), stage_id("web"), stage_id("alternate"), stage_id("web")]}
+
+    assert text == "What day comes after Tuesday?"
+    assert not config.get("deferredDue") and not facts.get("deferred_stages")
+    return {"kind":"reply", "reply":"Wednesday.",
+            "resume_stage_ids":[stage_id("web"), stage_id("alternate"), stage_id("private"), stage_id("unapproved")]}
+
 
 private_preset = os.environ.get("ACP_TEST_PRIVATE_PRESET")
+deferred = os.environ.get("ACP_TEST_DEFERRED_STAGES")
 model = {"id": "model", "currentValue": "native-default",
          "options": [{"value": name} for name in ("fixture-manager", "fixture-worker")]}
 for line in sys.stdin:
@@ -128,7 +214,7 @@ for line in sys.stdin:
                 {"kind":"create_work","title":"Sample balance","lookup":"Sample balance","model_preset":"worker-choice","instruction":"Read-only balance check"},
                 {"kind":"continue_work","title":"Sample ledger","work_id":ledger["id"],"instruction":"Read-only ledger check"},
                 {"kind":"continue_work","work_id":inventory["id"],"change_model":True,"model_preset":"worker-choice","instruction":"Read-only inventory check"}]}
-        if "delegated_work_result" in facts:
+        if "delegated_work_result" in facts and not deferred:
             receipt = facts["delegated_work_result"]
             original = receipt["original_request"].removeprefix("Use Worker preset: worker-choice\n")
             assert original.startswith(("Delegate a sample measurement", "Delegate independent measurements"))
@@ -175,6 +261,13 @@ for line in sys.stdin:
         if "record synthetic goal" in text:
             decision = {"kind": "domain_action", "reply": "Record goal", "operation_name": "create_mission",
                         "operation_args": json.dumps({"body": {"kind": "goal", "title": "ACP synthetic goal"}})}
+        if deferred:
+            try:
+                decision = deferred_decision(payload, params["sessionId"])
+            except Exception:
+                with open(os.environ["ACP_TEST_LOG"] + ".error", "w") as saved:
+                    traceback.print_exc(file=saved)
+                raise
         notice = {"sessionId": params["sessionId"], "update": {"sessionUpdate": "agent_message_chunk",
                   "content": {"type": "text", "text": json.dumps(decision)}}}
         print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": notice}), flush=True)

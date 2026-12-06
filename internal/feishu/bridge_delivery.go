@@ -62,13 +62,13 @@ func (b *Bridge) addReply(ctx context.Context, tx *sql.Tx, original, kind, text,
 // Keep the original message/address and outbox UUID. Only accepted private
 // stages change which fixed Worker input supplies that message's result.
 const deliveryInputs = `WITH delivery_inputs AS (
- SELECT i.app_id,i.message_id,i.turn_id,i.received_at,b.chat_type,0 AS item_count,
+ SELECT i.app_id,i.message_id,i.turn_id,i.received_at,b.chat_type,0 AS item_count,'' AS suffix,
    b.chat_type='p2p' AND EXISTS(SELECT 1 FROM manager_work_result_stages s WHERE s.original_turn=i.turn_id) AS staged,
    CASE WHEN sender.id IS NULL THEN i.pending_id ELSE stage_input.id END AS pending_id
  FROM feishu_inbox i JOIN feishu_bindings b ON b.id=i.binding_id
  LEFT JOIN manager_chat_turns sender ON sender.id=(
    SELECT t.id FROM manager_work_result_stages s JOIN manager_chat_turns t ON t.id=s.consumed_by AND t.work_id=s.work
-   WHERE b.chat_type='p2p' AND s.original_turn=i.turn_id AND t.state='dispatched' ORDER BY t.sequence DESC LIMIT 1)
+   WHERE b.chat_type='p2p' AND s.original_turn=i.turn_id AND s.delivery_stage='' AND t.state='dispatched' ORDER BY t.sequence DESC LIMIT 1)
  LEFT JOIN events e ON e.source_key='manager-chat:'||sender.id AND e.kind='manager_chat.work'
  LEFT JOIN pending_events stage_input ON stage_input.event_id=e.id AND stage_input.scope='work:'||sender.work_id
  WHERE i.app_id=? AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
@@ -79,11 +79,11 @@ const deliveryInputs = `WITH delivery_inputs AS (
 // before looking up the pending input so a missing link cannot yield a partial result.
 const independentDeliveryInputs = `WITH delivery_inputs AS (
  SELECT i.app_id,i.message_id,i.turn_id,i.received_at,b.chat_type,
- count(*) OVER(PARTITION BY i.app_id,i.message_id) AS item_count,
+ count(*) OVER(PARTITION BY i.app_id,i.message_id) AS item_count,'' AS suffix,
  EXISTS(SELECT 1 FROM manager_work_result_stages s WHERE s.original_turn=t.id AND s.work=d.work_id) AS staged,
  (SELECT p.id FROM manager_chat_result_dispatches next JOIN manager_chat_turns sender ON sender.id=next.sender
   JOIN events e ON e.source_key=next.source_key JOIN pending_events p ON p.event_id=e.id AND p.target=d.work_id
-  WHERE next.original_turn=t.id AND next.work_id=d.work_id ORDER BY sender.sequence DESC LIMIT 1) AS pending_id
+  WHERE next.original_turn=t.id AND next.work_id=d.work_id AND next.delivery_stage='' ORDER BY sender.sequence DESC LIMIT 1) AS pending_id
  FROM manager_chat_turns t JOIN feishu_inbox i ON i.turn_id=t.id
  JOIN feishu_bindings b ON b.id=i.binding_id AND b.chat_type='p2p'
  JOIN manager_chat_user_dispatches d ON d.original_turn=t.id
@@ -91,16 +91,25 @@ const independentDeliveryInputs = `WITH delivery_inputs AS (
  AND NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id AND o.kind='result')
 ) `
 
+const deferredDeliveryInputs = `WITH delivery_inputs AS (
+ SELECT i.app_id,i.message_id,i.turn_id,i.received_at,b.chat_type,0 AS item_count,'/'||d.delivery_stage AS suffix,
+ 1 AS staged,d.pending_id
+ FROM manager_deferred_delivery_inputs d JOIN feishu_inbox i ON i.turn_id=d.original_turn
+ JOIN feishu_bindings b ON b.id=i.binding_id AND b.chat_type='p2p'
+ WHERE i.app_id=? AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
+) `
+
 type deliveryPart struct {
-	original, kind, text string
-	count                int
+	suffix                    string
+	original, kind, text, run string
+	count                     int
 }
 
 func (b *Bridge) collect(ctx context.Context) error {
 	_, err := inTx(ctx, b.db, func(tx *sql.Tx) (struct{}, error) {
 		// Keep the existing scan limit for single replies. An independent message
 		// must see every admitted item before it can occupy its one result slot.
-		for _, query := range []struct{ source, limit string }{{deliveryInputs, " LIMIT 30"}, {independentDeliveryInputs, ""}} {
+		for _, query := range []struct{ source, limit string }{{deliveryInputs, " LIMIT 30"}, {independentDeliveryInputs, ""}, {deferredDeliveryInputs, ""}} {
 			results, err := b.settledParts(ctx, tx, query.source, query.limit)
 			if err != nil {
 				return struct{}{}, err
@@ -109,12 +118,14 @@ func (b *Bridge) collect(ctx context.Context) error {
 			if err != nil {
 				return struct{}{}, err
 			}
-			byMessage := map[string][]deliveryPart{}
+			type destination struct{ original, suffix string }
+			byMessage := map[destination][]deliveryPart{}
 			for _, p := range append(results, notices...) {
-				byMessage[p.original] = append(byMessage[p.original], p)
+				key := destination{p.original, p.suffix}
+				byMessage[key] = append(byMessage[key], p)
 			}
 			now := stamp(time.Now())
-			for original, parts := range byMessage {
+			for dest, parts := range byMessage {
 				if n := parts[0].count; n != 0 && len(parts) != n {
 					continue
 				}
@@ -126,11 +137,22 @@ func (b *Bridge) collect(ctx context.Context) error {
 						kind = "terminal"
 					}
 				}
-				if err := b.addReply(ctx, tx, original, kind, limitReply(strings.Join(lines, "\n\n")), now); err != nil {
+				body := strings.Join(lines, "\n\n")
+				if dest.suffix != "" {
+					body = "后续阶段 · " + body
+				}
+				if err := b.addReply(ctx, tx, dest.original, kind+dest.suffix, limitReply(body), now); err != nil {
 					return struct{}{}, err
 				}
+				if dest.suffix != "" {
+					// The outbox row and the Run that actually supplied it commit together.
+					// An earlier receipt on this same message cannot confirm this delivery.
+					if _, err := tx.ExecContext(ctx, "UPDATE feishu_outbox SET stage_run=? WHERE app_id=? AND message_id=? AND kind=? AND stage_run IS NULL", parts[0].run, b.appID, dest.original, kind+dest.suffix); err != nil {
+						return struct{}{}, err
+					}
+				}
 				if kind == "result" {
-					if _, err := tx.ExecContext(ctx, "UPDATE feishu_outbox SET abandoned_at=? WHERE app_id=? AND message_id=? AND kind='terminal' AND sent_at='' AND abandoned_at=''", now, b.appID, original); err != nil {
+					if _, err := tx.ExecContext(ctx, "UPDATE feishu_outbox SET abandoned_at=? WHERE app_id=? AND message_id=? AND kind=? AND sent_at='' AND abandoned_at=''", now, b.appID, dest.original, "terminal"+dest.suffix); err != nil {
 						return struct{}{}, err
 					}
 				}
@@ -142,7 +164,7 @@ func (b *Bridge) collect(ctx context.Context) error {
 }
 
 func (b *Bridge) settledParts(ctx context.Context, tx *sql.Tx, source, limit string) ([]deliveryPart, error) {
-	rows, err := tx.QueryContext(ctx, source+`SELECT i.message_id,i.item_count,r.checkpoint,
+	rows, err := tx.QueryContext(ctx, source+`SELECT i.message_id,i.suffix,i.item_count,coalesce(r.id,''),r.checkpoint,
             CASE WHEN i.chat_type='p2p' AND i.turn_id IS NOT NULL AND r.role='worker' AND r.target_kind='work' THEN 1 ELSE 0 END,
             coalesce(r.cwd,''),coalesce(w.title,''),
             EXISTS(SELECT 1 FROM attentions a WHERE a.target_type='work' AND a.target_id=w.id AND a.state='open'),
@@ -160,24 +182,25 @@ func (b *Bridge) settledParts(ctx context.Context, tx *sql.Tx, source, limit str
             JOIN pending_events p ON p.id=i.pending_id AND p.state='handled'
             LEFT JOIN runs r ON r.id=(SELECT x.run_id FROM run_inputs x JOIN runs settled ON settled.id=x.run_id
              WHERE x.pending_id=p.id AND settled.status='finished' AND settled.checkpoint<>''
+               AND (i.suffix='' OR (settled.ended_at=p.updated_at AND settled.target=p.target AND settled.scope=p.scope))
                AND NOT EXISTS(SELECT 1 FROM json_each(settled.checkpoint,'$.unprocessed') WHERE value=p.id)
              ORDER BY settled.ended_at DESC LIMIT 1)
             LEFT JOIN work_items w ON w.id=r.target AND w.id=p.target AND i.chat_type='p2p'
             LEFT JOIN manager_chat_turns wake ON i.staged AND wake.request_id='global-work-result/'||p.id
             WHERE coalesce(wake.state,'') NOT IN ('queued','thinking')
               AND (i.item_count>0 OR NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id
-                AND o.kind=CASE WHEN wake.state='failed' THEN 'terminal' ELSE 'result' END))
+                AND o.kind=(CASE WHEN wake.state='failed' THEN 'terminal' ELSE 'result' END)||i.suffix))
             ORDER BY i.received_at,i.message_id,p.id`+limit, b.appID)
 	if err != nil {
 		return nil, err
 	}
 	var ready []deliveryPart
 	for rows.Next() {
-		var original, cwd, title, managerReply string
+		var original, suffix, run, cwd, title, managerReply string
 		var count int
 		var checkpoint sql.NullString
 		var privateWorker, needsUser, paused, wakeFailed bool
-		if err := rows.Scan(&original, &count, &checkpoint, &privateWorker, &cwd, &title, &needsUser, &paused, &wakeFailed, &managerReply); err != nil {
+		if err := rows.Scan(&original, &suffix, &count, &run, &checkpoint, &privateWorker, &cwd, &title, &needsUser, &paused, &wakeFailed, &managerReply); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -205,7 +228,7 @@ func (b *Bridge) settledParts(ctx context.Context, tx *sql.Tx, source, limit str
 					text += "\n原工作已暂停。"
 				}
 			}
-			ready = append(ready, deliveryPart{original, kind, limitReply(text), count})
+			ready = append(ready, deliveryPart{suffix, original, kind, limitReply(text), run, count})
 		}
 	}
 	err = rows.Err()
@@ -217,7 +240,7 @@ func (b *Bridge) settledParts(ctx context.Context, tx *sql.Tx, source, limit str
 }
 
 func (b *Bridge) terminalParts(ctx context.Context, tx *sql.Tx, source, limit string) ([]deliveryPart, error) {
-	rows, err := tx.QueryContext(ctx, source+`SELECT i.message_id,i.item_count,p.target,r.status,r.needs_review,coalesce(w.status='paused',0)
+	rows, err := tx.QueryContext(ctx, source+`SELECT i.message_id,i.suffix,i.item_count,p.target,r.id,r.status,r.needs_review,coalesce(w.status='paused',0)
 		FROM delivery_inputs i
 		JOIN pending_events p ON p.id=i.pending_id AND (p.state IN ('claimed','parked','cancelled') OR (i.staged AND p.state='queued'))
 		JOIN runs r ON r.id=(
@@ -227,17 +250,17 @@ func (b *Bridge) terminalParts(ctx context.Context, tx *sql.Tx, source, limit st
 		    ORDER BY recent.created_at DESC,recent.id LIMIT 1)
 		LEFT JOIN work_items w ON i.staged AND w.id=p.target
 		WHERE ((r.status IN ('failed','cancelled') AND r.ended_at<>'') OR (r.status='queued' AND w.status='paused'))
-		  AND (i.item_count>0 OR NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id AND o.kind='terminal'))
+		  AND (i.item_count>0 OR NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id AND o.kind='terminal'||i.suffix))
 		ORDER BY i.received_at,i.message_id,p.id`+limit, b.appID)
 	if err != nil {
 		return nil, err
 	}
 	var notices []deliveryPart
 	for rows.Next() {
-		var messageID, work, status string
+		var messageID, suffix, work, run, status string
 		var count int
 		var review, paused bool
-		if err := rows.Scan(&messageID, &count, &work, &status, &review, &paused); err != nil {
+		if err := rows.Scan(&messageID, &suffix, &count, &work, &run, &status, &review, &paused); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -252,7 +275,7 @@ func (b *Bridge) terminalParts(ctx context.Context, tx *sql.Tx, source, limit st
 		if count > 0 {
 			text = work + " — " + text
 		}
-		notices = append(notices, deliveryPart{messageID, "terminal", text, count})
+		notices = append(notices, deliveryPart{suffix, messageID, "terminal", text, run, count})
 	}
 	err = rows.Err()
 	rows.Close()
@@ -292,8 +315,11 @@ func (b *Bridge) nextReply(ctx context.Context, now time.Time, turn string) (out
         WHERE o.app_id=? AND o.sent_at='' AND o.abandoned_at='' AND o.next_attempt_at<=?
           AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
           AND (?='' OR (i.turn_id=? AND o.kind='chat' AND b.chat_type='p2p'))
-          AND (o.kind NOT IN ('terminal','result') OR NOT EXISTS(SELECT 1 FROM feishu_outbox ack
+          AND (o.kind IN ('pair','chat','chat_error') OR NOT EXISTS(SELECT 1 FROM feishu_outbox ack
             WHERE ack.app_id=o.app_id AND ack.message_id=o.message_id AND ack.kind='chat' AND ack.sent_at='' AND ack.abandoned_at=''))
+        AND (instr(o.kind,'/')=0 OR NOT EXISTS(SELECT 1 FROM feishu_outbox initial
+            WHERE initial.app_id=o.app_id AND initial.message_id=o.message_id AND initial.kind IN ('result','terminal')
+            AND initial.sent_at='' AND initial.abandoned_at=''))
         ORDER BY o.next_attempt_at,o.message_id LIMIT 1`, b.appID, stamp(now), turn, turn).Scan(&res.messageID, &res.kind, &res.uuid, &res.text, &res.first, &res.attempts, &res.delegation, &res.cwd)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reply, nil
@@ -340,7 +366,7 @@ func (b *Bridge) deliverTurnReply(ctx context.Context, turn string) (bool, error
 			return true, err
 		}
 	}
-	if r.first == "" && (r.kind == "result" || r.kind == "terminal" || r.kind == "chat" && r.delegation) {
+	if r.first == "" && (strings.HasPrefix(r.kind, "result") || strings.HasPrefix(r.kind, "terminal") || r.kind == "chat" && r.delegation) {
 		r.text = limitReply(managerchat.DeliveryText(r.text, r.cwd))
 	}
 	delay := time.Second << min(r.attempts, 8)

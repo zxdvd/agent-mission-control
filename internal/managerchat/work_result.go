@@ -69,6 +69,7 @@ type workResult struct {
 	Summary         string              `json:"summary,omitempty"`
 	Next            string              `json:"worker_next,omitempty"`
 	Card            *workFact           `json:"card,omitempty"`
+	sourceKey       string
 	originalTurn    string
 	private         bool
 	session         string
@@ -99,6 +100,7 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 	if err := json.Unmarshal([]byte(raw), &original); err != nil {
 		return input, err
 	}
+	fact.sourceKey = input.Message.RequestID
 	fact.private = original.Origin == "private"
 	if err := fact.checkOrigin(ctx, q, input.privateReplies); err != nil {
 		return input, err
@@ -137,11 +139,17 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 	input.Message.ModelRole = original.ModelRole
 	input.Message.ModelEffort = original.ModelEffort
 	input.workResult = &fact
-	input.Facts, err = json.Marshal(map[string]any{key: fact})
+	facts := map[string]any{key: fact}
+	if input.deferred != nil && !input.Message.isScheduledReview() {
+		if ids, err := input.deferred.offer(ctx, q, input, fact.Work); err == nil && len(ids) > 0 {
+			facts["deferred_stages"] = ids
+		}
+	}
+	input.Facts, err = json.Marshal(facts)
 	return input, err
 }
 
-func (fact workResult) checkOrigin(ctx context.Context, q *sql.Tx, private PrivateReplies) error {
+func (fact workResult) checkOrigin(ctx context.Context, q OriginReader, private PrivateReplies) error {
 	if !fact.private {
 		return nil
 	}
@@ -158,6 +166,19 @@ func validResultInstruction(s string) bool {
 	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxMessageRunes && !strings.ContainsRune(s, 0) && !containsPrivateValue(s)
 }
 
+func currentWorkReview(ctx context.Context, tx *sql.Tx, in ReasoningInput) (bool, error) {
+	f := in.workResult
+	var revision int
+	err := tx.QueryRowContext(ctx, "SELECT revision FROM "+in.Message.reviewView()+" WHERE source_key=? AND work=? AND session_id=? AND original_turn=? AND run=?", in.Message.RequestID, f.Work, f.session, f.originalTurn, f.Run).Scan(&revision)
+	if err == nil {
+		err = f.checkOrigin(ctx, tx, in.privateReplies)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && revision == f.revision, err
+}
+
 // Keep a background receipt on the one card it can verify. A Worker next step is evidence.
 // Recheck in the very transaction that commits the card and chat response.
 func saveResultNext(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
@@ -165,16 +186,12 @@ func saveResultNext(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 	if fact == nil || decision.WorkID != fact.Work {
 		return Links{}, errors.New("invalid result handoff decision")
 	}
-	var revision int
-	err := tx.QueryRowContext(ctx, "SELECT revision FROM "+input.Message.reviewView()+" WHERE source_key=? AND work=? AND session_id=? AND original_turn=? AND run=?", input.Message.RequestID, fact.Work, fact.session, fact.originalTurn, fact.Run).Scan(&revision)
-	if err == nil {
-		err = fact.checkOrigin(ctx, tx, input.privateReplies)
-	}
-	if errors.Is(err, sql.ErrNoRows) || err == nil && revision != fact.revision {
-		return Links{WorkID: fact.Work, Disposition: "superseded", Message: "交接已变化，保留原卡现状。"}, nil
-	}
+	current, err := currentWorkReview(ctx, tx, input)
 	if err != nil {
 		return Links{}, err
+	}
+	if !current {
+		return Links{WorkID: fact.Work, Disposition: "superseded", Message: "交接已变化，保留原卡现状。"}, nil
 	}
 	if decision.Kind == ContinueWorkDecision && !input.Message.isScheduledReview() {
 		return dispatchResultStage(ctx, tx, input.TurnID, *fact, decision)
@@ -182,7 +199,7 @@ func saveResultNext(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 	if decision.Kind != UpdateWorkDecision || !validResultInstruction(decision.Instruction) {
 		return Links{}, errors.New("invalid result handoff decision")
 	}
-	if err := ledger.SaveWorkContinuation(ctx, tx, fact.Work, strings.TrimSpace(decision.Instruction), revision); err != nil {
+	if err := ledger.SaveWorkContinuation(ctx, tx, fact.Work, strings.TrimSpace(decision.Instruction), fact.revision); err != nil {
 		return Links{}, err
 	}
 	return Links{WorkID: fact.Work, Disposition: "handoff_saved", Message: "已将下一步写回原 Work " + fact.Work + "。"}, nil

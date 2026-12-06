@@ -91,6 +91,8 @@ type Turn struct {
 	CreatedAt      string         `json:"created_at"`
 	UpdatedAt      string         `json:"updated_at"`
 
+	DeferredResults []deferredResult `json:"deferred_results,omitempty"`
+
 	attempt int64
 }
 
@@ -113,6 +115,7 @@ type ReasoningInput struct {
 	QuotedReply     *chatReceipt `json:"quoted_turn,omitempty"`
 	attempt         int64
 	workResult      *workResult
+	deferred        *deferredOffers
 	projectDrafts   bool
 	privateReplies  PrivateReplies
 	historyBefore   int64  // Upper bound for an on-demand Work scope check, including quoted turns.
@@ -147,6 +150,8 @@ type workGroupProposal struct {
 }
 
 type Decision struct {
+	RetainStageIDs []string           `json:"retain_stage_ids,omitempty"`
+	ResumeStageIDs []string           `json:"resume_stage_ids,omitempty"`
 	Assignments    []workerAssignment `json:"assignments,omitempty"`
 	FollowupStages []workerStage      `json:"followup_stages,omitempty"`
 	StageID        string             `json:"stage_id,omitempty"`

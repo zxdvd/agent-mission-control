@@ -261,6 +261,9 @@ func startACP(ctx context.Context, cwd, system string, db *sql.DB, input Reasoni
 				_ = os.RemoveAll(dir)
 			}
 			config["originSocket"] = socket
+			if input.deferred != nil && hasDeferredStages(ctx, db, input, cwd) {
+				config["deferredDue"] = "true"
+			}
 			if input.projectDrafts && input.Message.DetailWorkID == "" && input.Message.ConfirmTurnID == "" && hasDueDraft(ctx, db) {
 				config["draftDue"] = "true"
 			}

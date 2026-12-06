@@ -114,7 +114,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		platform.WorkIdentifierMigration, feishu.PrivateWorkerProfileMigration, execution.GitLabMergeWaitMigration,
 		execution.GitLabMergeWaitRevisionMigration, execution.GerritMergeWaitMigration, mission.ProjectWorkGroupsMigration,
 		managerchat.DetailWorkMigration, execution.NativeReceiptMigration, feishu.DigestSourcesMigration, managerchat.DisplayReplyMigration, feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration, managerchat.ACPMigration,
-		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration, feishu.OriginReplyMigration, managerchat.WorkResultMigration, managerchat.OriginReviewMigration, managerchat.WorkResultStageMigration, feishu.WorkResultDigestMigration, managerchat.IndependentWorkMigration, feishu.IndependentDigestMigration)
+		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration, feishu.OriginReplyMigration, managerchat.WorkResultMigration, managerchat.OriginReviewMigration, managerchat.WorkResultStageMigration, feishu.WorkResultDigestMigration, managerchat.IndependentWorkMigration, feishu.IndependentDigestMigration, managerchat.DeferredStagesMigration, feishu.DeferredDeliveryMigration)
 	if err != nil {
 		return err
 	}

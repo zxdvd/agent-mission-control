@@ -127,11 +127,24 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 				status = "unconfirmed"
 			}
 		}
-		if in.projectDrafts && (status == "visible" || status == "sent") {
-			// Optional work must not replace a committed origin receipt on lookup failure.
-			suffix, err := drafts.offer(ctx, db)
-			if err == nil {
-				status += suffix
+		if status == "sent" || status == "visible" {
+			offers := map[string][]string{}
+			if in.projectDrafts {
+				if ids, err := drafts.offer(ctx, db); err == nil && len(ids) > 0 {
+					offers["draft_candidates"] = ids
+				}
+			}
+			if in.deferred != nil {
+				ids, err := transaction(ctx, db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) ([]string, error) {
+					return in.deferred.offer(ctx, tx, in, "")
+				})
+				if err == nil && len(ids) > 0 {
+					offers["deferred_stages"] = ids
+				}
+			}
+			if len(offers) > 0 {
+				encoded, _ := json.Marshal(offers)
+				status += "\n" + string(encoded)
 			}
 		}
 		_, _ = io.WriteString(w, status)

@@ -3,7 +3,6 @@ package managerchat
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"sync"
 
@@ -12,9 +11,9 @@ import (
 
 // Offers live only for the active origin callback. Material and card identity stay in Go.
 type turnDrafts struct {
-	mu     sync.Mutex
-	offers map[string]*offeredDraft
-	suffix string
+	mu      sync.Mutex
+	offers  map[string]*offeredDraft
+	handles []string
 }
 
 type offeredDraft struct {
@@ -23,20 +22,20 @@ type offeredDraft struct {
 	receipt string
 }
 
-func (d *turnDrafts) offer(ctx context.Context, db *sql.DB) (string, error) {
+func (d *turnDrafts) offer(ctx context.Context, db *sql.DB) ([]string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.offers != nil {
-		return d.suffix, nil
+		return d.handles, nil
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer tx.Rollback()
 	ids, err := factIDs(ctx, tx, "SELECT id FROM missions m WHERE "+dueDraftProject+" ORDER BY followup_after,id")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	offers := make(map[string]*offeredDraft)
 	var handles []string
@@ -46,18 +45,15 @@ func (d *turnDrafts) offer(ctx context.Context, db *sql.DB) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		handle := platform.ID("DC")
 		offers[handle] = &offeredDraft{item: item}
 		handles = append(handles, handle)
 	}
-	if len(handles) > 0 {
-		encoded, _ := json.Marshal(map[string][]string{"draft_candidates": handles})
-		d.suffix = "\n" + string(encoded)
-	}
+	d.handles = handles
 	d.offers = offers
-	return d.suffix, nil
+	return handles, nil
 }
 
 func (d *turnDrafts) prepare(ctx context.Context, db *sql.DB, handle string) string {

@@ -100,3 +100,6 @@ CREATE VIEW feishu_staged_manager_runs AS
  JOIN manager_chat_turns t ON t.id=d.original_turn
  WHERE t.decision='delegate_work' OR EXISTS(SELECT 1 FROM manager_work_result_stages s WHERE s.original_turn=t.id);
 `
+
+//go:embed deferred_delivery.sql
+var DeferredDeliveryMigration string

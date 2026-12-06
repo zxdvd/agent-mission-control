@@ -112,6 +112,9 @@ func (s *Service) claim(ctx context.Context) (job, error) {
 
 func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInput, error) {
 	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request, attempt: current.Attempt, projectDrafts: s.config.ProjectDrafts, privateReplies: s.config.PrivateReplies}
+	if s.config.GlobalACP && current.Request.DetailWorkID == "" && current.Request.ConfirmTurnID == "" && (current.Request.origin == "web" || current.Request.origin == "private" || strings.HasPrefix(current.Request.RequestID, "global-work-result/")) {
+		input.deferred = &deferredOffers{}
+	}
 	if current.Request.isOriginWorkReview() {
 		if !s.config.GlobalACP {
 			return input, sql.ErrNoRows
@@ -349,6 +352,19 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 		state, kind, reply := "answered", decision.Kind, strings.TrimSpace(decision.Reply)
 		focus := input.CurrentFocus
 		var links Links
+		crossEligible := input.deferred != nil && len(decision.ResumeStageIDs) > 0 && (kind == ReplyDecision || input.workResult != nil)
+		if input.workResult != nil && !input.Message.isScheduledReview() && kind == ReplyDecision && (crossEligible || len(decision.RetainStageIDs) > 0) {
+			currentResult, err := currentWorkReview(ctx, tx, input)
+			if err != nil {
+				return struct{}{}, err
+			}
+			crossEligible = crossEligible && currentResult
+			if currentResult {
+				if err := retainStages(ctx, tx, input, decision.RetainStageIDs); err != nil {
+					return struct{}{}, err
+				}
+			}
+		}
 		if action {
 			var err error
 			if current.Request.isOriginWorkReview() {
@@ -427,6 +443,9 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 			focus_json=?,project_id=NULLIF(?,''),work_id=?,run_id=?,blocking_run_id=?,updated_at=? WHERE id=? AND state='thinking' AND attempt=?`,
 			state, reply, displayReply, kind, links.Disposition, focusJSON, links.ProjectID, links.WorkID,
 			links.RunID, links.BlockingRunID, now(), current.TurnID, current.Attempt)
+		if err == nil && crossEligible && (kind == ReplyDecision || links.Disposition == "handoff_saved" || state == "dispatched") {
+			err = resumeOfferedStages(ctx, tx, input, decision.ResumeStageIDs)
+		}
 		return struct{}{}, err
 	})
 	return err

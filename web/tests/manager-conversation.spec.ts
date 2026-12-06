@@ -811,3 +811,20 @@ test('Manager composer sends with Enter and inserts a newline with Control+Enter
   await expect(input).toHaveValue('')
   expect(posts).toEqual(['第一段\n第二段'])
 })
+
+test('a deferred Worker result opens its original Work from the original Web request', async ({ page, request }) => {
+  const work = await request.post('/api/v1/work', { headers, data: { title: '核对两份清单' } })
+  expect(work.ok(), await work.text()).toBeTruthy()
+  const { id } = await work.json()
+  const base = { state: 'answered', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
+  const original = { ...base, id: 'MC_original', sequence: 1, text: '可以稍后核对清单的差异', reply: '已核对版本。',
+    deferred_results: [{ work_id: id, run_id: 'R_comparison', summary: '第二份清单多一项。' }] }
+  const wake = { ...base, id: 'MC_wake', sequence: 2, text: '星期一之后是哪天？', reply: '星期二。' }
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [original, wake] } }))
+  await connect(page)
+  const origin = page.getByRole('article', { name: original.text })
+  await expect(origin.getByText('第二份清单多一项。')).toBeVisible()
+  await expect(page.getByRole('article', { name: wake.text }).getByText('第二份清单多一项。')).toHaveCount(0)
+  await origin.getByRole('button', { name: '查看原工作' }).click()
+  await expect(page.getByRole('heading', { name: '核对两份清单', exact: true }).first()).toBeVisible()
+})
