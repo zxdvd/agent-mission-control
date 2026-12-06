@@ -74,9 +74,15 @@ func checkIndependentWork(t *testing.T, origin string) {
 	}
 	submitted := submit()
 	turn := waitTurn(t, router, submitted.ID, "dispatched")
-	for _, want := range []string{existing, "Sample balance", "Sample ledger", "未派"} {
-		if !strings.Contains(turn.Reply, want) {
-			t.Fatalf("missing %s in %s", want, turn.Reply)
+	if origin == "web" {
+		if turn.Reply != "本轮已安排 2 项 Worker 执行，2 项未新派。" {
+			t.Fatalf("Web reply repeated internal item details: %q", turn.Reply)
+		}
+	} else {
+		for _, want := range []string{"Sample inventory", "Sample balance", "Sample ledger", "未派"} {
+			if !strings.Contains(turn.Reply, want) {
+				t.Fatalf("missing %s in private receipt %q", want, turn.Reply)
+			}
 		}
 	}
 	repeated := submit()
@@ -89,6 +95,15 @@ func checkIndependentWork(t *testing.T, origin string) {
 	items := turn.Action.Assignments
 	if items[0].Work != existing || items[0].Run == "" || items[1].Work == "" || items[1].Work == existing || items[1].Run == "" || items[0].Run == items[1].Run || items[2].Run != "" || items[2].Disposition != "not_started" || items[3].Disposition != "already_arranged" || items[3].Run != "" || items[3].BlockingRun != items[0].Run {
 		t.Fatalf("incorrect admissions: %+v", items)
+	}
+	for i, title := range []string{"Sample inventory", "Sample balance", "Sample ledger", "Sample inventory"} {
+		item := items[i]
+		if item.Label != title || strings.Contains(item.Message, "工作目录：") || strings.Contains(item.Message, root) {
+			t.Fatalf("unexpected display for item %d: %+v", i, item)
+		}
+	}
+	if items[0].Disposition != "queued" || items[1].Disposition != "queued" || !strings.Contains(items[2].Message, "未派工") || !strings.Contains(items[3].Message, "没有重复派发") {
+		t.Fatalf("missing admission status or reason: %+v", items)
 	}
 	if runs := actionJSON(t, router, "GET", "/runs", "", "", 200)["items"].([]any); len(runs) != 2 {
 		t.Fatal("duplicate or extra dispatch", runs)
@@ -133,6 +148,10 @@ func checkIndependentWork(t *testing.T, origin string) {
 		scanStageDelivery(t, db, bridge)
 		if len(transport.replies) != 2 || transport.cards != 0 {
 			t.Fatal("duplicate or group delivery", transport.replies, transport.cards)
+		}
+		ack := transport.replies[0]
+		if ack.original != "independent-request" || ack.text != turn.Reply || strings.Contains(ack.text, existing) || strings.Contains(ack.text, items[0].Run) || strings.Contains(ack.text, "工作目录：") || strings.Contains(ack.text, root) {
+			t.Fatalf("unexpected original private admission reply: %+v", ack)
 		}
 		last := transport.replies[1]
 		for _, value := range values {

@@ -130,7 +130,7 @@ export function ManagerActionReceipt({ action, confirming, error, onConfirm, onO
           {confirming ? '正在确认…' : '确认执行'}
         </button>}
     </div>
-    {action.assignments?.length ? <details>
+    {action.assignments?.length ? <details open={action.name === 'delegate_work'}>
       <summary>查看逐项派工回执</summary>
       <ul>{action.assignments.map((item, index) => <li key={index}>
         <strong>{item.label}</strong> {item.message}

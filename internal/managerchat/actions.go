@@ -93,7 +93,11 @@ func createChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 	if err != nil {
 		return Links{}, err
 	}
-	return Links{WorkID: work.ID, RunID: run.ID, Disposition: "queued", Message: "已创建工作「" + work.Title + "」，并排队执行。" + directoryReceipt(run.CWD)}, nil
+	message := "已新建工作并排队执行。"
+	if input.workerInput == "" {
+		message = "已创建工作「" + work.Title + "」，并排队执行。" + directoryReceipt(run.CWD)
+	}
+	return Links{WorkID: work.ID, WorkTitle: work.Title, RunID: run.ID, Disposition: "queued", Message: message}, nil
 }
 
 func chatActionWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, requested string) (ledger.Work, error) {
@@ -197,12 +201,12 @@ func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 		}
 		return Links{}, err
 	}
-	links := Links{WorkID: work.ID}
+	links := Links{WorkID: work.ID, WorkTitle: work.Title}
 	instruction := strings.TrimSpace(decision.Instruction)
 	pause := decision.Kind == HoldDecision
 	if !pause {
 		if clarify, err := selectWorkDirectory(ctx, tx, &input.Message, work.ID); err != nil || clarify != "" {
-			return Links{Clarify: true, Message: clarify}, err
+			return Links{Clarify: true, Message: clarify, WorkTitle: work.Title}, err
 		}
 	}
 	replace := decision.Kind == UpdateWorkDecision || decision.ChangeModel
@@ -269,13 +273,15 @@ func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 		}
 		run, err := queueChatWork(ctx, tx, input, decision, work.ID, instruction, preset, replace, settledPreset)
 		if err != nil {
-			return Links{}, err
+			return Links{WorkTitle: work.Title}, err
 		}
 		links.RunID, links.Disposition, links.Message = run.ID, "queued", "已在原工作下安排执行。"
 		if links.BlockingRunID != "" {
 			links.Disposition, links.Message = "waiting_previous_attempt", "已保存新的执行范围并排队。先前执行尚未确认停止，新执行会等待。"
 		}
-		links.Message += directoryReceipt(run.CWD)
+		if input.workerInput == "" {
+			links.Message += directoryReceipt(run.CWD)
+		}
 	}
 	return links, nil
 }

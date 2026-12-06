@@ -119,7 +119,8 @@ func (s *Service) finishAssignments(ctx context.Context, current job, in Reasoni
 		}
 		receipt := ActionReceipt{Name: string(DelegateWorkDecision), Status: "completed"}
 		state := "answered"
-		var lines []string
+		var admitted int
+		var privateLines []string
 		for i, item := range items {
 			in.workerInput = fmt.Sprintf("%s/%d", in.TurnID, i+1)
 			saved, err := s.recordAssignment(ctx, tx, in, item)
@@ -127,20 +128,23 @@ func (s *Service) finishAssignments(ctx context.Context, current job, in Reasoni
 				return struct{}{}, err
 			}
 			receipt.Assignments = append(receipt.Assignments, saved)
-			line := saved.Label + " — " + saved.Message
-			if saved.Work != "" {
-				line += " Work " + saved.Work
-			}
 			if saved.Run != "" {
-				line += " Run " + saved.Run
-				state = "dispatched"
-			} else if saved.BlockingRun != "" {
-				line += " 已有 Run " + saved.BlockingRun
+				admitted++
 			}
-			lines = append(lines, line)
+			if in.Message.origin == "private" {
+				privateLines = append(privateLines, saved.Label+" — "+saved.Message)
+			}
 		}
-		if len(lines) == 0 {
-			lines = append(lines, "本轮没有安排 Worker。")
+		reply := "本轮没有安排 Worker。"
+		if admitted > 0 {
+			state = "dispatched"
+			reply = fmt.Sprintf("本轮已安排 %d 项 Worker 执行。", admitted)
+			if notAdmitted := len(items) - admitted; notAdmitted > 0 {
+				reply = fmt.Sprintf("本轮已安排 %d 项 Worker 执行，%d 项未新派。", admitted, notAdmitted)
+			}
+		}
+		if len(privateLines) > 0 {
+			reply = strings.Join(privateLines, "\n")
 		}
 		if state != "dispatched" && len(items) > 0 {
 			receipt.Status = "rejected"
@@ -152,7 +156,7 @@ func (s *Service) finishAssignments(ctx context.Context, current job, in Reasoni
 		if _, err := tx.ExecContext(ctx, "INSERT INTO manager_chat_domain_receipts(turn_id,state,action_json) VALUES(?,'finished',?)", in.TurnID, string(raw)); err != nil {
 			return struct{}{}, err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE manager_chat_turns SET state=?,decision=?,reply=?,updated_at=? WHERE id=?", state, DelegateWorkDecision, strings.Join(lines, "\n"), now(), in.TurnID)
+		_, err = tx.ExecContext(ctx, "UPDATE manager_chat_turns SET state=?,decision=?,reply=?,updated_at=? WHERE id=?", state, DelegateWorkDecision, reply, now(), in.TurnID)
 		return struct{}{}, err
 	})
 	return err
@@ -160,8 +164,8 @@ func (s *Service) finishAssignments(ctx context.Context, current job, in Reasoni
 
 func (s *Service) recordAssignment(ctx context.Context, tx *sql.Tx, in ReasoningInput, a workerAssignment) (assignmentReceipt, error) {
 	label := strings.TrimSpace(a.Title)
-	if label == "" {
-		label = a.WorkID
+	if label == "" || label == a.WorkID {
+		label = "工作项"
 	}
 	out := assignmentReceipt{Label: NotificationText(label), Disposition: "not_started"}
 	if a.Kind == "skip" && validResultInstruction(a.Reason) {
@@ -200,7 +204,7 @@ func (s *Service) recordAssignment(ctx context.Context, tx *sql.Tx, in Reasoning
 		if len(matches) > 0 {
 			out.Message = "未派工，已有匹配卡片，请核对原卡。"
 			if len(matches) == 1 {
-				out.Work = matches[0].ID
+				out.Work, out.Label = matches[0].ID, matches[0].Title
 			}
 			return out, nil
 		}
@@ -213,6 +217,9 @@ func (s *Service) recordAssignment(ctx context.Context, tx *sql.Tx, in Reasoning
 		return out, err
 	}
 	links, err := s.config.ApplyAction(ctx, tx, in, decision)
+	if links.WorkTitle != "" {
+		out.Label = NotificationText(links.WorkTitle)
+	}
 	if err == nil && len(a.FollowupStages) > 0 {
 		err = registerResultStages(ctx, tx, in, links, a.FollowupStages)
 	}

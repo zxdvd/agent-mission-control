@@ -179,6 +179,7 @@ type Links struct {
 	Clarify       bool
 	ProjectID     string
 	WorkID        string
+	WorkTitle     string
 	RunID         string
 	BlockingRunID string
 	Disposition   string
