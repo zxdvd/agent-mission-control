@@ -247,7 +247,10 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 		catalogLookup := "Read the full catalog and current revision with "
 		if run.TargetKind == "manager" && run.ProjectID != "" && !strings.HasPrefix(run.scope, managerChannelScope) {
 			managerHelp = "\n\nWhen the user delegates execution to a Worker and the Work, goal, authorized scope, model and working directory are clear, dispatch the Worker first with " +
-				command + " run dispatch --work WORK_ID. Leave the delegated work to the Worker. Use --return-to-manager when the result should come back to this Manager. " +
+				command + " run dispatch --work WORK_ID. If only the Work ID is missing, look for the same responsibility in context or with a focused " +
+				command + " work list --project PROJECT_ID --q QUERY --json and reuse the matching ID. If no Work matches and the user authorized creation, use " +
+				command + " work add --project PROJECT_ID --title TITLE --json and dispatch with the returned ID and the supplied instructions and options. " +
+				"Leave the delegated work to the Worker. Use --return-to-manager when the result should come back to this Manager. " +
 				"Confirm acceptance from the dispatch receipt. If only the result is outstanding, checkpoint the accepted dispatch and end this turn. " +
 				"Consult project records or command help only if a missing detail affects dispatch or the dispatch was rejected."
 			catalogLookup = "If the supplied settings lack a needed model detail or you need the current revision to save a requested preference, use "

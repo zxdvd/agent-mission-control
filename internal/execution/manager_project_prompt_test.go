@@ -37,6 +37,8 @@ printf '%s' "$last" > "$PMC_CWD_FIXTURE/$PMC_CWD_FIXTURE_RUN.prompt"
 	})
 	for _, instruction := range []string{
 		"'" + cliPath + "' context", "dispatch the Worker first", "'" + cliPath + "' run dispatch --work",
+		"If only the Work ID is missing", "'" + cliPath + "' work list --project PROJECT_ID --q QUERY --json",
+		"If no Work matches and the user authorized creation", "'" + cliPath + "' work add --project PROJECT_ID --title TITLE --json", "dispatch with the returned ID",
 		"--return-to-manager", "dispatch receipt", "only if a missing detail",
 		"If the supplied settings lack a needed model detail", "checkpoint --summary",
 	} {
