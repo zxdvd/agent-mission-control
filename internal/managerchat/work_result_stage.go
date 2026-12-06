@@ -43,6 +43,49 @@ CREATE VIEW manager_current_work_result AS
  AND json_extract(t.request_json,'$.origin') IN ('web','private')
 ` + settledResultGuards
 
+// StageCompletionMigration lets the same settlement projection admit either a
+// current Worker handoff or a still-authorized later stage on the original input.
+const StageCompletionMigration = `-- +goose Up
+CREATE VIEW manager_settled_result_inputs AS
+ SELECT p.id AS input,t.id AS original_turn,t.request_json AS original,prompt.session_id,w.id AS work,w.revision,r.id AS run,r.attempt
+ FROM run_inputs owned JOIN runs r ON r.id=owned.run_id
+ JOIN pending_events p ON p.id=owned.pending_id
+ JOIN events src ON src.id=p.event_id AND NOT src.retired AND src.kind IN ('manager_chat.work','manager_chat.revision')
+ JOIN manager_chat_result_dispatches d ON d.source_key=src.source_key AND d.work_id=p.target AND d.run_id=r.id
+ JOIN manager_chat_turns t ON t.id=d.original_turn
+ JOIN manager_chat_acp_prompts prompt ON prompt.turn_id=t.id
+ JOIN manager_chat_acp_prompts sent ON sent.turn_id=d.sender AND sent.session_id=prompt.session_id
+ JOIN manager_chat_acp_session binding ON binding.singleton=1 AND binding.session_id=prompt.session_id
+ JOIN work_items w ON w.id=d.work_id AND w.id=r.target
+ WHERE (EXISTS(SELECT 1 FROM continuations c WHERE c.scope=p.scope AND c.run_id=r.id AND c.updated_at=w.updated_at
+    AND c.text<>'' AND c.text=w.continuation_md AND c.text=json_extract(r.checkpoint,'$.next'))
+ OR (json_extract(r.checkpoint,'$.work_followup')='none' AND w.updated_at<=r.created_at AND p.updated_at=r.ended_at
+   AND EXISTS(SELECT 1 FROM manager_work_result_stages s
+     LEFT JOIN manager_chat_turns kept ON kept.id=s.retained_by
+     WHERE s.original_turn=t.id AND s.work=w.id AND s.allow_later AND s.consumed_by IS NULL AND s.resumed_by IS NULL
+     AND (s.retained_by IS NULL OR kept.request_id='global-work-result/'||p.id))))
+` + currentSettledScope + `
+DROP VIEW manager_current_work_result;
+CREATE VIEW manager_current_work_result AS
+ SELECT e.source_key,h.original_turn,h.original,h.session_id,h.work,h.revision,h.run
+ FROM events e JOIN manager_settled_result_inputs h ON h.input=json_extract(e.payload,'$.input')
+ AND h.run=json_extract(e.payload,'$.run') AND h.attempt=json_extract(e.payload,'$.attempt')
+ WHERE e.kind='manager_chat.work_result' AND NOT e.retired AND e.source_key='global-work-result/'||h.input;
+
+-- +goose StatementBegin
+CREATE TRIGGER manager_completed_stage_result AFTER UPDATE OF status ON runs
+WHEN NEW.status='finished' AND OLD.status<>NEW.status AND NEW.role='worker' AND NEW.target_kind='work'
+ AND CASE WHEN json_valid(NEW.checkpoint) THEN json_extract(NEW.checkpoint,'$.work_followup') END='none'
+BEGIN
+ INSERT INTO events(id,source_key,kind,payload,observed_at)
+ SELECT 'E_'||lower(hex(randomblob(8))),'global-work-result/'||input,'manager_chat.work_result',
+        json_object('input',input,'run',run,'attempt',attempt),NEW.ended_at
+ FROM manager_settled_result_inputs WHERE run=NEW.id
+ ON CONFLICT(source_key) DO NOTHING;
+END;
+-- +goose StatementEnd
+`
+
 // The originating decision supplies the scope. PMC alone issues and consumes its ID.
 type workerStage struct {
 	AllowLater          bool   `json:"allow_later,omitempty"`

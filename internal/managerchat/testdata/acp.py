@@ -48,6 +48,8 @@ def deferred_decision(payload, session):
             assert stage["instruction"] == "Verify the count in the audit ledger, read-only"
             return {"kind":"continue_work", "work_id":receipt["work_id"], "stage_id":stage["id"],
                     "reply":"Verify the count in the audit ledger"}
+        if source == "web":
+            assert receipt["retain_only"] and not receipt.get("worker_next")
         stage = receipt["available_stages"][0]
         assert stage["instruction"] == "Read the stored comparison for " + source + ", read-only"
         with open(wire + ".stage-" + source, "w") as saved:

@@ -147,7 +147,11 @@ func TestGlobalManagerResumesDeferredStagesOnNaturalWakes(t *testing.T) {
 	}
 	originalResult := transport.replies[1]
 	web := accept("web", "Read the samples now and, if useful in a future turn, read the stored public comparison. Read-only.")
-	processResult(web, "The public record shows 35 samples.")
+	// The Worker has finished its own assignment. Only the originating
+	// user granted the later comparison; the Worker supplies no next step.
+	actionJSON(t, router, "POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"result","summary":"Synthetic inventories A=v1, B=v2"}`, web.WorkID), waitChatToken(t, root, router, web.RunID), 201)
+	settle(web.RunID, "The public record shows 35 samples.", "")
+	waitTurn(t, router, wakeFor(web.RunID), "answered")
 	alternate := accept("alternate", "Read the alternate sample source now. You may follow up on its stored comparison another time if useful. Only read.")
 	processResult(alternate, "The alternate record shows 54 samples.")
 	paused := accept("pause", "Read this sample source now. You may read its stored comparison another time if useful. Only read.")

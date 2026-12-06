@@ -45,10 +45,14 @@ END;
 `
 
 // Both versions keep the same settlement, supersession and operator-takeover checks.
-const settledResultGuards = ` AND coalesce(json_extract(t.request_json,'$.detail_work_id'),'')=''
+const settledResultGuards = ` AND r.attempt=json_extract(result.payload,'$.attempt')
+ AND c.text<>'' AND c.text=w.continuation_md AND c.text=json_extract(r.checkpoint,'$.next')
+` + currentSettledScope
+
+const currentSettledScope = ` AND coalesce(json_extract(t.request_json,'$.detail_work_id'),'')=''
  AND p.state='handled' AND p.scope='work:'||w.id AND r.scope=p.scope AND r.role='worker'
- AND r.status='finished' AND r.attempt=json_extract(result.payload,'$.attempt') AND NOT r.manual_hold AND NOT r.needs_review
- AND w.status='open' AND w.health<>'blocked' AND c.text<>'' AND c.text=w.continuation_md AND c.text=json_extract(r.checkpoint,'$.next')
+ AND r.status='finished' AND NOT r.manual_hold AND NOT r.needs_review
+ AND w.status='open' AND w.health<>'blocked'
  AND ` + platform.ManualStartSQL + `=''
  AND NOT EXISTS(SELECT 1 FROM runs later WHERE later.scope=p.scope AND later.id<>r.id AND
    (later.created_at>=r.created_at OR later.manual_hold OR later.needs_review OR later.status IN ('starting','running','unknown','queued')))
@@ -60,6 +64,7 @@ const settledResultGuards = ` AND coalesce(json_extract(t.request_json,'$.detail
 `
 
 type workResult struct {
+	RetainOnly      bool                `json:"retain_only,omitempty"`
 	OtherDeliveries []settledAssignment `json:"other_deliveries,omitempty"`
 	AvailableStages []availableStage    `json:"available_stages,omitempty"`
 	Work            string              `json:"work_id"`
@@ -119,7 +124,7 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 			return input, err
 		}
 		fact.Summary, fact.Next = run.CheckpointSummary, run.CheckpointNext
-		if err := q.QueryRowContext(ctx, "SELECT prompt FROM runs WHERE id=?", fact.Run).Scan(&fact.Assignment); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT prompt,coalesce(json_extract(checkpoint,'$.work_followup')='none',0) FROM runs WHERE id=?`, fact.Run).Scan(&fact.Assignment, &fact.RetainOnly); err != nil {
 			return input, err
 		}
 		fact.Assignment = historyExcerpt(fact.Assignment, 2400)

@@ -239,8 +239,8 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
 	}
-	if current.Request.isOriginWorkReview() && decision.Kind != ReplyDecision && decision.Kind != UpdateWorkDecision &&
-		(current.Request.isScheduledReview() || decision.Kind != ContinueWorkDecision) {
+	if current.Request.isOriginWorkReview() && decision.Kind != ReplyDecision && (input.workResult.RetainOnly ||
+		decision.Kind != UpdateWorkDecision && (current.Request.isScheduledReview() || decision.Kind != ContinueWorkDecision)) {
 		return true, s.fail(ctx, current, &Failure{Code: "outside_result_scope", Message: "此操作超出原卡回执的允许范围。"})
 	}
 	if current.Request.DetailWorkID != "" {
