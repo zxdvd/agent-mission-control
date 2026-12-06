@@ -60,14 +60,15 @@ const settledResultGuards = ` AND coalesce(json_extract(t.request_json,'$.detail
 `
 
 type workResult struct {
-	AvailableStages []availableStage `json:"available_stages,omitempty"`
-	Work            string           `json:"work_id"`
-	Run             string           `json:"run_id,omitempty"`
-	Request         string           `json:"original_request"`
-	Assignment      string           `json:"completed_assignment,omitempty"`
-	Summary         string           `json:"summary,omitempty"`
-	Next            string           `json:"worker_next,omitempty"`
-	Card            *workFact        `json:"card,omitempty"`
+	OtherDeliveries []settledAssignment `json:"other_deliveries,omitempty"`
+	AvailableStages []availableStage    `json:"available_stages,omitempty"`
+	Work            string              `json:"work_id"`
+	Run             string              `json:"run_id,omitempty"`
+	Request         string              `json:"original_request"`
+	Assignment      string              `json:"completed_assignment,omitempty"`
+	Summary         string              `json:"summary,omitempty"`
+	Next            string              `json:"worker_next,omitempty"`
+	Card            *workFact           `json:"card,omitempty"`
 	originalTurn    string
 	private         bool
 	session         string
@@ -120,6 +121,10 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 			return input, err
 		}
 		fact.Assignment = historyExcerpt(fact.Assignment, 2400)
+		fact.OtherDeliveries, err = readSettledAssignments(ctx, q, fact.originalTurn, fact.Work)
+		if err != nil {
+			return input, err
+		}
 		fact.AvailableStages, err = availableResultStages(ctx, q, fact)
 		if err != nil {
 			return input, err

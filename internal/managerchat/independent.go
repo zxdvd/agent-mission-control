@@ -38,12 +38,13 @@ type workerAssignment struct {
 }
 
 type assignmentReceipt struct {
-	Label       string `json:"label"`
-	Work        string `json:"work_id,omitempty"`
-	Run         string `json:"run_id,omitempty"`
-	BlockingRun string `json:"blocking_run_id,omitempty"`
-	Disposition string `json:"disposition"`
-	Message     string `json:"message"`
+	SettledSummary string `json:"settled_summary,omitempty"`
+	Label          string `json:"label"`
+	Work           string `json:"work_id,omitempty"`
+	Run            string `json:"run_id,omitempty"`
+	BlockingRun    string `json:"blocking_run_id,omitempty"`
+	Disposition    string `json:"disposition"`
+	Message        string `json:"message"`
 }
 
 type assignmentMatch struct {

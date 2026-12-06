@@ -27,7 +27,14 @@ func (s *Service) Register(router chi.Router) {
 }
 
 func (s *Service) turn(w http.ResponseWriter, r *http.Request) {
-	result, err := turnByID(r.Context(), s.db, chi.URLParam(r, "id"))
+	ctx := r.Context()
+	result, err := transaction(ctx, s.db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (Turn, error) {
+		turn, err := turnByID(ctx, tx, chi.URLParam(r, "id"))
+		if err == nil {
+			err = attachSettledSummaries(ctx, tx, &turn)
+		}
+		return turn, err
+	})
 	if err != nil {
 		chatError(w, err)
 		return

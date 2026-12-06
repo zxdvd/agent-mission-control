@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 )
 
 // Start owns the transport worker and the local durable reply loop. It does not
@@ -339,7 +341,7 @@ func (b *Bridge) deliverTurnReply(ctx context.Context, turn string) (bool, error
 		}
 	}
 	if r.first == "" && (r.kind == "result" || r.kind == "terminal" || r.kind == "chat" && r.delegation) {
-		r.text = limitReply(deliveryText(r.text, r.cwd))
+		r.text = limitReply(managerchat.DeliveryText(r.text, r.cwd))
 	}
 	delay := time.Second << min(r.attempts, 8)
 	_, err = b.db.ExecContext(ctx, `UPDATE feishu_outbox SET attempts=attempts+1,text=?,next_attempt_at=?,

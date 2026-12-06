@@ -199,10 +199,10 @@ func (item *digestItem) capture(ctx context.Context, tx *sql.Tx, binding string,
 			text = withDeliveryNext(text, next)
 		}
 		item.Display = item.Label
-		if title := deliveryExcerpt(item.Title, cwd, 72); title != "" {
+		if title := managerchat.DeliveryExcerpt(item.Title, cwd, 72); title != "" {
 			item.Display += " · " + title
 		}
-		if detail := deliveryExcerpt(text, cwd, 480); detail != "" {
+		if detail := managerchat.DeliveryExcerpt(text, cwd, 480); detail != "" {
 			item.Display += "\n" + detail
 		}
 	}

@@ -202,6 +202,11 @@ func loadPage(ctx context.Context, db *sql.DB, before int64, limit int, detailWo
 			}
 			return result, nil
 		}
+		for i := range items {
+			if err := attachSettledSummaries(ctx, tx, &items[i]); err != nil {
+				return result, err
+			}
+		}
 		result.conversationFocus, err = activeFocus(ctx, tx, math.MaxInt64)
 		if !retainsWorkAssignment(result.CurrentFocus, result.CurrentWorkID) {
 			result.CurrentWorkID, result.CurrentRunID = "", ""

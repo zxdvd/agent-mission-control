@@ -19,7 +19,7 @@ export type ManagerAction = {
   name: string
   status: 'confirmation_required' | 'completed' | 'rejected' | 'handoff' | 'unknown'
   form?: 'api-token' | 'scm-settings' | 'feishu-settings' | 'feishu-pairing'
-  assignments?: { label: string; message: string; work_id?: string; run_id?: string; blocking_run_id?: string }[]
+  assignments?: { label: string; message: string; settled_summary?: string; work_id?: string; run_id?: string; blocking_run_id?: string }[]
   refs?: ActionReference[]
   confirmation_pending?: boolean
   ui?: BrowserAction
@@ -133,7 +133,7 @@ export function ManagerActionReceipt({ action, confirming, error, onConfirm, onO
     {action.assignments?.length ? <details open={action.name === 'delegate_work'}>
       <summary>查看逐项派工回执</summary>
       <ul>{action.assignments.map((item, index) => <li key={index}>
-        <strong>{item.label}</strong> {item.message}
+        <strong>{item.label}</strong> {item.settled_summary ? <>已交付 · {item.settled_summary}</> : item.message}
         <div className="row operations-targets">
           {item.work_id && <button className="btn small" type="button" onClick={() => onOpenDetail('work', item.work_id!)}>查看原卡</button>}
           {item.run_id && <button className="btn small" type="button" onClick={() => onOpenDetail('run', item.run_id!)}>查看受理执行</button>}

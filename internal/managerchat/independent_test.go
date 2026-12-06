@@ -1,7 +1,9 @@
 package managerchat_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,10 +49,17 @@ func TestOriginLooksUpAndDelegatesSingleWork(t *testing.T) {
 
 func TestOriginLooksUpAndDelegatesIndependentWork(t *testing.T) {
 	for _, origin := range []string{"web", "private"} {
-		t.Run(origin, func(t *testing.T) { checkIndependentWork(t, origin) })
+		t.Run(origin, func(t *testing.T) { checkIndependentWork(t, origin, "") })
 	}
 }
-func checkIndependentWork(t *testing.T, origin string) {
+
+func TestIndependentDeliverySnapshot(t *testing.T) {
+	for _, order := range []string{"sibling_first", "sibling_late"} {
+		t.Run(order, func(t *testing.T) { checkIndependentWork(t, "web", order) })
+	}
+}
+
+func checkIndependentWork(t *testing.T, origin, order string) {
 	cfg := managerchat.Config{GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts, ApplyAction: managerchat.ApplyAction}
 	db, _, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), cfg, feishu.Migration, feishu.DigestMigration, feishu.PrivateChatMigration, feishu.DigestSourcesMigration, feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration, feishu.OriginReplyMigration, feishu.WorkResultDigestMigration, feishu.IndependentDigestMigration)
 	transport := &stageTransport{}
@@ -152,6 +161,10 @@ func checkIndependentWork(t *testing.T, origin string) {
 	if err != nil || strings.Count(string(raw), `"session/prompt"`) != 1 {
 		t.Fatal("multiple prompts or missing evidence", err)
 	}
+	if order != "" {
+		checkSiblingSettlement(t, router, root, wire, turn, order == "sibling_first")
+		return
+	}
 	values := []string{"Inventory count was seventeen.", "Balance was forty units."}
 	for i, x := range items[:2] {
 		run := actionJSON(t, router, "GET", "/runs/"+x.Run, "", "", 200)
@@ -193,5 +206,107 @@ func checkIndependentWork(t *testing.T, origin string) {
 				t.Fatal(last)
 			}
 		}
+	}
+}
+
+func checkSiblingSettlement(t *testing.T, router http.Handler, root, wire string, turn managerchat.Turn, siblingFirst bool) {
+	t.Helper()
+	a, b := turn.Action.Assignments[0], turn.Action.Assignments[1]
+	const first = "Inventory count was seventeen."
+	const second = "Balance was forty units."
+	const manual = "Operator will sign off separately."
+	actionJSON(t, router, "PATCH", "/work/"+b.Work, fmt.Sprintf(`{"continuation_md":%q}`, manual), "", 200)
+	readSummary := func(index int) string {
+		var card managerchat.Turn
+		chatRequest(t, router, "GET", "/manager/chat/messages/"+turn.ID, "", 200, &card)
+		return card.Action.Assignments[index].SettledSummary
+	}
+	settle := func(index int) {
+		x := turn.Action.Assignments[index]
+		token := waitChatToken(t, root, router, x.Run)
+		cp := fmt.Sprintf(`{"summary":%q,"next":"Verify on this card"}`, first)
+		if index == 1 {
+			cp = fmt.Sprintf(`{"summary":%q,"work_followup":"none"}`, second+" /tmp/internal-sample "+b.Run)
+		}
+		actionJSON(t, router, "POST", "/checkpoint", cp, token, 200)
+		if got := readSummary(index); got != "" {
+			t.Fatalf("checkpoint reported before settlement: %q", got)
+		}
+		fixtureMarker(t, root, "natural-t-"+strings.ToLower(x.Run))
+		waitAction(t, func() bool { return actionJSON(t, router, "GET", "/runs/"+x.Run, "", "", 200)["status"] == "finished" })
+		if index == 0 {
+			waitAction(t, func() bool {
+				return actionJSON(t, router, "GET", "/work/"+a.Work, "", "", 200)["continuation_md"] == "Verified "+first
+			})
+		}
+	}
+	if siblingFirst {
+		settle(1)
+		settle(0)
+	} else {
+		settle(0)
+		settle(1)
+	}
+	if got := readSummary(1); got != second {
+		t.Errorf("original item B shows %q, want %q", got, second)
+	}
+	var page struct{ Items []managerchat.Turn }
+	chatRequest(t, router, "GET", "/manager/chat", "", 200, &page)
+	if len(page.Items) != 2 || page.Items[0].ID != turn.ID || page.Items[0].Action == nil {
+		t.Fatalf("original history or wake count: %+v", page.Items)
+	}
+	items := page.Items[0].Action.Assignments
+	if len(items) != 4 || items[0].SettledSummary != first || items[1].SettledSummary != second || items[2].SettledSummary != "" || items[3].SettledSummary != "" {
+		t.Errorf("summaries on original admission rows: %+v", items)
+	}
+	raw, err := os.ReadFile(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prompts []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var call struct {
+			Method string
+			Params struct{ Prompt []struct{ Text string } }
+		}
+		if err := json.Unmarshal([]byte(line), &call); err != nil {
+			t.Fatal(err)
+		}
+		if call.Method == "session/prompt" {
+			prompts = append(prompts, call.Params.Prompt[0].Text)
+		}
+	}
+	if len(prompts) != 2 {
+		t.Fatalf("got %d prompts", len(prompts))
+	}
+	var prompt struct {
+		Facts struct {
+			Result struct {
+				Others []struct {
+					Work     string `json:"work_id"`
+					Run      string `json:"run_id"`
+					Attempt  int
+					Summary  string
+					Followup string `json:"work_followup"`
+				} `json:"other_deliveries"`
+			} `json:"delegated_work_result"`
+		}
+	}
+	if err := json.Unmarshal([]byte(prompts[1]), &prompt); err != nil {
+		t.Fatal(err)
+	}
+	siblings := prompt.Facts.Result.Others
+	if siblingFirst {
+		if len(siblings) != 1 || siblings[0].Work != b.Work || siblings[0].Run != b.Run || siblings[0].Attempt != 1 || siblings[0].Summary != second || siblings[0].Followup != "none" || strings.Count(prompts[1], second) != 1 {
+			t.Errorf("expected the settled sibling once in the wake: %+v", siblings)
+		}
+	} else if len(siblings) != 0 || strings.Contains(prompts[1], second) {
+		t.Errorf("late delivery leaked into the wake snapshot: %+v", siblings)
+	}
+	if got := actionJSON(t, router, "GET", "/work/"+b.Work, "", "", 200)["continuation_md"]; got != manual {
+		t.Fatal("changed independent handoff", got)
+	}
+	if runs := actionJSON(t, router, "GET", "/runs", "", "", 200)["items"].([]any); len(runs) != 2 {
+		t.Fatal("unexpected runs", runs)
 	}
 }
