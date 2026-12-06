@@ -29,7 +29,8 @@ for line in sys.stdin:
     if method == "session/prompt":
         payload = json.loads(params["prompt"][0]["text"])
         text = payload["message"]["text"]
-        if text.startswith("early reply fixture"):
+        publish_before_conflict = private_preset and "。fixture published-conflict " in text
+        if publish_before_conflict or text.startswith("early reply fixture"):
             with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
                 config = next(row["insert"][0]["config"] for row in json.load(patch) if "insert" in row)
             def update(kind, content):
@@ -55,7 +56,7 @@ for line in sys.stdin:
             assert reply({"text": "different"})[0] != 200
             if "unconfirmed delivery" in text:
                 assert outcome[1] == "queued"
-            else:
+            elif not publish_before_conflict:
                 with urllib.request.urlopen(os.environ["ACP_TEST_GATE"], data=outcome[1].encode()) as gate:
                     gate.read()  # The test owns the end_turn boundary.
         if "interrupt-before-decision" in text:
@@ -69,7 +70,7 @@ for line in sys.stdin:
                 variant, work_id = text.rsplit("fixture ", 1)[1].split()
                 decision = {"kind": "continue_work", "reply": "Continue sample", "work_id": work_id,
                             "instruction": "Read one more local sample"}
-                if variant == "conflict":
+                if variant in ("conflict", "published-conflict") or (variant == "retry" and not os.path.exists(os.environ["ACP_TEST_LOG"] + ".retry")):
                     decision["model_preset"] = "manager-choice"
                 if variant == "busy":
                     decision["change_model"] = True

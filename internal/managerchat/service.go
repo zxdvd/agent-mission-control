@@ -260,7 +260,12 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 		}
 	}
 	if err := s.finish(ctx, current, input, decision); err != nil {
-		return true, s.fail(ctx, current, publicFailure(err, "action_failed", "The conversation action could not be saved."))
+		failure := publicFailure(err, "action_failed", "The conversation action could not be saved.")
+		var rolledBack rolledBackWorkerDispatch
+		if global && errors.As(err, &rolledBack) {
+			return true, s.failRolledBackDispatch(ctx, current, failure)
+		}
+		return true, s.fail(ctx, current, failure)
 	}
 	return true, nil
 }
@@ -290,9 +295,36 @@ func publicFailure(err error, code, message string) *Failure {
 	return &Failure{Code: code, Message: message}
 }
 
+const failTurnSQL = `UPDATE manager_chat_turns SET state='failed',error_code=?,error_message=?,updated_at=?
+		WHERE id=? AND state='thinking' AND attempt=?`
+
 func (s *Service) fail(ctx context.Context, current job, failure *Failure) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE manager_chat_turns SET state='failed',error_code=?,error_message=?,updated_at=?
-		WHERE id=? AND state='thinking' AND attempt=?`, failure.Code, failure.Message, now(), current.TurnID, current.Attempt)
+	_, err := s.db.ExecContext(ctx, failTurnSQL, failure.Code, failure.Message, now(), current.TurnID, current.Attempt)
+	return err
+}
+
+type rolledBackWorkerDispatch struct{ error }
+
+func (e rolledBackWorkerDispatch) Unwrap() error { return e.error }
+
+func (s *Service) failRolledBackDispatch(ctx context.Context, current job, failure *Failure) error {
+	_, err := transaction(ctx, s.db, nil, func(tx *sql.Tx) (struct{}, error) {
+		result, err := tx.ExecContext(ctx, failTurnSQL, failure.Code, failure.Message, now(), current.TurnID, current.Attempt)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+			return struct{}{}, err
+		}
+		// Publishing an early reply saves display_reply atomically, and offering
+		// or claiming a draft requires that reply. Domain actions keep their own receipt.
+		_, err = tx.ExecContext(ctx, `DELETE FROM manager_chat_acp_prompts WHERE turn_id=? AND EXISTS (
+			SELECT 1 FROM manager_chat_turns t WHERE t.id=manager_chat_acp_prompts.turn_id
+			AND json_extract(t.request_json,'$.origin') IN ('web','private') AND t.display_reply=''
+			AND t.work_id='' AND t.run_id='' AND t.project_id IS NULL
+			AND NOT EXISTS (SELECT 1 FROM manager_chat_domain_receipts d WHERE d.turn_id=t.id OR d.consumed_by=t.id))`, current.TurnID)
+		return struct{}{}, err
+	})
 	return err
 }
 
@@ -322,6 +354,11 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 				links, err = s.config.ApplyAction(ctx, tx, input, decision)
 				if err == nil && s.config.GlobalACP && len(decision.FollowupStages) > 0 {
 					err = registerResultStages(ctx, tx, input, links, decision.FollowupStages)
+				}
+				// Only an application error followed by a successful explicit rollback
+				// proves the dispatch never committed. Commit errors retain the send guard.
+				if err != nil && (kind == CreateWorkDecision || kind == ContinueWorkDecision || kind == UpdateWorkDecision) && tx.Rollback() == nil {
+					return struct{}{}, rolledBackWorkerDispatch{err}
 				}
 			}
 			if err != nil {

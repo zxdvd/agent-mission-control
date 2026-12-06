@@ -18,6 +18,112 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/mission"
 )
 
+func TestPrivateACPRetryAfterLocalDispatchRollback(t *testing.T) {
+	root := t.TempDir()
+	peer, err := filepath.Abs("../managerchat/testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(root, "acp-wire")
+	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", log)
+	t.Setenv("ACP_TEST_PRIVATE_PRESET", "1")
+	t.Setenv("PMC_RUNTIME_DISABLED", "1")
+
+	wire := &transportFixture{appID: "retry-fixture"}
+	db, bridge, admin := openBridge(t, filepath.Join(root, "chat.db"), wire)
+	defer db.Close()
+	web := chi.NewRouter()
+	chat := managerchat.New(db, managerchat.Config{GlobalACP: true, ApplyAction: managerchat.ApplyAction, PrivateReplies: bridge})
+	chat.Register(web)
+	execution.Register(web, db)
+	call(t, web, "PATCH", "/settings/models", map[string]any{
+		"revision": 0,
+		"presets": []map[string]string{
+			{"id": "manager-choice", "profile": "dsh", "model": "fixture-manager"},
+			{"id": "worker-choice", "profile": "dsh", "model": "fixture-worker"},
+		},
+		"defaults": map[string]string{"manager": "manager-choice"},
+	}, 200)
+	private := func(id, text string) {
+		msg := event(id, "private", text)
+		msg.ChatType = "p2p"
+		receive(t, bridge, msg)
+	}
+	code := call(t, admin, "POST", "/feishu/pairing", map[string]string{"label": "local", "profile": "codex", "cwd": root}, 201)
+	private("bind", code["command"].(string))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := chat.Start(ctx)
+	defer func() { cancel(); <-done }()
+	defer runBridge(t, bridge)()
+
+	latest := func(message, state string) map[string]any {
+		t.Helper()
+		var turn map[string]any
+		wait(t, func() bool {
+			turns := items(t, web, "/manager/chat")
+			turn = turns[len(turns)-1].(map[string]any)
+			return turn["text"] == message && turn["state"] == state
+		})
+		return turn
+	}
+	prompts := func() int {
+		t.Helper()
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(data), `"session/prompt"`)
+	}
+	const choose = "本次 Worker 使用预设：worker-choice。"
+	const seed = choose + "派一个 Worker 核对样本。"
+	private("seed", seed)
+	first := latest(seed, "dispatched")
+	workID, oldRun := first["work_id"].(string), first["run_id"].(string)
+	settle(t, db, oldRun, "Prior result", true)
+
+	request := choose + "续原卡，再派一轮只读核对。fixture retry " + workID
+	private("rollback", request)
+	failed := latest(request, "failed")
+	failure, _ := failed["error"].(map[string]any)
+	if failure["code"] != "model_choice_required" || failed["work_id"] != nil || failed["run_id"] != nil {
+		t.Fatal("expected a rejected dispatch", failed)
+	}
+	wait(t, func() bool { return len(wire.recorded("rollback")) == 1 })
+	if prompts() != 2 || len(items(t, web, "/runs")) != 1 {
+		t.Fatal("the failed dispatch was automatically retried or saved a Run")
+	}
+	if err := os.WriteFile(log+".retry", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	turnID := failed["id"].(string)
+	if retry := call(t, web, "POST", "/manager/chat/messages/"+turnID+"/retry", nil, 202); retry["id"] != turnID {
+		t.Fatal("retry lost its original turn", retry)
+	}
+	wait(t, func() bool { return len(wire.recorded("rollback")) == 2 })
+	retried := call(t, web, "GET", "/manager/chat/messages/"+turnID, nil, 200)
+	runID, ok := retried["run_id"].(string)
+	if retried["state"] != "dispatched" || retried["work_id"] != workID || !ok || runID == oldRun ||
+		prompts() != 3 || len(items(t, web, "/runs")) != 2 || !strings.Contains(wire.recorded("rollback")[1].text, "已在原工作下安排执行") {
+		t.Fatal("explicit retry did not dispatch exactly once back to the original Work and private message", retried, wire.recorded("rollback"))
+	}
+	settle(t, db, runID, "Retried result", true)
+
+	withReply := choose + "续原卡，再派一轮只读核对。fixture published-conflict " + workID
+	private("published", withReply)
+	alreadyPublished := latest(withReply, "failed")
+	failure, _ = alreadyPublished["error"].(map[string]any)
+	if failure["code"] != "model_choice_required" || len(wire.recorded("published")) != 1 || wire.recorded("published")[0].text != "early visible answer" {
+		t.Fatal("expected rollback after the origin reply was sent", alreadyPublished, wire.recorded("published"))
+	}
+	call(t, web, "POST", "/manager/chat/messages/"+alreadyPublished["id"].(string)+"/retry", nil, 202)
+	settled := latest(withReply, "answered")
+	if settled["decision"] != "reply" || settled["run_id"] != nil || prompts() != 4 || len(items(t, web, "/runs")) != 2 || len(wire.recorded("published")) != 1 {
+		t.Fatal("retry repeated a turn with a published reply", settled, wire.recorded("published"))
+	}
+}
+
 func TestPrivateWorkerPresetAppliesOnlyToCurrentExplicitChoice(t *testing.T) {
 	root := t.TempDir()
 	peer, err := filepath.Abs("../managerchat/testdata/acp.py")
