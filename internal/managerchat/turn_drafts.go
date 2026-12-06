@@ -34,7 +34,7 @@ func (d *turnDrafts) offer(ctx context.Context, db *sql.DB) (string, error) {
 		return "", err
 	}
 	defer tx.Rollback()
-	ids, err := factIDs(ctx, tx, "SELECT id FROM missions WHERE "+dueDraftProject+" ORDER BY followup_after,id")
+	ids, err := factIDs(ctx, tx, "SELECT id FROM missions m WHERE "+dueDraftProject+" ORDER BY followup_after,id")
 	if err != nil {
 		return "", err
 	}

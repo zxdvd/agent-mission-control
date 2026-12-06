@@ -31,6 +31,7 @@ func TestACPClaimsOnlyOfferedProjectDraftsBeforeEndTurn(t *testing.T) {
 	root := t.TempDir()
 	reached, release := make(chan struct{}), make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })
+	var revoke func()
 	var step, drafts int
 	var modelMu sync.Mutex
 	var handles []string
@@ -105,7 +106,17 @@ func TestACPClaimsOnlyOfferedProjectDraftsBeforeEndTurn(t *testing.T) {
 				t.Errorf("step %d: wrong latest claim receipt %s", step, last)
 			}
 			switch step {
-			case 1, 7:
+			case 1, 7, 8:
+				hint := strings.Contains(string(in.System), "A project draft is due for this turn.")
+				if hint != (step != 7) {
+					t.Errorf("step %d: due-draft hint = %t", step, hint)
+				}
+				if !hint {
+					break // Answer directly when no draft is eligible.
+				}
+				if step == 8 {
+					revoke() // Between the availability check and publication of the answer.
+				}
 				tool, arg = "reply_to_origin", `{"text":"Original answer"}`
 			case 2:
 				handles = tokens.FindAllString(string(in.Messages), -1)
@@ -128,7 +139,7 @@ func TestACPClaimsOnlyOfferedProjectDraftsBeforeEndTurn(t *testing.T) {
 				case <-r.Context().Done():
 					return
 				}
-			case 8:
+			case 9:
 				// The first turn is retained in the session. Only inspect the new tool's result.
 				if tokens.MatchString(last) {
 					t.Error("empty offer repeated a candidate")
@@ -161,13 +172,19 @@ func TestACPClaimsOnlyOfferedProjectDraftsBeforeEndTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	revoke = func() {
+		if _, err := db.Exec("UPDATE missions SET followup_mode='off' WHERE id='M_2'"); err != nil {
+			t.Error(err)
+		}
+	}
 	runningChat(t, chat)
 	ask := func(id, message string) managerchat.Turn {
 		var turn managerchat.Turn
 		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":%q,"text":%q,"model_preset":"shared"}`, id, message), 202, &turn)
 		return turn
 	}
-	turn := ask("two-drafts", "Answer first, then consider authorized drafts.")
+	const question = "How many days are in a week?"
+	turn := ask("two-drafts", question)
 	select {
 	case <-reached:
 	case <-time.After(50 * time.Second):
@@ -196,9 +213,28 @@ func TestACPClaimsOnlyOfferedProjectDraftsBeforeEndTurn(t *testing.T) {
 	if done := waitTurn(t, router, turn.ID, "answered"); done.Reply != live.Reply {
 		t.Fatal(done)
 	}
-	empty := ask("empty", "Answer the next question.")
-	if done := waitNativeTurn(t, router, empty.ID); done.Reply != "Original answer" || drafts != 2 || step != 8 {
+	// Even a due project offers nothing once its eligible cards have been drafted.
+	if _, err := db.Exec("UPDATE missions SET followup_after=''"); err != nil {
+		t.Fatal(err)
+	}
+	empty := ask("empty", question)
+	if done := waitNativeTurn(t, router, empty.ID); done.Reply != "Final answer" || drafts != 2 || step != 7 {
 		t.Fatal(done, drafts, step)
+	}
+	if _, err := db.Exec("UPDATE missions SET followup_mode='draft' WHERE id='M_2'"); err != nil {
+		t.Fatal(err)
+	}
+	withdrawn := ask("withdrawn", question)
+	if done := waitNativeTurn(t, router, withdrawn.ID); done.Reply != "Original answer" || drafts != 2 || step != 9 {
+		t.Fatal(done, drafts, step)
+	}
+	var unauthorizedWrites int
+	if err := db.QueryRow("SELECT count(*) FROM updates WHERE target_id='W_2'").Scan(&unauthorizedWrites); err != nil || unauthorizedWrites != 0 {
+		t.Fatalf("updates on withdrawn Work=%d err=%v", unauthorizedWrites, err)
+	}
+	var prompts, sessions int
+	if err := db.QueryRow("SELECT count(*),count(DISTINCT session_id) FROM manager_chat_acp_prompts").Scan(&prompts, &sessions); err != nil || prompts != 3 || sessions != 1 {
+		t.Fatalf("three ordinary messages: prompts=%d sessions=%d err=%v", prompts, sessions, err)
 	}
 }
 

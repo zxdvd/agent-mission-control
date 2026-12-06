@@ -106,7 +106,8 @@ func completeProjectDraft(ctx context.Context, db *sql.DB, item projectDraft, dr
 	return valid, nil
 }
 
-const dueDraftProject = "followup_mode='draft' AND status IN ('open','active') AND followup_after<=datetime('now')"
+const activeDraftProject = "m.followup_mode='draft' AND m.status IN ('open','active')"
+const dueDraftProject = activeDraftProject + " AND m.followup_after<=datetime('now')"
 
 // A durable per-project interval bounds model usage across server restarts.
 // Move the cursor on attempt so a malformed response cannot starve other work.
@@ -121,7 +122,7 @@ func reserveDraft(ctx context.Context, db *sql.DB, offered *projectDraft) (proje
 	if offered != nil {
 		work, target = offered.work, offered.project
 	}
-	err = tx.QueryRowContext(ctx, "SELECT id FROM missions WHERE "+dueDraftProject+
+	err = tx.QueryRowContext(ctx, "SELECT id FROM missions m WHERE "+dueDraftProject+
 		" AND (?='' OR id=?) ORDER BY followup_after,id LIMIT 1", target, target).Scan(&project)
 	if errors.Is(err, sql.ErrNoRows) {
 		return projectDraft{}, nil
@@ -144,6 +145,21 @@ func reserveDraft(ctx context.Context, db *sql.DB, offered *projectDraft) (proje
 	return item, tx.Commit()
 }
 
+const eligibleDraftWork = `w.health<>'blocked' AND EXISTS (SELECT 1 FROM unarranged_work c WHERE c.id=w.id)
+		AND NOT EXISTS (SELECT 1 FROM updates u WHERE u.target_type='work' AND u.target_id=w.id AND u.actor='manager-followup' AND u.kind='finding')
+		AND NOT EXISTS (SELECT 1 FROM work_dependencies d LEFT JOIN work_items dependency ON dependency.id=d.target
+			WHERE d.work_id=w.id AND coalesce(dependency.status,'')<>'done')`
+
+// Hint only: check for a due project before reading its Work candidates. A failed
+// optional read leaves the ordinary reply path available.
+func hasDueDraft(ctx context.Context, db *sql.DB) bool {
+	var due bool
+	err := db.QueryRowContext(ctx, platform.WorkCandidateSQL+`
+		SELECT EXISTS(SELECT 1 FROM missions m WHERE `+dueDraftProject+`
+			AND EXISTS(SELECT 1 FROM work_items w WHERE w.mission_id=m.id AND `+eligibleDraftWork+`))`).Scan(&due)
+	return err == nil && due
+}
+
 // Re-run this selection before saving. Human edits, new evidence, new
 // arrangements or revocation of the project delegation invalidate the draft.
 func eligibleDraft(ctx context.Context, tx *sql.Tx, project, work string) (projectDraft, error) {
@@ -151,11 +167,8 @@ func eligibleDraft(ctx context.Context, tx *sql.Tx, project, work string) (proje
 	err := tx.QueryRowContext(ctx, platform.WorkCandidateSQL+`
 		SELECT w.id
 		FROM missions m JOIN work_items w ON w.mission_id=m.id
-		WHERE m.id=? AND m.followup_mode='draft' AND m.status IN ('active','open') AND (?='' OR w.id=?)
-		AND w.health<>'blocked' AND EXISTS (SELECT 1 FROM unarranged_work c WHERE c.id=w.id)
-		AND NOT EXISTS (SELECT 1 FROM updates u WHERE u.target_type='work' AND u.target_id=w.id AND u.actor='manager-followup' AND u.kind='finding')
-		AND NOT EXISTS (SELECT 1 FROM work_dependencies d LEFT JOIN work_items dependency ON dependency.id=d.target
-			WHERE d.work_id=w.id AND coalesce(dependency.status,'')<>'done')
+		WHERE m.id=? AND `+activeDraftProject+` AND (?='' OR w.id=?)
+		AND `+eligibleDraftWork+`
 		ORDER BY (w.id<=m.followup_cursor),w.id LIMIT 1`, project, work, work).Scan(&id)
 	if err != nil {
 		return projectDraft{}, err

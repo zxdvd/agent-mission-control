@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,11 +69,7 @@ func decideWithACP(ctx context.Context, db *sql.DB, input ReasoningInput, reques
 	if fact := input.workResult; fact != nil && (b.session != fact.session || b.cwd != cwd) {
 		return "", unavailable("The originating Manager session or working directory has changed.")
 	}
-	handler, err := originReplyHandler(ctx, db, input)
-	if err != nil {
-		slog.WarnContext(ctx, "Manager origin reply unavailable for this turn")
-	}
-	client, cleanup, err := startACP(ctx, cwd, request.System, handler)
+	client, cleanup, err := startACP(ctx, cwd, request.System, db, input)
 	if err != nil {
 		return "", err
 	}
@@ -244,7 +239,7 @@ type acpClient struct {
 	text    strings.Builder
 }
 
-func startACP(ctx context.Context, cwd, system string, handler http.Handler) (*acpClient, func(), error) {
+func startACP(ctx context.Context, cwd, system string, db *sql.DB, input ReasoningInput) (*acpClient, func(), error) {
 	dir, err := os.MkdirTemp("", "pmc-manager-acp-")
 	if err != nil {
 		return nil, nil, err
@@ -252,6 +247,10 @@ func startACP(ctx context.Context, cwd, system string, handler http.Handler) (*a
 	remove := func() { _ = os.RemoveAll(dir) }
 	plugin := filepath.Join(dir, "policy.mjs")
 	config := map[string]string{"instructions": system}
+	handler, err := originReplyHandler(ctx, db, input)
+	if err != nil {
+		slog.WarnContext(ctx, "Manager origin reply unavailable for this turn")
+	}
 	if handler != nil {
 		socket, closeServer, err := serveOriginReply(ctx, dir, handler)
 		if err != nil {
@@ -262,6 +261,9 @@ func startACP(ctx context.Context, cwd, system string, handler http.Handler) (*a
 				_ = os.RemoveAll(dir)
 			}
 			config["originSocket"] = socket
+			if input.projectDrafts && input.Message.DetailWorkID == "" && input.Message.ConfirmTurnID == "" && hasDueDraft(ctx, db) {
+				config["draftDue"] = "true"
+			}
 			config["instructions"] = strings.Replace(system, toolFreeInstructions, "Only the tools offered for this origin turn are available. PMC executes business decisions after the final response.", 1)
 		}
 	}
