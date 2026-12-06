@@ -366,6 +366,9 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 		}
 	case "create_schedule":
 		row, _ := payload.(map[string]any)
+		if row["review_by"] == "origin_manager" {
+			return localizedDomain(current, fmt.Sprintf("This Manager will review Work %v at %v (schedule %v).", row["target"], row["next_due_at"], row["id"]), fmt.Sprintf("已约定由本 Manager 于 %v 复查原卡 %v（安排 %v）。", row["next_due_at"], row["target"], row["id"]))
+		}
 		timing, _ := row["timing_kind"].(string)
 		if change := mergeWaitChange(timing); change != "" {
 			if outcome, _ := row["merge_wait_outcome"].(map[string]any); outcome["reason"] == "merged_before_arm" {

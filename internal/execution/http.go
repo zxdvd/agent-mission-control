@@ -138,7 +138,7 @@ func Register(router chi.Router, db *sql.DB, watch ...WatchMatchers) {
 		if values.Get("state") == "" && values.Get("status") != "" {
 			values.Set("state", values.Get("status"))
 		}
-		query, args := addListFilters("SELECT "+scheduleColumns+" FROM schedules WHERE 1=1", nil, values,
+		query, args := addListFilters("SELECT "+scheduleColumns+" FROM schedules s WHERE 1=1", nil, values,
 			listFilter{"target_kind", "target_kind"}, listFilter{"target", "target"}, listFilter{"state", "state"}, listFilter{"timing_kind", "timing_kind"})
 		page, err := readListPage(values)
 		if err != nil {

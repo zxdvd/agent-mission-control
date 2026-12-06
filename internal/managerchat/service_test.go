@@ -43,7 +43,7 @@ func openChat(t *testing.T, path string, config managerchat.Config) (*sql.DB, *m
 		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration,
 		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration,
 		managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, managerchat.DetailWorkMigration, execution.NativeReceiptMigration, managerchat.DisplayReplyMigration, managerchat.ACPMigration,
-		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration, mission.ProjectFollowupMigration, managerchat.WorkResultMigration)
+		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration, mission.ProjectFollowupMigration, managerchat.WorkResultMigration, managerchat.OriginReviewMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

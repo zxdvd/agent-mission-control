@@ -14,7 +14,8 @@ import (
 )
 
 type Schedule struct {
-	ID string `json:"id"`
+	ReviewBy string `json:"review_by,omitempty"`
+	ID       string `json:"id"`
 	Dispatch
 	ModelSelection     *ModelSelection   `json:"model_selection,omitempty"`
 	Skill              string            `json:"skill,omitempty"`
@@ -34,6 +35,7 @@ type Schedule struct {
 }
 
 type scheduleChange struct {
+	ReviewBy         *string `json:"review_by,omitempty"`
 	TargetKind       *string `json:"target_kind"`
 	Target           *string `json:"target"`
 	ProjectID        *string `json:"project_id,omitempty"`
@@ -65,12 +67,13 @@ type scheduleChange struct {
 	modelFromRun     *ModelSelection
 }
 
-const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id,model_request,model_selection`
+const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id,model_request,model_selection,
+coalesce((SELECT 'origin_manager' FROM events arm WHERE arm.source_key='origin-review:'||s.id AND arm.kind='manager_chat.review_armed'),'')`
 
 func scanSchedule(s scanner) (Schedule, error) {
 	var x Schedule
 	var modelRequest, model string
-	err := s.Scan(&x.ID, &x.TargetKind, &x.Target, &x.Role, &x.Profile, &x.SessionID, &x.Prompt, &x.Skill, &x.CWD, &x.TimingKind, &x.TimingSpec, &x.Timezone, &x.NextDueAt, &x.LastDispatchAt, &x.State, &x.Revision, &x.CreatedAt, &x.UpdatedAt, &x.ProjectID, &modelRequest, &model)
+	err := s.Scan(&x.ID, &x.TargetKind, &x.Target, &x.Role, &x.Profile, &x.SessionID, &x.Prompt, &x.Skill, &x.CWD, &x.TimingKind, &x.TimingSpec, &x.Timezone, &x.NextDueAt, &x.LastDispatchAt, &x.State, &x.Revision, &x.CreatedAt, &x.UpdatedAt, &x.ProjectID, &modelRequest, &model, &x.ReviewBy)
 	if err != nil {
 		return x, err
 	}
@@ -82,7 +85,7 @@ func scanSchedule(s scanner) (Schedule, error) {
 	return x, err
 }
 func getSchedule(ctx context.Context, q queryer, id string) (Schedule, error) {
-	return scanSchedule(q.QueryRowContext(ctx, "SELECT "+scheduleColumns+" FROM schedules WHERE id=?", id))
+	return scanSchedule(q.QueryRowContext(ctx, "SELECT "+scheduleColumns+" FROM schedules s WHERE id=?", id))
 }
 
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
@@ -233,7 +236,9 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 	initial := s
 	var changed bool
 	var err error
-	if c.WhenGitLabMerged != nil || c.WhenGerritMerged != nil || isMergeWait(s.TimingKind) {
+	if c.ReviewBy != nil || s.ReviewBy != "" {
+		changed, err = prepareOriginReview(ctx, tx, &s, c, created, now)
+	} else if c.WhenGitLabMerged != nil || c.WhenGerritMerged != nil || isMergeWait(s.TimingKind) {
 		changed, err = prepareMergeWait(ctx, tx, &s, c, created, now)
 	} else {
 		changed, err = applyScheduleChange(&s, c, now)
@@ -341,11 +346,15 @@ func dispatchSchedule(ctx context.Context, tx *sql.Tx, s Schedule, now time.Time
 		}
 	}
 	nowText := stamp(now)
+	key := fmt.Sprintf("schedule:%s:%d:%s", s.ID, s.Revision, s.NextDueAt)
+	if s.ReviewBy == originManager {
+		return fireOriginReview(ctx, tx, s, key, nowText)
+	}
 	var queued int
 	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM pending_events WHERE schedule_id=? AND state='queued'", s.ID).Scan(&queued); err != nil {
 		return err
 	}
-	key := fmt.Sprintf("schedule:%s:%d:%s", s.ID, s.Revision, s.NextDueAt)
+
 	kind := "schedule.due"
 	checkScope, err := delegationCheckScope(ctx, tx, s.ID)
 	if err != nil {

@@ -55,6 +55,19 @@ for line in sys.stdin:
             time.sleep(60)
         decision = {"kind": "reply", "reply": "fixture answer"}
         facts = payload.get("facts", {})
+        if text.startswith("Review sample "):
+            work = text.split()[2]
+            decision = {"kind":"domain_action","reply":"Schedule a review","operation_name":"create_schedule",
+                        "operation_args":json.dumps({"body":{"target_kind":"work","target":work,"after":"1s","review_by":"origin_manager"}})}
+        if "scheduled_work_review" in facts:
+            review = facts["scheduled_work_review"]
+            if os.environ.get("ACP_TEST_REVIEW_GATE"):
+                with urllib.request.urlopen(os.environ["ACP_TEST_REVIEW_GATE"]) as gate:
+                    gate.read()
+            work = review["card"]
+            assert review["original_request"].startswith("Review sample " + work["id"])
+            decision = {"kind":"update_work","reply":"Record the review","work_id":work["id"],
+                        "instruction":"Reviewed "+work["recent_updates"][0]["summary"]}
         if text.startswith("Delegate a sample measurement"):
             decision = {"kind":"create_work", "reply":"Delegate measurement", "title":"Sample", "instruction":"Measure one local sample"}
         if "delegated_work_result" in facts:

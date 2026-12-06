@@ -168,6 +168,21 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 	if err != nil {
 		return s.rejectDomain(ctx, current, action, "I need valid arguments for this operation. "+err.Error(), "这项操作缺少有效参数。 "+err.Error(), "")
 	}
+	if operation.Name == "create_schedule" {
+		var schedule struct {
+			ReviewBy string `json:"review_by"`
+			Target   string `json:"target"`
+		}
+		if json.Unmarshal(body, &schedule) == nil && schedule.ReviewBy != "" {
+			allowed, err := s.explicitReviewWork(reasonCtx, current.Request, current.TurnID, schedule.Target)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return s.rejectDomain(ctx, current, action, "Specify the Work in the originating global conversation.", "请在原全局对话中指明要复查的 Work。", "")
+			}
+		}
+	}
 	if operation.Name == "create_work" && requestsArtifactWork(input) {
 		err := s.finish(ctx, current, input, Decision{Kind: CreateWorkDecision, artifactWorkDraft: body})
 		if err != nil {

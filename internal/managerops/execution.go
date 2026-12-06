@@ -33,8 +33,9 @@ func executionOperations() []Operation {
 		{Name: "list_schedules", Description: "List saved schedules, including merge waits", Method: get, Route: "/schedules",
 			Query: merge(merge(page, "state status timing_kind", nil), "", targetFilters)},
 		{Name: "get_schedule", Description: "Read schedule settings, merge wait outcome and latest run receipt", Method: get, Route: "/schedules/{id}", Path: recordPath("schedule")},
-		{Name: "create_schedule", Description: "Schedule a prompt or Skill with at, after, every or cron, or wait once for a linked GitLab MR or Gerrit CR to record a read-only merge receipt on its Work", Method: post, Route: "/schedules",
+		{Name: "create_schedule", Description: "Schedule a prompt or Skill with at, after, every or cron, or wait once for a linked GitLab MR or Gerrit CR to record a read-only merge receipt on its Work. Only when the current user explicitly names this Manager as reviewer, a Work, a time, and the allowed follow-up, set review_by=origin_manager with that Work and one at/after time. Omit prompt and execution options. Clarify any missing part.", Method: post, Route: "/schedules",
 			Body: payload(merge(schedule, "", map[string]Field{
+				"review_by":          described(option("origin_manager"), "Only when the current user explicitly asks this global Manager to review a particular Work at one agreed time and specifies the permitted follow-up. Use target_kind work, target, at or after and optional timezone. Do not supply a prompt, execution options or sender identity."),
 				"when_gitlab_merged": described(reference("artifact"), "Exact linked GitLab MR Artifact ID; use only with a Work target and optional request_id"),
 				"when_gerrit_merged": described(reference("artifact"), "Exact linked Gerrit CR Artifact ID; use only with a Work target and optional request_id"),
 			}))},

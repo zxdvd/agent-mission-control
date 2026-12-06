@@ -57,24 +57,34 @@ END;
 `
 
 type workResult struct {
-	Work         string `json:"work_id"`
-	Run          string `json:"run_id"`
-	Request      string `json:"original_request"`
-	Summary      string `json:"summary"`
-	Next         string `json:"worker_next"`
+	Work         string    `json:"work_id"`
+	Run          string    `json:"run_id,omitempty"`
+	Request      string    `json:"original_request"`
+	Summary      string    `json:"summary,omitempty"`
+	Next         string    `json:"worker_next,omitempty"`
+	Card         *workFact `json:"card,omitempty"`
 	originalTurn string
 	private      bool
 	session      string
 	revision     int
 }
 
-func (r Request) isWorkResult() bool { return strings.HasPrefix(r.RequestID, "global-work-result/") }
+func (r Request) isScheduledReview() bool { return strings.HasPrefix(r.RequestID, "global-schedule/") }
+func (r Request) isOriginWorkReview() bool {
+	return r.isScheduledReview() || strings.HasPrefix(r.RequestID, "global-work-result/")
+}
+func (r Request) reviewView() string {
+	if r.isScheduledReview() {
+		return "manager_current_scheduled_review"
+	}
+	return "manager_current_work_result"
+}
 
 func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (ReasoningInput, error) {
 	var fact workResult
 	var raw string
 	err := q.QueryRowContext(ctx, `SELECT original_turn,original,session_id,work,revision,run
-		FROM manager_current_work_result WHERE source_key=?`, input.Message.RequestID).
+		FROM `+input.Message.reviewView()+` WHERE source_key=?`, input.Message.RequestID).
 		Scan(&fact.originalTurn, &raw, &fact.session, &fact.Work, &fact.revision, &fact.Run)
 	if err != nil {
 		return input, err
@@ -87,11 +97,21 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 	if err := fact.checkOrigin(ctx, q, input.privateReplies); err != nil {
 		return input, err
 	}
-	run, err := readRunFact(ctx, q, fact.Run, input.Message)
-	if err != nil {
-		return input, err
+	key := "delegated_work_result"
+	if input.Message.isScheduledReview() {
+		key = "scheduled_work_review"
+		card, err := readWorkFact(ctx, q, fact.Work)
+		if err != nil {
+			return input, err
+		}
+		fact.Card = &card
+	} else {
+		run, err := readRunFact(ctx, q, fact.Run, input.Message)
+		if err != nil {
+			return input, err
+		}
+		fact.Summary, fact.Next = run.CheckpointSummary, run.CheckpointNext
 	}
-	fact.Summary, fact.Next = run.CheckpointSummary, run.CheckpointNext
 	fact.Request = original.Text
 	input.Message.Profile = original.Profile
 	input.Message.Model = original.Model
@@ -99,7 +119,7 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 	input.Message.ModelRole = original.ModelRole
 	input.Message.ModelEffort = original.ModelEffort
 	input.workResult = &fact
-	input.Facts, err = json.Marshal(map[string]any{"delegated_work_result": fact})
+	input.Facts, err = json.Marshal(map[string]any{key: fact})
 	return input, err
 }
 
@@ -125,7 +145,7 @@ func saveResultNext(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 		return Links{}, errors.New("invalid result handoff decision")
 	}
 	var revision int
-	err := tx.QueryRowContext(ctx, "SELECT revision FROM manager_current_work_result WHERE source_key=? AND work=? AND session_id=?", input.Message.RequestID, fact.Work, fact.session).Scan(&revision)
+	err := tx.QueryRowContext(ctx, "SELECT revision FROM "+input.Message.reviewView()+" WHERE source_key=? AND work=? AND session_id=?", input.Message.RequestID, fact.Work, fact.session).Scan(&revision)
 	if err == nil {
 		err = fact.checkOrigin(ctx, tx, input.privateReplies)
 	}

@@ -112,7 +112,7 @@ func (s *Service) claim(ctx context.Context) (job, error) {
 
 func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInput, error) {
 	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request, attempt: current.Attempt, projectDrafts: s.config.ProjectDrafts, privateReplies: s.config.PrivateReplies}
-	if current.Request.isWorkResult() {
+	if current.Request.isOriginWorkReview() {
 		if !s.config.GlobalACP {
 			return input, sql.ErrNoRows
 		}
@@ -207,7 +207,7 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	reasonCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	input, err := s.reasoningInput(reasonCtx, current)
-	if current.Request.isWorkResult() && errors.Is(err, sql.ErrNoRows) {
+	if current.Request.isOriginWorkReview() && errors.Is(err, sql.ErrNoRows) {
 		return true, s.finish(ctx, current, input, Decision{Kind: ReplyDecision, Reply: "原委托交接已失效，保留原卡现状。"})
 	}
 	if err != nil {
@@ -236,7 +236,7 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
 	}
-	if current.Request.isWorkResult() && decision.Kind != ReplyDecision && decision.Kind != UpdateWorkDecision {
+	if current.Request.isOriginWorkReview() && decision.Kind != ReplyDecision && decision.Kind != UpdateWorkDecision {
 		return true, s.fail(ctx, current, &Failure{Code: "outside_result_scope", Message: "此回执只允许核对原卡或记录其下一步。"})
 	}
 	if current.Request.DetailWorkID != "" {
@@ -312,7 +312,7 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 		var links Links
 		if action {
 			var err error
-			if current.Request.isWorkResult() {
+			if current.Request.isOriginWorkReview() {
 				links, err = saveResultNext(ctx, tx, input, decision)
 			} else {
 				if s.config.ApplyAction == nil {

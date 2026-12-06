@@ -271,7 +271,7 @@ func ObserveGitLabMerge(ctx context.Context, tx *sql.Tx, artifact string) error 
 }
 
 func settleMergeWait(ctx context.Context, tx *sql.Tx, timing, artifact string) error {
-	schedules, err := scanList(ctx, tx, "SELECT "+scheduleColumns+` FROM schedules WHERE timing_kind=? AND timing_spec=? AND state='active'`, scanSchedule, timing, artifact)
+	schedules, err := scanList(ctx, tx, "SELECT "+scheduleColumns+` FROM schedules s WHERE timing_kind=? AND timing_spec=? AND state='active'`, scanSchedule, timing, artifact)
 	if err != nil {
 		return err
 	}
