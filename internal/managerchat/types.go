@@ -37,6 +37,7 @@ type Request struct {
 	Independent   bool       `json:"independent,omitempty"`
 	ConfirmTurnID string     `json:"confirm_turn_id,omitempty"`
 
+	origin     string
 	secureForm string
 }
 
@@ -51,6 +52,7 @@ func (r Request) executionProfile() string {
 
 type storedRequest struct {
 	Request
+	Origin     string `json:"origin,omitempty"`
 	SecureForm string `json:"secure_form,omitempty"`
 }
 
@@ -109,7 +111,9 @@ type ReasoningInput struct {
 	ArtifactForWork      json.RawMessage `json:"artifact_for_work,omitempty"`
 
 	QuotedReply     *chatReceipt `json:"quoted_turn,omitempty"`
-	historyBefore   int64        // Upper bound for an on-demand Work scope check, including quoted turns.
+	attempt         int64
+	privateReplies  PrivateReplies
+	historyBefore   int64 // Upper bound for an on-demand Work scope check, including quoted turns.
 	previousReceipt *chatReceipt
 	TurnID          string          `json:"turn_id"`
 	Message         Request         `json:"message"`
@@ -177,7 +181,15 @@ type Reasoner interface {
 	Decide(context.Context, ReasoningInput) (Decision, error)
 }
 
+// PrivateReplies resolves a reply only through the original bound private inbox row.
+type PrivateReplies interface {
+	AllowsReply(context.Context, string) (bool, error)
+	QueueReply(context.Context, *sql.Tx, string, string) error
+	DeliverReply(context.Context, string) (string, error)
+}
+
 type Config struct {
+	PrivateReplies        PrivateReplies
 	GlobalACP             bool // Use the persistent DSH conversation for interactive global turns.
 	ExpressionPreferences func() string
 	Reasoner              Reasoner

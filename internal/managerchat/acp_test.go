@@ -1,9 +1,13 @@
 package managerchat_test
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,4 +89,53 @@ func TestGlobalACPDoesNotResendAnUnsettledPrompt(t *testing.T) {
 	if err != nil || strings.Count(string(data), "interrupt-before-decision") != 1 {
 		t.Fatal("interrupted prompt was repeated", err)
 	}
+}
+
+func TestGlobalACPReplyVisibleBeforeEndTurn(t *testing.T) {
+	root := t.TempDir()
+	fixture, err := filepath.Abs("testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_MANAGER_DSH_BIN", fixture)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", filepath.Join(root, "wire"))
+	reached, release := make(chan string, 1), make(chan struct{})
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reached <- string(body)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer gate.Close()
+	finishTurn := sync.OnceFunc(func() { close(release) })
+	defer finishTurn()
+	t.Setenv("ACP_TEST_GATE", gate.URL)
+	_, chat, router := openChat(t, filepath.Join(root, "chat.db"), managerchat.Config{GlobalACP: true})
+	runningChat(t, chat)
+	turn := sendTurn(t, router, "web-reply", "early reply fixture")
+	select {
+	case status := <-reached:
+		if status != "visible" {
+			t.Fatal(status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("peer did not receive an early reply receipt")
+	}
+	var live managerchat.Turn
+	chatRequest(t, router, "GET", "/manager/chat/messages/"+turn.ID, "", 200, &live)
+	finishTurn()
+	if live.State != "thinking" || live.Reply != "early visible answer" {
+		t.Fatalf("live turn: %+v", live)
+	}
+	if done := waitTurn(t, router, turn.ID, "answered"); done.Reply != live.Reply {
+		t.Fatal(done)
+	}
+	ordinary := sendTurn(t, router, "ordinary", "ordinary question")
+	if done := waitTurn(t, router, ordinary.ID, "answered"); done.Reply != "fixture answer" {
+		t.Fatal(done)
+	}
+
 }

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,7 +67,11 @@ func decideWithACP(ctx context.Context, db *sql.DB, input ReasoningInput, reques
 	if err != nil {
 		return "", unavailable("The Manager working directory is unavailable.")
 	}
-	client, cleanup, err := startACP(ctx, cwd, request.System)
+	handler, err := originReplyHandler(ctx, db, input)
+	if err != nil {
+		slog.WarnContext(ctx, "Manager origin reply unavailable for this turn")
+	}
+	client, cleanup, err := startACP(ctx, cwd, request.System, handler)
 	if err != nil {
 		return "", err
 	}
@@ -229,16 +235,30 @@ type acpClient struct {
 	text    strings.Builder
 }
 
-func startACP(ctx context.Context, cwd, system string) (*acpClient, func(), error) {
+func startACP(ctx context.Context, cwd, system string, handler http.Handler) (*acpClient, func(), error) {
 	dir, err := os.MkdirTemp("", "pmc-manager-acp-")
 	if err != nil {
 		return nil, nil, err
 	}
 	remove := func() { _ = os.RemoveAll(dir) }
 	plugin := filepath.Join(dir, "policy.mjs")
+	config := map[string]string{"instructions": system}
+	if handler != nil {
+		socket, closeServer, err := serveOriginReply(ctx, dir, handler)
+		if err != nil {
+			slog.WarnContext(ctx, "Manager origin reply socket unavailable for this turn")
+		} else {
+			remove = func() {
+				closeServer()
+				_ = os.RemoveAll(dir)
+			}
+			config["originSocket"] = socket
+			config["instructions"] = strings.Replace(system, toolFreeInstructions, "Only reply_to_origin is available during this turn. PMC executes business decisions after the final response.", 1)
+		}
+	}
 	patch, err := json.Marshal([]any{
-		map[string]any{"id": "tool-executor-native", "disabled": true}, map[string]any{"id": "tool-executor-ptc", "disabled": true},
-		map[string]any{"insert": []any{map[string]any{"id": "pmc-manager-policy", "name": plugin, "config": map[string]string{"instructions": system}}}},
+		map[string]any{"id": "tool-executor-native", "disabled": config["originSocket"] == ""}, map[string]any{"id": "tool-executor-ptc", "disabled": true},
+		map[string]any{"insert": []any{map[string]any{"id": "pmc-manager-policy", "name": plugin, "config": config}}},
 		map[string]any{"id": "acp", "inject": []string{"acpAppStartup", "pmcManagerPolicy"}},
 	})
 	if err != nil {
@@ -292,7 +312,7 @@ func (c *acpClient) call(method string, params any, dst any) error {
 				SessionID string
 				Update    struct {
 					SessionUpdate string
-					Content       struct{ Type, Text string }
+					Content       json.RawMessage
 				}
 			}
 		}
@@ -306,11 +326,21 @@ func (c *acpClient) call(method string, params any, dst any) error {
 				}
 			} else if method == "session/prompt" && msg.Method == "session/update" && msg.Params.SessionID == c.session {
 				u := msg.Params.Update
-				if u.SessionUpdate == "agent_message_chunk" && u.Content.Type == "text" {
-					if len(u.Content.Text) > maxConversationOutput-c.text.Len() {
+				if u.SessionUpdate == "tool_call" {
+					c.text.Reset()
+				}
+				if u.SessionUpdate == "agent_message_chunk" {
+					var content struct{ Type, Text string }
+					if err := json.Unmarshal(u.Content, &content); err != nil {
+						return err
+					}
+					if content.Type != "text" {
+						continue
+					}
+					if len(content.Text) > maxConversationOutput-c.text.Len() {
 						return errors.New("ACP answer exceeds limit")
 					}
-					c.text.WriteString(u.Content.Text)
+					c.text.WriteString(content.Text)
 				}
 			}
 			continue

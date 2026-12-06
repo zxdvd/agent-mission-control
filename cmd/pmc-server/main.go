@@ -114,7 +114,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		platform.WorkIdentifierMigration, feishu.PrivateWorkerProfileMigration, execution.GitLabMergeWaitMigration,
 		execution.GitLabMergeWaitRevisionMigration, execution.GerritMergeWaitMigration, mission.ProjectWorkGroupsMigration,
 		managerchat.DetailWorkMigration, execution.NativeReceiptMigration, feishu.DigestSourcesMigration, managerchat.DisplayReplyMigration, feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration, managerchat.ACPMigration,
-		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration)
+		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration, feishu.OriginReplyMigration)
 	if err != nil {
 		return err
 	}
@@ -166,6 +166,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 	bridge := feishu.New(db, transport)
 	chat := managerchat.New(db, managerchat.Config{
 		GlobalACP:             true,
+		PrivateReplies:        bridge,
 		ExpressionPreferences: replyPreferences(prefDir, path),
 		Reasoner:              managerchat.NewNativeReasoner(db), ResolveFocus: managerchat.ResolveFocus,
 		LoadFacts: managerchat.WithRunReplyFacts(feishu.OriginalRunReplies), ApplyAction: managerchat.ApplyAction, Hold: restorePending,

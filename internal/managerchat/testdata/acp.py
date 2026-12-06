@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Synthetic ACP peer; the log records only this test's requests."""
+import http.client
 import json
+import socket
+import urllib.request
 import os
 import sys
 import time
@@ -19,6 +22,35 @@ for line in sys.stdin:
     elif method == "session/prompt":
         payload = json.loads(params["prompt"][0]["text"])
         text = payload["message"]["text"]
+        if text.startswith("early reply fixture"):
+            with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
+                config = next(row["insert"][0]["config"] for row in json.load(patch) if "insert" in row)
+            def update(kind, content):
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": params["sessionId"],
+                      "update": {"sessionUpdate": kind, "content": content}}}), flush=True)
+            update("agent_message_chunk", {"type": "text", "text": "pre-tool text"})
+            update("tool_call", [])
+            def reply(args, session=params["sessionId"]):
+                conn = http.client.HTTPConnection("localhost")
+                conn.sock = socket.socket(socket.AF_UNIX)
+                conn.sock.connect(config["originSocket"])
+                conn.request("POST", "/reply", json.dumps(args), {"X-PMC-Session": session})
+                res = conn.getresponse()
+                status, body = res.status, res.read().decode().strip()
+                conn.close()
+                return status, body
+            assert reply({"text": "wrong target", "chat_id": "other"})[0] != 200
+            assert reply({"text": "wrong session"}, "old-session")[0] != 200
+            outcome = reply({"text": "early visible answer"})
+            update("tool_call_update", [{"type": "content", "content": {"type": "text", "text": outcome[1]}}])
+            assert outcome[0] == 200
+            assert reply({"text": "early visible answer"}) == outcome
+            assert reply({"text": "different"})[0] != 200
+            if "unconfirmed delivery" in text:
+                assert outcome[1] == "queued"
+            else:
+                with urllib.request.urlopen(os.environ["ACP_TEST_GATE"], data=outcome[1].encode()) as gate:
+                    gate.read()  # The test owns the end_turn boundary.
         if "interrupt-before-decision" in text:
             time.sleep(60)
         decision = {"kind": "reply", "reply": "fixture answer"}

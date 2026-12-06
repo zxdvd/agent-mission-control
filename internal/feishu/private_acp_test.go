@@ -2,7 +2,9 @@ package feishu_test
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,4 +114,135 @@ func TestPrivateGlobalACPRecoversWithoutRepeatingOperationOrReply(t *testing.T) 
 	if strings.Count(wireText, "\"session/new\"") != 1 || strings.Count(wireText, "\"session/prompt\"") != 3 || strings.Count(wireText, "private-first-marker") != 2 || strings.Count(wireText, "web-middle-marker") != 1 {
 		t.Fatal("expected one shared session, one prompt per turn and only the explicitly quoted old turn")
 	}
+}
+
+type heldPrivateTransport struct {
+	transportFixture
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *heldPrivateTransport) Reply(ctx context.Context, original, text, uuid string) (string, error) {
+	if original == "early" {
+		select {
+		case s.entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return s.transportFixture.Reply(ctx, original, text, uuid)
+}
+
+func TestPrivateACPReplyConfirmedBeforeEndAndRecoveredOnce(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "chat.db")
+	fixture, err := filepath.Abs("../managerchat/testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_MANAGER_DSH_BIN", fixture)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	log := filepath.Join(root, "wire")
+	t.Setenv("ACP_TEST_LOG", log)
+	wire := &heldPrivateTransport{transportFixture: transportFixture{appID: "private-fixture", failOnce: "unconfirmed"}, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	db, b, admin := openBridge(t, path, wire)
+	defer db.Close()
+	private := func(id, text string) feishu.IncomingMessage {
+		msg := event(id, "private", text)
+		msg.ChatType = "p2p"
+		return msg
+	}
+	pair := call(t, admin, "POST", "/feishu/pairing", map[string]string{"label": "fixture", "profile": "codex"}, 201)
+	receive(t, b, private("bind", pair["command"].(string)))
+	result := make(chan string, 1)
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var confirmed bool
+		err := db.QueryRow("SELECT sent_at<>'' AND reply_id<>'' FROM feishu_outbox WHERE message_id='early' AND kind='chat'").Scan(&confirmed)
+		if err != nil || !confirmed {
+			result <- "missing persisted acknowledgement"
+		} else {
+			result <- string(body)
+		}
+		<-r.Context().Done()
+	}))
+	defer gate.Close()
+	t.Setenv("ACP_TEST_GATE", gate.URL)
+	start := func() func() {
+		chat := managerchat.New(db, managerchat.Config{GlobalACP: true, PrivateReplies: b})
+		backend := chi.NewRouter()
+		mission.Register(backend, db)
+		chat.UseDomainHandler(http.StripPrefix("/api/v1", backend))
+		ctx, cancel := context.WithCancel(context.Background())
+		done := chat.Start(ctx)
+		return func() { cancel(); <-done }
+	}
+	receive(t, b, private("early", "early reply fixture"))
+	stop := start()
+	defer stop()
+	select {
+	case <-wire.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("original private reply never reached transport")
+	}
+	state := func() (string, string, string, int) {
+		t.Helper()
+		var state, reply, ack string
+		var count int
+		err := db.QueryRow(`SELECT t.state,t.display_reply,coalesce(o.reply_id,''),(SELECT count(*) FROM feishu_outbox WHERE message_id='early')
+   FROM feishu_inbox i JOIN manager_chat_turns t ON i.turn_id=t.id LEFT JOIN feishu_outbox o ON i.app_id=o.app_id AND i.message_id=o.message_id AND o.kind='chat' WHERE i.message_id='early'`).Scan(&state, &reply, &ack, &count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state, reply, ack, count
+	}
+	st, reply, ack, count := state()
+	if st != "thinking" || reply != "early visible answer" || ack != "" || count != 1 {
+		t.Fatal(st, reply, ack, count)
+	}
+	close(wire.release)
+	select {
+	case status := <-result:
+		if status != "sent" {
+			t.Fatal(status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("tool did not receive transport confirmation")
+	}
+	st, _, ack, count = state()
+	if st != "thinking" || ack == "" || count != 1 {
+		t.Fatal(st, ack, count)
+	}
+	stop() // the ACP peer is still waiting to emit end_turn
+	db.Close()
+	db, b, _ = openBridge(t, path, wire)
+	defer db.Close()
+	stopRecovered := start()
+	defer stopRecovered()
+	wait(t, func() bool { st, _, _, _ := state(); return st == "answered" })
+	st, reply, ack, count = state()
+	if reply != "early visible answer" || count != 1 || len(wire.recorded("early")) != 1 {
+		t.Fatal(st, reply, ack, count)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil || strings.Count(string(data), "\"session/prompt\"") != 1 {
+		t.Fatal("repeated interrupted turn", err)
+	}
+	// A lost transport acknowledgement still lets PMC commit the authorized final operation.
+	receive(t, b, private("unconfirmed", "early reply fixture unconfirmed delivery: record synthetic goal"))
+	wait(t, func() bool {
+		var done bool
+		err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM missions WHERE title='ACP synthetic goal')`).Scan(&done)
+		return err == nil && done
+	})
+	var pending int
+	if err := db.QueryRow(`SELECT count(*) FROM feishu_outbox WHERE message_id='unconfirmed' AND kind='chat'
+		AND sent_at='' AND reply_id='' AND abandoned_at='' AND attempts=1`).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("expected one retained unconfirmed reply, got %d (%v)", pending, err)
+	}
+
 }

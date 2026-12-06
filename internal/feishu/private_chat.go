@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
@@ -43,10 +44,52 @@ func (b *Bridge) receivePrivate(ctx context.Context, tx *sql.Tx, binding binding
 			return err
 		}
 	}
-	turn, err := managerchat.Enqueue(ctx, tx, request)
+	turn, err := managerchat.EnqueuePrivate(ctx, tx, request)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE feishu_inbox SET turn_id=? WHERE app_id=? AND message_id=?", turn.ID, b.appID, msg.ID)
 	return err
+}
+
+// The private turn and its authorized destination were bound in receivePrivate.
+const activePrivateOrigin = ` FROM feishu_inbox i JOIN feishu_bindings b ON b.id=i.binding_id AND b.app_id=i.app_id
+ WHERE i.turn_id=? AND i.app_id=? AND b.chat_type='p2p' AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''`
+
+func (b *Bridge) AllowsReply(ctx context.Context, turn string) (bool, error) {
+	if !b.enabled() {
+		return false, nil
+	}
+	var ok bool
+	err := b.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1"+activePrivateOrigin+")", turn, b.appID).Scan(&ok)
+	return ok, err
+}
+
+func (b *Bridge) QueueReply(ctx context.Context, tx *sql.Tx, turn, text string) error {
+	var original string
+	if err := tx.QueryRowContext(ctx, "SELECT i.message_id"+activePrivateOrigin, turn, b.appID).Scan(&original); err != nil {
+		return err
+	}
+	return b.addReply(ctx, tx, original, "chat", text, stamp(time.Now()))
+}
+
+func (b *Bridge) DeliverReply(ctx context.Context, turn string) (string, error) {
+	// Compete for this row with the ordinary sender under its existing send lock.
+	if _, err := b.deliverTurnReply(ctx, turn); err != nil {
+		return "", err
+	}
+	var sent, abandoned bool
+	err := b.db.QueryRowContext(ctx, `SELECT o.sent_at<>'' AND o.reply_id<>'',o.abandoned_at<>'' OR i.delivery_revoked_at<>'' OR NOT b.enabled OR b.unbound_at<>''
+ FROM feishu_outbox o JOIN feishu_inbox i USING(app_id,message_id) JOIN feishu_bindings b ON b.id=i.binding_id
+ WHERE o.kind='chat' AND i.turn_id=? AND i.app_id=?`, turn, b.appID).Scan(&sent, &abandoned)
+	if err != nil {
+		return "", err
+	}
+	if sent {
+		return "sent", nil
+	}
+	if abandoned {
+		return "unconfirmed", nil
+	}
+	return "queued", nil
 }

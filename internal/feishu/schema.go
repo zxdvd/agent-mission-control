@@ -85,3 +85,6 @@ WHERE id IN (SELECT i.turn_id FROM feishu_inbox i JOIN feishu_bindings b ON b.id
   AND json_extract(request_json,'$.profile') IN ('codex','dsh')
   AND json_type(request_json,'$.worker_profile') IS NULL;
 `
+
+//go:embed origin_reply.sql
+var OriginReplyMigration string

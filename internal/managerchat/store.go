@@ -64,8 +64,9 @@ const DisplayReplyMigration = `-- +goose Up
 ALTER TABLE manager_chat_turns ADD COLUMN display_reply TEXT NOT NULL DEFAULT '';
 `
 
-// A styled clarification keeps its full question for the conversation; t.reply is the group reminder.
-const conversationReply = `CASE WHEN t.decision='clarify' AND t.display_reply<>'' THEN t.display_reply ELSE t.reply END`
+// The conversation displays its committed origin reply or its Work-only clarification.
+// t.reply still records the final decision or business receipt.
+const conversationReply = `CASE WHEN t.display_reply<>'' AND (t.decision='clarify' OR json_extract(t.request_json,'$.origin') IN ('web','private')) THEN t.display_reply ELSE t.reply END`
 const turnPrefix = `SELECT t.sequence,t.attempt,t.id,t.request_id,t.text,t.state,` + conversationReply + ","
 const turnFields = turnPrefix + "''" + turnSuffix
 const detailDisplayFields = turnPrefix + "t.display_reply" + turnSuffix
@@ -232,7 +233,14 @@ var errRequestConflict = errors.New("request ID was already used for a different
 var errCannotRetry = errors.New("only the most recent failed message can be retried")
 
 func receive(ctx context.Context, db *sql.DB, request Request) (Turn, error) {
+	request.origin = "web"
 	return transaction(ctx, db, nil, func(tx *sql.Tx) (Turn, error) { return Enqueue(ctx, tx, request) })
+}
+
+// EnqueuePrivate is called after verifying the Feishu private inbound binding.
+func EnqueuePrivate(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
+	request.origin = "private"
+	return Enqueue(ctx, tx, request)
 }
 
 // Enqueue stores a Web or Feishu turn atomically with the caller's input receipt.
@@ -250,16 +258,26 @@ func Enqueue(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
 			return Turn{}, err
 		}
 	}
-	payload, err := json.Marshal(storedRequest{Request: request, SecureForm: request.secureForm})
+	stored := storedRequest{Request: request, SecureForm: request.secureForm}
+	original, err := json.Marshal(stored)
 	if err != nil {
 		return Turn{}, err
+	}
+	payload := original
+	if request.origin != "" && request.DetailWorkID == "" {
+		stored.Origin = request.origin
+		payload, err = json.Marshal(stored)
+		if err != nil {
+			return Turn{}, err
+		}
 	}
 
 	var id, previous string
 	err = tx.QueryRowContext(ctx, `SELECT id,request_json FROM manager_chat_turns WHERE request_id=?`,
 		request.RequestID).Scan(&id, &previous)
 	if err == nil {
-		if previous != string(payload) {
+		// An old unmarked request keeps its identity and never gains a tool by replay.
+		if previous != string(payload) && previous != string(original) {
 			return Turn{}, errRequestConflict
 		}
 		return turnByID(ctx, tx, id)

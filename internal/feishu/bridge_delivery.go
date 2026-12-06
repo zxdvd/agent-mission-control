@@ -183,7 +183,7 @@ type outgoing struct {
 	delegation                         bool
 }
 
-func (b *Bridge) nextReply(ctx context.Context, now time.Time) (outgoing, error) {
+func (b *Bridge) nextReply(ctx context.Context, now time.Time, turn string) (outgoing, error) {
 	var reply outgoing
 	var res outgoing
 	err := b.db.QueryRowContext(ctx, `SELECT o.message_id,o.kind,o.uuid,o.text,o.first_attempt_at,o.attempts,
@@ -193,9 +193,10 @@ func (b *Bridge) nextReply(ctx context.Context, now time.Time) (outgoing, error)
         LEFT JOIN manager_chat_turns t ON t.id=i.turn_id LEFT JOIN runs r ON r.id=t.run_id
         WHERE o.app_id=? AND o.sent_at='' AND o.abandoned_at='' AND o.next_attempt_at<=?
           AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
+          AND (?='' OR (i.turn_id=? AND o.kind='chat' AND b.chat_type='p2p'))
           AND (o.kind NOT IN ('terminal','result') OR NOT EXISTS(SELECT 1 FROM feishu_outbox ack
             WHERE ack.app_id=o.app_id AND ack.message_id=o.message_id AND ack.kind='chat' AND ack.sent_at='' AND ack.abandoned_at=''))
-        ORDER BY o.next_attempt_at,o.message_id LIMIT 1`, b.appID, stamp(now)).Scan(&res.messageID, &res.kind, &res.uuid, &res.text, &res.first, &res.attempts, &res.delegation, &res.cwd)
+        ORDER BY o.next_attempt_at,o.message_id LIMIT 1`, b.appID, stamp(now), turn, turn).Scan(&res.messageID, &res.kind, &res.uuid, &res.text, &res.first, &res.attempts, &res.delegation, &res.cwd)
 	if errors.Is(err, sql.ErrNoRows) {
 		return reply, nil
 	}
@@ -218,10 +219,14 @@ func (b *Bridge) deliver(ctx context.Context) error {
 }
 
 func (b *Bridge) deliverNext(ctx context.Context) (bool, error) {
+	return b.deliverTurnReply(ctx, "")
+}
+
+func (b *Bridge) deliverTurnReply(ctx context.Context, turn string) (bool, error) {
 	b.delivery.Lock()
 	defer b.delivery.Unlock()
 	now := time.Now()
-	r, err := b.nextReply(ctx, now)
+	r, err := b.nextReply(ctx, now, turn)
 	if err != nil || r.messageID == "" {
 		return false, err
 	}
