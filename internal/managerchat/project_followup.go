@@ -25,14 +25,18 @@ type projectDraft struct {
 
 type draftReasoner func(context.Context, ReasoningInput) (Decision, error)
 
+func projectDraftReasoner(db *sql.DB) draftReasoner {
+	reasoner := nativeReasoner{db: db}
+	return func(ctx context.Context, input ReasoningInput) (Decision, error) {
+		return reasoner.decide(ctx, input, followupSystem, nil)
+	}
+}
+
 // StartProjectFollowup shares the tool-free conversation transport, never the
 // action dispatcher. The server holds the workspace lock and runs one loop.
 func StartProjectFollowup(ctx context.Context, db *sql.DB) <-chan struct{} {
 	done := make(chan struct{})
-	reasoner := nativeReasoner{db: db}
-	draft := func(ctx context.Context, input ReasoningInput) (Decision, error) {
-		return reasoner.decide(ctx, input, followupSystem, nil)
-	}
+	draft := projectDraftReasoner(db)
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(5 * time.Second)
@@ -52,68 +56,85 @@ func StartProjectFollowup(ctx context.Context, db *sql.DB) <-chan struct{} {
 }
 
 func followupOnce(ctx context.Context, db *sql.DB, draft draftReasoner) error {
-	item, err := reserveDraft(ctx, db)
+	item, err := reserveDraft(ctx, db, nil)
 	if err != nil || item.work == "" {
 		return err
 	}
+	_, err = completeProjectDraft(ctx, db, item, draft)
+	return err
+}
+
+func completeProjectDraft(ctx context.Context, db *sql.DB, item projectDraft, draft draftReasoner) (bool, error) {
 	input := ReasoningInput{Message: Request{Text: "Prepare the internal work draft and its next step."}, Facts: json.RawMessage(item.material)}
 	decision, modelErr := draft(ctx, input)
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	body, next := strings.TrimSpace(decision.Reply), strings.TrimSpace(decision.Instruction)
 	valid := modelErr == nil && decision.Kind == ReplyDecision && body != "" && next != "" &&
 		utf8.RuneCountInString(body) <= 8000 && utf8.RuneCountInString(next) <= 1000
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	current, err := eligibleDraft(ctx, tx, item.project, item.work)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil || current != item {
-		return err
+		return false, err
 	}
 	if !valid {
 		_, err = tx.ExecContext(ctx, `UPDATE missions SET followup_error=?,followup_after=datetime('now','+10 minutes') WHERE id=?`,
 			"未取得可用草稿，服务将在 10 分钟后重试。请检查 Manager 模型配置。", item.project)
 	} else {
 		if err = mission.RecordWorkDraft(ctx, tx, item.work, body); err != nil {
-			return err
+			return false, err
 		}
 		if err = ledger.SaveWorkContinuation(platform.WithActor(ctx, "manager-followup"), tx, item.work, next, item.workRevision); err != nil {
-			return err
+			return false, err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE missions SET followup_last_work=?,followup_error='' WHERE id=?`, item.work, item.project)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return valid, nil
 }
+
+const dueDraftProject = "followup_mode='draft' AND status IN ('open','active') AND followup_after<=datetime('now')"
 
 // A durable per-project interval bounds model usage across server restarts.
 // Move the cursor on attempt so a malformed response cannot starve other work.
-func reserveDraft(ctx context.Context, db *sql.DB) (projectDraft, error) {
+func reserveDraft(ctx context.Context, db *sql.DB, offered *projectDraft) (projectDraft, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return projectDraft{}, err
 	}
 	defer tx.Rollback()
 	var project string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM missions WHERE followup_mode='draft' AND status IN ('open','active')
-		AND followup_after<=datetime('now') ORDER BY followup_after,id LIMIT 1`).Scan(&project)
+	var work, target string
+	if offered != nil {
+		work, target = offered.work, offered.project
+	}
+	err = tx.QueryRowContext(ctx, "SELECT id FROM missions WHERE "+dueDraftProject+
+		" AND (?='' OR id=?) ORDER BY followup_after,id LIMIT 1", target, target).Scan(&project)
 	if errors.Is(err, sql.ErrNoRows) {
 		return projectDraft{}, nil
 	}
 	if err != nil {
 		return projectDraft{}, err
 	}
-	item, err := eligibleDraft(ctx, tx, project, "")
+	item, err := eligibleDraft(ctx, tx, project, work)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return projectDraft{}, err
+	}
+	if offered != nil && item != *offered {
+		return projectDraft{}, nil
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE missions SET followup_after=datetime('now','+1 minute'),followup_cursor=?,
 		followup_error=CASE WHEN ?='' THEN '' ELSE followup_error END WHERE id=?`, item.work, item.work, project)

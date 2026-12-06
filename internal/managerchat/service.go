@@ -111,7 +111,7 @@ func (s *Service) claim(ctx context.Context) (job, error) {
 }
 
 func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInput, error) {
-	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request, attempt: current.Attempt, privateReplies: s.config.PrivateReplies}
+	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request, attempt: current.Attempt, projectDrafts: s.config.ProjectDrafts, privateReplies: s.config.PrivateReplies}
 	input, err := transaction(ctx, s.db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (ReasoningInput, error) {
 		if current.Request.isProjectFailure() {
 			// The failed assignment has its own explicit references. An unrelated

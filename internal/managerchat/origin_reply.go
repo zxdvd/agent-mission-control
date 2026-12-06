@@ -29,13 +29,41 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 	default:
 		return nil, nil
 	}
+	var drafts turnDrafts
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		decoder.DisallowUnknownFields()
+		if r.Method != http.MethodPost {
+			http.Error(w, "invalid request", 400)
+			return
+		}
+		if r.URL.Path == "/draft" {
+			var args struct {
+				Candidate string `json:"candidate"`
+			}
+			if !in.projectDrafts || decoder.Decode(&args) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+				http.Error(w, "invalid draft request", 400)
+				return
+			}
+			prior, err := boundOriginReply(r.Context(), db, in, r.Header.Get("X-PMC-Session"))
+			if err != nil || prior == "" {
+				http.Error(w, "unavailable", 409)
+				return
+			}
+			if origin == "private" {
+				allowed, err := in.privateReplies.AllowsReply(r.Context(), in.TurnID)
+				if err != nil || !allowed {
+					http.Error(w, "unavailable", 409)
+					return
+				}
+			}
+			_, _ = io.WriteString(w, drafts.prepare(r.Context(), db, args.Candidate))
+			return
+		}
 		var args struct {
 			Text string `json:"text"`
 		}
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
-		decoder.DisallowUnknownFields()
-		if r.Method != http.MethodPost || r.URL.Path != "/reply" || decoder.Decode(&args) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		if r.URL.Path != "/reply" || decoder.Decode(&args) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 			http.Error(w, "invalid reply request", 400)
 			return
 		}
@@ -46,12 +74,7 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 		}
 		ctx := r.Context()
 		_, err := transaction(ctx, db, nil, func(tx *sql.Tx) (struct{}, error) {
-			var prior string
-			err := tx.QueryRowContext(ctx, `SELECT t.display_reply FROM manager_chat_turns t
-    JOIN manager_chat_acp_prompts p ON p.turn_id=t.id
-    JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=p.session_id
-    WHERE t.id=? AND t.state='thinking' AND t.attempt=? AND p.session_id=?
-      AND json_extract(t.request_json,'$.origin')=?`, in.TurnID, in.attempt, r.Header.Get("X-PMC-Session"), origin).Scan(&prior)
+			prior, err := boundOriginReply(ctx, tx, in, r.Header.Get("X-PMC-Session"))
 			if err != nil {
 				return struct{}{}, err
 			}
@@ -79,8 +102,25 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 				status = "unconfirmed"
 			}
 		}
+		if in.projectDrafts && (status == "visible" || status == "sent") {
+			// Optional work must not replace a committed origin receipt on lookup failure.
+			suffix, err := drafts.offer(ctx, db)
+			if err == nil {
+				status += suffix
+			}
+		}
 		_, _ = io.WriteString(w, status)
 	}), nil
+}
+
+func boundOriginReply(ctx context.Context, q reader, in ReasoningInput, session string) (string, error) {
+	var prior string
+	err := q.QueryRowContext(ctx, `SELECT t.display_reply FROM manager_chat_turns t
+    JOIN manager_chat_acp_prompts p ON p.turn_id=t.id
+    JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=p.session_id
+    WHERE t.id=? AND t.state='thinking' AND t.attempt=? AND p.session_id=?
+      AND json_extract(t.request_json,'$.origin')=?`, in.TurnID, in.attempt, session, in.Message.origin).Scan(&prior)
+	return prior, err
 }
 
 // The socket lives in this child process's private temporary directory.

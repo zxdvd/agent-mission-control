@@ -112,6 +112,7 @@ type ReasoningInput struct {
 
 	QuotedReply     *chatReceipt `json:"quoted_turn,omitempty"`
 	attempt         int64
+	projectDrafts   bool
 	privateReplies  PrivateReplies
 	historyBefore   int64 // Upper bound for an on-demand Work scope check, including quoted turns.
 	previousReceipt *chatReceipt
@@ -189,6 +190,7 @@ type PrivateReplies interface {
 }
 
 type Config struct {
+	ProjectDrafts         bool // Enable only while authorized project follow-up is running.
 	PrivateReplies        PrivateReplies
 	GlobalACP             bool // Use the persistent DSH conversation for interactive global turns.
 	ExpressionPreferences func() string

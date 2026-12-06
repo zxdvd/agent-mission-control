@@ -253,7 +253,7 @@ func startACP(ctx context.Context, cwd, system string, handler http.Handler) (*a
 				_ = os.RemoveAll(dir)
 			}
 			config["originSocket"] = socket
-			config["instructions"] = strings.Replace(system, toolFreeInstructions, "Only reply_to_origin is available during this turn. PMC executes business decisions after the final response.", 1)
+			config["instructions"] = strings.Replace(system, toolFreeInstructions, "Only the tools offered for this origin turn are available. PMC executes business decisions after the final response.", 1)
 		}
 	}
 	patch, err := json.Marshal([]any{
