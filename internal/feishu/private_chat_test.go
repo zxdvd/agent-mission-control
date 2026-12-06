@@ -88,12 +88,14 @@ func TestExistingCodexPrivateBindingUsesWebManagerDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopLegacy := startChat(old, admin)
-	stopWire := runBridge(t, legacyBridge)
+	// Exercise the historical error outbox before upgrading its schema.
 	wait(t, func() bool {
+		if _, err := feishu.DeliverNext(legacyBridge, t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		var sent string
 		return old.QueryRow("SELECT sent_at FROM feishu_outbox WHERE message_id='old' AND kind='chat_error'").Scan(&sent) == nil && sent != ""
 	})
-	stopWire()
 	stopLegacy()
 	if got := wire.recorded("old")[0].text; !strings.Contains(got, "requires API-key access") {
 		t.Fatalf("legacy private turn did not reproduce the reported failure: %q", got)

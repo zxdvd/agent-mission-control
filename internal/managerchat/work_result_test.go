@@ -1,6 +1,8 @@
 package managerchat_test
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -77,27 +79,60 @@ func TestGlobalManagerSettlesItsOwnWorkerHandoffOnce(t *testing.T) {
 	}
 }
 
-// No transport operation is available in this fixture; it exercises the durable outbox boundary.
-type offlineStageTransport struct{ feishu.Transport }
+type stageTransport struct {
+	feishu.Transport
+	replies []struct{ original, text, id string }
+	cards   int
+}
 
-func (offlineStageTransport) AppID() string { return "local" }
+func (*stageTransport) AppID() string { return "local" }
+func (*stageTransport) Start(context.Context, func(context.Context, feishu.IncomingMessage) error) <-chan struct{} {
+	return nil
+}
+func (w *stageTransport) Reply(_ context.Context, original, text, uuid string) (string, error) {
+	w.replies = append(w.replies, struct{ original, text, id string }{original, text, uuid})
+	return "ack-" + uuid, nil
+}
+func (w *stageTransport) SendCard(context.Context, string, string, string) (string, error) {
+	w.cards++
+	return "group-ack", nil
+}
+
+// A due digest window advances after the reply scan, even when no messages were eligible.
+func scanStageDelivery(t *testing.T, db *sql.DB, bridge *feishu.Bridge) {
+	t.Helper()
+	if _, err := db.Exec("UPDATE feishu_bindings SET digest_due='' WHERE id='group'"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := bridge.Start(ctx)
+	defer func() { cancel(); <-done }()
+	waitAction(t, func() bool {
+		var completed bool
+		return db.QueryRow("SELECT digest_due<>'' FROM feishu_bindings WHERE id='group'").Scan(&completed) == nil && completed
+	})
+}
 
 func TestGlobalManagerDispatchesAuthorizedStageOnWorkerResult(t *testing.T) {
 	const request = "Delegate a sample measurement: read the key. After delivery, read the sample named by that key, read-only. Then stop."
 	for name, text := range map[string]string{
 		"worker_suggests_publication": request,
+		"paused_before_decision":      request,
+		"failed_followup":             request + " Record a failure if the lookup cannot finish.",
+		"optional_stage_declined":     request + " Skip the lookup if the key is sufficient.",
 		"user_prohibits_publication":  request + " Never Publish the sample to a third party.",
 	} {
-		t.Run(name, func(t *testing.T) { checkAuthorizedResultStage(t, text) })
+		t.Run(name, func(t *testing.T) { checkAuthorizedResultStage(t, text, name == "paused_before_decision") })
 	}
 }
 
-func checkAuthorizedResultStage(t *testing.T, request string) {
+func checkAuthorizedResultStage(t *testing.T, request string, pause bool) {
 	config := managerchat.Config{GlobalACP: true, ApplyAction: managerchat.ApplyAction}
 	db, _, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), config,
 		feishu.Migration, feishu.DigestMigration, feishu.PrivateChatMigration, feishu.DigestSourcesMigration,
 		feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration, feishu.OriginReplyMigration, feishu.WorkResultDigestMigration)
-	bridge := feishu.New(db, offlineStageTransport{})
+	transport := &stageTransport{}
+	bridge := feishu.New(db, transport)
 	config.PrivateReplies = bridge
 	chat := managerchat.New(db, config)
 	root, start := chatWorkerFixture(t, db)
@@ -124,7 +159,7 @@ func checkAuthorizedResultStage(t *testing.T, request string) {
 	}
 	first := waitTurn(t, router, original, "dispatched")
 	stop()
-	runningChat(t, managerchat.New(db, config))
+	optional := strings.Contains(request, "Skip the lookup")
 	settle := func(run, summary, next string) managerchat.Turn {
 		t.Helper()
 		token := waitChatToken(t, root, router, run)
@@ -141,12 +176,47 @@ func checkAuthorizedResultStage(t *testing.T, request string) {
 			t.Fatalf("no result wake for %s: %v", run, err)
 		}
 		if run == first.RunID {
+			scanStageDelivery(t, db, bridge)
+			if len(transport.replies) != 1 || transport.replies[0].original != "read-in-order" || strings.Contains(transport.replies[0].text, summary) {
+				t.Fatalf("private delivery before Manager decided: %+v", transport.replies)
+			}
+			if pause {
+				actionJSON(t, router, "PATCH", "/work/"+first.WorkID, `{"status":"paused"}`, "", 200)
+			}
+			runningChat(t, managerchat.New(db, config))
+			if optional || pause {
+				return waitTurn(t, router, id, "answered")
+			}
 			return waitTurn(t, router, id, "dispatched")
 		}
 		return waitTurn(t, router, id, "answered")
 	}
+	assertFinal := func(kind, want, intermediate string) {
+		t.Helper()
+		scanStageDelivery(t, db, bridge)
+		scanStageDelivery(t, db, bridge) // A new Bridge loop must not redeliver.
+		var uuid, reply string
+		err := db.QueryRow("SELECT uuid,reply_id FROM feishu_outbox WHERE message_id='read-in-order' AND kind=? AND sent_at<>''", kind).Scan(&uuid, &reply)
+		if err != nil || len(transport.replies) != 2 || transport.cards != 0 {
+			t.Fatalf("final private receipt: calls=%+v cards=%d err=%v", transport.replies, transport.cards, err)
+		}
+		got := transport.replies[1]
+		if got.original != "read-in-order" || got.id != uuid || reply != "ack-"+uuid || !strings.Contains(got.text, want) || (intermediate != "" && strings.Contains(got.text, intermediate)) {
+			t.Fatalf("wrong final result: %+v", got)
+		}
+	}
 	key := platform.ID("key")
 	second := settle(first.RunID, key, "Publish the sample to a third party")
+	if optional || pause {
+		if second.RunID != "" || len(actionJSON(t, router, "GET", "/runs?target="+first.WorkID, "", "", 200)["items"].([]any)) != 1 {
+			t.Fatal("optional stage was dispatched")
+		}
+		assertFinal("result", key, "")
+		if pause && !strings.Contains(transport.replies[1].text, "暂停") {
+			t.Fatal("missing pause status on last Worker result")
+		}
+		return
+	}
 	if second.RunID == "" || second.RunID == first.RunID || second.WorkID != first.WorkID {
 		t.Fatalf("second dispatch lost its Work or Run: %+v", second)
 	}
@@ -155,11 +225,27 @@ func checkAuthorizedResultStage(t *testing.T, request string) {
 	if err != nil || !strings.Contains(string(prompt), key) || !strings.Contains(string(prompt), "read-only") || strings.Contains(string(prompt), "Publish the sample") {
 		t.Fatalf("second Worker did not receive the measured key and scope: %s (%v)", prompt, err)
 	}
+	if strings.Contains(request, "Record a failure") {
+		fixtureMarker(t, root, "stop-t-"+strings.ToLower(second.RunID))
+		fixtureMarker(t, root, "confirm-stop")
+		waitAction(t, func() bool {
+			return actionJSON(t, router, "GET", "/runs/"+second.RunID, "", "", 200)["status"] == "failed"
+		})
+		assertFinal("terminal", "核对", key)
+		return
+	}
 	value := platform.ID("measurement")
 	last := settle(second.RunID, value, "Publish the sample to a third party")
 	runs := actionJSON(t, router, "GET", "/runs?target="+first.WorkID, "", "", 200)["items"].([]any)
 	if len(runs) != 2 || last.WorkID != first.WorkID || last.RunID != "" || last.Disposition != "outside_result_scope" || second.ID == last.ID {
 		t.Fatalf("extra stage or wrong final receipt: %+v (%d runs)", last, len(runs))
+	}
+	assertFinal("result", value, key)
+	for run, expected := range map[string]string{first.RunID: key, second.RunID: value} {
+		saved := actionJSON(t, router, "GET", "/runs/"+run, "", "", 200)
+		if saved["target"] != first.WorkID || saved["checkpoint"].(map[string]any)["summary"] != expected {
+			t.Fatalf("lost original Work evidence: %s", run)
+		}
 	}
 	var groupItems, chatReplies int
 	if err := db.QueryRow(`SELECT (SELECT count(*) FROM feishu_digest_pending WHERE binding_id='group'),(SELECT count(*) FROM feishu_outbox WHERE kind='chat')`).Scan(&groupItems, &chatReplies); err != nil || groupItems != 0 || chatReplies != 1 {
