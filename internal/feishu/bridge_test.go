@@ -213,7 +213,12 @@ func runBridge(t *testing.T, bridge *feishu.Bridge) func() {
 // The tests observe the bridge at the wire and HTTP seams.
 func settle(t *testing.T, db *sql.DB, run, summary string, finish bool) {
 	t.Helper()
-	payload, err := json.Marshal(map[string]string{"summary": summary})
+	settleCheckpoint(t, db, run, map[string]string{"summary": summary}, finish)
+}
+
+func settleCheckpoint(t *testing.T, db *sql.DB, run string, checkpoint map[string]string, finish bool) {
+	t.Helper()
+	payload, err := json.Marshal(checkpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,23 +435,62 @@ func TestPrivateAndWebManagerShareTurnsAndDelegateOnlyOnRequest(t *testing.T) {
 	if err := db.QueryRow(`SELECT json_extract(f.request_json,'$.reply_to_turn')=i.turn_id FROM manager_chat_turns f JOIN feishu_inbox i ON i.message_id='private-question' WHERE f.text='谢谢'`).Scan(&anchored); err != nil || !anchored {
 		t.Fatal("quoted private turn", err, anchored)
 	}
-	task := post("worker", delegate, "text")
-	receive(t, bridge, task)
-	receive(t, bridge, task)
-	wait(t, func() bool { return len(wire.recorded("worker")) == 1 })
-	records := items(t, api, "/runs")
-	if len(records) != 1 {
-		t.Fatal(records, wire.recorded("worker"))
+	domain, unrelated := digestDomain(t, db)
+	digestQuestion(t, domain, unrelated, "Another Work needs a decision")
+	const conclusion = "REL-432 核对完成。两项结果与原范围一致。"
+	const tail = "末段工程证据"
+	long := conclusion + strings.Repeat("\n"+strings.Repeat("证", 125), 11)
+	long += strings.Repeat("证", 1521-len([]rune(long))-len([]rune(tail))) + tail
+	const next = "待你处理：这段续办是测试标记，保留在原卡和 Worker 详情。"
+	for _, tc := range []struct {
+		id, summary, preview string
+		openAttention        bool
+	}{
+		{"long", long, "REL-432 核对完成。\n两项结果与原范围一致。", false},
+		{"short", "已核对。匹配项为零。", "已核对。\n匹配项为零。", true},
+		{"metadata", "工作目录：" + cwd, "详情请在工作台查看", false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			task := post(tc.id, delegate, "text")
+			receive(t, bridge, task)
+			receive(t, bridge, task)
+			wait(t, func() bool { return len(wire.recorded(tc.id)) == 1 })
+			history := items(t, web, "/manager/chat")
+			turn := history[len(history)-1].(map[string]any)
+			rid, workID := turn["run_id"].(string), turn["work_id"].(string)
+			run := call(t, api, "GET", "/runs/"+rid, nil, 200)
+			ack := wire.recorded(tc.id)[0].text
+			if run["role"] != "worker" || run["profile"] != "codex" || run["cwd"] != cwd || strings.Contains(ack, rid) || strings.Contains(ack, workID) || strings.Contains(ack, cwd) || !strings.Contains(ack, "核对发布") || !strings.Contains(ack, "排队") {
+				t.Fatal(run, ack)
+			}
+			if tc.openAttention {
+				digestQuestion(t, domain, workID, "Approve the comparison?")
+			} else {
+				closed := digestQuestion(t, domain, workID, "Already answered?")
+				call(t, domain, "PATCH", "/attentions/"+closed, map[string]any{"state": "resolved", "answer": "Yes", "expected_revision": 1}, 200)
+			}
+			call(t, domain, "PATCH", "/work/"+workID, map[string]string{"continuation_md": next}, 200)
+			settleCheckpoint(t, db, rid, map[string]string{"summary": tc.summary, "next": next}, true)
+			wait(t, func() bool { return len(wire.recorded(tc.id)) == 2 })
+			result := wire.recorded(tc.id)[1]
+			if !strings.HasPrefix(result.text, tc.preview) || !strings.Contains(result.text, "原工作：核对发布") || strings.Contains(result.text, "https://") || strings.Contains(result.text, workID) {
+				t.Errorf("missing conclusion or original Work title: prefix=%t title=%t", strings.HasPrefix(result.text, tc.preview), strings.Contains(result.text, "原工作：核对发布"))
+			}
+			if strings.Contains(result.text, tail) || strings.Contains(result.text, next) || strings.Contains(result.text, "无事需你处理") || strings.Contains(result.text, "待你处理") != tc.openAttention {
+				t.Errorf("evidence, continuation or unverified action reached private result (%d runes)", len([]rune(result.text)))
+			}
+			saved := call(t, api, "GET", "/runs/"+rid, nil, 200)["checkpoint"].(map[string]any)
+			work := call(t, domain, "GET", "/work/"+workID, nil, 200)
+			if saved["summary"] != tc.summary || saved["next"] != next || work["continuation_md"] != next {
+				t.Error("delivery changed the saved Worker checkpoint or Work continuation")
+			}
+			var count int
+			var uuid string
+			if err := db.QueryRow("SELECT count(*),coalesce(max(uuid),'') FROM feishu_outbox WHERE message_id=? AND kind='result'", tc.id).Scan(&count, &uuid); err != nil || count != 1 || uuid != result.uuid {
+				t.Fatal("expected one result outbox receipt using the original delivery UUID", count, uuid, err)
+			}
+		})
 	}
-	r := records[0].(map[string]any)
-	rid := r["id"].(string)
-	ack := wire.recorded("worker")[0].text
-	if r["role"] != "worker" || r["profile"] != "codex" || r["cwd"] != cwd || strings.Contains(ack, rid) || strings.Contains(ack, r["target"].(string)) || strings.Contains(ack, cwd) || !strings.Contains(ack, "核对发布") || !strings.Contains(ack, "排队") {
-		t.Fatal(r, ack)
-	}
-	settle(t, db, rid, deliverySummary+"\n工作目录："+cwd+"\nWork "+r["target"].(string)+" Run "+rid, true)
-	wait(t, func() bool { return len(wire.recorded("worker")) == 2 })
-	assertReadableDelivery(t, wire.recorded("worker")[1].text)
 }
 
 func TestReceiptStatusShowsOnlyGenuineUserTextAndResetsOnRestart(t *testing.T) {

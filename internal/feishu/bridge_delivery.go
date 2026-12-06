@@ -61,14 +61,18 @@ func (b *Bridge) collect(ctx context.Context) error {
 	_, err := inTx(ctx, b.db, func(tx *sql.Tx) (struct{}, error) {
 		// Use the completed Run that actually handled this exact input. A
 		// receipt might point to an earlier failed or unprocessed attempt.
-		rows, err := tx.QueryContext(ctx, `SELECT i.message_id,
-            (SELECT r.checkpoint FROM run_inputs x JOIN runs r ON r.id=x.run_id
-             WHERE x.pending_id=p.id AND r.status='finished' AND r.checkpoint<>''
-               AND NOT EXISTS(SELECT 1 FROM json_each(r.checkpoint,'$.unprocessed') WHERE value=p.id)
-             ORDER BY r.ended_at DESC LIMIT 1)
+		rows, err := tx.QueryContext(ctx, `SELECT i.message_id,r.checkpoint,
+            CASE WHEN b.chat_type='p2p' AND i.turn_id IS NOT NULL AND r.role='worker' AND r.target_kind='work' THEN 1 ELSE 0 END,
+            coalesce(r.cwd,''),coalesce(w.title,''),
+            EXISTS(SELECT 1 FROM attentions a WHERE a.target_type='work' AND a.target_id=w.id AND a.state='open')
             FROM feishu_inbox i
             JOIN feishu_bindings b ON b.id=i.binding_id
             JOIN pending_events p ON p.id=i.pending_id AND p.state='handled'
+            LEFT JOIN runs r ON r.id=(SELECT x.run_id FROM run_inputs x JOIN runs settled ON settled.id=x.run_id
+             WHERE x.pending_id=p.id AND settled.status='finished' AND settled.checkpoint<>''
+               AND NOT EXISTS(SELECT 1 FROM json_each(settled.checkpoint,'$.unprocessed') WHERE value=p.id)
+             ORDER BY settled.ended_at DESC LIMIT 1)
+            LEFT JOIN work_items w ON w.id=r.target AND w.id=p.target AND b.chat_type='p2p'
             WHERE i.app_id=? AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
               AND NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id AND o.kind='result')
             ORDER BY i.received_at,i.message_id LIMIT 30`, b.appID)
@@ -78,9 +82,10 @@ func (b *Bridge) collect(ctx context.Context) error {
 		type result struct{ original, text string }
 		var ready []result
 		for rows.Next() {
-			var original string
+			var original, cwd, title string
 			var checkpoint sql.NullString
-			if err := rows.Scan(&original, &checkpoint); err != nil {
+			var privateWorker, needsUser bool
+			if err := rows.Scan(&original, &checkpoint, &privateWorker, &cwd, &title, &needsUser); err != nil {
 				rows.Close()
 				return struct{}{}, err
 			}
@@ -96,7 +101,11 @@ func (b *Bridge) collect(ctx context.Context) error {
 				return struct{}{}, err
 			}
 			if summary := strings.TrimSpace(cp.Summary); summary != "" {
-				ready = append(ready, result{original, limitReply(withDeliveryNext(summary, cp.Next))})
+				text := withDeliveryNext(summary, cp.Next)
+				if privateWorker {
+					text = privateWorkerResult(summary, title, cwd, needsUser)
+				}
+				ready = append(ready, result{original, limitReply(text)})
 			}
 		}
 		err = rows.Err()

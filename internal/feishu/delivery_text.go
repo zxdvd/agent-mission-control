@@ -60,6 +60,18 @@ func withDeliveryNext(summary, next string) string {
 	return summary
 }
 
+func privateWorkerResult(summary, title, cwd string, needsUser bool) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(summary), "\n")
+	text := deliveryExcerpt(first, cwd, 480)
+	if needsUser {
+		text += "\n待你处理：请查看原卡上的待决定事项。"
+	}
+	if title = deliveryExcerpt(title, cwd, 72); title != "" {
+		text += "\n原工作：" + title
+	}
+	return text
+}
+
 // Stop after a short preview, keeping a link that crosses the boundary usable.
 func deliveryExcerpt(value, cwd string, limit int) string {
 	text := deliveryText(value, cwd)
