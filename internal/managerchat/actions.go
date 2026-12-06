@@ -210,14 +210,17 @@ func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 		return Links{}, &Failure{Code: "task_details_required", Message: "请说明新的执行范围。"}
 	}
 	settledPreset := false
-	if decision.Kind == ContinueWorkDecision && work.Status == "open" && (!replace || preset != "") {
+	if decision.Kind == ContinueWorkDecision && work.Status == "open" && (!replace || preset != "" || input.workerInput != "") {
 		run, err := execution.ReadChatWorkExecution(ctx, tx, work.ID)
 		if err != nil {
 			return Links{}, err
 		}
 		needsReview := run.NeedsReview || run.ManualHold || run.Status == "unknown"
 		active := run.Status == "queued" || run.Status == "starting" || run.Status == "running"
-		if preset != "" {
+		if input.workerInput != "" && (active || needsReview) {
+			// Independent dispatch cannot steer or replace another accepted input.
+			replace = false
+		} else if preset != "" {
 			// Selecting a preset for the next run does not authorize steering a live run.
 			replace = false
 			settledPreset = run.Status == "finished" && !needsReview && (run.ModelSelection == nil || !run.ModelSelection.Locked)
@@ -357,10 +360,14 @@ func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decisi
 		d.ModelReason = decision.ModelReason
 	}
 	queue := execution.QueueChatWork
-	if message.DetailWorkID != "" && decision.RequirePriorSession {
+	if (message.DetailWorkID != "" || input.workerInput != "") && decision.RequirePriorSession {
 		queue = execution.QueueChatWorkInPriorSession
 	}
-	run, err := queue(ctx, tx, input.TurnID, d, input.CurrentRunID, explicitModel || decision.ChangeModel && (d.ModelPreset != "" || d.Model != ""), revised)
+	key := input.workerInput
+	if key == "" {
+		key = input.TurnID
+	}
+	run, err := queue(ctx, tx, key, d, input.CurrentRunID, explicitModel || decision.ChangeModel && (d.ModelPreset != "" || d.Model != ""), revised)
 	if err != nil {
 		if code, message, ok := execution.ChatWorkError(err); ok {
 			return execution.Run{}, &Failure{Code: code, Message: message}

@@ -14,7 +14,11 @@ func OriginalRunReplies(ctx context.Context, tx *sql.Tx, requestingTurn, runID s
 	rows, err := tx.QueryContext(ctx, `WITH original AS (
 		SELECT i.app_id,i.message_id,i.binding_id FROM manager_chat_turns t
 		JOIN feishu_inbox i ON i.turn_id=t.id WHERE t.run_id=?1
-		UNION ALL
+        UNION
+        SELECT i.app_id,i.message_id,i.binding_id FROM manager_chat_result_dispatches d
+        JOIN manager_chat_turns t ON t.id=d.original_turn AND t.decision='delegate_work'
+        JOIN feishu_inbox i ON i.turn_id=t.id WHERE d.run_id=?1
+        UNION ALL
 		SELECT i.app_id,i.message_id,i.binding_id FROM dispatch_requests d
 		JOIN events e ON e.source_key='channel.message:'||d.request_id
 		JOIN pending_events p ON p.event_id=e.id JOIN feishu_inbox i ON i.pending_id=p.id

@@ -60,7 +60,7 @@ func (b *Bridge) addReply(ctx context.Context, tx *sql.Tx, original, kind, text,
 // Keep the original message/address and outbox UUID. Only accepted private
 // stages change which fixed Worker input supplies that message's result.
 const deliveryInputs = `WITH delivery_inputs AS (
- SELECT i.app_id,i.message_id,i.turn_id,i.received_at,b.chat_type,
+ SELECT i.app_id,i.message_id,i.turn_id,i.received_at,b.chat_type,0 AS item_count,
    b.chat_type='p2p' AND EXISTS(SELECT 1 FROM manager_work_result_stages s WHERE s.original_turn=i.turn_id) AS staged,
    CASE WHEN sender.id IS NULL THEN i.pending_id ELSE stage_input.id END AS pending_id
  FROM feishu_inbox i JOIN feishu_bindings b ON b.id=i.binding_id
@@ -70,13 +70,77 @@ const deliveryInputs = `WITH delivery_inputs AS (
  LEFT JOIN events e ON e.source_key='manager-chat:'||sender.id AND e.kind='manager_chat.work'
  LEFT JOIN pending_events stage_input ON stage_input.event_id=e.id AND stage_input.scope='work:'||sender.work_id
  WHERE i.app_id=? AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
+ AND NOT EXISTS(SELECT 1 FROM manager_chat_turns multi WHERE multi.id=i.turn_id AND multi.decision='delegate_work')
 ) `
+
+// Each committed assignment follows only its own card's consumed stage. Count
+// before looking up the pending input so a missing link cannot yield a partial result.
+const independentDeliveryInputs = `WITH delivery_inputs AS (
+ SELECT i.app_id,i.message_id,i.turn_id,i.received_at,b.chat_type,
+ count(*) OVER(PARTITION BY i.app_id,i.message_id) AS item_count,
+ EXISTS(SELECT 1 FROM manager_work_result_stages s WHERE s.original_turn=t.id AND s.work=d.work_id) AS staged,
+ (SELECT p.id FROM manager_chat_result_dispatches next JOIN manager_chat_turns sender ON sender.id=next.sender
+  JOIN events e ON e.source_key=next.source_key JOIN pending_events p ON p.event_id=e.id AND p.target=d.work_id
+  WHERE next.original_turn=t.id AND next.work_id=d.work_id ORDER BY sender.sequence DESC LIMIT 1) AS pending_id
+ FROM manager_chat_turns t JOIN feishu_inbox i ON i.turn_id=t.id
+ JOIN feishu_bindings b ON b.id=i.binding_id AND b.chat_type='p2p'
+ JOIN manager_chat_user_dispatches d ON d.original_turn=t.id
+ WHERE t.decision='delegate_work' AND i.app_id=? AND b.enabled AND b.unbound_at='' AND i.delivery_revoked_at=''
+ AND NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id AND o.kind='result')
+) `
+
+type deliveryPart struct {
+	original, kind, text string
+	count                int
+}
 
 func (b *Bridge) collect(ctx context.Context) error {
 	_, err := inTx(ctx, b.db, func(tx *sql.Tx) (struct{}, error) {
-		// Use the completed Run that actually handled this exact input. A
-		// receipt might point to an earlier failed or unprocessed attempt.
-		rows, err := tx.QueryContext(ctx, deliveryInputs+`SELECT i.message_id,r.checkpoint,
+		// Keep the existing scan limit for single replies. An independent message
+		// must see every admitted item before it can occupy its one result slot.
+		for _, query := range []struct{ source, limit string }{{deliveryInputs, " LIMIT 30"}, {independentDeliveryInputs, ""}} {
+			results, err := b.settledParts(ctx, tx, query.source, query.limit)
+			if err != nil {
+				return struct{}{}, err
+			}
+			notices, err := b.terminalParts(ctx, tx, query.source, query.limit)
+			if err != nil {
+				return struct{}{}, err
+			}
+			byMessage := map[string][]deliveryPart{}
+			for _, p := range append(results, notices...) {
+				byMessage[p.original] = append(byMessage[p.original], p)
+			}
+			now := stamp(time.Now())
+			for original, parts := range byMessage {
+				if n := parts[0].count; n != 0 && len(parts) != n {
+					continue
+				}
+				var lines []string
+				kind := "result"
+				for _, p := range parts {
+					lines = append(lines, p.text)
+					if p.kind == "terminal" {
+						kind = "terminal"
+					}
+				}
+				if err := b.addReply(ctx, tx, original, kind, limitReply(strings.Join(lines, "\n\n")), now); err != nil {
+					return struct{}{}, err
+				}
+				if kind == "result" {
+					if _, err := tx.ExecContext(ctx, "UPDATE feishu_outbox SET abandoned_at=? WHERE app_id=? AND message_id=? AND kind='terminal' AND sent_at='' AND abandoned_at=''", now, b.appID, original); err != nil {
+						return struct{}{}, err
+					}
+				}
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
+func (b *Bridge) settledParts(ctx context.Context, tx *sql.Tx, source, limit string) ([]deliveryPart, error) {
+	rows, err := tx.QueryContext(ctx, source+`SELECT i.message_id,i.item_count,r.checkpoint,
             CASE WHEN i.chat_type='p2p' AND i.turn_id IS NOT NULL AND r.role='worker' AND r.target_kind='work' THEN 1 ELSE 0 END,
             coalesce(r.cwd,''),coalesce(w.title,''),
             EXISTS(SELECT 1 FROM attentions a WHERE a.target_type='work' AND a.target_id=w.id AND a.state='open'),
@@ -99,73 +163,59 @@ func (b *Bridge) collect(ctx context.Context) error {
             LEFT JOIN work_items w ON w.id=r.target AND w.id=p.target AND i.chat_type='p2p'
             LEFT JOIN manager_chat_turns wake ON i.staged AND wake.request_id='global-work-result/'||p.id
             WHERE coalesce(wake.state,'') NOT IN ('queued','thinking')
-              AND NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id
-                AND o.kind=CASE WHEN wake.state='failed' THEN 'terminal' ELSE 'result' END)
-            ORDER BY i.received_at,i.message_id LIMIT 30`, b.appID)
-		if err != nil {
-			return struct{}{}, err
+              AND (i.item_count>0 OR NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id
+                AND o.kind=CASE WHEN wake.state='failed' THEN 'terminal' ELSE 'result' END))
+            ORDER BY i.received_at,i.message_id,p.id`+limit, b.appID)
+	if err != nil {
+		return nil, err
+	}
+	var ready []deliveryPart
+	for rows.Next() {
+		var original, cwd, title, managerReply string
+		var count int
+		var checkpoint sql.NullString
+		var privateWorker, needsUser, paused, wakeFailed bool
+		if err := rows.Scan(&original, &count, &checkpoint, &privateWorker, &cwd, &title, &needsUser, &paused, &wakeFailed, &managerReply); err != nil {
+			rows.Close()
+			return nil, err
 		}
-		type result struct{ original, kind, text string }
-		var ready []result
-		for rows.Next() {
-			var original, cwd, title, managerReply string
-			var checkpoint sql.NullString
-			var privateWorker, needsUser, paused, wakeFailed bool
-			if err := rows.Scan(&original, &checkpoint, &privateWorker, &cwd, &title, &needsUser, &paused, &wakeFailed, &managerReply); err != nil {
-				rows.Close()
-				return struct{}{}, err
-			}
-			if !checkpoint.Valid {
-				continue
-			}
-			var cp struct {
-				Summary string `json:"summary"`
-				Next    string `json:"next"`
-			}
-			if err := json.Unmarshal([]byte(checkpoint.String), &cp); err != nil {
-				rows.Close()
-				return struct{}{}, err
-			}
-			if summary := strings.TrimSpace(cp.Summary); summary != "" {
-				kind := "result"
-				text := withDeliveryNext(summary, cp.Next)
-				if privateWorker {
-					text = privateWorkerResult(summary, managerReply, title, cwd, needsUser)
-					if wakeFailed {
-						kind = "terminal"
-						text += "\nManager 续办失败，请查看原卡。"
-					}
-					if paused {
-						text += "\n原工作已暂停。"
-					}
+		if !checkpoint.Valid {
+			continue
+		}
+		var cp struct {
+			Summary string `json:"summary"`
+			Next    string `json:"next"`
+		}
+		if err := json.Unmarshal([]byte(checkpoint.String), &cp); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if summary := strings.TrimSpace(cp.Summary); summary != "" {
+			kind := "result"
+			text := withDeliveryNext(summary, cp.Next)
+			if privateWorker {
+				text = privateWorkerResult(summary, managerReply, title, cwd, needsUser)
+				if wakeFailed {
+					kind = "terminal"
+					text += "\nManager 续办失败，请查看原卡。"
 				}
-				ready = append(ready, result{original, kind, limitReply(text)})
+				if paused {
+					text += "\n原工作已暂停。"
+				}
 			}
+			ready = append(ready, deliveryPart{original, kind, limitReply(text), count})
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return struct{}{}, err
-		}
-		now := stamp(time.Now())
-		for _, r := range ready {
-			if err := b.addReply(ctx, tx, r.original, r.kind, r.text, now); err != nil {
-				return struct{}{}, err
-			}
-			if r.kind != "result" {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, "UPDATE feishu_outbox SET abandoned_at=? WHERE app_id=? AND message_id=? AND kind='terminal' AND sent_at='' AND abandoned_at=''", now, b.appID, r.original); err != nil {
-				return struct{}{}, err
-			}
-		}
-		return struct{}{}, b.collectTerminal(ctx, tx, now)
-	})
-	return err
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	return ready, nil
 }
 
-func (b *Bridge) collectTerminal(ctx context.Context, tx *sql.Tx, now string) error {
-	rows, err := tx.QueryContext(ctx, deliveryInputs+`SELECT i.message_id,r.status,r.needs_review,coalesce(w.status='paused',0)
+func (b *Bridge) terminalParts(ctx context.Context, tx *sql.Tx, source, limit string) ([]deliveryPart, error) {
+	rows, err := tx.QueryContext(ctx, source+`SELECT i.message_id,i.item_count,p.target,r.status,r.needs_review,coalesce(w.status='paused',0)
 		FROM delivery_inputs i
 		JOIN pending_events p ON p.id=i.pending_id AND (p.state IN ('claimed','parked','cancelled') OR (i.staged AND p.state='queued'))
 		JOIN runs r ON r.id=(
@@ -175,19 +225,19 @@ func (b *Bridge) collectTerminal(ctx context.Context, tx *sql.Tx, now string) er
 		    ORDER BY recent.created_at DESC,recent.id LIMIT 1)
 		LEFT JOIN work_items w ON i.staged AND w.id=p.target
 		WHERE ((r.status IN ('failed','cancelled') AND r.ended_at<>'') OR (r.status='queued' AND w.status='paused'))
-		  AND NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id AND o.kind='terminal')
-		ORDER BY i.received_at,i.message_id LIMIT 30`, b.appID)
+		  AND (i.item_count>0 OR NOT EXISTS(SELECT 1 FROM feishu_outbox o WHERE o.app_id=i.app_id AND o.message_id=i.message_id AND o.kind='terminal'))
+		ORDER BY i.received_at,i.message_id,p.id`+limit, b.appID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	type notice struct{ messageID, text string }
-	var notices []notice
+	var notices []deliveryPart
 	for rows.Next() {
-		var messageID, status string
+		var messageID, work, status string
+		var count int
 		var review, paused bool
-		if err := rows.Scan(&messageID, &status, &review, &paused); err != nil {
+		if err := rows.Scan(&messageID, &count, &work, &status, &review, &paused); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		text := "执行未完成，可在 PMC 查看。"
 		if status == "queued" && paused {
@@ -197,19 +247,17 @@ func (b *Bridge) collectTerminal(ctx context.Context, tx *sql.Tx, now string) er
 		} else if review {
 			text = "执行需核对，请在 PMC 查看。"
 		}
-		notices = append(notices, notice{messageID, text})
+		if count > 0 {
+			text = work + " — " + text
+		}
+		notices = append(notices, deliveryPart{messageID, "terminal", text, count})
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, n := range notices {
-		if err := b.addReply(ctx, tx, n.messageID, "terminal", n.text, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	return notices, nil
 }
 
 func limitReply(text string) string {

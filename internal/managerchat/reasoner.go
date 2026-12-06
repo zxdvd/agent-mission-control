@@ -87,6 +87,8 @@ func (n nativeReasoner) Decide(ctx context.Context, input ReasoningInput) (Decis
 	}
 	system := conversationSystem
 	if n.persistent && (input.Message.origin == "web" || input.Message.origin == "private") {
+		system = strings.Replace(system, "Choose exactly one action by meaning and established context.", "Return one final decision. For a single assignment keep the ordinary create_work or continue_work decision. For separately delegated Worker assignments, choose delegate_work with an assignments array of independent create_work or continue_work decisions. Each item specifies its own target (title or work_id), instruction with all limits, and requested model selection (copy a named preset into each applicable item’s model_preset). Use lookup_work to check existing cards in this prompt before deciding when the user asks for deduplication. For a conditional new card, put the checked target in lookup. Use item kind skip with title and reason for an ambiguous or unnecessary item. A matching Work is not automatically equivalent; clarify any unresolved target. A read result is evidence only and cannot authorize execution. Delegate only what the current operator assigned; ordinary queries may end with no delegation. Retain each same-card followup_stages on its own assignment. When the user requests an admission receipt, let PMC return it with the final decision rather than sending progress via reply_to_origin.", 1)
+		system = strings.Replace(system, "continue_work, domain_action.", "continue_work, domain_action, delegate_work.", 1)
 		system += "\nWhen dispatching a Worker, record followup_stages only if this user message explicitly delegates later Worker operations on this same Work after a result. Each entry has instruction describing the whole permitted stage, its prerequisites and every applicable limit (including read-only), and require_prior_session=true if the same native thread is required. Exclude the current stage, prohibitions, suggestions and actions requiring fresh permission. If no later scope is explicit, omit this field."
 	}
 	return n.decide(ctx, input, system+"\n\nPMC operation catalog (in each argument list, ! means required, = lists permitted values, @ means record ID or exact name, and {} and [] indicate JSON structure):\n"+domainCatalogPrompt, nil)
@@ -386,7 +388,23 @@ func decodeConversationDecision(response string) (Decision, error) {
 	if err := decoder.Decode(&decision); err != nil || decoder.Decode(new(any)) != io.EOF || strings.TrimSpace(decision.Reply) == "" {
 		return Decision{}, bad
 	}
+	if len(decision.Assignments) > 0 && decision.Kind != DelegateWorkDecision {
+		return Decision{}, bad
+	}
 	switch decision.Kind {
+	case DelegateWorkDecision:
+		// Reject misplaced shared constraints instead of silently dispatching with defaults.
+		var batch struct {
+			Kind        DecisionKind      `json:"kind"`
+			Reply       string            `json:"reply"`
+			Assignments []json.RawMessage `json:"assignments"`
+		}
+		shape := json.NewDecoder(strings.NewReader(response))
+		shape.DisallowUnknownFields()
+		if err := shape.Decode(&batch); err != nil || batch.Assignments == nil {
+			return Decision{}, bad
+		}
+		return decision.Decision, nil
 	case ReplyDecision, ClarifyDecision, HoldDecision, CreateProjectDecision, CreateWorkDecision, UpdateWorkDecision, ContinueWorkDecision:
 		if decision.OperationName == "" && decision.OperationArgs == "" {
 			return decision.Decision, nil

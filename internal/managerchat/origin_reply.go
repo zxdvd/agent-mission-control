@@ -37,6 +37,31 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 			http.Error(w, "invalid request", 400)
 			return
 		}
+		if r.URL.Path == "/lookup-work" {
+			var args struct {
+				Query string `json:"query"`
+			}
+			if decoder.Decode(&args) != nil || decoder.Decode(&struct{}{}) != io.EOF || !validLookup(args.Query) {
+				http.Error(w, "invalid lookup", 400)
+				return
+			}
+			matches, err := transaction(r.Context(), db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) ([]assignmentMatch, error) {
+				if _, err := boundOriginReply(r.Context(), tx, in, r.Header.Get("X-PMC-Session")); err != nil {
+					return nil, err
+				}
+				if err := checkAssignmentOrigin(r.Context(), tx, in); err != nil {
+					return nil, err
+				}
+				return lookupAssignments(r.Context(), tx, in, args.Query)
+			})
+			if err != nil {
+				http.Error(w, "unavailable", 409)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(matches)
+			return
+		}
 		if r.URL.Path == "/draft" {
 			var args struct {
 				Candidate string `json:"candidate"`

@@ -93,10 +93,43 @@ for line in sys.stdin:
             if "Then stop." in text:
                 decision["instruction"] = "Read the key, read-only"
                 decision["followup_stages"] = [{"instruction":"Read the sample identified by the returned key, read-only"}]
+        if text.removeprefix("Use Worker preset: worker-choice\n").startswith("Delegate independent measurements"):
+            with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
+                config = next(row["insert"][0]["config"] for row in json.load(patch) if "insert" in row)
+            def lookup(term, session=None, **extra):
+                conn = http.client.HTTPConnection("localhost")
+                conn.sock = socket.socket(socket.AF_UNIX)
+                conn.sock.connect(config["originSocket"])
+                conn.request("POST", "/lookup-work", json.dumps({"query":term, **extra}), {"X-PMC-Session":session or params["sessionId"]})
+                res = conn.getresponse()
+                try:
+                    if session or extra:
+                        assert res.status != 200
+                        return
+                    assert res.status == 200
+                    return json.load(res)
+                finally:
+                    conn.close()
+            lookup("Sample inventory", session="foreign-session")
+            lookup("Sample inventory", project_id="foreign-project")
+            inventory, = lookup("Sample inventory")
+            ledger, = lookup("Sample ledger")
+            assert lookup("Sample balance") == []
+            decision = {"kind":"delegate_work","reply":"Delegate independent checks","assignments":[
+                {"kind":"continue_work","work_id":inventory["id"],"change_model":True,"model_preset":"worker-choice","instruction":"Read-only inventory check","followup_stages":[{"instruction":"Read-only inventory recheck if needed"}]},
+                {"kind":"create_work","title":"Sample balance","lookup":"Sample balance","model_preset":"worker-choice","instruction":"Read-only balance check"},
+                {"kind":"continue_work","title":"Sample ledger","work_id":ledger["id"],"instruction":"Read-only ledger check"},
+                {"kind":"continue_work","work_id":inventory["id"],"change_model":True,"model_preset":"worker-choice","instruction":"Read-only inventory check"}]}
         if "delegated_work_result" in facts:
             receipt = facts["delegated_work_result"]
-            assert receipt["original_request"].startswith("Delegate a sample measurement")
+            original = receipt["original_request"].removeprefix("Use Worker preset: worker-choice\n")
+            assert original.startswith(("Delegate a sample measurement", "Delegate independent measurements"))
+            if original.startswith("Delegate independent measurements"):
+                expected = ["Read-only inventory recheck if needed"] if receipt["summary"] == "Inventory count was seventeen." else []
+                assert [stage["instruction"] for stage in receipt.get("available_stages", [])] == expected
             decision = {"kind":"update_work","reply":"Record verified measurement","work_id":receipt["work_id"],"instruction":"Verified "+receipt["summary"]}
+            if original.startswith("Delegate independent measurements"):
+                decision["reply"] = "Verified " + receipt["summary"]
             if "Skip the lookup" in receipt["original_request"]:
                 decision = {"kind":"reply", "reply":"只能确认稳定渠道版本。缺少实际部署版本记录，停在本轮。"}
             elif "Then stop." in receipt["original_request"]:

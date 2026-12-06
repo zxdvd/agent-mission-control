@@ -115,7 +115,8 @@ type ReasoningInput struct {
 	workResult      *workResult
 	projectDrafts   bool
 	privateReplies  PrivateReplies
-	historyBefore   int64 // Upper bound for an on-demand Work scope check, including quoted turns.
+	historyBefore   int64  // Upper bound for an on-demand Work scope check, including quoted turns.
+	workerInput     string // Per-assignment event identity within an originating user turn.
 	previousReceipt *chatReceipt
 	TurnID          string          `json:"turn_id"`
 	Message         Request         `json:"message"`
@@ -136,6 +137,7 @@ const (
 	CreateWorkDecision    DecisionKind = "create_work"
 	UpdateWorkDecision    DecisionKind = "update_work"
 	ContinueWorkDecision  DecisionKind = "continue_work"
+	DelegateWorkDecision  DecisionKind = "delegate_work"
 	DomainDecision        DecisionKind = "domain_action"
 )
 
@@ -145,8 +147,9 @@ type workGroupProposal struct {
 }
 
 type Decision struct {
-	FollowupStages []workerStage `json:"followup_stages,omitempty"`
-	StageID        string        `json:"stage_id,omitempty"`
+	Assignments    []workerAssignment `json:"assignments,omitempty"`
+	FollowupStages []workerStage      `json:"followup_stages,omitempty"`
+	StageID        string             `json:"stage_id,omitempty"`
 
 	GroupProposal         *workGroupProposal `json:"group_proposal,omitempty"`
 	cardOnlyClarification bool

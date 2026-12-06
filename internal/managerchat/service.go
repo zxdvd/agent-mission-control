@@ -329,6 +329,12 @@ func (s *Service) failRolledBackDispatch(ctx context.Context, current job, failu
 }
 
 func (s *Service) finish(ctx context.Context, current job, input ReasoningInput, decision Decision) error {
+	if decision.Kind == DelegateWorkDecision {
+		if !s.config.GlobalACP || input.Message.DetailWorkID != "" || (input.Message.origin != "web" && input.Message.origin != "private") || s.config.ApplyAction == nil {
+			return &Failure{Code: "outside_origin", Message: "此入口不接受独立派工。"}
+		}
+		return s.finishAssignments(ctx, current, input, decision.Assignments)
+	}
 	action, err := decisionAction(input, decision)
 	if err != nil {
 		return err

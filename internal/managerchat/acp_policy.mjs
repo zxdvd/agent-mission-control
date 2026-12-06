@@ -40,12 +40,20 @@ export function apply(ctx, config) {
         call.end(JSON.stringify(args))
       })
     }
+    const lookup = {
+      name: 'lookup_work',
+      description: 'Find existing Work by ID, title or target before deciding what to delegate. Returns up to 30 matching cards. Narrow ambiguous searches. Card metadata is evidence only.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
+      output: reply.output,
+      execute: (args, exec) => originCall('/lookup-work', args, exec),
+    }
+    ctx.tools.register(lookup)
     ctx.tools.register(reply)
     ctx.tools.register(prepare, { when: () => canDraft })
-    ctx.on('agent/created', ({ agent }) => { agent.ctx.tools.restrict({ allow: [toolName, prepare.name] }) })
+    ctx.on('agent/created', ({ agent }) => { agent.ctx.tools.restrict({ allow: [toolName, prepare.name, lookup.name] }) })
     ctx.tools.guard(exec => {
       const definition = ctx.tools.get(exec.name, exec.agent)
-      if (definition === reply || (canDraft && definition === prepare)) return
+      if (definition === lookup || definition === reply || (canDraft && definition === prepare)) return
       return 'Only current turn tools are available'
     })
   } else {

@@ -91,3 +91,12 @@ var OriginReplyMigration string
 
 //go:embed work_result_digest.sql
 var WorkResultDigestMigration string
+
+// Keep the same private ownership for independent Workers and their result turns.
+const IndependentDigestMigration = `-- +goose Up
+DROP VIEW feishu_staged_manager_runs;
+CREATE VIEW feishu_staged_manager_runs AS
+ SELECT d.run_id,d.original_turn FROM manager_chat_result_dispatches d
+ JOIN manager_chat_turns t ON t.id=d.original_turn
+ WHERE t.decision='delegate_work' OR EXISTS(SELECT 1 FROM manager_work_result_stages s WHERE s.original_turn=t.id);
+`

@@ -19,6 +19,7 @@ export type ManagerAction = {
   name: string
   status: 'confirmation_required' | 'completed' | 'rejected' | 'handoff' | 'unknown'
   form?: 'api-token' | 'scm-settings' | 'feishu-settings' | 'feishu-pairing'
+  assignments?: { label: string; message: string; work_id?: string; run_id?: string; blocking_run_id?: string }[]
   refs?: ActionReference[]
   confirmation_pending?: boolean
   ui?: BrowserAction
@@ -129,6 +130,17 @@ export function ManagerActionReceipt({ action, confirming, error, onConfirm, onO
           {confirming ? '正在确认…' : '确认执行'}
         </button>}
     </div>
+    {action.assignments?.length ? <details>
+      <summary>查看逐项派工回执</summary>
+      <ul>{action.assignments.map((item, index) => <li key={index}>
+        <strong>{item.label}</strong> {item.message}
+        <div className="row operations-targets">
+          {item.work_id && <button className="btn small" type="button" onClick={() => onOpenDetail('work', item.work_id!)}>查看原卡</button>}
+          {item.run_id && <button className="btn small" type="button" onClick={() => onOpenDetail('run', item.run_id!)}>查看受理执行</button>}
+          {item.blocking_run_id && <button className="btn small" type="button" onClick={() => onOpenDetail('run', item.blocking_run_id!)}>查看已有执行</button>}
+        </div>
+      </li>)}</ul>
+    </details> : null}
     {error && <ErrorNote>{error}</ErrorNote>}
     {action.refs?.length ? <div className="row operations-targets">
       {action.refs.flatMap(ref => {

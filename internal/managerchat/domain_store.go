@@ -29,15 +29,16 @@ type ActionReference struct {
 }
 
 type ActionReceipt struct {
-	GroupProposal       *workGroupProposal `json:"group_proposal,omitempty"`
-	Name                string             `json:"name"`
-	Label               string             `json:"label,omitempty"`
-	Status              string             `json:"status"`
-	Form                string             `json:"form,omitempty"`
-	Refs                []ActionReference  `json:"refs,omitempty"`
-	ConfirmationPending bool               `json:"confirmation_pending,omitempty"`
-	UI                  *BrowserAction     `json:"ui,omitempty"`
-	Continuation        *managerops.Input  `json:"continuation,omitempty"`
+	Assignments         []assignmentReceipt `json:"assignments,omitempty"`
+	GroupProposal       *workGroupProposal  `json:"group_proposal,omitempty"`
+	Name                string              `json:"name"`
+	Label               string              `json:"label,omitempty"`
+	Status              string              `json:"status"`
+	Form                string              `json:"form,omitempty"`
+	Refs                []ActionReference   `json:"refs,omitempty"`
+	ConfirmationPending bool                `json:"confirmation_pending,omitempty"`
+	UI                  *BrowserAction      `json:"ui,omitempty"`
+	Continuation        *managerops.Input   `json:"continuation,omitempty"`
 }
 
 type pendingDomainAction struct {
