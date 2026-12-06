@@ -80,7 +80,16 @@ func (b *Bridge) collect(ctx context.Context) error {
             CASE WHEN i.chat_type='p2p' AND i.turn_id IS NOT NULL AND r.role='worker' AND r.target_kind='work' THEN 1 ELSE 0 END,
             coalesce(r.cwd,''),coalesce(w.title,''),
             EXISTS(SELECT 1 FROM attentions a WHERE a.target_type='work' AND a.target_id=w.id AND a.state='open'),
-            i.staged AND coalesce(w.status='paused',0),coalesce(wake.state,'')='failed'
+            i.staged AND coalesce(w.status='paused',0),coalesce(wake.state,'')='failed',
+            CASE WHEN wake.state='answered' AND wake.display_reply<>'' AND wake.run_id=''
+              AND (wake.decision='reply' OR (wake.decision='update_work' AND wake.disposition='handoff_saved' AND wake.work_id=w.id))
+              AND EXISTS(SELECT 1 FROM events e
+                JOIN manager_chat_acp_prompts sent ON sent.turn_id=i.turn_id
+                JOIN manager_chat_acp_prompts finished ON finished.turn_id=wake.id AND finished.session_id=sent.session_id
+                WHERE e.source_key=wake.request_id AND e.kind='manager_chat.work_result' AND NOT e.retired
+                  AND json_extract(e.payload,'$.input')=p.id AND json_extract(e.payload,'$.run')=r.id
+                  AND json_extract(e.payload,'$.attempt')=r.attempt)
+              THEN wake.display_reply ELSE '' END
             FROM delivery_inputs i
             JOIN pending_events p ON p.id=i.pending_id AND p.state='handled'
             LEFT JOIN runs r ON r.id=(SELECT x.run_id FROM run_inputs x JOIN runs settled ON settled.id=x.run_id
@@ -99,10 +108,10 @@ func (b *Bridge) collect(ctx context.Context) error {
 		type result struct{ original, kind, text string }
 		var ready []result
 		for rows.Next() {
-			var original, cwd, title string
+			var original, cwd, title, managerReply string
 			var checkpoint sql.NullString
 			var privateWorker, needsUser, paused, wakeFailed bool
-			if err := rows.Scan(&original, &checkpoint, &privateWorker, &cwd, &title, &needsUser, &paused, &wakeFailed); err != nil {
+			if err := rows.Scan(&original, &checkpoint, &privateWorker, &cwd, &title, &needsUser, &paused, &wakeFailed, &managerReply); err != nil {
 				rows.Close()
 				return struct{}{}, err
 			}
@@ -121,7 +130,7 @@ func (b *Bridge) collect(ctx context.Context) error {
 				kind := "result"
 				text := withDeliveryNext(summary, cp.Next)
 				if privateWorker {
-					text = privateWorkerResult(summary, title, cwd, needsUser)
+					text = privateWorkerResult(summary, managerReply, title, cwd, needsUser)
 					if wakeFailed {
 						kind = "terminal"
 						text += "\nManager 续办失败，请查看原卡。"

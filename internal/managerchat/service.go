@@ -402,6 +402,17 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 			focusJSON = string(raw)
 		}
 		var displayReply string
+		if fact := input.workResult; fact != nil && fact.private && !current.Request.isScheduledReview() &&
+			(kind == ReplyDecision || kind == UpdateWorkDecision && links.Disposition == "handoff_saved") {
+			// Keep the completed Manager wording for staged private delivery.
+			// The ordinary reply still carries the factual receipt for an update.
+			err := tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (
+				SELECT 1 FROM manager_work_result_stages WHERE original_turn=? AND work=?) THEN ? ELSE '' END`,
+				fact.originalTurn, fact.Work, strings.TrimSpace(decision.Reply)).Scan(&displayReply)
+			if err != nil {
+				return struct{}{}, err
+			}
+		}
 		if decision.cardOnlyClarification {
 			// Group digests include clarifications. Keep the model’s wording on the Work card.
 			displayReply, reply = reply, "请在原工作详情查看 Manager 的追问。"

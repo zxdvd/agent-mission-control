@@ -97,7 +97,9 @@ for line in sys.stdin:
             receipt = facts["delegated_work_result"]
             assert receipt["original_request"].startswith("Delegate a sample measurement")
             decision = {"kind":"update_work","reply":"Record verified measurement","work_id":receipt["work_id"],"instruction":"Verified "+receipt["summary"]}
-            if "Then stop." in receipt["original_request"] and "Skip the lookup" not in receipt["original_request"]:
+            if "Skip the lookup" in receipt["original_request"]:
+                decision = {"kind":"reply", "reply":"只能确认稳定渠道版本。缺少实际部署版本记录，停在本轮。"}
+            elif "Then stop." in receipt["original_request"]:
                 if receipt["summary"].startswith("key_"):
                     stage, = receipt["available_stages"]
                     assert stage["instruction"] == "Read the sample identified by the returned key, read-only"

@@ -206,12 +206,19 @@ func checkAuthorizedResultStage(t *testing.T, request string, pause bool) {
 		}
 	}
 	key := platform.ID("key")
+	if optional {
+		key = "第一轮完成，仅核对现有资料。" + strings.Repeat("已检查一个证据来源。", 60)
+	}
 	second := settle(first.RunID, key, "Publish the sample to a third party")
 	if optional || pause {
 		if second.RunID != "" || len(actionJSON(t, router, "GET", "/runs?target="+first.WorkID, "", "", 200)["items"].([]any)) != 1 {
 			t.Fatal("optional stage was dispatched")
 		}
-		assertFinal("result", key, "")
+		if optional {
+			assertFinal("result", "只能确认稳定渠道版本。\n缺少实际部署版本记录，停在本轮。", "第一轮完成")
+		} else {
+			assertFinal("result", key, "")
+		}
 		if pause && !strings.Contains(transport.replies[1].text, "暂停") {
 			t.Fatal("missing pause status on last Worker result")
 		}
