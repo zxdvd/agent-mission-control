@@ -112,6 +112,14 @@ func (s *Service) claim(ctx context.Context) (job, error) {
 
 func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInput, error) {
 	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request, attempt: current.Attempt, projectDrafts: s.config.ProjectDrafts, privateReplies: s.config.PrivateReplies}
+	if current.Request.isWorkResult() {
+		if !s.config.GlobalACP {
+			return input, sql.ErrNoRows
+		}
+		return transaction(ctx, s.db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (ReasoningInput, error) {
+			return loadWorkResult(ctx, tx, input)
+		})
+	}
 	input, err := transaction(ctx, s.db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (ReasoningInput, error) {
 		if current.Request.isProjectFailure() {
 			// The failed assignment has its own explicit references. An unrelated
@@ -199,6 +207,9 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	reasonCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	input, err := s.reasoningInput(reasonCtx, current)
+	if current.Request.isWorkResult() && errors.Is(err, sql.ErrNoRows) {
+		return true, s.finish(ctx, current, input, Decision{Kind: ReplyDecision, Reply: "原委托交接已失效，保留原卡现状。"})
+	}
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "chat_context_unavailable", "Manager could not load the conversation context."))
 	}
@@ -224,6 +235,9 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	}
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
+	}
+	if current.Request.isWorkResult() && decision.Kind != ReplyDecision && decision.Kind != UpdateWorkDecision {
+		return true, s.fail(ctx, current, &Failure{Code: "outside_result_scope", Message: "此回执只允许核对原卡或记录其下一步。"})
 	}
 	if current.Request.DetailWorkID != "" {
 		decision.cardOnlyClarification = input.ExpressionPreference != "" && decision.Kind == ClarifyDecision
@@ -297,11 +311,15 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 		focus := input.CurrentFocus
 		var links Links
 		if action {
-			if s.config.ApplyAction == nil {
-				return struct{}{}, &Failure{Code: "action_unavailable", Message: "Manager actions are unavailable."}
-			}
 			var err error
-			links, err = s.config.ApplyAction(ctx, tx, input, decision)
+			if current.Request.isWorkResult() {
+				links, err = saveResultNext(ctx, tx, input, decision)
+			} else {
+				if s.config.ApplyAction == nil {
+					return struct{}{}, &Failure{Code: "action_unavailable", Message: "Manager actions are unavailable."}
+				}
+				links, err = s.config.ApplyAction(ctx, tx, input, decision)
+			}
 			if err != nil {
 				return struct{}{}, err
 			}

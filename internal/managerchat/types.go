@@ -112,6 +112,7 @@ type ReasoningInput struct {
 
 	QuotedReply     *chatReceipt `json:"quoted_turn,omitempty"`
 	attempt         int64
+	workResult      *workResult
 	projectDrafts   bool
 	privateReplies  PrivateReplies
 	historyBefore   int64 // Upper bound for an on-demand Work scope check, including quoted turns.
@@ -182,9 +183,14 @@ type Reasoner interface {
 	Decide(context.Context, ReasoningInput) (Decision, error)
 }
 
+// OriginReader can check the original binding in the same transaction as a Work write.
+type OriginReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 // PrivateReplies resolves a reply only through the original bound private inbox row.
 type PrivateReplies interface {
-	AllowsReply(context.Context, string) (bool, error)
+	AllowsReply(context.Context, OriginReader, string) (bool, error)
 	QueueReply(context.Context, *sql.Tx, string, string) error
 	DeliverReply(context.Context, string) (string, error)
 }

@@ -55,6 +55,12 @@ for line in sys.stdin:
             time.sleep(60)
         decision = {"kind": "reply", "reply": "fixture answer"}
         facts = payload.get("facts", {})
+        if text.startswith("Delegate a sample measurement"):
+            decision = {"kind":"create_work", "reply":"Delegate measurement", "title":"Sample", "instruction":"Measure one local sample"}
+        if "delegated_work_result" in facts:
+            receipt = facts["delegated_work_result"]
+            assert receipt["original_request"].startswith("Delegate a sample measurement")
+            decision = {"kind":"update_work","reply":"Record verified measurement","work_id":receipt["work_id"],"instruction":"Verified "+receipt["summary"]}
         if "project_manager_failure" in facts:
             handoff = facts["project_manager_failure"]
             assert handoff["original_assignment"] == "Record the two results on their original cards"

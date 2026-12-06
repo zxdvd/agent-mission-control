@@ -20,7 +20,7 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 		if in.privateReplies == nil {
 			return nil, nil
 		}
-		allowed, err := in.privateReplies.AllowsReply(ctx, in.TurnID)
+		allowed, err := in.privateReplies.AllowsReply(ctx, db, in.TurnID)
 		if err != nil || !allowed {
 			return nil, err
 		}
@@ -51,7 +51,7 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 				return
 			}
 			if origin == "private" {
-				allowed, err := in.privateReplies.AllowsReply(r.Context(), in.TurnID)
+				allowed, err := in.privateReplies.AllowsReply(r.Context(), db, in.TurnID)
 				if err != nil || !allowed {
 					http.Error(w, "unavailable", 409)
 					return

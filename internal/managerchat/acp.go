@@ -67,6 +67,9 @@ func decideWithACP(ctx context.Context, db *sql.DB, input ReasoningInput, reques
 	if err != nil {
 		return "", unavailable("The Manager working directory is unavailable.")
 	}
+	if fact := input.workResult; fact != nil && (b.session != fact.session || b.cwd != cwd) {
+		return "", unavailable("The originating Manager session or working directory has changed.")
+	}
 	handler, err := originReplyHandler(ctx, db, input)
 	if err != nil {
 		slog.WarnContext(ctx, "Manager origin reply unavailable for this turn")
@@ -117,7 +120,7 @@ func decideWithACP(ctx context.Context, db *sql.DB, input ReasoningInput, reques
 		}
 	}
 	client.session = b.session
-	if err := client.selectOptions(state.ConfigOptions, b, request); err != nil {
+	if err := client.selectOptions(state.ConfigOptions, b, request, input.workResult != nil); err != nil {
 		return "", err
 	}
 	prompt := []map[string]string{{"type": "text", "text": request.User}}
@@ -188,7 +191,7 @@ func (option acpOption) resolve(name string) (string, error) {
 	return "", unavailable("The requested Manager model or effort is unavailable or ambiguous in DSH ACP.")
 }
 
-func (c *acpClient) selectOptions(options []acpOption, b acpBinding, r nativeRequest) error {
+func (c *acpClient) selectOptions(options []acpOption, b acpBinding, r nativeRequest, keepCurrent bool) error {
 	for _, setting := range []struct{ id, requested, defaultValue string }{
 		{"model", r.Model, b.model}, {"reasoning_effort", r.Effort, b.effort},
 	} {
@@ -209,6 +212,12 @@ func (c *acpClient) selectOptions(options []acpOption, b acpBinding, r nativeReq
 			}
 		} else if setting.id == "reasoning_effort" && r.Model != "" {
 			// Selecting the model in DSH resets the route's previous effort.
+			continue
+		}
+		if keepCurrent {
+			if value != option.CurrentValue {
+				return unavailable("The originating Manager settings no longer match the resumed session.")
+			}
 			continue
 		}
 		resetEffort := setting.id == "model" && r.Model != "" && r.Effort == ""

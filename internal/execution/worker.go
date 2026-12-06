@@ -878,5 +878,17 @@ func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, start
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='finished',needs_review=0,error='',slot='',execution_ref=?,submitted_at=?,started_at=?,ended_at=?,updated_at=? WHERE id=?`, address, submitted, started, now, now, r.ID); err != nil {
 		return err
 	}
+	// Only an input actually handled in this settlement can return a chat handoff.
+	if r.Role == "worker" && r.TargetKind == "work" && cp.Next != nil && *cp.Next != "" && cp.After == "" && !cp.Immediate && len(cp.Unprocessed) == 0 {
+		for _, p := range pending {
+			if (p.Kind == chatWorkInput || p.Kind == chatRevisionInput) && p.State == "claimed" && !p.retired && p.Target == r.Target && p.scope == r.scope {
+				_, _, err := insertEvent(ctx, tx, "global-work-result/"+p.ID, "manager_chat.work_result", "",
+					marshal(map[string]any{"input": p.ID, "run": r.ID, "attempt": r.Attempt}), false, now)
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
 	return platform.Activity(ctx, tx, "run.finished", r.ID, "Harness ended and the fixed input batch was settled")
 }

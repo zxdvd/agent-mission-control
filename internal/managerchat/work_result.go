@@ -1,0 +1,142 @@
+package managerchat
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+// The same live projection gates inbox delivery, consumption and the eventual write.
+// The indexed event key identifies the input actually settled, independently of Run retries.
+const WorkResultMigration = `-- +goose Up
+CREATE VIEW manager_current_work_result AS
+ SELECT result.source_key, t.id AS original_turn, t.request_json AS original, prompt.session_id, w.id AS work, w.revision,
+  r.id AS run
+ FROM events result
+ JOIN pending_events p ON p.id=json_extract(result.payload,'$.input')
+ JOIN events src ON src.id=p.event_id
+ JOIN manager_chat_turns t ON t.id=substr(src.source_key,length('manager-chat:')+1)
+ JOIN manager_chat_acp_prompts prompt ON prompt.turn_id=t.id
+ JOIN manager_chat_acp_session binding ON binding.singleton=1 AND binding.session_id=prompt.session_id
+ JOIN runs r ON r.id=json_extract(result.payload,'$.run') AND r.id=t.run_id
+ JOIN run_inputs owned ON owned.run_id=r.id AND owned.pending_id=p.id
+ JOIN work_items w ON w.id=t.work_id AND w.id=p.target AND w.id=r.target
+ JOIN continuations c ON c.scope=p.scope AND c.run_id=r.id AND c.updated_at=w.updated_at
+ WHERE result.kind='manager_chat.work_result' AND NOT result.retired
+ AND result.source_key='global-work-result/'||p.id
+ AND src.source_key='manager-chat:'||t.id AND src.kind IN ('manager_chat.work','manager_chat.revision') AND NOT src.retired
+ AND (t.state='dispatched' OR (t.state='answered' AND t.disposition='waiting_previous_attempt')) AND json_extract(t.request_json,'$.origin') IN ('web','private')
+ AND coalesce(json_extract(t.request_json,'$.detail_work_id'),'')=''
+ AND p.state='handled' AND p.scope='work:'||w.id AND r.scope=p.scope AND r.role='worker'
+ AND r.status='finished' AND r.attempt=json_extract(result.payload,'$.attempt') AND NOT r.manual_hold AND NOT r.needs_review
+ AND w.status='open' AND w.health<>'blocked' AND c.text<>'' AND c.text=w.continuation_md AND c.text=json_extract(r.checkpoint,'$.next')
+ AND ` + platform.ManualStartSQL + `=''
+ AND NOT EXISTS(SELECT 1 FROM runs later WHERE later.scope=p.scope AND later.id<>r.id AND
+   (later.created_at>=r.created_at OR later.manual_hold OR later.needs_review OR later.status IN ('starting','running','unknown','queued')))
+ AND NOT EXISTS(SELECT 1 FROM pending_events other WHERE other.scope=p.scope AND other.state IN ('queued','claimed','parked'))
+ AND NOT EXISTS(SELECT 1 FROM schedules s WHERE s.target_kind='work' AND s.target=w.id AND s.state='active')
+ AND NOT EXISTS(SELECT 1 FROM attentions a WHERE a.target_type='work' AND a.target_id=w.id AND a.state='open')
+ AND NOT EXISTS(SELECT 1 FROM updates u WHERE u.target_type='work' AND u.target_id=w.id AND u.kind='decision' AND u.created_at>t.updated_at)
+ AND NOT EXISTS(SELECT 1 FROM activity a WHERE a.object_id=w.id AND a.kind IN ('work.updated','work.completed','work.started') AND a.created_at>t.updated_at);
+-- +goose StatementBegin
+CREATE TRIGGER manager_work_result_inbox AFTER INSERT ON events WHEN NEW.kind='manager_chat.work_result'
+BEGIN
+ INSERT INTO manager_chat_turns(id,request_id,request_json,text,state,created_at,updated_at)
+ SELECT 'MC_'||substr(NEW.id,3),NEW.source_key,json_object('request_id',NEW.source_key,'text',message),
+  message,'queued',NEW.observed_at,NEW.observed_at
+ FROM (SELECT '原委托 Work '||work||' 的 Worker '||run||' 已处理输入并留下交接。' AS message
+       FROM manager_current_work_result WHERE source_key=NEW.source_key);
+END;
+-- +goose StatementEnd
+`
+
+type workResult struct {
+	Work         string `json:"work_id"`
+	Run          string `json:"run_id"`
+	Request      string `json:"original_request"`
+	Summary      string `json:"summary"`
+	Next         string `json:"worker_next"`
+	originalTurn string
+	private      bool
+	session      string
+	revision     int
+}
+
+func (r Request) isWorkResult() bool { return strings.HasPrefix(r.RequestID, "global-work-result/") }
+
+func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (ReasoningInput, error) {
+	var fact workResult
+	var raw string
+	err := q.QueryRowContext(ctx, `SELECT original_turn,original,session_id,work,revision,run
+		FROM manager_current_work_result WHERE source_key=?`, input.Message.RequestID).
+		Scan(&fact.originalTurn, &raw, &fact.session, &fact.Work, &fact.revision, &fact.Run)
+	if err != nil {
+		return input, err
+	}
+	var original storedRequest
+	if err := json.Unmarshal([]byte(raw), &original); err != nil {
+		return input, err
+	}
+	fact.private = original.Origin == "private"
+	if err := fact.checkOrigin(ctx, q, input.privateReplies); err != nil {
+		return input, err
+	}
+	run, err := readRunFact(ctx, q, fact.Run, input.Message)
+	if err != nil {
+		return input, err
+	}
+	fact.Summary, fact.Next = run.CheckpointSummary, run.CheckpointNext
+	fact.Request = original.Text
+	input.Message.Profile = original.Profile
+	input.Message.Model = original.Model
+	input.Message.ModelPreset = original.ModelPreset
+	input.Message.ModelRole = original.ModelRole
+	input.Message.ModelEffort = original.ModelEffort
+	input.workResult = &fact
+	input.Facts, err = json.Marshal(map[string]any{"delegated_work_result": fact})
+	return input, err
+}
+
+func (fact workResult) checkOrigin(ctx context.Context, q *sql.Tx, private PrivateReplies) error {
+	if !fact.private {
+		return nil
+	}
+	if private != nil {
+		ok, err := private.AllowsReply(ctx, q, fact.originalTurn)
+		if err != nil || ok {
+			return err
+		}
+	}
+	return sql.ErrNoRows
+}
+
+// Keep a background receipt on the one card it can verify. A Worker next step is evidence.
+// Recheck in the very transaction that commits the card and chat response.
+func saveResultNext(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
+	fact := input.workResult
+	if fact == nil || decision.Kind != UpdateWorkDecision || decision.WorkID != fact.Work || strings.TrimSpace(decision.Instruction) == "" ||
+		utf8.RuneCountInString(decision.Instruction) > maxMessageRunes || strings.ContainsRune(decision.Instruction, 0) || containsPrivateValue(decision.Instruction) {
+		return Links{}, errors.New("invalid result handoff decision")
+	}
+	var revision int
+	err := tx.QueryRowContext(ctx, "SELECT revision FROM manager_current_work_result WHERE source_key=? AND work=? AND session_id=?", input.Message.RequestID, fact.Work, fact.session).Scan(&revision)
+	if err == nil {
+		err = fact.checkOrigin(ctx, tx, input.privateReplies)
+	}
+	if errors.Is(err, sql.ErrNoRows) || err == nil && revision != fact.revision {
+		return Links{WorkID: fact.Work, Disposition: "superseded", Message: "交接已变化，保留原卡现状。"}, nil
+	}
+	if err != nil {
+		return Links{}, err
+	}
+	if err := ledger.SaveWorkContinuation(ctx, tx, fact.Work, strings.TrimSpace(decision.Instruction), revision); err != nil {
+		return Links{}, err
+	}
+	return Links{WorkID: fact.Work, Disposition: "handoff_saved", Message: "已将下一步写回原 Work " + fact.Work + "。"}, nil
+}
