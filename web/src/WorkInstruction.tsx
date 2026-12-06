@@ -23,22 +23,35 @@ type Draft = { text: string; attempt?: { id: string; action: InstructionAction }
 const DraftContext = createContext<{
   drafts: Map<string, Draft>
   save: (workID: string, draft?: Draft) => void
+  workTitles: ReadonlyMap<string, string>
+  rememberTitle: (workID: string, title: string) => void
 } | null>(null)
 
 export function WorkInstructionDrafts({ children }: { children: ReactNode }) {
   const { authRevision } = useApp()
-  const [session, setSession] = useState(() => ({ authRevision, drafts: new Map<string, Draft>() }))
-  if (session.authRevision !== authRevision) setSession({ authRevision, drafts: new Map() })
+  const [session, setSession] = useState(() => ({ authRevision, drafts: new Map<string, Draft>(), workTitles: new Map<string, string>() }))
+  if (session.authRevision !== authRevision) setSession({ authRevision, drafts: new Map(), workTitles: new Map() })
   function save(workID: string, draft?: Draft) {
     setSession(previous => {
       if (previous.authRevision !== authRevision) return previous
       const next = new Map(previous.drafts)
       if (draft) next.set(workID, draft)
       else next.delete(workID)
-      return { authRevision, drafts: next }
+      return { ...previous, drafts: next }
     })
   }
-  return <DraftContext.Provider value={{ drafts: session.drafts, save }}>{children}</DraftContext.Provider>
+  function rememberTitle(workID: string, title: string) {
+    setSession(previous => {
+      if (previous.authRevision !== authRevision || previous.workTitles.get(workID) === title) return previous
+      return { ...previous, workTitles: new Map(previous.workTitles).set(workID, title) }
+    })
+  }
+  return <DraftContext.Provider value={{ drafts: session.drafts, save, workTitles: session.workTitles, rememberTitle }}>{children}</DraftContext.Provider>
+}
+
+export function useWorkChatTitle(workID?: string) {
+  const context = useContext(DraftContext)
+  return workID ? context?.workTitles.get(workID) : undefined
 }
 
 type DetailPage = { items: DetailTurn[] }
@@ -59,9 +72,9 @@ export function managerComposerKey(event: KeyboardEvent<HTMLTextAreaElement>, ch
   } else if (!event.repeat && input.value.trim()) send()
 }
 
-export function WorkInstruction({ workID, visible, onRecord }: { workID: string; visible: boolean; onRecord?(turn: ManagerTurn): void }) {
+export function WorkInstruction({ workID, workTitle, visible, onRecord }: { workID: string; workTitle?: string; visible: boolean; onRecord?(turn: ManagerTurn): void }) {
   const { refresh, open, navigate } = useApp()
-  const { drafts, save } = useContext(DraftContext)!
+  const { drafts, save, rememberTitle } = useContext(DraftContext)!
   const draft = drafts.get(workID)
   const text = draft?.text ?? ''
   const sending = draft?.sending
@@ -109,7 +122,10 @@ export function WorkInstruction({ workID, visible, onRecord }: { workID: string;
         <button className="btn" type="button" disabled={disabled} onClick={() => void send('execute')}>请 Worker 执行</button>
         <button className="btn" type="button" disabled={disabled} onClick={() => void send('resume')}>仅沿用原会话执行</button>
       </div>
-    </> : <button type="button" className="btn" onClick={() => navigate('manager', new URLSearchParams({ detail_work_id: workID }))}>在 Chat 中继续</button>}
+    </> : <button type="button" className="btn" onClick={() => {
+      rememberTitle(workID, workTitle ?? '')
+      navigate('manager', new URLSearchParams({ detail_work_id: workID }))
+    }}>在 Chat 中继续</button>}
     <State error={(onRecord && draft?.error) || readError} retry={readError ? reload : undefined} />
     {turn && <div role="status">
       <strong>本条指令回执{pending && ' · Manager 处理中'}</strong>

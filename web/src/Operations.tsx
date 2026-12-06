@@ -8,7 +8,7 @@ import {
   textError, timing, useExecutionProjects, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
-import { WorkInstruction, managerComposerKey } from './WorkInstruction'
+import { WorkInstruction, managerComposerKey, useWorkChatTitle } from './WorkInstruction'
 import { FeishuPairing } from './Feishu'
 import { FeishuSettings, SCMSettings } from './IntegrationSettings'
 import { ModelSettings } from './ModelSettings'
@@ -25,6 +25,7 @@ import type { Artifact } from './delivery-ui'
 import { discoveryProviderName } from './delivery-sources'
 import type { DiscoverySource } from './delivery-sources'
 import { recordLine } from './overview-results'
+import { workDisplayName } from './work-continuation'
 import './operations.css'
 
 export { RunCreate, ScheduleCreate } from './ExecutionForms'
@@ -1025,6 +1026,9 @@ export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpen
   if (!session) throw new Error('Manager session is missing')
   const { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel, presetRole, modelConflict,
     busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision, confirmation, confirm, confirmed, browserActions, setBrowserActions } = session
+  const openedWorkTitle = useWorkChatTitle(workID)
+  const receiptWorkTitle = workID ? history.head.data?.items.filter(turn => turn.work_id === workID && turn.work_title).at(-1)?.work_title : undefined
+  const workTitle = workDisplayName(receiptWorkTitle || openedWorkTitle, '')
   const applyBrowserAction = useBrowserAction(onOpenDetail)
   useEffect(() => {
     const browserAction = browserActions[0]
@@ -1107,7 +1111,7 @@ export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpen
       {minimize}
     </PageHeader>
     <div className="chat-layout">
-      {workID && <button className="link" onClick={() => onOpenDetail('work', workID)}>关联工作 · {workID}</button>}
+      {workID && <button className="link" onClick={() => onOpenDetail('work', workID)}>关联工作{workTitle && ` · ${workTitle}`}</button>}
       {conversation}
       {workID ? <WorkInstruction key={workID} workID={workID} visible={history.visible} onRecord={history.record} /> : composer}
     </div>

@@ -1023,7 +1023,7 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
           {work.next_due_at && <div className="small">下次安排 · {displayDate(work.next_due_at, true)}</div>}
           <WorkContinuationLinks visible={visible} work={work} evidenceArtifactID={step?.artifact_id} />
         </section>
-        {!docked && <WorkInstruction key={work.id} workID={work.id} visible={visible} />}
+        {!docked && <WorkInstruction key={work.id} workID={work.id} workTitle={work.title} visible={visible} />}
         {work.cancel_reason && <Section title="取消原因"><RichText value={work.cancel_reason} /></Section>}
         {work.health && <div className="small">{[work.health, work.health_reason].filter(Boolean).join(' · ')} <time className="muted">{work.health_updated_at && displayDate(work.health_updated_at, true)}</time></div>}
         {!docked && <WorkProgressFacts work={work} />}
@@ -1039,7 +1039,7 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
         <DrawerButton title="编辑工作" onClick={() => setEdit(true)} />
         <DrawerButton icon="plus" title="补充进展" onClick={() => setAddProgress(true)} />
       </div>
-      {docked && tab === 'overview' && <WorkInstruction key={work.id} workID={work.id} visible={visible} />}
+      {docked && tab === 'overview' && <WorkInstruction key={work.id} workID={work.id} workTitle={work.title} visible={visible} />}
       {addProgress && <WorkProgress work={work} onCancel={() => setAddProgress(false)} />}
     </>}
     {work.id !== id && <button type="button" className="link" onClick={() => open('work', work.id)}>打开完整 ID 的详情</button>}
