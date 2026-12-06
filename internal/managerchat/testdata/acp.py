@@ -81,10 +81,31 @@ for line in sys.stdin:
                         "instruction":"Reviewed "+work["recent_updates"][0]["summary"]}
         if text.startswith("Delegate a sample measurement"):
             decision = {"kind":"create_work", "reply":"Delegate measurement", "title":"Sample", "instruction":"Measure one local sample"}
+            if "Then stop." in text:
+                decision["instruction"] = "Read the key, read-only"
+                decision["followup_stages"] = [{"instruction":"Read the sample identified by the returned key, read-only"}]
         if "delegated_work_result" in facts:
             receipt = facts["delegated_work_result"]
             assert receipt["original_request"].startswith("Delegate a sample measurement")
             decision = {"kind":"update_work","reply":"Record verified measurement","work_id":receipt["work_id"],"instruction":"Verified "+receipt["summary"]}
+            if "Then stop." in receipt["original_request"]:
+                if receipt["summary"].startswith("key_"):
+                    stage, = receipt["available_stages"]
+                    assert stage["instruction"] == "Read the sample identified by the returned key, read-only"
+                    with open(os.environ["ACP_TEST_LOG"] + ".stage", "w") as saved:
+                        saved.write(stage["id"])
+                    decision = {"kind":"continue_work", "reply":"Delegate the authorized lookup", "work_id":receipt["work_id"],
+                                "stage_id":stage["id"]}
+                else:
+                    assert "read-only" in receipt["completed_assignment"]
+                    assert not receipt.get("available_stages")
+                    with open(os.environ["ACP_TEST_LOG"] + ".stage") as saved:
+                        used = saved.read()
+                    # Replay a consumed grant; also try to issue one for the forbidden text.
+                    decision = {"kind":"continue_work", "reply":"Attempt another stage", "work_id":receipt["work_id"],
+                                "stage_id":used}
+                    if "Never Publish" in receipt["original_request"]:
+                        decision.update(instruction=receipt["worker_next"], followup_stages=[{"instruction":receipt["worker_next"]}])
         if "project_manager_failure" in facts:
             handoff = facts["project_manager_failure"]
             assert handoff["original_assignment"] == "Record the two results on their original cards"

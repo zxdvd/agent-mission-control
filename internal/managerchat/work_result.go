@@ -32,19 +32,7 @@ CREATE VIEW manager_current_work_result AS
  AND result.source_key='global-work-result/'||p.id
  AND src.source_key='manager-chat:'||t.id AND src.kind IN ('manager_chat.work','manager_chat.revision') AND NOT src.retired
  AND (t.state='dispatched' OR (t.state='answered' AND t.disposition='waiting_previous_attempt')) AND json_extract(t.request_json,'$.origin') IN ('web','private')
- AND coalesce(json_extract(t.request_json,'$.detail_work_id'),'')=''
- AND p.state='handled' AND p.scope='work:'||w.id AND r.scope=p.scope AND r.role='worker'
- AND r.status='finished' AND r.attempt=json_extract(result.payload,'$.attempt') AND NOT r.manual_hold AND NOT r.needs_review
- AND w.status='open' AND w.health<>'blocked' AND c.text<>'' AND c.text=w.continuation_md AND c.text=json_extract(r.checkpoint,'$.next')
- AND ` + platform.ManualStartSQL + `=''
- AND NOT EXISTS(SELECT 1 FROM runs later WHERE later.scope=p.scope AND later.id<>r.id AND
-   (later.created_at>=r.created_at OR later.manual_hold OR later.needs_review OR later.status IN ('starting','running','unknown','queued')))
- AND NOT EXISTS(SELECT 1 FROM pending_events other WHERE other.scope=p.scope AND other.state IN ('queued','claimed','parked'))
- AND NOT EXISTS(SELECT 1 FROM schedules s WHERE s.target_kind='work' AND s.target=w.id AND s.state='active')
- AND NOT EXISTS(SELECT 1 FROM attentions a WHERE a.target_type='work' AND a.target_id=w.id AND a.state='open')
- AND NOT EXISTS(SELECT 1 FROM updates u WHERE u.target_type='work' AND u.target_id=w.id AND u.kind='decision' AND u.created_at>t.updated_at)
- AND NOT EXISTS(SELECT 1 FROM activity a WHERE a.object_id=w.id AND a.kind IN ('work.updated','work.completed','work.started') AND a.created_at>t.updated_at);
--- +goose StatementBegin
+` + settledResultGuards + `-- +goose StatementBegin
 CREATE TRIGGER manager_work_result_inbox AFTER INSERT ON events WHEN NEW.kind='manager_chat.work_result'
 BEGIN
  INSERT INTO manager_chat_turns(id,request_id,request_json,text,state,created_at,updated_at)
@@ -56,17 +44,34 @@ END;
 -- +goose StatementEnd
 `
 
+// Both versions keep the same settlement, supersession and operator-takeover checks.
+const settledResultGuards = ` AND coalesce(json_extract(t.request_json,'$.detail_work_id'),'')=''
+ AND p.state='handled' AND p.scope='work:'||w.id AND r.scope=p.scope AND r.role='worker'
+ AND r.status='finished' AND r.attempt=json_extract(result.payload,'$.attempt') AND NOT r.manual_hold AND NOT r.needs_review
+ AND w.status='open' AND w.health<>'blocked' AND c.text<>'' AND c.text=w.continuation_md AND c.text=json_extract(r.checkpoint,'$.next')
+ AND ` + platform.ManualStartSQL + `=''
+ AND NOT EXISTS(SELECT 1 FROM runs later WHERE later.scope=p.scope AND later.id<>r.id AND
+   (later.created_at>=r.created_at OR later.manual_hold OR later.needs_review OR later.status IN ('starting','running','unknown','queued')))
+ AND NOT EXISTS(SELECT 1 FROM pending_events other WHERE other.scope=p.scope AND other.state IN ('queued','claimed','parked'))
+ AND NOT EXISTS(SELECT 1 FROM schedules s WHERE s.target_kind='work' AND s.target=w.id AND s.state='active')
+ AND NOT EXISTS(SELECT 1 FROM attentions a WHERE a.target_type='work' AND a.target_id=w.id AND a.state='open')
+ AND NOT EXISTS(SELECT 1 FROM updates u WHERE u.target_type='work' AND u.target_id=w.id AND u.kind='decision' AND u.created_at>t.updated_at)
+ AND NOT EXISTS(SELECT 1 FROM activity a WHERE a.object_id=w.id AND a.kind IN ('work.updated','work.completed','work.started') AND a.created_at>t.updated_at);
+`
+
 type workResult struct {
-	Work         string    `json:"work_id"`
-	Run          string    `json:"run_id,omitempty"`
-	Request      string    `json:"original_request"`
-	Summary      string    `json:"summary,omitempty"`
-	Next         string    `json:"worker_next,omitempty"`
-	Card         *workFact `json:"card,omitempty"`
-	originalTurn string
-	private      bool
-	session      string
-	revision     int
+	AvailableStages []availableStage `json:"available_stages,omitempty"`
+	Work            string           `json:"work_id"`
+	Run             string           `json:"run_id,omitempty"`
+	Request         string           `json:"original_request"`
+	Assignment      string           `json:"completed_assignment,omitempty"`
+	Summary         string           `json:"summary,omitempty"`
+	Next            string           `json:"worker_next,omitempty"`
+	Card            *workFact        `json:"card,omitempty"`
+	originalTurn    string
+	private         bool
+	session         string
+	revision        int
 }
 
 func (r Request) isScheduledReview() bool { return strings.HasPrefix(r.RequestID, "global-schedule/") }
@@ -111,6 +116,14 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 			return input, err
 		}
 		fact.Summary, fact.Next = run.CheckpointSummary, run.CheckpointNext
+		if err := q.QueryRowContext(ctx, "SELECT prompt FROM runs WHERE id=?", fact.Run).Scan(&fact.Assignment); err != nil {
+			return input, err
+		}
+		fact.Assignment = historyExcerpt(fact.Assignment, 2400)
+		fact.AvailableStages, err = availableResultStages(ctx, q, fact)
+		if err != nil {
+			return input, err
+		}
 	}
 	fact.Request = original.Text
 	input.Message.Profile = original.Profile
@@ -136,16 +149,19 @@ func (fact workResult) checkOrigin(ctx context.Context, q *sql.Tx, private Priva
 	return sql.ErrNoRows
 }
 
+func validResultInstruction(s string) bool {
+	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxMessageRunes && !strings.ContainsRune(s, 0) && !containsPrivateValue(s)
+}
+
 // Keep a background receipt on the one card it can verify. A Worker next step is evidence.
 // Recheck in the very transaction that commits the card and chat response.
 func saveResultNext(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
 	fact := input.workResult
-	if fact == nil || decision.Kind != UpdateWorkDecision || decision.WorkID != fact.Work || strings.TrimSpace(decision.Instruction) == "" ||
-		utf8.RuneCountInString(decision.Instruction) > maxMessageRunes || strings.ContainsRune(decision.Instruction, 0) || containsPrivateValue(decision.Instruction) {
+	if fact == nil || decision.WorkID != fact.Work {
 		return Links{}, errors.New("invalid result handoff decision")
 	}
 	var revision int
-	err := tx.QueryRowContext(ctx, "SELECT revision FROM "+input.Message.reviewView()+" WHERE source_key=? AND work=? AND session_id=?", input.Message.RequestID, fact.Work, fact.session).Scan(&revision)
+	err := tx.QueryRowContext(ctx, "SELECT revision FROM "+input.Message.reviewView()+" WHERE source_key=? AND work=? AND session_id=? AND original_turn=? AND run=?", input.Message.RequestID, fact.Work, fact.session, fact.originalTurn, fact.Run).Scan(&revision)
 	if err == nil {
 		err = fact.checkOrigin(ctx, tx, input.privateReplies)
 	}
@@ -154,6 +170,12 @@ func saveResultNext(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 	}
 	if err != nil {
 		return Links{}, err
+	}
+	if decision.Kind == ContinueWorkDecision && !input.Message.isScheduledReview() {
+		return dispatchResultStage(ctx, tx, input.TurnID, *fact, decision)
+	}
+	if decision.Kind != UpdateWorkDecision || !validResultInstruction(decision.Instruction) {
+		return Links{}, errors.New("invalid result handoff decision")
 	}
 	if err := ledger.SaveWorkContinuation(ctx, tx, fact.Work, strings.TrimSpace(decision.Instruction), revision); err != nil {
 		return Links{}, err

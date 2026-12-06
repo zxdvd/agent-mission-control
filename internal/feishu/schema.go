@@ -88,3 +88,6 @@ WHERE id IN (SELECT i.turn_id FROM feishu_inbox i JOIN feishu_bindings b ON b.id
 
 //go:embed origin_reply.sql
 var OriginReplyMigration string
+
+//go:embed work_result_digest.sql
+var WorkResultDigestMigration string

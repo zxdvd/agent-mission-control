@@ -236,8 +236,9 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
 	}
-	if current.Request.isOriginWorkReview() && decision.Kind != ReplyDecision && decision.Kind != UpdateWorkDecision {
-		return true, s.fail(ctx, current, &Failure{Code: "outside_result_scope", Message: "此回执只允许核对原卡或记录其下一步。"})
+	if current.Request.isOriginWorkReview() && decision.Kind != ReplyDecision && decision.Kind != UpdateWorkDecision &&
+		(current.Request.isScheduledReview() || decision.Kind != ContinueWorkDecision) {
+		return true, s.fail(ctx, current, &Failure{Code: "outside_result_scope", Message: "此操作超出原卡回执的允许范围。"})
 	}
 	if current.Request.DetailWorkID != "" {
 		decision.cardOnlyClarification = input.ExpressionPreference != "" && decision.Kind == ClarifyDecision
@@ -319,6 +320,9 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 					return struct{}{}, &Failure{Code: "action_unavailable", Message: "Manager actions are unavailable."}
 				}
 				links, err = s.config.ApplyAction(ctx, tx, input, decision)
+				if err == nil && s.config.GlobalACP && len(decision.FollowupStages) > 0 {
+					err = registerResultStages(ctx, tx, input, links, decision.FollowupStages)
+				}
 			}
 			if err != nil {
 				return struct{}{}, err

@@ -184,11 +184,18 @@ esac
 `
 	const harness = `#!/bin/sh
 last=''
-for last do :; done
+native="native-$CHAT_FIXTURE_RUN"
+resume=''
+for arg do
+  previous="$last"
+  last="$arg"
+  if [ "$arg" = resume ]; then resume=yes; fi
+done
+if [ "$resume" = yes ]; then native="$previous"; fi
 printf '%s' "$last" > "$CHAT_FIXTURE_DIR/prompt-$CHAT_FIXTURE_RUN"
 pwd -P > "$CHAT_FIXTURE_DIR/cwd-$CHAT_FIXTURE_RUN"
 printf '%s' "$PMC_EXECUTION_CONTEXT" > "$CHAT_FIXTURE_DIR/token-$CHAT_FIXTURE_RUN"
-printf '{"type":"thread.started","thread_id":"native-%s"}\n' "$CHAT_FIXTURE_RUN"
+printf '{"type":"thread.started","thread_id":"%s"}\n' "$native"
 printf '%s\n' '{"type":"turn.completed"}'
 `
 	for path, body := range map[string]string{hc: core, codex: harness} {

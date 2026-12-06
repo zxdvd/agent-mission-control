@@ -37,13 +37,14 @@ type page struct {
 	Facts         json.RawMessage        `json:"facts"`
 }
 
-func openChat(t *testing.T, path string, config managerchat.Config) (*sql.DB, *managerchat.Service, http.Handler) {
+func openChat(t *testing.T, path string, config managerchat.Config, extraMigrations ...string) (*sql.DB, *managerchat.Service, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(path, ledger.Migration, mission.Migration, execution.Migration,
+	migrations := []string{ledger.Migration, mission.Migration, execution.Migration,
 		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration,
 		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration,
 		managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, managerchat.DetailWorkMigration, execution.NativeReceiptMigration, managerchat.DisplayReplyMigration, managerchat.ACPMigration,
-		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration, mission.ProjectFollowupMigration, managerchat.WorkResultMigration, managerchat.OriginReviewMigration)
+		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration, mission.ProjectFollowupMigration, managerchat.WorkResultMigration, managerchat.OriginReviewMigration, managerchat.WorkResultStageMigration}
+	db, err := platform.Open(path, append(migrations, extraMigrations...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

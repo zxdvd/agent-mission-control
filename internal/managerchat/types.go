@@ -145,6 +145,9 @@ type workGroupProposal struct {
 }
 
 type Decision struct {
+	FollowupStages []workerStage `json:"followup_stages,omitempty"`
+	StageID        string        `json:"stage_id,omitempty"`
+
 	GroupProposal         *workGroupProposal `json:"group_proposal,omitempty"`
 	cardOnlyClarification bool
 
