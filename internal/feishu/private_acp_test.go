@@ -58,23 +58,30 @@ func TestPrivateWorkerPresetAppliesOnlyToCurrentExplicitChoice(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	defer runBridge(t, bridge)()
 
+	submit := func(id, text string) map[string]any {
+		t.Helper()
+		receive(t, bridge, private(id, text))
+		wait(t, func() bool { return len(wire.recorded(id)) == 1 })
+		turns := items(t, web, "/manager/chat")
+		turn := turns[len(turns)-1].(map[string]any)
+		if turn["text"] != text {
+			t.Fatal("missing latest paired turn", turn)
+		}
+		return turn
+	}
 	const assign = "派工，只读核对测试样本。"
+	const selection = "本次 Worker 使用预设：worker-choice。"
 	turnCases := []struct{ id, text, profile string }{
-		{"explicit", "本次 Worker 使用预设：worker-choice。" + assign, "dsh"},
+		{"explicit", selection + assign, "dsh"},
 		{"default", assign, "codex"},
 		{"negative", "不要给本次 Worker 使用预设：worker-choice。" + assign, ""},
 		{"recommendation", "此前推荐 worker-choice。" + assign, ""},
 		{"quoted", "> 本次 Worker 使用预设：worker-choice\n" + assign, ""},
 		{"different", "本次 Worker 使用预设：manager-choice。" + assign, ""},
 	}
+	var originalWork, originalRun string
 	for _, tc := range turnCases {
-		receive(t, bridge, private(tc.id, tc.text))
-		wait(t, func() bool { return len(wire.recorded(tc.id)) == 1 })
-		turns := items(t, web, "/manager/chat")
-		turn := turns[len(turns)-1].(map[string]any)
-		if turn["text"] != tc.text {
-			t.Fatal("missing latest paired turn", turn)
-		}
+		turn := submit(tc.id, tc.text)
 		if tc.profile == "" {
 			if turn["state"] != "failed" || turn["run_id"] != nil || turn["work_id"] != nil {
 				t.Fatalf("%s unexpectedly accepted a preset: %v", tc.id, turn)
@@ -90,6 +97,7 @@ func TestPrivateWorkerPresetAppliesOnlyToCurrentExplicitChoice(t *testing.T) {
 			t.Fatalf("%s queued the wrong execution: %v", tc.id, run)
 		}
 		if tc.id == "explicit" {
+			originalWork, originalRun = turn["work_id"].(string), runID
 			model, _ := run["model_selection"].(map[string]any)
 			if model["preset_id"] != "worker-choice" || model["model"] != "fixture-worker" {
 				t.Fatal("queued Worker did not use the exact preset", run)
@@ -99,11 +107,30 @@ func TestPrivateWorkerPresetAppliesOnlyToCurrentExplicitChoice(t *testing.T) {
 	if runs := items(t, web, "/runs"); len(runs) != 2 {
 		t.Fatal("unexpected persisted executions", runs)
 	}
+	settle(t, db, originalRun, "Prior DSH result", true)
+	if conflict := submit("conflict", selection+"续原卡，核对权限。fixture conflict "+originalWork); conflict["state"] != "failed" || conflict["run_id"] != nil {
+		t.Fatal("conflicting Manager preset was accepted", conflict)
+	}
+	continued := submit("continue", selection+"续原卡，再派一轮只读核对。fixture continue "+originalWork)
+	newRun, ok := continued["run_id"].(string)
+	if continued["state"] != "dispatched" || continued["work_id"] != originalWork || !ok || newRun == originalRun {
+		t.Fatal("the explicit preset did not continue the original Work", continued)
+	}
+	if busy := submit("busy", selection+"续原卡，再派一轮只读核对。fixture busy "+originalWork); busy["disposition"] != "already_arranged" || busy["blocking_run_id"] != newRun || busy["run_id"] != nil {
+		t.Fatal("the explicit preset could replace an active execution", busy)
+	}
+	run := call(t, web, "GET", "/runs/"+newRun, nil, 200)
+	model, _ := run["model_selection"].(map[string]any)
+	prior := call(t, web, "GET", "/runs/"+originalRun, nil, 200)
+	if run["target"] != originalWork || run["role"] != "worker" || run["profile"] != "dsh" || run["status"] != "queued" ||
+		model["preset_id"] != "worker-choice" || model["model"] != "fixture-worker" || prior["status"] != "finished" || len(items(t, web, "/runs")) != 3 {
+		t.Fatal("expected exactly one new Worker with the selected preset and both executions intact", run, prior)
+	}
 	data, err := os.ReadFile(log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wire := string(data); strings.Count(wire, `"session/new"`) != 1 || strings.Count(wire, `"value":"fixture-manager"`) != len(turnCases) || strings.Contains(wire, `"value":"fixture-worker"`) {
+	if wire := string(data); strings.Count(wire, `"session/new"`) != 1 || strings.Count(wire, `"value":"fixture-manager"`) != len(turnCases)+3 || strings.Contains(wire, `"value":"fixture-worker"`) {
 		t.Fatal("expected the configured Manager model throughout the same ACP session", wire)
 	}
 }

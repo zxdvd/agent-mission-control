@@ -231,12 +231,13 @@ func ChatWorkProject(ctx context.Context, tx *sql.Tx, work string) (string, erro
 	return project, err
 }
 
-// ReadChatWorkExecution finds the execution already carrying the Work.
-// A continue-only request can refer to that existing receipt.
+// ReadChatWorkExecution finds a blocking execution first, or the latest
+// Worker receipt when the Work has no blocking execution.
 func ReadChatWorkExecution(ctx context.Context, tx *sql.Tx, workID string) (Run, error) {
 	run, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+` FROM runs
-		WHERE scope=? AND role='worker' AND (status IN ('queued','starting','running','unknown') OR needs_review OR manual_hold)
-		ORDER BY (status='queued'),created_at DESC,id DESC LIMIT 1`, scopeFor("work", workID)))
+		WHERE scope=? AND role='worker'
+		ORDER BY (status IN ('queued','starting','running','unknown') OR needs_review OR manual_hold) DESC,
+		(status='queued'),created_at DESC,id DESC LIMIT 1`, scopeFor("work", workID)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, nil
 	}

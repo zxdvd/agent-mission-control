@@ -28,14 +28,16 @@ func ApplyAction(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision
 		utf8.RuneCountInString(decision.Outcome) > maxMessageRunes || strings.ContainsRune(decision.Outcome, 0) {
 		return Links{}, &Failure{Code: "invalid_action", Message: "工作标题或执行要求超出支持范围。"}
 	}
-	if decision.ChangeModel && input.Message.ModelRole == "" && decision.ModelRole == "" && input.Message.ModelPreset == "" && input.Message.Model == "" && decision.ModelPreset == "" && decision.Model == "" {
+	preset := pairedWorkerPreset(input.Message)
+	if decision.ChangeModel && input.Message.ModelRole == "" && decision.ModelRole == "" && input.Message.ModelPreset == "" && input.Message.Model == "" && decision.ModelPreset == "" && decision.Model == "" &&
+		!(decision.Kind == ContinueWorkDecision && preset != "") {
 		return Links{}, &Failure{Code: "model_choice_required", Message: "请指明这次使用的模型或预设。"}
 	}
 	switch decision.Kind {
 	case CreateWorkDecision:
-		return createChatWork(ctx, tx, input, decision)
+		return createChatWork(ctx, tx, input, decision, preset)
 	case UpdateWorkDecision, ContinueWorkDecision, HoldDecision:
-		return reviseChatWork(ctx, tx, input, decision)
+		return reviseChatWork(ctx, tx, input, decision, preset)
 	default:
 		return Links{}, &Failure{Code: "invalid_action", Message: "无法执行该工作安排。"}
 	}
@@ -66,7 +68,7 @@ func createChatProject(ctx context.Context, tx *sql.Tx, decision Decision) (Link
 	return Links{ProjectID: project.ID, Disposition: "project_created", Message: "已创建项目「" + project.Title + "」。"}, nil
 }
 
-func createChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
+func createChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision, preset string) (Links, error) {
 	title, instruction := strings.TrimSpace(decision.Title), strings.TrimSpace(decision.Instruction)
 	if title == "" || instruction == "" {
 		return Links{}, &Failure{Code: "task_details_required", Message: "需要明确的工作标题与执行要求。"}
@@ -87,7 +89,7 @@ func createChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 			return Links{}, err
 		}
 	}
-	run, err := queueChatWork(ctx, tx, input, decision, work.ID, instruction, false)
+	run, err := queueChatWork(ctx, tx, input, decision, work.ID, instruction, preset, false, false)
 	if err != nil {
 		return Links{}, err
 	}
@@ -183,7 +185,7 @@ func knowsChatWork(input ReasoningInput, id string) bool {
 	return false
 }
 
-func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision) (Links, error) {
+func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision, preset string) (Links, error) {
 	work, err := chatActionWork(ctx, tx, input, decision.WorkID)
 	if err != nil {
 		var failure *Failure
@@ -207,17 +209,26 @@ func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 	if decision.Kind == UpdateWorkDecision && instruction == "" {
 		return Links{}, &Failure{Code: "task_details_required", Message: "请说明新的执行范围。"}
 	}
-	if decision.Kind == ContinueWorkDecision && !replace && work.Status == "open" {
+	settledPreset := false
+	if decision.Kind == ContinueWorkDecision && work.Status == "open" && (!replace || preset != "") {
 		run, err := execution.ReadChatWorkExecution(ctx, tx, work.ID)
 		if err != nil {
 			return Links{}, err
 		}
-		replace = run.ID != "" && changesWorkExecution(input.Message, run)
+		needsReview := run.NeedsReview || run.ManualHold || run.Status == "unknown"
+		active := run.Status == "queued" || run.Status == "starting" || run.Status == "running"
+		if preset != "" {
+			// Selecting a preset for the next run does not authorize steering a live run.
+			replace = false
+			settledPreset = run.Status == "finished" && !needsReview && (run.ModelSelection == nil || !run.ModelSelection.Locked)
+		} else if active || needsReview {
+			replace = changesWorkExecution(input.Message, run)
+		}
 		switch {
-		case !replace && (run.NeedsReview || run.ManualHold || run.Status == "unknown"):
+		case !replace && needsReview:
 			links.BlockingRunID, links.Disposition, links.Message = run.ID, "waiting_previous_attempt", "先前执行尚未核对，当前没有重新派发。"
 			return links, nil
-		case !replace && (run.Status == "queued" || run.Status == "starting" || run.Status == "running"):
+		case !replace && active:
 			links.BlockingRunID, links.Disposition, links.Message = run.ID, "already_arranged", "原工作已有排队或正在运行的执行，没有重复派发。"
 			if decision.RequirePriorSession && input.Message.DetailWorkID != "" {
 				links.Message = "原工作已有执行，本次严格续用指令未派发。请核对已有执行。"
@@ -253,7 +264,7 @@ func reviseChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 		} else if decision.Kind == ContinueWorkDecision && work.Context != "" && instruction != work.Context {
 			instruction = "接续时遵循工作记录中的当前执行范围。\n\n" + instruction
 		}
-		run, err := queueChatWork(ctx, tx, input, decision, work.ID, instruction, replace)
+		run, err := queueChatWork(ctx, tx, input, decision, work.ID, instruction, preset, replace, settledPreset)
 		if err != nil {
 			return Links{}, err
 		}
@@ -299,7 +310,16 @@ var privateWorkerPreset = regexp.MustCompile(`(?i)^(?:` +
 	`(?:请[ \t]*)?(?:给[ \t]*)?(?:本次|这次)[ \t]*worker[ \t]*(?:使用|用|选择|选)[ \t]*(?:模型)?预设` +
 	`|use[ \t]+worker[ \t]+preset)[ \t]*[:：]?[ \t]*([a-z0-9][a-z0-9_.-]*)[ \t]*(?:[。\r\n]|$)`)
 
-func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision, workID, instruction string, revised bool) (execution.Run, error) {
+func pairedWorkerPreset(message Request) string {
+	if message.origin == "private" && message.WorkerProfile != "" && message.ModelPreset == "" && message.Model == "" && !message.isOriginWorkReview() {
+		if match := privateWorkerPreset.FindStringSubmatch(message.Text); match != nil {
+			return match[1]
+		}
+	}
+	return ""
+}
+
+func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decision Decision, workID, instruction, preset string, revised, settledPreset bool) (execution.Run, error) {
 	message := input.Message
 	d := execution.Dispatch{Target: workID, Profile: message.executionProfile(), CWD: message.CWD, Prompt: instruction}
 	d.ModelPreset, d.Model, d.ModelEffort = message.ModelPreset, message.Model, message.ModelEffort
@@ -308,19 +328,20 @@ func queueChatWork(ctx context.Context, tx *sql.Tx, input ReasoningInput, decisi
 	if !explicitModel && d.ModelRole == "" {
 		d.ModelRole = strings.TrimSpace(decision.ModelRole)
 	}
-	usePrivatePreset := false
-	if !explicitModel && message.origin == "private" && message.WorkerProfile != "" {
-		if match := privateWorkerPreset.FindStringSubmatch(message.Text); match != nil {
-			if strings.TrimSpace(decision.ModelPreset) != match[1] || decision.Kind != CreateWorkDecision && !decision.ChangeModel {
-				return execution.Run{}, &Failure{Code: "model_choice_required", Message: "本轮 Worker 的预设选择与派工决定未能核对一致。本次没有派工。"}
-			}
-			// Let the registered preset supply the runtime through normal dispatch validation.
-			d.Profile, usePrivatePreset = "", true
+	if preset != "" {
+		if settledPreset && decision.ModelPreset == "" && decision.Model == "" && decision.ModelEffort == "" {
+			decision.ModelPreset = preset
+			decision.ChangeModel = false
 		}
+		if strings.TrimSpace(decision.ModelPreset) != preset || !settledPreset && decision.Kind != CreateWorkDecision && !decision.ChangeModel {
+			return execution.Run{}, &Failure{Code: "model_choice_required", Message: "本轮 Worker 的预设选择与派工决定未能核对一致。本次没有派工。"}
+		}
+		// Let the registered preset supply the runtime through normal dispatch validation.
+		d.Profile = ""
 	}
 	// Before custom purposes, a reviewer request could refine its default with
 	// a concrete model proposed by the Manager.
-	if !explicitModel && (usePrivatePreset || d.ModelRole == "" || d.ModelRole == "reviewer") {
+	if !explicitModel && (preset != "" || d.ModelRole == "" || d.ModelRole == "reviewer") {
 		d.ModelPreset, d.Model, d.ModelEffort = decision.ModelPreset, decision.Model, decision.ModelEffort
 		if d.Model != "" {
 			policy, err := execution.CurrentModelPolicy(ctx, tx)

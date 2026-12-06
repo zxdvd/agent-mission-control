@@ -65,6 +65,14 @@ for line in sys.stdin:
             decision = {"kind": "create_work", "reply": "Delegate sample", "title": "Sample", "instruction": "Read one local sample"}
             if text != "派工，只读核对测试样本。":
                 decision["model_preset"] = "worker-choice"
+            if "。fixture " in text:
+                variant, work_id = text.rsplit("fixture ", 1)[1].split()
+                decision = {"kind": "continue_work", "reply": "Continue sample", "work_id": work_id,
+                            "instruction": "Read one more local sample"}
+                if variant == "conflict":
+                    decision["model_preset"] = "manager-choice"
+                if variant == "busy":
+                    decision["change_model"] = True
         facts = payload.get("facts", {})
         if text.startswith("Review sample "):
             work = text.split()[2]
