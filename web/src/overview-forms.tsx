@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { api, APIError, Icon, State, useApp, useData, write } from './shared'
 import type { Row } from './shared'
-import { workDisplayName } from './work-continuation'
+import { executionMilestones, workDisplayName } from './work-continuation'
 
 const targets: [string, string][] = [
   ['work', '工作事项'], ['artifact', '产物'], ['mission', '目标与项目'], ['plan', '计划'],
@@ -265,7 +265,7 @@ export function UpdateDetail({ id }: { id: string }) {
   const source = useData('update-detail:' + id, (signal) => api('/updates/' + encodeURIComponent(id), { signal }))
   const row = source.data
   if (!row || source.error) return <State loading={source.loading} error={source.error} retry={source.reload} />
-  const caption = updateKinds.find(([key]) => key === row.kind)?.[1] ?? '更新'
+  const caption = executionMilestones[row.kind] ?? updateKinds.find(([key]) => key === row.kind)?.[1] ?? '更新'
   return <>
     <div className="eyebrow">{caption}</div>
     <h1 className="overview-long-text">{row.summary}</h1>

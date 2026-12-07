@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, useApp } from './shared'
-import type { WorkNextStep } from './work-continuation'
+import type { ExecutionReport, WorkNextStep } from './work-continuation'
 
 export type WorkState = 'all' | 'running' | 'waiting' | 'queued' | 'reconcile' | 'other' | 'no_followup'
 export type WorkRow = {
@@ -8,11 +8,12 @@ export type WorkRow = {
   title: string
   mission_title: string
   state: Exclude<WorkState, 'all'>
-  band?: 'human' | 'running' | 'scheduled' | ''
+  band?: 'human' | 'reported' | 'running' | 'scheduled' | ''
   reason: string
   continuation: string
   next_due_at: string
   created_at?: string
+  execution_report?: ExecutionReport
   progress?: string
   last_run?: string
   foreign_run?: boolean

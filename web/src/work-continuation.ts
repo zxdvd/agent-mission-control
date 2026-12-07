@@ -32,3 +32,18 @@ export function workDisplayName(value: string | undefined, fallback: string) {
   if (!text || /^(?:(?:W|R|S|Ssn|A|AT|V|U|M)_[0-9a-f]{16}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(text)) return fallback
   return text
 }
+
+export const executionMilestones: Record<string, string> = {
+  execution_started: '已开工',
+  execution_progress: '阶段推进',
+  execution_waiting: '等待中',
+  execution_blocked: '遇到阻塞',
+  execution_delivered: '本次交付已记录',
+}
+
+export type ExecutionReport = { id: string; actor: string; run_id: string; kind: string; recorded_at: string; summary: string }
+
+export function executionReportLabel(report: ExecutionReport) {
+  const source = report.run_id ? 'PMC Worker' : '外部执行方 ' + report.actor
+  return source + ' 上报 · ' + executionMilestones[report.kind]
+}

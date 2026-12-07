@@ -5,7 +5,7 @@ import type { Row } from './shared'
 import { applicabilityLabel, observedApplicability, artifactRef, platformName, DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
 import type { Artifact, Verification } from './delivery-ui'
 import { isMergeWait, mergeFollowupPending, Pagination, queueLabels, requestID, RunTag, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
-import { retainedInputLabel, workDisplayName, workLifecycleSources, workNextStepText } from './work-continuation'
+import { executionReportLabel, retainedInputLabel, workDisplayName, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
 import { recordLine } from './overview-results'
 import { RichText, safeExternal } from './RichText'
@@ -915,10 +915,15 @@ function WorkProgressFacts({ work, history = false }: { work: Row; history?: boo
   const stages: Row[] = (work.progress?.stages ?? []).filter((stage: Row) =>
     stage.kind !== 'deployment' || stage.verdict !== 'unconfirmed')
   const sources: Record<string, string> = { attention: '已答复', run: 'Agent 交接', update: '进展记录' }
-  const facts = history ? latest.filter(f => f.kind === 'attention') : latest.slice(0, 1)
-  if (!facts.length && (history || !stages.length)) return null
+  const report = history ? undefined : work.progress?.execution_report
+  const facts = history ? latest.filter(f => f.kind === 'attention') : latest.slice(0, 1).filter(f => f.id !== report?.id)
+  if (!report && !facts.length && (history || !stages.length)) return null
   const progressTitle = facts[0]?.kind === 'run' ? '已记录的进展' : '当前进展'
   return <Section title={history ? '最近答复' : progressTitle}>
+    {report && <div className="panel-row work-latest-result">
+      <RichText value={report.summary} />
+      <TargetLink kind="update" id={report.id}>{executionReportLabel(report)} · {displayDate(report.recorded_at, true)}</TargetLink>
+    </div>}
     {facts.map(f => <div className={history ? 'panel-row' : 'panel-row work-latest-result'} key={f.id}>
       <RichText value={f.summary} />
       <TargetLink kind={f.kind} id={f.id}>{f.source === 'pmc-readonly' ? 'PMC 只读核对' : sources[f.kind]} · {displayDate(f.recorded_at, true)}</TargetLink>

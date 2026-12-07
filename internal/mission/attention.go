@@ -39,7 +39,7 @@ func (s store) createAttention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.write(w, r, http.StatusCreated, func(ctx context.Context, tx *sql.Tx) (record, error) {
-		identity, err := identityFor(ctx, tx, edit.Actor)
+		identity, err := identityFor(r, tx, edit.Actor)
 		if err != nil {
 			return nil, err
 		}
@@ -69,7 +69,7 @@ func (s store) patchAttention(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		identity, err := identityFor(ctx, tx, edit.Actor)
+		identity, err := identityFor(r, tx, edit.Actor)
 		if err != nil {
 			return nil, err
 		}
@@ -200,7 +200,7 @@ func (s store) recordDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.write(w, r, http.StatusOK, func(ctx context.Context, tx *sql.Tx) (record, error) {
-		identity, err := identityFor(ctx, tx, input.Actor)
+		identity, err := identityFor(r, tx, input.Actor)
 		if err != nil {
 			return nil, err
 		}

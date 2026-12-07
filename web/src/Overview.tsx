@@ -7,7 +7,7 @@ import { artifactRef, coverageFor, ReviewNext, DeliveryLabel, deliveryViewOption
 import { useDiscoveryStatus } from './delivery-sources'
 import { safeExternal } from './RichText'
 import type { Artifact, Coverage, DeliveryScope, Option } from './delivery-ui'
-import { retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
+import { executionReportLabel, retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import { useDeskStream } from './overview-work'
 import { recordLine } from './overview-results'
 import type { WorkRow, WorkState } from './overview-work'
@@ -17,7 +17,7 @@ export { AttentionDetail, UpdateDetail, AttentionCreate, UpdateCreate } from './
 
 type Page<T = Row> = { items: T[]; next_cursor?: string }
 
-type ResumeWork = Pick<WorkRow, 'created_at' | 'progress' | 'last_run' | 'foreign_run' | 'id' | 'title' | 'continuation' | 'reason' | 'next_step'> & {
+type ResumeWork = Pick<WorkRow, 'created_at' | 'execution_report' | 'progress' | 'last_run' | 'foreign_run' | 'id' | 'title' | 'continuation' | 'reason' | 'next_step'> & {
   evidence?: {
     kind: 'update' | 'verification' | 'artifact' | 'run' | 'attention'
     id: string
@@ -293,6 +293,14 @@ function HumanDelivery({ summary, scope, view, show }: { summary: ViewResult<Del
   </section>
 }
 
+function ReportLine({ report }: { report?: WorkRow['execution_report'] }) {
+  if (!report) return null
+  return <span className="desk-progress">
+    <span className="small muted">{executionReportLabel(report)} · <time dateTime={report.recorded_at}>{timeText(report.recorded_at)}</time></span>
+    <span className="desk-report-summary">{report.summary}</span>
+  </span>
+}
+
 function WorkFact({ item }: { item: WorkRow }) {
   const [baseLabel, color, icon] = workLabels[item.reason] ?? workLabels.unarranged
   const label = item.reason === 'unarranged' ? savedStatus(item) : baseLabel
@@ -315,6 +323,7 @@ function WorkFact({ item }: { item: WorkRow }) {
   return <>
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
     <span className="home-work-next">
+      <ReportLine report={item.execution_report} />
       {progress && <span className="desk-progress">{progress}</span>}
       {action && action !== progress && <span className="desk-next">下一步 · {action}</span>}
       {!action && statusDetail && statusDetail !== progress && <span className="desk-next">{statusDetail}</span>}
@@ -351,6 +360,7 @@ function VerificationSuggestions({ rows }: { rows?: VerificationSuggestion[] }) 
 }
 
 function savedStatus(row: ResumeWork) {
+  if (row.execution_report) return '已记录执行进展'
   if (row.foreign_run && row.last_run === 'finished') return '外部上轮已记录结束 · 当前状态未核实'
   if (row.foreign_run) return '外部状态未核实'
   return row.last_run || row.continuation || row.progress || row.evidence ? '已保存' : '已保存 · PMC 未登记启动'
@@ -372,6 +382,7 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
           <span className="grow"><span className="home-primary truncate" title={workDisplayName(recordLine(title), '工作事项')}>{workDisplayName(recordLine(title), '工作事项')}</span>
             <span className="home-sub">{reason === 'unarranged' ? savedStatus(row) : workLabels[reason]?.[0]}</span>
             <span className="home-work-next">
+              <ReportLine report={row.execution_report} />
               {fact && <span className="desk-progress">{fact}</span>}
               {action && action !== fact && <span className="desk-next">下一步 · {action}</span>}
               {!hasOriginalHandoff && background && background !== fact && background !== action && <span className="desk-next">{background}</span>}
@@ -385,7 +396,7 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
             <span className="home-sub">{[workLifecycleLabels[step.kind], workLifecycleSources[step.source], timeText(step.recorded_at)].filter(Boolean).join(' · ')}</span>
           </span>
           <Icon name="chevron" size="sm" />
-        </button> : evidence && <button type="button" className="home-resume-evidence" onClick={() => open(evidence.kind, evidence.id)}>
+        </button> : evidence && evidence.id !== row.execution_report?.id && <button type="button" className="home-resume-evidence" onClick={() => open(evidence.kind, evidence.id)}>
           <Icon name={evidence.kind === 'artifact' ? 'git' : evidence.kind === 'verification' ? 'shield' : 'file'} size="sm" />
           <span className="grow"><span className="home-primary truncate">{recordLine(evidence.summary) || resumeFactLabels[evidence.fact] || '查看证据'}</span>
             <span className="home-sub">{[
@@ -405,7 +416,7 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
   </HomeSection>
 }
 
-const bandLabels = { human: '需要我处理', running: '进行中', scheduled: '已有明确安排' }
+const bandLabels = { reported: '外部执行方已上报', human: '需要我处理', running: '进行中', scheduled: '已有明确安排' }
 
 function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; filter(value: WorkState): void }) {
   const { open, overviewWorkID } = useApp()

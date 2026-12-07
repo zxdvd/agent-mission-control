@@ -20,15 +20,18 @@ type updateInput struct {
 }
 
 type identity struct {
-	actor      string
-	runID      string
-	targetType string
-	targetID   string
+	unattributedRun bool
+	role            string
+	actor           string
+	runID           string
+	targetType      string
+	targetID        string
 }
 
-func identityFor(ctx context.Context, tx *sql.Tx, actor string) (identity, error) {
+func identityFor(r *http.Request, tx *sql.Tx, actor string) (identity, error) {
+	ctx := r.Context()
 	known := platform.Actor(ctx)
-	result := identity{actor: actor}
+	result := identity{actor: actor, unattributedRun: r.Header.Get("X-PMC-Execution-Context") != "" && !strings.HasPrefix(known, "R_")}
 	if known != "" {
 		result.actor = known
 	}
@@ -36,7 +39,7 @@ func identityFor(ctx context.Context, tx *sql.Tx, actor string) (identity, error
 		return result, nil
 	}
 	var kind, target string
-	if err := tx.QueryRowContext(ctx, "SELECT target_kind,target FROM runs WHERE id=?", known).Scan(&kind, &target); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT target_kind,target,role FROM runs WHERE id=?", known).Scan(&kind, &target, &result.role); err != nil {
 		return identity{}, err
 	}
 	result.runID = known
@@ -70,7 +73,7 @@ func (s store) createUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.write(w, r, http.StatusCreated, func(ctx context.Context, tx *sql.Tx) (record, error) {
-		identity, err := identityFor(ctx, tx, input.Actor)
+		identity, err := identityFor(r, tx, input.Actor)
 		if err != nil {
 			return nil, err
 		}
@@ -85,8 +88,8 @@ func addUpdate(ctx context.Context, tx *sql.Tx, input updateInput, identity iden
 	if input.Kind == "" {
 		input.Kind = "progress"
 	}
-	if !oneOf(input.Kind, "progress", "fact", "finding", "evidence", "result", "decision", "highlight") {
-		return nil, bad("kind must be progress, fact, finding, evidence, result, decision, or highlight")
+	if !platform.IsExecutionReport(input.Kind) && !oneOf(input.Kind, "progress", "fact", "finding", "evidence", "result", "decision", "highlight") {
+		return nil, bad("unknown update kind: " + input.Kind)
 	}
 	if input.TargetType == "" && input.TargetID == "" {
 		input.TargetType, input.TargetID = identity.targetType, identity.targetID
@@ -99,6 +102,14 @@ func addUpdate(ctx context.Context, tx *sql.Tx, input updateInput, identity iden
 	} else if input.RunID != "" {
 		if err := reference(ctx, tx, "runs", input.RunID, "run"); err != nil {
 			return nil, err
+		}
+	}
+	if platform.IsExecutionReport(input.Kind) {
+		if input.TargetType != "work" || input.TargetID == "" || strings.TrimSpace(identity.actor) == "" {
+			return nil, bad("execution reports require the original Work and reporting executor")
+		}
+		if identity.unattributedRun || (input.RunID != "" && (identity.role != "worker" || identity.targetType != "work" || identity.targetID != input.TargetID)) {
+			return nil, bad("execution report must belong to the current Worker and Work")
 		}
 	}
 	refs := dedupe(input.EvidenceRefs)

@@ -77,6 +77,7 @@ func TestPersonalDigestAndQuotedReplies(t *testing.T) {
 	closed := question("Superseded")
 	call(t, router, "PATCH", "/attentions/"+closed, map[string]any{"state": "resolved", "answer": "Already done", "expected_revision": 1}, 200)
 	update("progress", "routine progress")
+	post("/updates", map[string]string{"target_type": "work", "target_id": work, "actor": "Sample executor", "kind": "execution_delivered", "summary": "Silent stage delivery"}, 201)
 	update("result", "Review the release artifact")
 	if _, err := db.Exec("UPDATE feishu_bindings SET digest_due='' WHERE id=?", bind); err != nil {
 		t.Fatal(err)
@@ -107,7 +108,7 @@ func TestPersonalDigestAndQuotedReplies(t *testing.T) {
 			t.Errorf("card missing %s", value)
 		}
 	}
-	for _, value := range []string{"old history", "routine progress", "Superseded", "Already done", "A different topic"} {
+	for _, value := range []string{"old history", "routine progress", "Silent stage delivery", "Superseded", "Already done", "A different topic"} {
 		if strings.Contains(card.text, value) {
 			t.Errorf("card contained %s", value)
 		}

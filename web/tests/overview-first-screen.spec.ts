@@ -139,6 +139,9 @@ test('ordinary Work shows its progress and handoff without claiming external exe
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.json()
   }
+  const external = await post('work', { title: '外部核对样单' })
+  await post('updates', { target_type: 'work', target_id: external.id, actor: 'Codex', kind: 'execution_waiting', summary: '样单已对齐，下一步等同行评审。' })
+  await post('updates', { target_type: 'work', target_id: external.id, kind: 'progress', summary: '另存普通备注。' })
   const handoff = await post('work', { title: '普通样单交接', continuation_md: '下次核对边界' })
   await post('updates', { target_type: 'work', target_id: handoff.id, kind: 'progress', summary: '样单回读通过。' })
   const saved = await post('work', { title: '刚保存的样单' })
@@ -160,6 +163,12 @@ test('ordinary Work shows its progress and handoff without claiming external exe
   expect((await recent.boundingBox())!.y).toBeLessThan((await row.boundingBox())!.y)
   await recent.click()
   await expect(page).toHaveURL(new RegExp('/work/' + saved.id + '$'))
+  await page.goto('/#/overview')
+  const reported = page.getByRole('button', { name: /外部核对样单/ })
+  await expect(reported).toContainText('外部执行方 Codex 上报 · 等待中')
+  await expect(reported).toContainText('下一步等同行评审')
+  await reported.click()
+  await expect(page.locator('.planning-detail').getByRole('button', { name: /外部执行方 Codex 上报 · 等待中/ })).toBeVisible()
 })
 
 test('an empty overview keeps both list entries close and omits empty work and plan sections', async ({ page }) => {

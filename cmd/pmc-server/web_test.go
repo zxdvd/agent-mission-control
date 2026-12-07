@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/feishu"
@@ -199,5 +202,54 @@ func writeWebFile(t *testing.T, dir, name, body string) {
 	}
 	if err := os.WriteFile(path, []byte(body), fs.FileMode(0600)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkerMilestoneUsesOriginalExecutionIdentity(t *testing.T) {
+	db, err := platform.Open(filepath.Join(t.TempDir(), "reports.db"), ledger.Migration, mission.Migration, execution.Migration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	token := strings.Repeat("a", 64)
+	sum := sha256.Sum256([]byte(token))
+	hash := hex.EncodeToString(sum[:])
+	if _, err = db.Exec(`INSERT INTO work_items(id,title,status,created_at,updated_at) VALUES('W_sample','Sample','open','','')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO runs(id,target_kind,target,scope,role,status,context_hash,created_at,updated_at) VALUES('R_sample','work','W_sample','work:W_sample','worker','running',?,'','')`, hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`INSERT INTO run_contexts(hash,run_id,attempt) VALUES(?,'R_sample',1)`, hash); err != nil {
+		t.Fatal(err)
+	}
+	r := chi.NewRouter()
+	r.Use(attributeExecution(db))
+	mission.Register(r, db)
+	for _, tc := range []struct {
+		body, credential string
+		status           int
+	}{
+		{`{"kind":"execution_progress","summary":"Checked the sample","actor":"external label"}`, token, 201},
+		{`{"kind":"execution_progress","summary":"Another sample","target_type":"work","target_id":"W_other"}`, token, 400},
+		{`{"kind":"execution_progress","summary":"Sample","actor":"external label","target_type":"work","target_id":"W_sample"}`, "expired", 400},
+	} {
+		req := httptest.NewRequest("POST", "/updates", strings.NewReader(tc.body))
+		req.Header.Set(execution.Header, tc.credential)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		if tc.status == 201 {
+			var got struct {
+				Actor  string
+				Run    string `json:"run_id"`
+				Target string `json:"target_id"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Actor != "R_sample" || got.Run != "R_sample" || got.Target != "W_sample" {
+				t.Fatal(got, err)
+			}
+		}
 	}
 }

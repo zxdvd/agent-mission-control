@@ -13,22 +13,23 @@ import (
 )
 
 type deskWork struct {
-	CreatedAt         string        `json:"created_at"`
-	Progress          string        `json:"progress,omitempty"`
-	LastRun           string        `json:"last_run,omitempty"`
-	ForeignRun        bool          `json:"foreign_run,omitempty"`
-	Band              string        `json:"band,omitempty"`
-	ID                string        `json:"id"`
-	Title             string        `json:"title"`
-	MissionID         string        `json:"mission_id"`
-	MissionTitle      string        `json:"mission_title"`
-	Continuation      string        `json:"continuation"`
-	State             string        `json:"state"`
-	Reason            string        `json:"reason"`
-	NextDueAt         string        `json:"next_due_at"`
-	RunError          string        `json:"run_error,omitempty"`
-	AttentionQuestion string        `json:"attention_question,omitempty"`
-	NextStep          *WorkNextStep `json:"next_step,omitempty"`
+	ExecutionReport   json.RawMessage `json:"execution_report,omitempty"`
+	CreatedAt         string          `json:"created_at"`
+	Progress          string          `json:"progress,omitempty"`
+	LastRun           string          `json:"last_run,omitempty"`
+	ForeignRun        bool            `json:"foreign_run,omitempty"`
+	Band              string          `json:"band,omitempty"`
+	ID                string          `json:"id"`
+	Title             string          `json:"title"`
+	MissionID         string          `json:"mission_id"`
+	MissionTitle      string          `json:"mission_title"`
+	Continuation      string          `json:"continuation"`
+	State             string          `json:"state"`
+	Reason            string          `json:"reason"`
+	NextDueAt         string          `json:"next_due_at"`
+	RunError          string          `json:"run_error,omitempty"`
+	AttentionQuestion string          `json:"attention_question,omitempty"`
+	NextStep          *WorkNextStep   `json:"next_step,omitempty"`
 }
 
 type deskFocus struct {
@@ -266,15 +267,17 @@ const committedPlanWorkSQL = `SELECT e.target_id FROM plan_entries e JOIN plans 
 var deskOrderSQL = WorkCandidateSQL + `, open_work AS MATERIALIZED (
  SELECT * FROM categorized WHERE business_status='open'
 ), desk_order AS MATERIALIZED (
- SELECT *, CASE
+ SELECT open_work.*, CASE
   WHEN attention THEN 'human'
   WHEN manual_start<>'' OR reason='run' THEN 'running'
-  WHEN state='queued' OR reason IN ('schedule','external') OR id IN (
+  WHEN state='queued' OR reason IN ('schedule','external') OR open_work.id IN (
    ` + committedPlanWorkSQL + `) THEN 'scheduled'
-  ELSE '' END AS band FROM open_work
+  WHEN report.run_id='' AND report.kind<>'execution_delivered' AND reason='unarranged'
+   AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.scope='work:'||open_work.id AND r.updated_at>=report.created_at) THEN 'reported'
+  ELSE '' END AS band FROM open_work LEFT JOIN updates report ON report.id=` + latestReportSQL("open_work.id", "u.id") + `
 ) `
 
-const deskSortSQL = `CASE band WHEN 'human' THEN 0 WHEN 'running' THEN 1 WHEN 'scheduled' THEN 2 ELSE 3 END,
+const deskSortSQL = `CASE band WHEN 'human' THEN 0 WHEN 'running' THEN 1 WHEN 'reported' THEN 2 WHEN 'scheduled' THEN 3 ELSE 4 END,
  created_at DESC, id DESC`
 
 // Resolve only displayed rows, including the small saved-card preview, in one read.
@@ -297,7 +300,7 @@ func readDeskRowFacts(ctx context.Context, tx *sql.Tx, pages ...[]deskWork) erro
 	if err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT k.value,coalesce((SELECT substr(u.summary,1,240) FROM updates u
+	rows, err := tx.QueryContext(ctx, `SELECT k.value,`+ExecutionReportSQL("k.value")+`,coalesce((SELECT substr(u.summary,1,240) FROM updates u
 	  WHERE u.target_type='work' AND u.target_id=k.value AND u.kind IN ('fact','progress','result','decision','highlight')
 	  ORDER BY u.created_at DESC,u.id DESC LIMIT 1),''),coalesce(r.status,''),
 	  coalesce((SELECT substr(a.question,1,240) FROM attentions a
@@ -312,11 +315,13 @@ func readDeskRowFacts(ctx context.Context, tx *sql.Tx, pages ...[]deskWork) erro
 	defer rows.Close()
 	for rows.Next() {
 		var id, progress, status, question string
+		var report []byte
 		var foreign bool
-		if err := rows.Scan(&id, &progress, &status, &question, &foreign); err != nil {
+		if err := rows.Scan(&id, &report, &progress, &status, &question, &foreign); err != nil {
 			return err
 		}
 		for _, row := range byID[id] {
+			row.ExecutionReport = report
 			row.Progress, row.LastRun, row.ForeignRun = progress, status, foreign
 			row.AttentionQuestion = question
 		}

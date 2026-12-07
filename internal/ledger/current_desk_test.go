@@ -245,3 +245,50 @@ func TestDeskUsesWorkReceiptsForUnarrangedCards(t *testing.T) {
 	check("waiting", delivered[2])
 	check("no_followup")
 }
+
+func TestExecutionMilestoneRemainsSeparateFromNotesAndDecisions(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "reports.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	id := request(t, app, "POST", "/work", `{"title":"Inspect sample"}`, 201)["id"].(string)
+	update := func(kind, actor, summary string, status int) {
+		t.Helper()
+		request(t, app, "POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":%q,"actor":%q,"summary":%q}`, id, kind, actor, summary), status)
+	}
+	read := func() map[string]any {
+		return request(t, app, "GET", "/work/"+id, "", 200)["progress"].(map[string]any)
+	}
+	update("progress", "manager", "Review may be needed", 201)
+	if read()["execution_report"] != nil {
+		t.Fatal("note asserted execution state")
+	}
+	update("execution_started", "", "Starting", 400)
+	update("execution_started", "Codex", "Opened the sample", 201)
+	update("execution_waiting", "Codex", "Sample checked. Next: await peer review.", 201)
+	update("progress", "manager", "Recorded a separate note", 201)
+	progress := read()
+	report := progress["execution_report"].(map[string]any)
+	if report["kind"] != "execution_waiting" || report["actor"] != "Codex" || report["summary"] != "Sample checked. Next: await peer review." || report["recorded_at"] == "" || progress["next_owner"] == "human" {
+		t.Fatal(progress)
+	}
+	desk := request(t, app, "GET", "/overview/desk?state=current", "", 200)
+	row := desk["items"].([]any)[0].(map[string]any)
+	if row["execution_report"].(map[string]any)["id"] != report["id"] || row["band"] != "reported" || desk["attention_count"] != float64(0) {
+		t.Fatal(desk)
+	}
+	request(t, app, "POST", "/attentions", fmt.Sprintf(`{"target_type":"work","target_id":%q,"question":"Which sample may be shared?"}`, id), 201)
+	if p := read(); p["next_owner"] != "human" {
+		t.Fatal(p)
+	}
+	update("execution_delivered", "Codex", "Delivered this sample only", 201)
+	w := request(t, app, "GET", "/work/"+id, "", 200)
+	if w["status"] != "open" || w["manual_started_at"] != nil && w["manual_started_at"] != "" {
+		t.Fatal(w)
+	}
+	var runs int
+	if err := db.QueryRow("SELECT count(*) FROM runs").Scan(&runs); err != nil || runs != 0 {
+		t.Fatal(runs, err)
+	}
+}

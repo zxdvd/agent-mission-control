@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"github.com/zxdvd/agent-mission-control/internal/platform"
@@ -41,18 +42,24 @@ type WorkStageEvidence struct {
 }
 
 type workProgress struct {
-	Latest         []workFact      `json:"latest"`
-	Stages         []WorkStageFact `json:"stages"`
-	NextOwner      string          `json:"next_owner"`
-	NextAction     string          `json:"next_action,omitempty"`
-	NextEvidenceID string          `json:"next_evidence_id,omitempty"`
-	AttentionID    string          `json:"attention_id,omitempty"`
+	ExecutionReport json.RawMessage `json:"execution_report,omitempty"`
+	Latest          []workFact      `json:"latest"`
+	Stages          []WorkStageFact `json:"stages"`
+	NextOwner       string          `json:"next_owner"`
+	NextAction      string          `json:"next_action,omitempty"`
+	NextEvidenceID  string          `json:"next_evidence_id,omitempty"`
+	AttentionID     string          `json:"attention_id,omitempty"`
 }
 
 // Keep the latest decision, progress report and checkpoint independently. Imported notes
 // have no causal link to a native session and cannot establish an outstanding decision.
 func readWorkProgress(ctx context.Context, db queryer, w Work) (*workProgress, error) {
 	p := &workProgress{NextOwner: "unknown", Latest: []workFact{}}
+	var report []byte
+	if err := db.QueryRowContext(ctx, "SELECT "+platform.ExecutionReportSQL("?"), w.ID).Scan(&report); err != nil {
+		return nil, err
+	}
+	p.ExecutionReport = report
 	rows, err := db.QueryContext(ctx, `WITH facts(kind,id,summary,recorded_at,next,source,advances) AS (`+platform.WorkProgressFactsSQL("?1")+`), ranked AS (SELECT *, row_number() OVER(PARTITION BY kind,source ORDER BY recorded_at DESC,id DESC) n FROM facts)
 	SELECT kind,id,summary,recorded_at,next,source FROM ranked WHERE n=1 ORDER BY recorded_at DESC,id DESC`, w.ID)
 	if err != nil {

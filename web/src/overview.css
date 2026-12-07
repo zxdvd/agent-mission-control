@@ -142,6 +142,7 @@
 .desk-shell .home-work-status.blue { color: var(--green); }
 .desk-shell .home-work-row > .ic, .desk-shell .home-work-status .ic, .desk-shell .home-resume-work > .ic { display: none; }
 .desk-shell .home-work-next { display: grid; gap: 4px; font-size: 14px; line-height: 1.45; }
+.desk-report-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
 .desk-progress { color: var(--text); }
 .desk-next { color: var(--muted); font-size: 13.5px; }
 .desk-shell .home-resume { padding: 0; margin-top: 18px; }

@@ -3,12 +3,14 @@ package platform
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"slices"
 	"time"
 )
 
 type deskResume struct {
-	CreatedAt        string `json:"created_at"`
+	ExecutionReport  json.RawMessage `json:"execution_report,omitempty"`
+	CreatedAt        string          `json:"created_at"`
 	compareLifecycle bool
 	mergeReceiptRun  string
 	ID               string          `json:"id"`
@@ -94,7 +96,7 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 				ORDER BY julianday(recorded_at) DESC, recorded_at DESC, id DESC, fact) AS position
 			FROM evidence
 		)
-		SELECT w.created_at, w.id, substr(w.title,1,240), substr(w.continuation,1,240), w.reason, w.stage_next='',
+		SELECT `+ExecutionReportSQL("w.id")+`,w.created_at, w.id, substr(w.title,1,240), substr(w.continuation,1,240), w.reason, w.stage_next='',
 			CASE WHEN w.merge_receipt THEN w.receipt_id ELSE '' END,
 			coalesce(e.kind,''), coalesce(e.id,''), coalesce(substr(e.summary,1,240),''), coalesce(e.fact,''),
 			coalesce(e.value,''), coalesce(e.recorded_at,''),
@@ -119,11 +121,13 @@ func readDeskResume(ctx context.Context, tx *sql.Tx) ([]deskResume, error) {
 	for rows.Next() {
 		var row deskResume
 		var evidence resumeEvidence
-		if err := rows.Scan(&row.CreatedAt, &row.ID, &row.Title, &row.Continuation, &row.Reason, &row.compareLifecycle, &row.mergeReceiptRun,
+		var report []byte
+		if err := rows.Scan(&report, &row.CreatedAt, &row.ID, &row.Title, &row.Continuation, &row.Reason, &row.compareLifecycle, &row.mergeReceiptRun,
 			&evidence.Kind, &evidence.ID, &evidence.Summary, &evidence.Fact, &evidence.Value,
 			&evidence.RecordedAt, &evidence.ChangedWhileWaiting); err != nil {
 			return nil, err
 		}
+		row.ExecutionReport = report
 		if evidence.ID != "" {
 			evidence.Value = resumeChangeValue(evidence.Fact, evidence.Value)
 			row.Evidence = &evidence
