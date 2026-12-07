@@ -122,7 +122,9 @@ test('the overview links to results and the original Work retains the full recei
   await page.setViewportSize({ width: 1432, height: 767 })
   await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
   await page.goto('/#/overview')
-  await expect(page.getByText(conclusion, { exact: true })).toHaveCount(0)
+  const preview = page.getByRole('region', { name: '最近成果' })
+  await expect(preview.getByText(conclusion, { exact: true })).toBeVisible()
+  await expect(preview).not.toContainText(notes[0])
   await page.getByRole('button', { name: '全部成果', exact: true }).click()
   await page.getByRole('button', { name: new RegExp(conclusion) }).click()
   await expect(page).toHaveURL(new RegExp('/activity/work/' + work.id))
@@ -201,3 +203,69 @@ test('a recorded external finish and a historical external running record have d
   await expect(historical).toContainText('外部状态未核实')
   await expect(historical).not.toContainText('执行中')
 })
+
+for (const running of [false, true]) {
+  test('overview previews at desktop width with ' + (running ? 'one current Work' : 'zero current Work'), async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1996, height: 960 })
+    await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
+    const counts = { current: Number(running), running: Number(running), waiting: 3, reconcile: 1, other: 35, no_followup: 2 }
+    const saved = ['整理导出示例', '记录下月归档需求', '保存字段命名讨论'].map((title, i) => ({
+      title, id: 'W_saved' + i, reason: 'unarranged', state: 'other',
+    }))
+    const waiting = ['等待样表回签', '等待译文复核', '等待下次校对'].map((title, i) => ({
+      title, id: 'W_wait' + i, reason: 'parked', state: 'waiting',
+    }))
+    const current = running ? [{ title: '核对新版导出格式', id: 'W_current', reason: 'run', state: 'running', band: 'running' }] : []
+    await page.route('**/api/v1/overview/desk*', route => {
+      const q = new URL(route.request().url()).searchParams
+      return route.fulfill({ json: { items: q.get('state') === 'waiting' ? waiting.slice(0, Number(q.get('limit'))) : current,
+        counts, order_version: '1', saved, resume: [], focus: [], focus_count: 0, attention_count: 0, operations: {} } })
+    })
+    await page.route('**/api/v1/attentions?*', route => route.fulfill({ json: { items: [] } }))
+    await page.route('**/api/v1/overview/proactive-review', route => route.fulfill({ json: { items: [] } }))
+    const scope = { counts: { ready: 7, open: 4 }, coverage: { state: 'confirmed' } }
+    await page.route('**/api/v1/delivery/summary', route => route.fulfill({ json: { mine: scope, review: scope, all: scope } }))
+    await page.route('**/api/v1/delivery?*', route => {
+      const q = new URL(route.request().url()).searchParams
+      const review = q.get('audience') === 'review' && q.get('view') === 'open'
+      const ready = q.get('audience') === 'mine' && q.get('view') === 'ready'
+      const titles = review ? ['核对导出字段顺序', '审阅账单日期说明'] : ready ? ['修复跨月汇总', '补齐空表导出'] : []
+      return route.fulfill({ json: { items: titles.map((title, i) => ({
+        title, id: 'A_' + (review ? 'review' : 'merge') + i, kind: 'gitlab_mr', uri: 'https://example.invalid/demo/-/merge_requests/' + (i + 1), delivery: { freshness: 'fresh' },
+      })) } })
+    })
+    await page.route('**/api/v1/activity?*', route => {
+      const q = new URL(route.request().url()).searchParams
+      return route.fulfill({ json: { items: q.get('category') === 'results' && q.get('view') === 'result_summary' ? [
+        { id: 1, kind: 'update.result', object_id: 'W_result', result: { title: '跨日导出回读' },
+          summary: '跨日样本全部通过。\nR_0123456789abcdef', created_at: '2026-12-07T08:00:00Z' },
+      ] : [] } })
+    })
+    await page.goto('/#/overview')
+    const main = page.getByRole('main')
+    await expect(main.getByRole('button', { name: /指派给我评审/ }).first()).toContainText('4')
+    await expect(main.getByText('整理导出示例', { exact: true })).toBeVisible()
+    const work = main.getByRole('region', { name: '当前工作列表' })
+    if (running) {
+      const active = work.getByRole('button', { name: /核对新版导出格式/ })
+      await expect(active).toBeInViewport({ ratio: 1 })
+      expect((await active.boundingBox())!.y).toBeLessThan(480)
+    } else {
+      await expect(work.getByText('暂无当前工作')).toBeVisible()
+    }
+    await expect(main.getByText('核对导出字段顺序', { exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(main.getByText('修复跨月汇总', { exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(main.getByText('跨日样本全部通过。', { exact: true })).toBeInViewport({ ratio: 1 })
+    if (!running) {
+      await expect(main.getByText('等待样表回签', { exact: true })).toBeInViewport({ ratio: 1 })
+      await expect(main.getByText('等待下次校对', { exact: true })).toHaveCount(0)
+      await expect(work.getByRole('button')).toHaveCount(0)
+    }
+    await expect(main).not.toContainText('R_0123456789abcdef')
+    const screenshot = testInfo.outputPath('overview.png')
+    await page.screenshot({ path: screenshot })
+    await testInfo.attach('overview', { path: screenshot, contentType: 'image/png' })
+    await main.getByText('核对导出字段顺序', { exact: true }).click()
+    await expect(page).toHaveURL(/overview\/artifact\/A_review0$/)
+  })
+}

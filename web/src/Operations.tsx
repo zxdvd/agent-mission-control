@@ -244,7 +244,7 @@ const activityLabels: Record<string, string> = {
   'plan.updated': '更新计划', 'plan.entry.updated': '调整计划条目',
 }
 
-function ResultRow({ entry, completed }: { entry: Row; completed: boolean }) {
+export function ResultRow({ entry, completed, compact = false }: { entry: Row; completed: boolean; compact?: boolean }) {
   const { open } = useApp()
   const kind = objectKind(entry.object_id)
   const facts = entry.result
@@ -260,7 +260,7 @@ function ResultRow({ entry, completed }: { entry: Row; completed: boolean }) {
   const content = <>
     <span className="result-record-copy"><strong>{title}</strong>
       {!completed && summary && summary !== title && <span className="result-record-summary">{summary}</span>}
-      <span className="result-record-facts">{[label, verification || merge, !verification && '部署未核实'].filter(Boolean).join(' · ')}</span>
+      <span className="result-record-facts">{[label, verification || merge, !verification && !compact && '部署未核实'].filter(Boolean).join(' · ')}</span>
     </span>
     <time className="tiny muted" dateTime={entry.created_at}>{completed ? '完成于' : '记录于'} {stamp(entry.created_at)}</time>
     {kind && <Icon name="chevron" size="sm" />}
