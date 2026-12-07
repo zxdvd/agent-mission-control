@@ -44,7 +44,11 @@ test('overview separates adjacent work and keeps the list available beside the d
   expect(sidebar.width).toBeLessThanOrEqual(220)
   expect(first.x - sidebar.width).toBeGreaterThanOrEqual(0)
   expect(first.x - sidebar.width).toBeLessThanOrEqual(40)
-  expect(1440 - first.x - first.width).toBeLessThanOrEqual(40)
+  const results = (await page.getByRole('region', { name: '最近成果' }).boundingBox())!
+  expect(results.x).toBeGreaterThan(first.x + first.width)
+  const rightInset = 1440 - results.x - results.width
+  expect(rightInset).toBeGreaterThanOrEqual(0)
+  expect(rightInset).toBeLessThanOrEqual(40)
   expect(second.y - first.y - first.height).toBeGreaterThanOrEqual(10)
   expect(second.y - first.y - first.height).toBeLessThanOrEqual(12)
   await expect(page.getByRole('dialog', { name: '工作详情' })).toHaveCount(0)
