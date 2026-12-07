@@ -19,8 +19,8 @@
 | INV-05 Checkpoint 是交接 | 能否区分原生进程结束、该轮输入结算和业务事项完成？ | [执行结算 ADR](adr/0004-run-settlement.md) |
 | INV-06 版本化验证 | 换了 head、基线或检查范围后，能否保留旧记录并判断其适用性？ | [证据 ADR](adr/0002-artifact-evidence.md) |
 | INV-07 运行时可选 | 关闭自动执行后，外部 Agent 能否照常登记交付，并看见尚待处理的安排？ | [服务端 ADR](adr/0001-server-owned-workspace.md) · [无运行时派工测试](../internal/execution/execution_test.go) |
-| INV-08 例外管理 | 哪些情况确实需要人作答？同一次回复能否记录已答、撤回失效项、保留未答问题？ | [Manager 约定](../skills/manager/SKILL.md) · [决定批次测试](../internal/mission/mission_test.go) |
-| INV-09 业务策略在 Skills | 谁定评审人、合并时机、发布顺序？业务方组织这些步骤，PMC 提供关系、验证和接续。 | [Worker 约定](../skills/worker/SKILL.md) · [部署证据测试](../internal/ledger/ledger_test.go) |
+| INV-08 例外管理 | 哪些情况确实需要人作答？同一次回复能否记录已答、撤回失效项、保留未答问题？ | [Manager 约定](../skills/pmc-manager/SKILL.md) · [决定批次测试](../internal/mission/mission_test.go) |
+| INV-09 业务策略在 Skills | 谁定评审人、合并时机、发布顺序？业务方组织这些步骤，PMC 提供关系、验证和接续。 | [Worker 约定](../skills/pmc-worker/SKILL.md) · [部署证据测试](../internal/ledger/ledger_test.go) |
 | INV-10 多端共享一份状态 | Web 请求和 CLI 命令是否经过同一服务并读回同一结果？ | [路由装配](../cmd/pmc-server/router.go) · [CLI / Server 冒烟](../scripts/smoke.sh) |
 
 ## 原案附录 A 的决策去向
@@ -31,7 +31,7 @@
 | ADR-07–12 | Artifact 可独立登记；确定性发现和观察；区分 tracked / managed；业务状态、交付状态、发布及验证证据各有含义 | 发布可以是一项独立 Work，通过覆盖关系和验证关联多项产物，已有评审按版本与范围复用。[交付与验证 ADR](adr/0002-artifact-evidence.md) · [观察与覆盖 ADR](adr/0003-scm-coverage.md) |
 | ADR-13–17 | 时间或外部变化触发接续；Checkpoint 自动归属；原生会话可复用或替换；优先试用 HC，DSH 可选 | 当前 Agent 使用本次尝试的机器上下文提交交接。原生终端、对话身份和业务记录各有来源。[结算 ADR](adr/0004-run-settlement.md) · [运行时探测](runtime-checks.md) |
 | ADR-18–22 | 多 Manager 共享事实，各自持有会话；调度只协调可识别的冲突；短期子任务留给原生 Agent；配置并发；沿用已有 Workspace 工具 | 原案中的“无通用 Claim”指跨 Manager 的通用业务锁。调度器仍须原子领取具体输入。工作目录由主机提供，并发槽位以实际配置为准。[独立派工](../internal/execution/manager_independence.go) · [并发配置](../internal/execution/concurrency.go) · [项目目录](../internal/execution/project_cwd.go) |
-| ADR-23–26 | 滚动规划、弱依赖、按真实成果判断完成、由用户决定外部合并范围；区分 Attention、Highlight 和 Activity | Plan 可以跨 Mission，关闭时间窗口仍保留长期责任。回答问题后另行记录执行结果。[计划和决定测试](../internal/mission/mission_test.go) · [Manager 约定](../skills/manager/SKILL.md) |
+| ADR-23–26 | 滚动规划、弱依赖、按真实成果判断完成、由用户决定外部合并范围；区分 Attention、Highlight 和 Activity | Plan 可以跨 Mission，关闭时间窗口仍保留长期责任。回答问题后另行记录执行结果。[计划和决定测试](../internal/mission/mission_test.go) · [Manager 约定](../skills/pmc-manager/SKILL.md) |
 | ADR-27–29 | 原生 Chat 与飞书后置；通用 Memory 延后；先验证可见的使用价值 | Web 对话和已配对飞书后来分别落地。持久聊天记录用于恢复上下文。原案另列的跨项目 Memory 仍属产品范围问题。[对话 ADR](adr/0005-manager-conversation.md) · [飞书接入](feishu-manager.md) |
 | ADR-30–34（原案建议） | 单一主要跟进目标、每次尝试固定执行上下文、按领取批次结算、按环境共享部署证据、先交付 Delivery | 可分别核对改绑后的输入身份、迟到的 Checkpoint、共享部署证据和起始提交。这五项在原稿中的地位是工程建议。[改绑测试](../internal/execution/rebind_test.go) · [交接实现](../internal/execution/checkpoint.go) · [部署证据测试](../internal/ledger/ledger_test.go) · [起始提交](https://github.com/zxdvd/agent-mission-control/commit/3e4ddeeae19003dfec10ca610150bc0c7b78e084) |
 

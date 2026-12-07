@@ -9,7 +9,7 @@ Use `pmc` for shared business state. Run `pmc doctor --json` when connecting to 
 
 Creating a Work, linking a session, or starting native Codex subagents keeps execution with the original session. Write findings, results, and the next step back to the same Work. If external execution is waiting for confirmation, record the actual blocker. Report PMC dispatch only from a PMC Run receipt.
 
-Use the `manager` skill only when the user explicitly assigns this session the PMC Manager role (including `$manager`) or the configured PMC runtime assigns it. Use the `worker` skill only in the session assigned a valid current PMC Worker Run.
+Use the `pmc-manager` skill only when the user explicitly assigns this session the PMC Manager role (including `$pmc-manager`) or the configured PMC runtime assigns it. Use the `pmc-worker` skill only in the session assigned a valid current PMC Worker Run.
 
 Start with the most specific relevant read.
 

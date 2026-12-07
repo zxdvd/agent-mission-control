@@ -1,5 +1,5 @@
 ---
-name: worker
+name: pmc-worker
 description: Use only for the session executing a valid current PMC Worker Run. A Work ID, a scoped task, or an ordinary Codex subagent assignment does not establish that role.
 ---
 

@@ -81,7 +81,7 @@ func TestDueSchedulesStayQueuedAcrossRestartWithoutRuntime(t *testing.T) {
 		return db, r
 	}
 	db, r := open()
-	first := request(t, r, "POST", "/schedules", `{"target_kind":"manager","target":"weekly","prompt":"Inspect open work","at":"2020-01-01T00:00:00Z"}`, "", 201)
+	first := request(t, r, "POST", "/schedules", `{"target_kind":"manager","target":"weekly","prompt":"Inspect open work","skill":"pmc-manager","at":"2020-01-01T00:00:00Z"}`, "", 201)
 	old := request(t, r, "POST", "/schedules", `{"target_kind":"manager","target":"weekly","prompt":"Cancel me","at":"2020-01-01T00:00:00Z"}`, "", 201)
 	request(t, r, "POST", "/schedules/"+old["id"].(string)+"/cancel", "", "", 200)
 	recurring := request(t, r, "POST", "/schedules", `{"target_kind":"manager","target":"weekly","prompt":"Repeat","every":"100ms"}`, "", 201)
@@ -112,6 +112,13 @@ func TestDueSchedulesStayQueuedAcrossRestartWithoutRuntime(t *testing.T) {
 		if p := value.(map[string]any); p["state"] != "queued" || p["schedule_id"] == old["id"] {
 			t.Fatalf("invalid pending input: %v", p)
 		}
+	}
+	var role, prompt string
+	if err := db.QueryRow("SELECT role,prompt FROM pending_events WHERE schedule_id=?", first["id"]).Scan(&role, &prompt); err != nil {
+		t.Fatal(err)
+	}
+	if role != "manager" || prompt != "Inspect open work\nUse the pmc-manager skill." {
+		t.Fatalf("scheduled Manager role=%q prompt=%q", role, prompt)
 	}
 	events := request(t, r, "GET", "/events?target=weekly", "", "", 200)["items"].([]any)
 	var missed bool

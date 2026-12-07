@@ -34,6 +34,20 @@ work=$(./bin/pmc work add --title 'Track a delivery' --json | jq -er .id)
 
 Run `pmc --help` for command groups and `pmc <group> <command> --help` for flags and examples. Use `--input FILE` or `--input -` for structured input. Batch commands report per-item results and return exit code 3 on partial failure. When a command accepts a request ID, keep that ID and the same payload across retries.
 
+## Install or update agent skills
+
+From a v3 checkout, run the installer as the account that runs the agent. Use the same command on the workstation and on the PMC execution host.
+
+```sh
+sh scripts/install-skills.sh "$HOME/.agents/skills"
+```
+
+The three skills are [`pmc`](skills/pmc/SKILL.md), [`pmc-manager`](skills/pmc-manager/SKILL.md), and [`pmc-worker`](skills/pmc-worker/SKILL.md). Pass a different destination if your agent scans a different skills directory. The installer uses local Git history to identify exact shipped copies of the old `manager` and `worker` skills and moves those directories to a backup beside the skills directory. It leaves unrecognized directories and symlinks in place. If you recognize a remaining directory as a customized PMC skill, move it outside the agent's skill paths and save your edits before reinstalling or merging them into the renamed skill. Leave unrelated skills in place.
+
+Runtime roles still use `manager` and `worker`. For a saved schedule that you confirm uses an old PMC skill, read its current revision with `pmc schedule get ID --json`, then use `pmc schedule update ID --skill pmc-manager --expected-revision REV --json`, or `pmc-worker` for the old Worker skill. Already queued prompts retain their original text.
+
+Skill files can be updated without restarting PMC or interrupting a running execution. Use a new agent session to verify the renamed skills. If an open Codex or DSH session still shows the old names, reopen that agent session.
+
 ## Read-only trial on macOS
 
 From the checkout, run `make build` with Go 1.26 or later. The trial uses macOS system utilities, a new database and a fresh process environment. It reserves an available loopback port, disables automatic execution and leaves SCM unconfigured. The CLI commands only read from this trial server.

@@ -1,6 +1,6 @@
 ---
-name: manager
-description: Use only when the user explicitly assigns this session the PMC Manager role (including $manager) or the configured PMC runtime assigns it.
+name: pmc-manager
+description: Use only when the user explicitly assigns this session the PMC Manager role (including $pmc-manager) or the configured PMC runtime assigns it.
 ---
 
 # Manage ongoing responsibilities
@@ -23,7 +23,7 @@ A configured automatic runtime can request the same Manager skill on a single re
 
 ```bash
 pmc schedule add --role manager --manager periodic-sweep --every 30m \
-  --skill manager --request-id periodic-manager-sweep --json
+  --skill pmc-manager --request-id periodic-manager-sweep --json
 ```
 
 When this project Manager needs to receive a delegated Work result, add `--return-to-manager` to `pmc run dispatch --work …`. Once PMC accepts the batch and only the Worker results remain, summarize the accepted dispatches in one checkpoint and end the current turn. PMC resumes this Manager session on a result receipt. Reserve `wait_agent` for native subagents spawned by this session. On resumption, read the referenced Worker Run checkpoint and record the next step on the same Work. If the referenced attempt ended in failure, use the receipt and existing Work evidence to decide the next step within the original authorization. The Worker retains its review status.
