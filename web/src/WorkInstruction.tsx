@@ -125,7 +125,7 @@ export function WorkInstruction({ workID, workTitle, visible, onRecord }: { work
     </> : <button type="button" className="btn" onClick={() => {
       rememberTitle(workID, workTitle ?? '')
       navigate('manager', new URLSearchParams({ detail_work_id: workID }))
-    }}>在 Chat 中继续</button>}
+    }}>补充指示 · 在 Chat 中继续</button>}
     <State error={(onRecord && draft?.error) || readError} retry={readError ? reload : undefined} />
     {turn && <div role="status">
       <strong>本条指令回执{pending && ' · Manager 处理中'}</strong>

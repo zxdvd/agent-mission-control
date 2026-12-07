@@ -147,7 +147,7 @@ test('work details show recorded deployment once and omit unevidenced states', a
 
   await connect(page, '#/work/work/' + work.id)
   const drawer = page.getByRole('dialog', { name: '工作详情' })
-  const release = drawer.getByRole('button', { name: /环境发布 · production · 已记录生产事实 · 已确认部署/ })
+  const release = drawer.getByRole('button', { name: /环境发布 · production · 已确认部署/ })
   await expect(release).toBeVisible()
   await expect(drawer.getByText('确认已覆盖首个产物')).toBeVisible()
   const unknown = drawer.locator('.planning-artifact-row').filter({ hasText: '等待外部反馈' })
@@ -156,8 +156,7 @@ test('work details show recorded deployment once and omit unevidenced states', a
   await expect(drawer).not.toContainText('部署未确认')
   await expect(drawer).not.toContainText('1/2 确认部署')
   await drawer.getByRole('button', { name: '产物与证据' }).click()
-  await expect(unknown).not.toContainText('部署未确认')
-  await unknown.locator('summary').click()
+  await expect(unknown.getByRole('button', { name: new RegExp(pending.summary) })).toContainText('记录结论 · 部署未确认')
   await drawer.getByRole('button', { name: new RegExp(pending.summary) }).click()
   await expect(page).toHaveURL(new RegExp('/verification/' + pending.id + '$'))
 })
@@ -198,12 +197,16 @@ test('Work continuation links open only active records from the top of the drawe
     { title: artifact.title, kind: 'artifact', id: artifact.id, dialog: '产物详情' },
     { title: attention.question, kind: 'attention', id: attention.id, dialog: '关注事项详情' },
   ]
-  for (const record of records) await expect(continuation.getByRole('button', { name: record.title, exact: false })).toBeVisible()
+  const current = drawer.getByRole('group', { name: '当前执行' })
+  const recordButton = (record: typeof records[number]) =>
+    (record.kind === 'run' ? current : continuation).getByRole('button', { name: record.title, exact: false })
+  for (const record of records) await expect(recordButton(record)).toBeVisible()
+  await expect(current.getByText(stopped.prompt)).toHaveCount(0)
   for (const title of ['已取消的执行', '已暂停的安排', '已隐藏的跟进产物', '仅观察的关联产物', '已撤回的问题']) {
     await expect(continuation.getByRole('button', { name: title, exact: false })).toHaveCount(0)
   }
   for (const record of records) {
-    await continuation.getByRole('button', { name: record.title, exact: false }).click()
+    await recordButton(record).click()
     await expect(page).toHaveURL(new RegExp(`/${record.kind}/${record.id}$`))
     await expect(page.getByRole('dialog', { name: record.dialog })).toContainText(record.title)
     await page.goBack()
@@ -337,7 +340,7 @@ test('Work overview only collapses long backgrounds when it shows a Run result',
   await expect(detail.getByText(opening).filter({ visible: true })).toBeVisible()
   await expect(tailText).toBeHidden()
   await expect(originalLink).toHaveCount(0)
-  await detail.getByRole('button', { name: /^Agent 交接/ }).focus()
+  await detail.getByRole('button', { name: '产物与证据' }).focus()
   await page.keyboard.press('Tab')
   await expect(disclosure).toBeFocused()
   await page.keyboard.press('Enter')
@@ -397,6 +400,16 @@ test('Work overview preserves scoped evidence, provider links and a human decisi
   await create(request, '/verifications', { kind: 'deployment', target_refs: [artifacts[0].id], source_work: work.id, environment: 'preview',
     verdict: 'rolled_back', summary: '预览环境已回滚到前一版。', evidence_refs: ['https://evidence.example.test/preview/8'] })
   const decision = await create(request, '/attentions', { target_type: 'work', target_id: work.id, question: '是否重新开放预览？' })
+  const workPath = '/api/v1/work/' + work.id
+  await page.route('**' + workPath, async route => {
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    const snapshot = await response.json()
+    await route.fulfill({ response, json: { ...snapshot, next_step: {
+      kind: 'merged', artifact_id: artifacts[0].id, artifact_title: refs[0].title, source: 'discovery',
+      recorded_at: '2026-12-06T09:00:00Z', handoff_at: '2026-12-06T08:00:00Z', merged: 1, open: 1, closed: 0, unknown: 0,
+    } } })
+  })
   // Supply the two recorded SCM lifecycle states on the local artifact detail reads.
   for (const [i, ref] of refs.entries()) {
     if (ref.merge === 'unknown') continue
@@ -414,6 +427,12 @@ test('Work overview preserves scoped evidence, provider links and a human decisi
   const question = detail.getByRole('button', { name: decision.question, exact: true })
   await expect(question).toHaveCount(1)
   await expect(detail.getByText('需要我处理')).toBeVisible()
+  await expect(detail).not.toContainText('核对后续安排')
+  const merged = detail.locator('.planning-artifact-row').filter({ hasText: refs[0].title })
+  await expect(detail.locator('.work-next')).not.toContainText(refs[0].title)
+  await expect(merged).toHaveCount(1)
+  await expect(merged).toContainText('来源列表')
+  await expect(merged.getByRole('button', { name: 'PMC 记录' })).toHaveCount(0)
   await expect(detail.getByRole('button', { name: /preview.*已知回滚/ })).toBeVisible()
   await expect(detail.getByText(handoff, { exact: true })).toHaveCount(0)
   for (const ref of refs) {
@@ -480,13 +499,13 @@ test('an overview decision leads to its Work, all linked evidence and original R
   await expect(card.getByText('讨论笔记', { exact: false })).toHaveCount(0)
   await expect(card).not.toContainText('保留这段交接原文')
   await info.attach('work-preview', { body: await card.screenshot(), contentType: 'image/png' })
-  await card.getByRole('button', { name: '查看全部 5 项产物' }).click()
+  await card.getByRole('button', { name: /产物与证据.*5 项产物/ }).click()
   await expect(rows).toHaveCount(5)
   const output = rows.filter({ hasText: 'MR !701' })
   await expect(output).toHaveCount(1)
-  await expect(output.getByText(/工作产出.*覆盖范围|覆盖范围.*工作产出/).filter({ visible: true })).toBeVisible()
+  await expect(output.getByText('工作产出', { exact: true })).toBeVisible()
   await expect(output.getByText(/预览范围/).filter({ visible: true })).toBeVisible()
-  await output.locator('summary').click()
+  await expect(output.getByRole('button', { name: new RegExp(proof.summary) })).toBeVisible()
   await expect(output.getByRole('button', { name: /移除产物关系/ })).toHaveCount(2)
   await output.getByRole('button', { name: /移除产物关系.*覆盖范围/ }).click()
   await expect(output.getByRole('button', { name: /移除产物关系.*覆盖范围/ })).toHaveCount(0)
@@ -496,7 +515,7 @@ test('an overview decision leads to its Work, all linked evidence and original R
   await output.getByRole('button', { name: new RegExp(proof.summary) }).click()
   await expect(page).toHaveURL(new RegExp('/verification/' + proof.id + '$'))
   await page.goBack()
-  await expect(card.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(card.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-expanded', 'true')
   await output.getByRole('button', { name: 'PMC 记录', exact: true }).click()
   const artifact = page.getByRole('dialog', { name: '产物详情' })
   await artifact.getByRole('tab', { name: '验证证据' }).click()
@@ -543,7 +562,7 @@ test('the full Work evidence tab separates external gates, independent review an
   const mr = await create(request, '/artifacts', { work_id: work.id, title: '更新发布说明', uri: 'https://gitlab.example.test/' + work.id + '/docs/-/merge_requests/71' })
   const proof = await create(request, '/verifications', { kind: 'acceptance', target_refs: [manual.id], verdict: 'inconclusive',
     summary: '浏览器走查记录', evidence_refs: [manual.uri] })
-  await page.route('**/api/v1/artifacts?*', async route => {
+  await page.route('**/api/v1/artifacts?work_id=' + work.id + '&*', async route => {
     const response = await route.fetch()
     const data = await response.json()
     for (const item of data.items) {
@@ -563,7 +582,7 @@ test('the full Work evidence tab separates external gates, independent review an
   const merge = rows.filter({ hasText: mr.title })
   const record = rows.filter({ hasText: manual.title })
   await expect(change.getByText('Gerrit', { exact: true })).toBeVisible()
-  await expect(change.getByText('等人评审 · 等必需检查', { exact: true })).toBeVisible()
+  await expect(change.getByText('等人评审（Code-Review） · 等必需检查（Verified）', { exact: true })).toBeVisible()
   await expect(merge.getByText('GitLab', { exact: true })).toBeVisible()
   await expect(merge.getByText('已满足合并条件')).toBeVisible()
   for (const row of [change, merge]) {
@@ -575,13 +594,9 @@ test('the full Work evidence tab separates external gates, independent review an
   await expect(record.getByText('手工记录', { exact: true })).toBeVisible()
   await expect(record.getByText(/通过|独立审查|不支持自动观察/)).toBeHidden()
   expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
-  const disclosure = record.getByText('证据与关系', { exact: true })
   await record.getByRole('button', { name: manual.title, exact: true }).focus()
   await page.keyboard.press('Tab')
   await expect(record.getByRole('link', { name: /打开原链接/ })).toBeFocused()
-  await page.keyboard.press('Tab')
-  await expect(disclosure).toBeFocused()
-  await page.keyboard.press('Enter')
   await page.keyboard.press('Tab')
   await expect(record.getByRole('button', { name: /移除产物关系/ })).toBeFocused()
   await expect(record.getByRole('button', { name: new RegExp(proof.summary) })).toBeVisible()
@@ -591,11 +606,11 @@ test('the full Work evidence tab separates external gates, independent review an
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(new RegExp('/verification/' + proof.id + '$'))
   await page.goBack()
-  await expect(card.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(card.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-expanded', 'true')
   await expect(record.getByRole('link', { name: /打开原链接/ })).toHaveAttribute('href', manual.uri)
 })
 
-test('actionable review and scoped release failures are visible with evidence folded', async ({ page, request }) => {
+test('actionable review and scoped release failures stay visible alongside evidence', async ({ page, request }) => {
   const work = await create(request, '/work', { title: '核对示例交付异常' })
   const artifact = await create(request, '/artifacts', { work_id: work.id, title: '修复检查', uri: 'https://gitlab.example.test/' + work.id + '/docs/-/merge_requests/72' })
   const failure = await create(request, '/verifications', { kind: 'deployment', target_refs: [artifact.id], environment: 'preview',
@@ -605,7 +620,7 @@ test('actionable review and scoped release failures are visible with evidence fo
     subject: { uri: artifact.uri, revision: oldHead, scope: 'browser' }, summary: '旧版浏览器走查',
     details: { next_owner: 'human', next_action: '重新查看旧版走查' } })
   await create(request, '/attentions', { target_type: 'work', target_id: work.id, question: '是否先核对当前版本？' })
-  await page.route('**/api/v1/artifacts?*', async route => {
+  await page.route('**/api/v1/artifacts?work_id=' + work.id + '&*', async route => {
     const response = await route.fetch()
     const data = await response.json()
     data.items[0].snapshot.revision = 'b'.repeat(40)
@@ -634,7 +649,7 @@ test('stale SCM details and superseded evidence retain their qualifiers', async 
   const acceptance = { kind: 'acceptance', target_refs: [artifact.id], evidence_refs: ['https://evidence.example.test/browser/73'] }
   const earlier = await create(request, '/verifications', { ...acceptance, verdict: 'passed', summary: '此前的走查' })
   await create(request, '/verifications', { ...acceptance, verdict: 'inconclusive', summary: '重新走查', supersedes: earlier.id })
-  await page.route('**/api/v1/artifacts?*', async route => {
+  await page.route('**/api/v1/artifacts?work_id=' + work.id + '&*', async route => {
     const response = await route.fetch()
     const data = await response.json()
     const item = data.items[0]
@@ -648,7 +663,6 @@ test('stale SCM details and superseded evidence retain their qualifiers', async 
   await expect(row.getByText('历史通过 · 待核对')).toBeVisible()
   await expect(row.getByText('上次：Open')).toBeVisible()
   await expect(row.getByRole('button', { name: '合入后核对工作' })).toBeHidden()
-  await row.getByText('证据与关系', { exact: true }).click()
   const historical = row.getByRole('button', { name: new RegExp(earlier.summary) })
   await expect(historical).toContainText('记录结论 · 通过')
   await expect(historical).toContainText('已被替代')

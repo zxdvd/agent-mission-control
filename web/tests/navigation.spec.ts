@@ -84,7 +84,7 @@ test('the Overview Work evidence bookmark opens the original card on direct load
   const drawer = page.getByRole('dialog', { name: '工作详情' })
   async function expectWorkEvidence() {
     await expect(drawer.getByRole('heading', { name: work.title, exact: true })).toBeVisible()
-    await expect(drawer.getByRole('button', { name: '产物与证据', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(drawer.getByRole('button', { name: /产物与证据/ })).toHaveAttribute('aria-expanded', 'true')
     await expect(drawer.getByRole('button', { name: proof.summary, exact: true })).toBeVisible()
     await expect(page).toHaveURL(bookmark)
   }
@@ -256,13 +256,13 @@ test('a reloaded nested detail keeps its return history and a standalone link cl
   const standaloneLink = page.url()
 
   await page.reload()
-  await expect(workDrawer.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(workDrawer.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-expanded', 'true')
   await workDrawer.getByRole('button', { name: '打开 Manager Chat' }).click()
   const chat = page.getByRole('dialog', { name: 'Manager Chat' })
   await chat.getByRole('button', { name: '完整页面' }).click()
   await expect(page).toHaveURL('/#/manager')
   await page.getByRole('button', { name: '最小化 Manager Chat' }).click()
-  await expect(workDrawer.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(workDrawer.getByRole('button', { name: '产物与证据' })).toHaveAttribute('aria-expanded', 'true')
   await workDrawer.getByRole('button', { name: `返回 ${project.title}` }).click()
   await expect(page).toHaveURL(projectLink)
   await expect(projectDrawer.getByRole('heading', { name: project.title })).toBeVisible()

@@ -39,7 +39,7 @@
 .work-evidence-actions { font-size: 12px; }
 .planning-evidence-details summary { cursor: pointer; color: var(--accent); padding-block: 3px; }
 .planning-evidence-details[open] { flex-basis: 100%; min-width: 0; }
-.work-evidence-body { display: grid; gap: 6px; padding: 8px; background: var(--subtle); font-size: 12px; }
+.work-evidence-toggle { display: inline-flex; align-items: center; gap: 4px; padding-block: 6px; }
 @media (max-width: 600px) {
   .planning-toolbar .planning-search { flex: 1 1 100%; }
   .planning-fields-inline { gap: 0 10px; }
