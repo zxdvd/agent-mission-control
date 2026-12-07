@@ -13,21 +13,22 @@ import (
 )
 
 type deskWork struct {
-	CreatedAt    string        `json:"created_at"`
-	Progress     string        `json:"progress,omitempty"`
-	LastRun      string        `json:"last_run,omitempty"`
-	ForeignRun   bool          `json:"foreign_run,omitempty"`
-	Band         string        `json:"band,omitempty"`
-	ID           string        `json:"id"`
-	Title        string        `json:"title"`
-	MissionID    string        `json:"mission_id"`
-	MissionTitle string        `json:"mission_title"`
-	Continuation string        `json:"continuation"`
-	State        string        `json:"state"`
-	Reason       string        `json:"reason"`
-	NextDueAt    string        `json:"next_due_at"`
-	RunError     string        `json:"run_error,omitempty"`
-	NextStep     *WorkNextStep `json:"next_step,omitempty"`
+	CreatedAt         string        `json:"created_at"`
+	Progress          string        `json:"progress,omitempty"`
+	LastRun           string        `json:"last_run,omitempty"`
+	ForeignRun        bool          `json:"foreign_run,omitempty"`
+	Band              string        `json:"band,omitempty"`
+	ID                string        `json:"id"`
+	Title             string        `json:"title"`
+	MissionID         string        `json:"mission_id"`
+	MissionTitle      string        `json:"mission_title"`
+	Continuation      string        `json:"continuation"`
+	State             string        `json:"state"`
+	Reason            string        `json:"reason"`
+	NextDueAt         string        `json:"next_due_at"`
+	RunError          string        `json:"run_error,omitempty"`
+	AttentionQuestion string        `json:"attention_question,omitempty"`
+	NextStep          *WorkNextStep `json:"next_step,omitempty"`
 }
 
 type deskFocus struct {
@@ -134,7 +135,7 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focu
 	order := sha256.New()
 	rows, err := tx.QueryContext(ctx, deskOrderSQL+`
   SELECT id, title, mission_id, mission_title, continuation, state,
-   CASE WHEN band='human' AND attention THEN 'attention' WHEN band='human' THEN 'reconcile'
+   CASE WHEN band='human' THEN 'attention'
     WHEN band='running' AND manual_start<>'' AND reason<>'run' THEN 'manual'
     WHEN reason='run' AND run_status='starting' THEN 'starting'
     WHEN band='scheduled' AND reason='unarranged' THEN 'plan' ELSE reason END,
@@ -266,8 +267,7 @@ var deskOrderSQL = WorkCandidateSQL + `, open_work AS MATERIALIZED (
  SELECT * FROM categorized WHERE business_status='open'
 ), desk_order AS MATERIALIZED (
  SELECT *, CASE
-  WHEN attention OR id IN (SELECT q.target FROM runs q WHERE q.target_kind='work'
-   AND ` + RunLocationSQL("q") + `='' AND ` + RunReconcileSQL + `) THEN 'human'
+  WHEN attention THEN 'human'
   WHEN manual_start<>'' OR reason='run' THEN 'running'
   WHEN state='queued' OR reason IN ('schedule','external') OR id IN (
    ` + committedPlanWorkSQL + `) THEN 'scheduled'
@@ -300,6 +300,9 @@ func readDeskRowFacts(ctx context.Context, tx *sql.Tx, pages ...[]deskWork) erro
 	rows, err := tx.QueryContext(ctx, `SELECT k.value,coalesce((SELECT substr(u.summary,1,240) FROM updates u
 	  WHERE u.target_type='work' AND u.target_id=k.value AND u.kind IN ('fact','progress','result','decision','highlight')
 	  ORDER BY u.created_at DESC,u.id DESC LIMIT 1),''),coalesce(r.status,''),
+	  coalesce((SELECT substr(a.question,1,240) FROM attentions a
+	  WHERE a.target_type='work' AND a.target_id=k.value AND a.state='open'
+	  ORDER BY a.created_at DESC,a.id DESC LIMIT 1),''),
 	  r.id IS NOT NULL AND `+RunLocationSQL("r")+`<>''
 	  FROM json_each(?) k LEFT JOIN runs r ON r.id=(SELECT q.id FROM runs q WHERE q.scope='work:'||k.value
 	  AND q.target_kind='work' AND q.target=k.value ORDER BY q.created_at DESC,q.id DESC LIMIT 1)`, string(keys))
@@ -308,13 +311,14 @@ func readDeskRowFacts(ctx context.Context, tx *sql.Tx, pages ...[]deskWork) erro
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, progress, status string
+		var id, progress, status, question string
 		var foreign bool
-		if err := rows.Scan(&id, &progress, &status, &foreign); err != nil {
+		if err := rows.Scan(&id, &progress, &status, &question, &foreign); err != nil {
 			return err
 		}
 		for _, row := range byID[id] {
 			row.Progress, row.LastRun, row.ForeignRun = progress, status, foreign
+			row.AttentionQuestion = question
 		}
 	}
 	return rows.Err()

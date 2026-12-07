@@ -106,6 +106,43 @@ func TestCurrentDeskOrdersAllRecordsBeforePagingAndOnlyExplicitlyStartsOriginalW
 	}
 }
 
+func TestDeskSeparatesExecutionReconciliationFromHumanDecisions(t *testing.T) {
+	handler, db := openApp(t, filepath.Join(t.TempDir(), "desk.db"))
+	defer db.Close()
+	app := chi.NewRouter()
+	platform.Register(app, db)
+	app.Mount("/", handler)
+	const background = "旧记录：上一次测量的延迟基线为 200ms。"
+	work := request(t, app, "POST", "/work", fmt.Sprintf(`{"title":"内部执行核对","continuation_md":%q}`, background), 201)["id"].(string)
+	if _, err := db.Exec(`INSERT INTO runs(id,target_kind,target,scope,role,status,needs_review,manual_hold,created_at,updated_at)
+		VALUES('R_review','work',?,'work:'||?,'worker','failed',1,0,'2025-02-01','2025-02-01')`, work, work); err != nil {
+		t.Fatal(err)
+	}
+	decision := request(t, app, "POST", "/work", `{"title":"等待决定"}`, 201)["id"].(string)
+	const question = "是否批准采用第二批样本？"
+	request(t, app, "POST", "/attentions", fmt.Sprintf(`{"target_type":"work","target_id":%q,"question":%q}`, decision, question), 201)
+
+	current := request(t, app, "GET", "/overview/desk?state=current", "", 200)["items"].([]any)
+	if len(current) != 1 {
+		t.Errorf("want only the Work with an open decision in current, got %v", current)
+	} else if row := current[0].(map[string]any); row["id"] != decision || row["band"] != "human" || row["reason"] != "attention" || row["attention_question"] != question {
+		t.Errorf("missing the explicit human action: %v", row)
+	}
+	review := request(t, app, "GET", "/overview/desk?state=reconcile", "", 200)
+	if items := review["items"].([]any); len(items) != 1 {
+		t.Errorf("expected the technical Work in reconcile: %v", items)
+	} else if row := items[0].(map[string]any); row["id"] != work || row["state"] != "reconcile" || row["reason"] != "reconcile" || row["band"] != nil || row["continuation"] != background || row["attention_question"] != nil {
+		t.Errorf("technical Work lost its state or gained a human action: %v", row)
+	}
+	if count := review["operations"].(map[string]any)["reconcile"]; count != float64(1) {
+		t.Errorf("execution review count = %v, want 1", count)
+	}
+	runs := request(t, app, "GET", "/runs?reconcile=true", "", 200)["items"].([]any)
+	if len(runs) != 1 || runs[0].(map[string]any)["id"] != "R_review" {
+		t.Errorf("failed run missing from execution diagnostics: %v", runs)
+	}
+}
+
 func TestDeskKeepsForeignRunRecordsOutOfCurrentExecution(t *testing.T) {
 	handler, db := openApp(t, filepath.Join(t.TempDir(), "external.db"))
 	defer db.Close()

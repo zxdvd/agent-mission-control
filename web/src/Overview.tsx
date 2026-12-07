@@ -296,27 +296,29 @@ function HumanDelivery({ summary, scope, view, show }: { summary: ViewResult<Del
 function WorkFact({ item }: { item: WorkRow }) {
   const [baseLabel, color, icon] = workLabels[item.reason] ?? workLabels.unarranged
   const label = item.reason === 'unarranged' ? savedStatus(item) : baseLabel
-  const next: Record<string, string> = {
+  const statusDetails: Record<string, string> = {
     starting: '等待启动回报',
     manual: '正在手动推进',
     plan: '已承诺的计划条目',
     run: '等待本轮执行结果',
-    reconcile: '核对上轮执行与外部事实',
     queued_run: /automatic runtime is disabled|Herdr Core executable is unavailable|runtime profile is unsupported|harness executable is unavailable|harness path cannot be resolved/i.test(item.run_error || '')
       ? '待执行环境 · 请求已保留' : '执行请求已保留',
     pending: '已保留待处理输入',
     schedule: item.next_due_at ? timeText(item.next_due_at) + ' · 计划接续' : '已记录接续安排',
-    attention: '等待回复',
     external: '已绑定产物事件接续',
     unarranged: '',
   }
   const progress = recordLine(item.progress)
-  const action = item.next_step ? workNextStepText(item.next_step) : recordLine(item.continuation) || next[item.reason]
+  const action = recordLine(item.attention_question) || (item.next_step ? workNextStepText(item.next_step) : '')
+  const background = recordLine(item.continuation)
+  const statusDetail = statusDetails[item.reason]
   return <>
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
     <span className="home-work-next">
       {progress && <span className="desk-progress">{progress}</span>}
       {action && action !== progress && <span className="desk-next">下一步 · {action}</span>}
+      {!action && statusDetail && statusDetail !== progress && <span className="desk-next">{statusDetail}</span>}
+      {background && background !== progress && background !== action && background !== statusDetail && <span className="desk-next">{background}</span>}
     </span>
   </>
 }
@@ -362,7 +364,9 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
       {rows.map(row => {
         const { id, title, continuation, reason, evidence, next_step: step, progress } = row
         const fact = recordLine(progress)
-        const action = step ? workNextStepText(step) : recordLine(continuation)
+        const action = step ? workNextStepText(step) : ''
+        const background = recordLine(continuation)
+        const hasOriginalHandoff = step?.kind === 'merged' && background && step.merged + step.open + step.unknown + step.closed > 1
         return <li key={id} className="home-resume-row">
         <button type="button" className="home-resume-work" aria-current={overviewWorkID === id || undefined} onClick={() => open('work', id)}>
           <span className="grow"><span className="home-primary truncate" title={workDisplayName(recordLine(title), '工作事项')}>{workDisplayName(recordLine(title), '工作事项')}</span>
@@ -370,6 +374,7 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
             <span className="home-work-next">
               {fact && <span className="desk-progress">{fact}</span>}
               {action && action !== fact && <span className="desk-next">下一步 · {action}</span>}
+              {!hasOriginalHandoff && background && background !== fact && background !== action && <span className="desk-next">{background}</span>}
             </span>
           </span>
           <Icon name="chevron" size="sm" />
@@ -391,8 +396,8 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
           </span>
           <Icon name="chevron" size="sm" />
         </button>}
-        {step?.kind === 'merged' && continuation && step.merged + step.open + step.unknown + step.closed > 1 && <details className="home-resume-handoff">
-          <summary>查看原交接</summary><div>{recordLine(continuation)}</div>
+        {hasOriginalHandoff && <details className="home-resume-handoff">
+          <summary>查看原交接</summary><div>{background}</div>
         </details>}
         </li>
       })}

@@ -38,14 +38,29 @@ test('sidebar counts open records and marks unavailable SCM coverage as unknown'
 })
 
 test('Overview links to schedules and execution diagnostics without adding primary entries', async ({ page }) => {
-  await page.route('**/api/v1/overview/desk*', route => route.fulfill({ json: {
-    items: [{ id: 'W_reconcile_fixture', title: '待确认执行结果', state: 'reconcile', reason: 'reconcile', band: 'human' }],
-    counts: { current: 1, reconcile: 1 }, resume: [], focus: [], operations: { reconcile: 2 },
-  } }))
+  const question = '是否批准采用第二批样本？'
+  const background = '旧记录：上一次测量的延迟基线为 200ms。'
+  const decide = { id: 'W_decision_fixture', title: '等待决定', state: 'waiting', reason: 'attention', band: 'human', attention_question: question }
+  const technical = { id: 'W_reconcile_fixture', title: '内部执行核对', state: 'reconcile', reason: 'reconcile', continuation: background }
+  await page.route('**/api/v1/overview/desk*', route => {
+    const state = new URL(route.request().url()).searchParams.get('state')
+    return route.fulfill({ json: {
+      items: state === 'reconcile' ? [technical] : [decide],
+      counts: { current: 1, reconcile: 1 }, resume: [], focus: [], operations: { reconcile: 2 },
+    } })
+  })
   await page.goto('/#/overview')
   await connect(page)
   const main = page.getByRole('main')
-  await expect(main.getByRole('button', { name: '待核对 1', exact: true })).toBeVisible()
+  const work = main.getByRole('region', { name: '当前工作列表' })
+  await expect(work.getByRole('heading', { name: '需要我处理' })).toBeVisible()
+  await expect(work.getByRole('button', { name: /等待决定/ })).toContainText('下一步 · ' + question)
+  await expect(work.getByRole('button', { name: /内部执行核对/ })).toHaveCount(0)
+  await main.getByRole('button', { name: '待核对 1', exact: true }).click()
+  const technicalRow = work.getByRole('button', { name: /内部执行核对/ })
+  await expect(technicalRow).toContainText(background)
+  await expect(technicalRow).not.toContainText('下一步')
+  await expect(work.getByRole('heading', { name: '需要我处理' })).toHaveCount(0)
   const reconcile = main.getByRole('button', { name: '查看未核对执行记录（2）', exact: true })
   await expect(reconcile).toBeVisible()
   await reconcile.click()
