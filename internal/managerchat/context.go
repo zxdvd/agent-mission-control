@@ -30,6 +30,7 @@ const contextIDPattern = `(?:A|W|R|V)[_-][A-Za-z0-9][A-Za-z0-9_-]{0,95}`
 
 var contextLocators = regexp.MustCompile(`https?://[^\s\p{Z}<>"'，。！？；、）】]+|\b` + contextIDPattern + `\b`)
 var contextFullID = regexp.MustCompile(`^` + contextIDPattern + `$`)
+var shortWorkLinkID = regexp.MustCompile(`^W_[0-9a-f]{16}$`)
 
 // An explicit reference-only qualifier applies to the read, including any ID
 // or link in it. The operand remains available in facts and the action receipt.
@@ -116,6 +117,9 @@ func workspaceLinkReference(locator string) Reference {
 	}
 	route, _, _ := strings.Cut(strings.TrimPrefix(u.Fragment, "/"), "?")
 	parts := strings.Split(route, "/")
+	if len(parts) == 2 && parts[0] == "work" && shortWorkLinkID.MatchString(parts[1]) {
+		return Reference{Kind: "work", ID: parts[1]}
+	}
 	if len(parts) != 3 || !contextFullID.MatchString(parts[2]) || contextEntityKinds[parts[2][0]] != parts[1] {
 		return Reference{}
 	}

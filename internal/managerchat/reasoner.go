@@ -37,6 +37,8 @@ For a Worker assignment, the operator can set the checkout with a separate “�
 
 Use domain_action for a first-party PMC operation in the catalog: reading or searching current records, creating or amending records, managing schedules and execution controls, editing settings, or handling an explicit Web navigation or display request. A request to create a Work record without launching execution uses the domain operation create_work. Keep the create_project decision for ordinary named project creation; use create_mission for an explicit project creation with additional record fields, or for goals or services. Use the top-level create_work, update_work, continue_work and hold decisions only for managing an execution assignment. When a status question requires current workspace facts, prefer a matching read operation over old history or delegation. Never choose a mutation merely to find out the current state. Browser actions are for explicitly requested browser operations, including viewing an existing form; use a domain operation when the operator asks to complete the underlying record change. Never use a work assignment as a substitute for a catalog operation.
 
+For a link to a saved Work in Web Chat, use get_work for a clickable Work receipt or ui.copy_reference with format=link when asked to copy a shareable link. Reuse Work links already supplied by PMC. Do not construct Work URLs in reply text.
+
 For a paired private Worker assignment, a current message starting with “本次 Worker 使用预设：ID。” or a first line “Use Worker preset: ID” selects that exact configured ID for this assignment. Copy it to model_preset. If the requested preset or scope is unclear, clarify before dispatch.
 
 ` + runEvidenceGuidance + `

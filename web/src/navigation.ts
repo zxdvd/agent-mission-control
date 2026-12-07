@@ -153,12 +153,15 @@ export function readRoute(hash = window.location.hash): Route {
   const queryIndex = location.indexOf('?')
   const path = queryIndex === -1 ? location : location.slice(0, queryIndex)
   const query = new URLSearchParams(queryIndex === -1 ? '' : location.slice(queryIndex + 1))
-  const [pageName, secondSegment, thirdSegment] = path.split('/')
+  const [pageName, secondSegment, thirdSegment, extraSegment] = path.split('/')
   const page = isPage(pageName) ? pageName : 'overview'
 
   let kind = decode(secondSegment)
   let id = decode(thirdSegment)
-  if (kind && kind !== 'create' && !isDetailKind(kind)) {
+  if (pageName === 'work' && thirdSegment === undefined && /^W_[0-9a-f]{16}$/.test(kind)) {
+    id = kind
+    kind = 'work'
+  } else if (kind && kind !== 'create' && !isDetailKind(kind)) {
     restorePreviewFilter(page, kind, query)
     if (id.includes(':')) {
       const delimiter = id.indexOf(':')
@@ -169,7 +172,8 @@ export function readRoute(hash = window.location.hash): Route {
   const detailTab = query.get('detailTab')
   const tab = detailTab === 'verification' || detailTab === 'history' ? detailTab : undefined
   query.delete('detailTab')
-  const detail: Detail | undefined = isDetailKind(kind) && id ? { kind, id, tab } : undefined
+  const validWorkPath = kind !== 'work' || (extraSegment === undefined && !id.includes('/'))
+  const detail: Detail | undefined = validWorkPath && isDetailKind(kind) && id ? { kind, id, tab } : undefined
   const create = kind === 'create' && isCreateKind(id) ? id : undefined
   return { page, query, detail, create }
 }

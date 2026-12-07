@@ -159,6 +159,33 @@ func TestConversationFactsUsePersistedWorkCheckpointAndExactReferences(t *testin
 	}
 }
 
+func TestConversationResolvesAnAlreadySharedShortWorkLink(t *testing.T) {
+	db := conversationFactsDB(t)
+	id := platform.ID("W")
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO work_items(id,title,status,created_at,updated_at)
+		VALUES(?,'Shared Work','open','','')`, id); err != nil {
+		t.Fatal(err)
+	}
+	link := "https://pmc.example.invalid/#/work/" + id
+	for _, tc := range []struct {
+		suffix string
+		valid  bool
+	}{
+		{"", true},
+		{"?detailTab=verification", true},
+		{"/extra", false},
+		{"%2Fextra", false},
+	} {
+		focus, err := ResolveFocus(t.Context(), db, Request{Text: "Read " + link + tc.suffix}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.valid && (focus == nil || *focus != (Reference{Kind: "work", ID: id})) || !tc.valid && focus != nil {
+			t.Errorf("unexpected focus for link suffix %q: %+v", tc.suffix, focus)
+		}
+	}
+}
+
 func TestConversationFactsDistinguishCurrentNextStepFromAnEarlierHandoff(t *testing.T) {
 	db := conversationFactsDB(t)
 	ctx := t.Context()

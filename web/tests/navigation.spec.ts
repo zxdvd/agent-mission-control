@@ -96,6 +96,24 @@ test('the Overview Work evidence bookmark opens the original card on direct load
   await expectWorkEvidence()
 })
 
+test('an already shared short Work link opens the card and rejects path suffixes', async ({ page, request }) => {
+  const work = await record(request, 'work', { title: '分享链接原卡样本' })
+  const shortLink = `/#/work/${work.id}`
+  const drawer = page.getByRole('dialog', { name: '工作详情' })
+  const heading = drawer.getByRole('heading', { name: work.title, exact: true })
+  await page.goto(shortLink)
+  await connect(page)
+  await expect(heading).toBeVisible()
+  await page.reload()
+  await expect(heading).toBeVisible()
+
+  for (const invalid of [`${shortLink}/extra`, `${shortLink}%2Fextra`, `/#/work/work/${work.id}/extra`, `/#/work/work/${work.id}%2Fextra`]) {
+    await page.goto(invalid)
+    await expect(drawer).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: '工作事项', exact: true })).toBeVisible()
+  }
+})
+
 test('the Work Runs bookmark retains its tab and target kind on direct load and refresh', async ({ page, request }) => {
   const work = await record(request, 'work', { title: '执行记录筛选样本' })
   const workRun = await record(request, 'runs', { target_kind: 'work', target: work.id, prompt: '工作执行筛选样本' })
