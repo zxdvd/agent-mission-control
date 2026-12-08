@@ -482,6 +482,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       const projectID = turn.project_id
       const reference = turn.focus
       const followup = turn.manager_followup
+      const scheduledReview = turn.request_id?.startsWith('global-schedule/')
       const workerResultReply = turn.decision === 'reply' && turn.request_id?.startsWith('global-work-result/')
       const queryReceipt = turn.action?.status === 'completed' && ['list_artifacts', 'list_delivery', 'get_overview'].includes(turn.action.name)
       const receipt = turn.action && <ManagerActionReceipt
@@ -489,7 +490,12 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
         onOpenDetail={onOpenDetail} onConfirm={busy ? undefined : () => onConfirm(turn.id)} applyBrowserAction={applyBrowserAction}
         confirming={confirmation?.id === turn.id && !confirmation.error} error={confirmation?.id === turn.id ? confirmation.error : undefined} />
       return <article key={turn.id} aria-label={turn.text} className="manager-turn">
-        <div className="chat-msg user"><div className="chat-bubble operations-preserve"><span className="manager-speaker">你</span><div>{turn.text}</div></div></div>
+        <div className={scheduledReview ? 'chat-msg' : 'chat-msg user'}>
+          <div className="chat-bubble operations-preserve">
+            <span className="manager-speaker">{scheduledReview ? '系统 · 预约复查' : '你'}</span>
+            <div>{turn.text}</div>
+          </div>
+        </div>
         {turn.reply && <div className="chat-msg"><div className="avatar" aria-hidden="true">M</div>
           <div className="chat-bubble operations-preserve" aria-live={latest?.id === turn.id ? 'polite' : undefined}
             data-manager-unread-target={focus?.kind === 'clarify' || undefined} tabIndex={focus?.kind === 'clarify' ? -1 : undefined}

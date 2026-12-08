@@ -41,6 +41,35 @@ test('a normal chat reply is shared across the full and floating views and survi
   expect(posts).toBe(1)
 })
 
+test('a scheduled review is attributed to the system and links to its original Work', async ({ page, request }) => {
+  const title = '样例交接复查'
+  const work = await request.post('/api/v1/work', { headers, data: { title } })
+  expect(work.ok(), await work.text()).toBeTruthy()
+  const { id } = await work.json()
+  const text = `约定复查 Work ${id} 的时间已到。`
+  const reply = '复查已完成，样本记录一致。'
+  const due = '2026-12-08T09:00:00Z'
+  const answered = { state: 'answered', decision: 'reply', created_at: due, updated_at: due }
+  await connect(page, '/#/overview')
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [
+    { ...answered, id: 'MC_review_user', sequence: 1, request_id: 'global-schedule:human-fixture', text, reply: '已收到这条消息。' },
+    { ...answered, id: 'MC_review_due', sequence: 2, request_id: `global-schedule/schedule:S_fixture:1:${due}`, text, reply, focus: { kind: 'work', id } },
+  ] } }))
+  await page.goto('/#/manager')
+
+  const turns = page.getByRole('article', { name: text, exact: true })
+  const userTurn = turns.filter({ hasText: '已收到这条消息。' })
+  const review = turns.filter({ hasText: reply })
+  await expect(userTurn.locator('.chat-msg.user').getByText('你', { exact: true })).toBeVisible()
+  await expect(review.getByText('系统 · 预约复查', { exact: true })).toBeVisible()
+  await expect(review.locator('.chat-msg.user')).toHaveCount(0)
+  await expect(review.getByText(reply, { exact: true })).toBeVisible()
+
+  await review.getByRole('button', { name: '查看关联工作', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '工作详情' }).getByRole('heading', { name: title, exact: true })).toBeVisible()
+  await expect(page).toHaveURL(new RegExp('#/manager/work/' + id + '$'))
+})
+
 test('a reference read keeps later notes on the selected Work and an explicit switch changes the selection', async ({ page, browser, request }) => {
   const northMR = 'https://gitlab.example.invalid/north/paper/-/merge_requests/41'
   const southCR = 'https://gerrit.example.invalid/c/south/paper/+/73'
