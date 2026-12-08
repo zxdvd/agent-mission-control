@@ -129,25 +129,33 @@ func queueManagerResult(ctx context.Context, tx *sql.Tx, child Run, p Pending, f
 	if manual.Return == nil || manual.Return.Work != p.Target {
 		return nil
 	}
-	parent, native, err := manual.Return.destination(ctx, tx)
+	result := managerResult{managerReturn: *manual.Return, Input: p.ID, Child: child.ID, ChildAttempt: child.Attempt, Failure: failure}
+	return enqueueManagerResult(ctx, tx, result, "", 0, now)
+}
+
+func enqueueManagerResult(ctx context.Context, tx *sql.Tx, result managerResult, schedule string, revision int, now string) error {
+	parent, native, err := result.destination(ctx, tx)
 	if err != nil || native == "" {
 		return err
 	}
-	result := managerResult{managerReturn: *manual.Return, Native: native, Input: p.ID, Child: child.ID, ChildAttempt: child.Attempt, Failure: failure}
-	key := "manager-result:" + p.ID
+	result.Native = native
+	key := "manager-result:" + result.Input
 	d := parent.Dispatch
-	if failure == nil {
-		d.Prompt = fmt.Sprintf("Your delegated input %s was handled on Work %s. Read the checkpoint of Worker Run %s (attempt %d) and record the next step on that Work within the original assignment.", p.ID, p.Target, child.ID, child.Attempt)
-	} else {
+	switch {
+	case schedule != "":
+		d.Prompt = fmt.Sprintf("The linked merge wait on Work %s settled. Read the confirmed merge receipt on Run %s and decide whether to continue within the original assignment. The receipt confers no new authority.", result.Work, result.Child)
+	case result.Failure == nil:
+		d.Prompt = fmt.Sprintf("Your delegated input %s was handled on Work %s. Read the checkpoint of Worker Run %s (attempt %d) and record the next step on that Work within the original assignment.", result.Input, result.Work, result.Child, result.ChildAttempt)
+	default:
 		// An explicitly reconciled retry may later return a successful result for this input.
-		key += fmt.Sprintf(":failed:%s:%d", child.ID, child.Attempt)
-		d.Prompt = fmt.Sprintf("Worker Run %s (attempt %d) ended unsuccessfully while assigned input %s on Work %s. Review the failure receipt and decide the next step within the original assignment.", child.ID, child.Attempt, p.ID, p.Target)
+		key += fmt.Sprintf(":failed:%s:%d", result.Child, result.ChildAttempt)
+		d.Prompt = fmt.Sprintf("Worker Run %s (attempt %d) ended unsuccessfully while assigned input %s on Work %s. Review the failure receipt and decide the next step within the original assignment.", result.Child, result.ChildAttempt, result.Input, result.Work)
 	}
 	event, created, err := insertEvent(ctx, tx, key, managerResultInput, "", marshal(result), true, now)
 	if err != nil || !created {
 		return err
 	}
-	_, err = enqueue(ctx, tx, d, parent.scope, event, "", 0, "", now)
+	_, err = enqueue(ctx, tx, d, parent.scope, event, schedule, revision, "", now)
 	return err
 }
 
@@ -162,6 +170,12 @@ func validManagerResult(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, e
 	}
 	if result.Native == "" {
 		return false, nil
+	}
+	if p.schedule != "" {
+		var held bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runs WHERE scope=? AND manual_hold)", scopeFor("work", result.Work)).Scan(&held); err != nil || held {
+			return false, err
+		}
 	}
 	parent, native, err := result.destination(ctx, tx)
 	return native == result.Native && parent.scope == p.scope && parent.SessionID == p.SessionID && parent.ProjectID == p.ProjectID && parent.Target == p.Target, err

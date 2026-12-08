@@ -130,7 +130,7 @@ func annotateMergeFollowups(ctx context.Context, db queryer, schedules []Schedul
 	}
 	rows, err := db.QueryContext(ctx, `SELECT p.schedule_id,p.state,COALESCE(r.id,''),COALESCE(r.status,''),COALESCE(r.started_at,'')
         FROM pending_events p LEFT JOIN run_inputs i ON i.pending_id=p.id LEFT JOIN runs r ON r.id=i.run_id
-        WHERE p.schedule_id IN (SELECT value FROM json_each(?))`, marshal(ids))
+        WHERE p.target_kind='work' AND p.schedule_id IN (SELECT value FROM json_each(?))`, marshal(ids))
 	if err != nil {
 		return err
 	}

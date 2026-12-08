@@ -88,5 +88,9 @@ func TestScheduleAddWaitsForTheSelectedGitLabArtifact(t *testing.T) {
 		name: "wait for GitLab merge", method: "POST", path: "/api/v1/schedules",
 		args: []string{"schedule", "add", "--work", "W_release", "--when-gitlab-merged", "A_review"},
 		body: `{"target_kind":"work","target":"W_release","when_gitlab_merged":"A_review"}`,
+	}, {
+		name: "project Manager requests Gerrit merge receipt", method: "POST", path: "/api/v1/schedules",
+		args: []string{"schedule", "add", "--work", "W_release", "--when-gerrit-merged", "A_review", "--return-to-manager"},
+		body: `{"target_kind":"work","target":"W_release","when_gerrit_merged":"A_review","return_to_manager":true}`,
 	}})
 }

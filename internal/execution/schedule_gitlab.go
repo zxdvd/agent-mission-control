@@ -38,8 +38,9 @@ func prepareMergeWait(ctx context.Context, tx *sql.Tx, s *Schedule, c scheduleCh
 			allowed.WhenGitLabMerged = artifact
 		}
 		allowed.TargetKind, allowed.Target = c.TargetKind, c.Target
+		allowed.ReturnToManager, allowed.mergeReturn = c.ReturnToManager, c.mergeReturn
 		if c != allowed || c.TargetKind == nil || *c.TargetKind != "work" || c.Target == nil || artifact == nil {
-			return false, invalid("a merge wait accepts target_kind=work, target, " + field + " and optional request_id")
+			return false, invalid("a merge wait accepts target_kind=work, target, " + field + " and optional request_id or return_to_manager")
 		}
 		s.TargetKind, s.Target, s.Role = "work", strings.TrimSpace(*c.Target), "worker"
 		s.TimingKind, s.TimingSpec, s.Timezone = timing, strings.TrimSpace(*artifact), "UTC"
@@ -131,6 +132,9 @@ func prepareMergeWait(ctx context.Context, tx *sql.Tx, s *Schedule, c scheduleCh
 	}
 	kind := mergeWaitEvent(s.TimingKind, "_merge_armed")
 	payload := map[string]any{"work_id": s.Target, "artifact_id": s.TimingSpec, "schedule_id": s.ID, "baseline_at": proof.providerAt}
+	if c.mergeReturn != nil {
+		payload["manager_return"] = c.mergeReturn
+	}
 	if s.TimingKind == gerritMergeTiming {
 		payload["gerrit"] = proof.gerrit
 		payload["baseline_observed_at"] = proof.observedAt
@@ -216,6 +220,7 @@ func gitlabMergeDetail(ctx context.Context, q queryer, work, artifact string) (m
 }
 
 type mergeWaitArm struct {
+	Return             *managerReturn `json:"manager_return,omitempty"`
 	armedAt            string
 	BaselineAt         string             `json:"baseline_at"`
 	BaselineObservedAt string             `json:"baseline_observed_at"`

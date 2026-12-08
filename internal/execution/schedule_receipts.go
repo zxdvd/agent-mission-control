@@ -20,13 +20,24 @@ CREATE TABLE schedule_receipts (
 `
 
 func upsertSchedule(ctx context.Context, tx *sql.Tx, id string, change scheduleChange, now time.Time) (Schedule, error) {
+	if change.ReturnToManager {
+		if id != "" || change.TargetKind == nil || *change.TargetKind != "work" || change.Target == nil || (change.WhenGitLabMerged == nil && change.WhenGerritMerged == nil) {
+			return Schedule{}, invalid("return_to_manager requires a new linked Work merge wait")
+		}
+		ref, err := requestedReturn(ctx, tx, Dispatch{TargetKind: "work", Target: *change.Target, ReturnToManager: true}, change.modelAuthority)
+		if err != nil {
+			return Schedule{}, err
+		}
+		change.mergeReturn = ref
+	}
 	if change.RequestID == "" {
 		return changeSchedule(ctx, tx, id, change, now)
 	}
 	request, err := json.Marshal(struct {
 		ScheduleID string         `json:"schedule_id"`
 		Change     scheduleChange `json:"change"`
-	}{ScheduleID: id, Change: change})
+		ArmOwner   *managerReturn `json:"arm_owner,omitempty"`
+	}{ScheduleID: id, Change: change, ArmOwner: change.mergeReturn})
 	if err != nil {
 		return Schedule{}, err
 	}

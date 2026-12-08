@@ -35,6 +35,8 @@ type Schedule struct {
 }
 
 type scheduleChange struct {
+	ReturnToManager  bool `json:"return_to_manager,omitempty"`
+	mergeReturn      *managerReturn
 	ReviewBy         *string `json:"review_by,omitempty"`
 	TargetKind       *string `json:"target_kind"`
 	Target           *string `json:"target"`

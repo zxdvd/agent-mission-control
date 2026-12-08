@@ -20,6 +20,7 @@ func isMergeInput(kind string) bool {
 }
 
 type mergeReceipt struct {
+	manager                                     *managerReturn
 	artifact, uri, observed, merged, providerAt string
 	next, acceptance                            string
 	source                                      string
@@ -79,6 +80,7 @@ func readMergeReceipt(ctx context.Context, q queryer, pending, kind string, gerr
 		}
 		proof.source, proof.patchset = detail.mergeSource, detail.gerrit.Patchset
 	}
+	proof.manager = arm.Return
 	proof.merged, proof.providerAt, proof.observed = detail.mergedAt, detail.providerAt, detail.observedAt
 	return proof, true, nil
 }
@@ -126,6 +128,12 @@ func runMergeFollowup(ctx context.Context, tx *sql.Tx, input queuedInput, gerrit
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state='handled',updated_at=? WHERE id=?", ended, input.id); err != nil {
 		return err
+	}
+	if receipt.manager != nil && receipt.manager.Work == input.Target {
+		result := managerResult{managerReturn: *receipt.manager, Input: input.id, Child: id, ChildAttempt: 1}
+		if err := enqueueManagerResult(ctx, tx, result, input.schedule, input.revision, ended); err != nil {
+			return err
+		}
 	}
 	return platform.Activity(platform.WithActor(ctx, id), tx, "run.finished", id, summary)
 }

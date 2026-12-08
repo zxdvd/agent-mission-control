@@ -48,6 +48,7 @@ var executionCommands = []command{
 			field("keep-schedule-id", "Preserve this failed Manager's checkpoint schedule"), number("keep-schedule-revision", "Reviewed revision of the schedule to preserve")}},
 	{name: "schedule add", description: "Schedule timed execution or record a linked GitLab MR or Gerrit CR merge on its Work.", method: "POST", path: "/schedules", input: true,
 		options: append(append([]option{}, scheduleFields...),
+			toggle("return-to-manager", "Return the confirmed merge receipt to the project Manager registering this Work wait."),
 			field("when-gitlab-merged", "Wait for this exact, linked GitLab Artifact ID. Use with --work as the sole trigger, without execution options."),
 			field("when-gerrit-merged", "Wait for this exact, linked Gerrit CR Artifact ID. Use with --work as the sole trigger to save a read-only merge receipt.")),
 		example: "pmc schedule add --work W_123 --when-gitlab-merged A_456"},
