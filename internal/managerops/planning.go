@@ -38,6 +38,7 @@ func planningOperations() []Operation {
 		"status":      option("candidate", "committed", "deferred", "carried_over", "done"),
 		"focus_order": intField, "carryover_from": reference("plan_entry"),
 	})
+	groupPath := merge(recordPath("project"), "", map[string]Field{"groupID": required(stringField)})
 	entryPath := map[string]Field{"id": required(reference("plan")), "entryID": required(reference("plan_entry"))}
 	attentionEdit := merge(nil, "context recommendation impact answer reason", map[string]Field{
 		"target_type": stringField, "target_id": reference("$target_type"), "question": stringField,
@@ -58,6 +59,12 @@ func planningOperations() []Operation {
 			Body: payload(merge(missionEdit, "", map[string]Field{"title": required(stringField)}))},
 		{Name: "update_mission", Description: "Edit a project, goal or service, including status and project directory", Method: patch, Route: "/missions/{id}", Path: recordPath("mission"),
 			Body: payload(merge(missionEdit, "", map[string]Field{"expected_revision": revision}))},
+		{Name: "get_group_plan", Description: "Read the saved goal, scoped evidence and next steps for one project category by ID or exact unique name.", Method: get, Route: "/missions/{id}/work-groups/{groupID}/plan", Path: groupPath},
+		{Name: "save_group_plan", Description: "Save an explicitly requested project group plan or correction. Preserve other steps and evidence. No execution or delegation.", Method: put, Route: "/missions/{id}/work-groups/{groupID}/plan", Path: groupPath, Body: payload(map[string]Field{
+			"expected_revision": required(intField), "goal": required(stringField),
+			"steps":    required(array(object(map[string]Field{"work_id": required(reference("work")), "action": required(stringField), "owner": stringField}))),
+			"evidence": required(array(object(map[string]Field{"work_id": required(reference("work")), "scope": required(stringField), "update_id": stringField, "verification_id": stringField}))),
+		})},
 		{Name: "list_project_work_groups", Description: "Read a project's existing categories and the current location of each Work", Method: get,
 			Route: "/missions/{id}/work-groups", Path: recordPath("project")},
 		{Name: "create_project_work_group", Description: "Create one explicitly requested category in a project; parent_id is an existing top-level category ID", Method: post,

@@ -95,6 +95,7 @@ def deferred_decision(payload, session):
             "resume_stage_ids":[stage_id("web"), stage_id("alternate"), stage_id("private"), stage_id("unapproved")]}
 
 
+scripted_decisions = json.loads(os.environ.get("ACP_TEST_DECISIONS", "{}"))
 private_preset = os.environ.get("ACP_TEST_PRIVATE_PRESET")
 deferred = os.environ.get("ACP_TEST_DEFERRED_STAGES")
 model = {"id": "model", "currentValue": "native-default",
@@ -270,6 +271,8 @@ for line in sys.stdin:
                 with open(os.environ["ACP_TEST_LOG"] + ".error", "w") as saved:
                     traceback.print_exc(file=saved)
                 raise
+        if scripted_decisions:
+            decision = scripted_decisions[text]
         notice = {"sessionId": params["sessionId"], "update": {"sessionUpdate": "agent_message_chunk",
                   "content": {"type": "text", "text": json.dumps(decision)}}}
         print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": notice}), flush=True)

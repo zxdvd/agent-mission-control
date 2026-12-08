@@ -59,10 +59,22 @@ func (s store) listWorkGroups(w http.ResponseWriter, r *http.Request) {
 // ReadProjectWorkGroups returns the current layout of one project. The chat
 // uses a bounded sample; the project drawer requests the complete layout.
 func ReadProjectWorkGroups(ctx context.Context, q reader, project string, limit int) (map[string]any, error) {
-	groups, err := readRecords(ctx, q, `SELECT id,title,coalesce(parent_id,'') AS parent_id
+	groups, err := readRecords(ctx, q, `SELECT id,title,plan_json,plan_revision,coalesce(parent_id,'') AS parent_id
         FROM project_work_groups WHERE project_id=? ORDER BY title COLLATE NOCASE,id LIMIT ?`, project, limit)
 	if err != nil {
 		return nil, err
+	}
+	for _, g := range groups {
+		if g["plan_revision"].(int64) > 0 {
+			plan, err := unpackPlan(ctx, q, g)
+			if err != nil {
+				return nil, err
+			}
+			plan["revision"] = g["plan_revision"]
+			g["plan"] = plan
+		}
+		delete(g, "plan_json")
+		delete(g, "plan_revision")
 	}
 	work, err := readRecords(ctx, q, `SELECT w.id,w.title,w.status,w.phase,coalesce(m.group_id,'') AS group_id
         FROM work_items w LEFT JOIN work_group_memberships m ON m.work_id=w.id

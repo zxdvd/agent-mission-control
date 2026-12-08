@@ -24,6 +24,7 @@ type domainRecord struct {
 }
 
 var domainRecords = map[string]domainRecord{
+	"work_group":   {"project_work_groups", "title", "", "plan_revision"},
 	"project":      {"missions", "title", " AND kind='project'", "revision"},
 	"mission":      {"missions", "title", "", "revision"},
 	"plan":         {"plans", "title", "", "revision"},
@@ -80,6 +81,8 @@ func resolveScopedDomainReference(ctx context.Context, q factQueries, kind, valu
 		switch kind {
 		case "plan_entry":
 			condition += " AND plan_id=?"
+		case "work_group":
+			condition += " AND project_id=?"
 		case "work":
 			condition += " AND mission_id=?"
 		default:
@@ -247,6 +250,13 @@ func resolveOperation(ctx context.Context, q factQueries, operation managerops.O
 	var pathTarget, queryTarget ActionReference
 	if err := resolveMap(call.Path, operation.Path, &pathTarget); err != nil {
 		return call, refs, err
+	}
+	if operation.Name == "get_group_plan" || operation.Name == "save_group_plan" {
+		group, err := resolveScopedDomainReference(ctx, q, "work_group", call.Path["groupID"], pathTarget.ID)
+		if err != nil {
+			return call, refs, err
+		}
+		call.Path["groupID"] = group.ID
 	}
 	if err := resolveMap(call.Query, operation.Query, &queryTarget); err != nil {
 		return call, refs, err

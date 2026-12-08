@@ -100,3 +100,58 @@ test('Manager moves the original Work inside the selected project and can move i
   expect((await read(groupPath(project.id))).work[0]).toMatchObject({ id: item.id, group_id: minor.id })
   expect((await read('/runs?target_kind=work&target=' + item.id)).items).toHaveLength(0)
 })
+
+test('project group reads its saved plan, scoped evidence and original Work after refresh', async ({ page, request }) => {
+  const project = await post(request, '/missions', { kind: 'project', title: '工单规模验证试点' })
+  const groupsPath = '/missions/' + project.id + '/work-groups'
+  const planned = await post(request, groupsPath, { title: '规模与性能' })
+  const unplanned = await post(request, groupsPath, { title: '其他改进' })
+  const staging = await post(request, '/work', { mission_id: project.id, title: '浏览器回归原卡' })
+  const database = await post(request, '/work', { mission_id: project.id, title: '数据库验证原卡' })
+  const untouched = await post(request, '/work', { mission_id: project.id, title: '独立体验改进原卡' })
+  for (const [work, group] of [[staging, planned], [database, planned], [untouched, unplanned]]) {
+    const move = await request.patch('/api/v1/work/' + work.id + '/group', {
+      headers, data: { project_id: project.id, group_id: group.id, expected_group_id: '' },
+    })
+    expect(move.ok(), await move.text()).toBeTruthy()
+  }
+  const note = await post(request, '/updates', {
+    target_type: 'work', target_id: staging.id, kind: 'fact', summary: '目录重复读取返回 304，空闲期间无额外请求',
+  })
+  const save = await request.put('/api/v1' + groupsPath + '/' + planned.id + '/plan', {
+    headers,
+    data: {
+      expected_revision: 0,
+      goal: '验证十万条工单规模的可用性',
+      steps: [
+        { work_id: staging.id, action: '在五千条数据的 staging 做浏览器回归', owner: '前端值守' },
+        { work_id: database.id, action: '在隔离 PostgreSQL 做十万条定向验证' },
+      ],
+      evidence: [{ work_id: staging.id, update_id: note.id, scope: 'staging 浏览器 · 仅覆盖工作台目录请求' }],
+    },
+  })
+  expect(save.ok(), await save.text()).toBeTruthy()
+
+  const drawer = await openProject(page, project.id)
+  const branch = (title: string) => drawer.locator('details').filter({ has: page.locator('summary', { hasText: title }) })
+  const plan = branch(planned.title).getByRole('region', { name: '分组计划' })
+  await expect(plan.getByText('验证十万条工单规模的可用性')).toBeVisible()
+  await page.reload()
+  await expect(plan.getByText('验证十万条工单规模的可用性')).toBeVisible()
+  const originalEvidence = plan.getByRole('button', { name: note.summary, exact: true })
+  await expect(originalEvidence).toBeVisible()
+  await expect(plan.getByText('staging 浏览器 · 仅覆盖工作台目录请求')).toBeVisible()
+  await expect(plan.getByText('在五千条数据的 staging 做浏览器回归')).toBeVisible()
+  await expect(plan.getByText('前端值守')).toBeVisible()
+  await expect(plan.getByText('在隔离 PostgreSQL 做十万条定向验证')).toBeVisible()
+  await expect(plan.getByText('待明确')).toBeVisible()
+  await expect(branch(unplanned.title).getByText(untouched.title)).toBeVisible()
+  await expect(branch(unplanned.title).getByRole('region', { name: '分组计划' })).toHaveCount(0)
+  await originalEvidence.click()
+  await expect(page).toHaveURL(new RegExp('/update/' + note.id + '$'))
+  await expect(page.getByRole('heading', { name: note.summary, exact: true })).toBeVisible()
+  await page.goBack()
+  await plan.getByRole('button', { name: database.title, exact: true }).click()
+  await expect(page).toHaveURL(new RegExp('/work/' + database.id + '$'))
+  await expect(page.getByRole('heading', { name: database.title, exact: true })).toBeVisible()
+})

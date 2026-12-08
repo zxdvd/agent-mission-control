@@ -209,6 +209,10 @@ mkdir -m 0700 "$prefs" &&
 
 Compare the returned text and revision with `pmc-server preferences check --db "$db" --dir "$old"`, then switch the startup flag to the new directory and restart. Copying preserves both the Markdown and its revision. To roll back, point the flag at the original directory and restart. Later edits remain in the new directory. To turn preferences off, remove the flag and restart. Back up the preference directory separately from SQLite. Publications are keyed by the physical database path.
 
+## Project group plans
+
+Open an existing project and use its Manager chat to record or correct a named group's goal, evidence and next steps. A paired private chat can name the same project and group. Identify the original Works and the update or verification supporting each claim. The project drawer shows the saved plan next to its members, with links to the source records. An unspecified owner stays unassigned. Reading or correcting a plan leaves execution to a separately authorized request.
+
 ## Project follow-up drafts
 
 Open a project, choose **编辑项目 → 主动跟进 → 自动准备工作草稿**, and save. Or run `pmc project update PROJECT_ID --followup-mode draft`. Existing projects start with follow-up off. Enabling it covers existing and newly imported open Work in that project. The running server checks without an open browser. It submits at most one Work per project per minute to the configured Manager model, using the project goal and context, the Work text and its latest saved updates. Model usage follows the configured provider.

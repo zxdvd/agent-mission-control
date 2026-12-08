@@ -116,6 +116,8 @@ func Register(r chi.Router, db *sql.DB) {
 	r.Patch("/missions/{id}", s.patchMission)
 	r.Get("/missions/{id}/work-groups", s.listWorkGroups)
 	r.Post("/missions/{id}/work-groups", s.createWorkGroup)
+	r.Get("/missions/{id}/work-groups/{groupID}/plan", s.groupPlan)
+	r.Put("/missions/{id}/work-groups/{groupID}/plan", s.groupPlan)
 	r.Patch("/work/{id}/group", s.moveWorkGroup)
 	r.Get("/plans", s.listPlans)
 	r.Post("/plans", s.createPlan)

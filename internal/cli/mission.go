@@ -47,6 +47,8 @@ var attentionFields = []option{
 }
 
 var missionCommands = []command{
+	{name: "project group-plan", description: "Read the saved plan of a project group.", method: "GET", path: "/missions/{id}/work-groups/{groupID}/plan", args: "id groupID"},
+	{name: "project save-group-plan", description: "Save a complete project group plan with --input and its expected revision.", method: "PUT", path: "/missions/{id}/work-groups/{groupID}/plan", args: "id groupID", inputRequired: true},
 	{name: "project groups", description: "List project categories and their Work.", method: "GET", path: "/missions/{id}/work-groups", args: "id"},
 	{name: "project add-group", description: "Create a project category.", method: "POST", path: "/missions/{id}/work-groups", args: "id", input: true,
 		options: []option{field("title", "Category name"), field("parent-id", "Top-level category ID for a subcategory")}},

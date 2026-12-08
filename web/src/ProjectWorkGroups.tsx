@@ -2,7 +2,30 @@ import { useState, type ComponentType, type FormEvent } from 'react'
 import { api, State, useApp, useData, write, type Row } from './shared'
 import './project-work-groups.css'
 
-type Group = { id: string; parent_id: string; title: string }
+type PlanWork = { work_id: string; work_title: string }
+type GroupPlan = {
+  goal: string
+  evidence: (PlanWork & { scope: string; summary: string; update_id?: string; verification_id?: string;
+    recorded_scope?: string; environment?: string; verdict?: string; subject_revision?: string; base_revision?: string; superseded?: number })[]
+  steps: (PlanWork & { action: string; owner: string })[]
+  unavailable_refs: number
+}
+type Group = { id: string; parent_id: string; title: string; plan?: GroupPlan }
+
+function PlanSummary({ plan }: { plan: GroupPlan }) {
+  const { open } = useApp()
+  const original = (row: PlanWork) => <button type="button" className="link" onClick={() => open('work', row.work_id)}>{row.work_title}</button>
+  return <section aria-label="分组计划" className="project-group-plan">
+    <div><strong>目标</strong> {plan.goal}</div>
+    {plan.evidence.map((item, i) => <div key={i}><strong>已有证据</strong> {item.scope} · <button type="button" className="link"
+      onClick={() => item.update_id ? open('update', item.update_id) : open('verification', item.verification_id!)}>{item.summary || '查看原始记录'}</button>
+      {' '}{[item.environment, item.recorded_scope, item.subject_revision, item.base_revision && ('base ' + item.base_revision), item.verdict, item.superseded ? '已有更新记录' : ''].filter(Boolean).join(' · ')} · {original(item)}</div>)}
+    {!plan.evidence.length && <div className="muted">尚未引用证据</div>}
+    {plan.steps.map((step, i) => <div key={i}><strong>下一步</strong> {step.action} · {step.owner.trim() || '待明确'} · {original(step)}</div>)}
+    {!plan.steps.length && <div className="muted">下一步待明确</div>}
+    {plan.unavailable_refs > 0 && <div className="muted">部分引用已离开本组或失效，需核对计划。</div>}
+  </section>
+}
 type GroupedWork = { id: string; title: string; status: string; group_id: string }
 type ProjectGroups = { groups: Group[]; work: GroupedWork[] }
 
@@ -79,6 +102,7 @@ export function ProjectWorkGroups({ project, WorkLink }: { project: string; Work
     const count = (members.get(group.id)?.length ?? 0) + subs.reduce((n, sub) => n + (members.get(sub.id)?.length ?? 0), 0)
     return <details className="project-work-branch" key={group.id} open>
       <summary>{group.title} <span className="tiny muted">{count}</span></summary>
+      {group.plan && <PlanSummary plan={group.plan} />}
       {workRows(group.id)}
       {subs.map(branch)}
     </details>

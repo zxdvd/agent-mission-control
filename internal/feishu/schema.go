@@ -103,3 +103,6 @@ CREATE VIEW feishu_staged_manager_runs AS
 
 //go:embed deferred_delivery.sql
 var DeferredDeliveryMigration string
+
+//go:embed group_plan_digest.sql
+var GroupPlanDigestMigration string

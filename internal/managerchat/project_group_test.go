@@ -34,10 +34,7 @@ func TestManagerWorkGroupingUsesResolvedWorkAndDestination(t *testing.T) {
 			}
 			return managerchat.Decision{Kind: managerchat.DomainDecision, Operation: &call}, nil
 		}), ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts,
-	})
-	if _, err := db.Exec(mission.ProjectWorkGroupsMigration); err != nil {
-		t.Fatal(err)
-	}
+	}, mission.ProjectWorkGroupsMigration, mission.GroupPlanMigration)
 	domain := chi.NewRouter()
 	domain.Mount("/api/v1", router)
 	chat.UseDomainHandler(domain)

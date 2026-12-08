@@ -207,6 +207,7 @@ func TestProjectGroupRoundTripPreservesDraftEligibility(t *testing.T) {
 	draftWork(t, db, "M_draft", "W_unassigned")
 	draftExec(t, db, `UPDATE missions SET followup_mode='draft' WHERE id='M_draft'`)
 	draftExec(t, db, mission.ProjectWorkGroupsMigration)
+	draftExec(t, db, mission.GroupPlanMigration)
 	router := chi.NewRouter()
 	mission.Register(router, db)
 	call := func(method, path, body string, status int) string {

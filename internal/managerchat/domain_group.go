@@ -181,3 +181,67 @@ func groupProposalReceipt(current job, summary *domainSummaryInput, result json.
 	}
 	return missing
 }
+
+// Render the stored record for the original conversation, without another model call.
+func groupPlanReceipt(current job, raw json.RawMessage) string {
+	var plan struct {
+		Title, Goal string
+		Revision    int
+		Unavailable int `json:"unavailable_refs"`
+		Evidence    []struct {
+			Scope, Summary, Environment, Verdict string
+			RecordedScope                        string `json:"recorded_scope"`
+			SubjectRevision                      string `json:"subject_revision"`
+			BaseRevision                         string `json:"base_revision"`
+			UpdateID                             string `json:"update_id"`
+			VerificationID                       string `json:"verification_id"`
+			Superseded                           int
+			WorkID                               string `json:"work_id"`
+			WorkTitle                            string `json:"work_title"`
+		}
+		Steps []struct {
+			Action, Owner string
+			WorkID        string `json:"work_id"`
+			WorkTitle     string `json:"work_title"`
+		}
+	}
+	if json.Unmarshal(raw, &plan) != nil || plan.Title == "" {
+		return localizedDomain(current, "The plan could not be verified.", "无法核实主线计划。")
+	}
+	if plan.Revision == 0 {
+		return localizedDomain(current, "No plan has been saved for this group.", "这个分组还没有保存主线计划。")
+	}
+	lines := []string{domainDisplay(plan.Title, 240) + " · " + localizedDomain(current, "Goal: ", "目标：") + domainDisplay(plan.Goal, 800)}
+	workLink := func(title, id string) string { return receiptLink(title, "#/manager/work/"+id) }
+	for _, e := range plan.Evidence {
+		details := []string{}
+		for _, v := range []string{e.Scope, e.Environment, e.RecordedScope, e.SubjectRevision, e.Verdict} {
+			if v != "" {
+				details = append(details, domainDisplay(v, 300))
+			}
+		}
+		if e.BaseRevision != "" {
+			details = append(details, "base "+domainDisplay(e.BaseRevision, 120))
+		}
+		source := "#/manager/update/" + e.UpdateID
+		if e.VerificationID != "" {
+			source = "#/manager/verification/" + e.VerificationID
+		}
+		details = append(details, receiptLink(e.Summary, source))
+		if e.Superseded != 0 {
+			details = append(details, localizedDomain(current, "superseded", "已有更新记录"))
+		}
+		lines = append(lines, localizedDomain(current, "Evidence: ", "已有证据：")+strings.Join(details, " · ")+" · "+workLink(e.WorkTitle, e.WorkID))
+	}
+	for _, s := range plan.Steps {
+		owner := strings.TrimSpace(s.Owner)
+		if owner == "" {
+			owner = localizedDomain(current, "unassigned", "待明确")
+		}
+		lines = append(lines, localizedDomain(current, "Next: ", "下一步：")+domainDisplay(s.Action, 800)+" · "+domainDisplay(owner, 120)+" · "+workLink(s.WorkTitle, s.WorkID))
+	}
+	if plan.Unavailable > 0 {
+		lines = append(lines, localizedDomain(current, "Some references are no longer available in this group.", "部分引用已离开本组或失效，需核对计划。"))
+	}
+	return strings.Join(lines, "\n")
+}

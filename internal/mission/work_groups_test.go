@@ -73,7 +73,7 @@ func TestProjectWorkGroupUpgradeAndMovesPreserveOriginalRecords(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = platform.Open(path, append(schema, mission.ProjectWorkGroupsMigration)...)
+	db, err = platform.Open(path, append(schema, mission.ProjectWorkGroupsMigration, mission.GroupPlanMigration)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,5 +127,55 @@ func TestProjectWorkGroupUpgradeAndMovesPreserveOriginalRecords(t *testing.T) {
 	var memberships int
 	if err := db.QueryRow("SELECT count(*) FROM work_group_memberships").Scan(&memberships); err != nil || memberships != 0 {
 		t.Fatalf("old membership crossed projects: %d %v", memberships, err)
+	}
+}
+
+func TestGroupPlanKeepsEvidenceOnItsWork(t *testing.T) {
+	db, err := platform.Open(filepath.Join(t.TempDir(), "plans.db"), ledger.Migration, mission.Migration, mission.ProjectDefaultCWDMigration, mission.ProjectWorkGroupsMigration, mission.GroupPlanMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	request := missionClient(t, db)
+	project := request("POST", "/missions", `{"kind":"project","title":"容量"}`, 201)["id"].(string)
+	groups := "/missions/" + project + "/work-groups"
+	group := request("POST", groups, `{"title":"性能"}`, 201)["id"].(string)
+	for _, id := range []string{"W_a", "W_b"} {
+		if _, err := db.Exec("INSERT INTO work_items(id,mission_id,title,status,created_at,updated_at) VALUES(?,?,?,'open','old','old')", id, project, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request("PATCH", "/work/W_a/group", payload(t, record{"group_id": group}), 200)
+	update := request("POST", "/updates", `{"target_type":"work","target_id":"W_a","kind":"result","summary":"目录返回 304"}`, 201)["id"]
+	url := groups + "/" + group + "/plan"
+	request("GET", url, "", 200)
+	body := record{"expected_revision": 0, "goal": "容量目标", "steps": []record{{"work_id": "W_a", "action": "回归"}}, "evidence": []record{{"work_id": "W_a", "update_id": update, "scope": "staging 目录"}}}
+	// Only the targeted staging check supports the recorded verdict.
+	if _, err := db.Exec(`INSERT INTO verifications(id,kind,verdict,summary,environment,scope,observed_at,created_at) VALUES('V_a','acceptance','passed','页面回归','staging','目录','now','now');
+ INSERT INTO verification_targets(verification_id,target_kind,target_id) VALUES('V_a','work','W_a')`); err != nil {
+		t.Fatal(err)
+	}
+	body["evidence"] = append(body["evidence"].([]record), record{"work_id": "W_a", "verification_id": "V_a", "scope": "浏览器回归"})
+	request("PUT", url, payload(t, body), 200)
+	request("PUT", url, payload(t, body), 409)
+	body["expected_revision"] = 1
+	body["steps"] = []record{{"work_id": "W_b", "action": "越界"}}
+	request("PUT", url, payload(t, body), 400)
+	read := request("GET", url, "", 200)
+	if read["revision"] != float64(1) || read["evidence"].([]any)[0].(map[string]any)["summary"] != "目录返回 304" {
+		t.Fatalf("unexpected plan %v", read)
+	}
+	source := read["evidence"].([]any)[1].(map[string]any)
+	if source["environment"] != "staging" || source["recorded_scope"] != "目录" || source["verdict"] != "passed" {
+		t.Fatal(source)
+	}
+	foreign := request("POST", "/updates", `{"target_type":"work","target_id":"W_b","kind":"result","summary":"另一个范围"}`, 201)["id"]
+	body["steps"] = []record{}
+	body["evidence"] = []record{{"work_id": "W_a", "update_id": foreign, "scope": "目录"}}
+	request("PUT", url, payload(t, body), 400)
+	request("PATCH", "/work/W_a/group", `{"path":[]}`, 200)
+	read = request("GET", url, "", 200)
+	if len(read["steps"].([]any)) != 0 || len(read["evidence"].([]any)) != 0 {
+		t.Fatalf("removed Work still visible: %v", read)
 	}
 }

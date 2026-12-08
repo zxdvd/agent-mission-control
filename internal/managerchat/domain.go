@@ -444,6 +444,11 @@ func (s *Service) executeDomain(ctx context.Context, current job, operation mana
 			action.Continuation = domainContinuation(operation, summary.Call, result)
 		}
 	}
+	// The project owns the saved plan. A later correction from private chat
+	// can read its current revision even without a browser selection.
+	if summary != nil && (operation.Name == "get_group_plan" || operation.Name == "save_group_plan") {
+		current.focus = &Reference{Kind: "project", ID: summary.Call.Path["id"]}
+	}
 	reply := summarizeDomain(current, action, operation, result, response.truncated)
 	if s.config.GlobalACP && current.Request.DetailWorkID == "" && operation.Name == "get_overview" && !response.truncated {
 		reply = s.overviewReceipt(workCtx, current, result)

@@ -280,7 +280,7 @@ func collectDomainResultReferences(operation managerops.Operation, data json.Raw
 }
 
 func domainResponseKind(route string) string {
-	if route == "/missions/{id}/work-groups" {
+	if strings.HasPrefix(route, "/missions/{id}/work-groups") {
 		return "" // Categories have no standalone mission detail.
 	}
 	switch strings.Split(strings.TrimPrefix(route, "/"), "/")[0] {
@@ -333,6 +333,8 @@ func summarizeDomain(current job, action ActionReceipt, operation managerops.Ope
 		intro = localizedDomain(current, "Here’s the current PMC result.", "以下是 PMC 的当前查询结果。")
 	}
 	switch operation.Name {
+	case "get_group_plan", "save_group_plan":
+		return groupPlanReceipt(current, data)
 	case "get_work":
 		var work struct{ ID, Title, Outcome string }
 		if json.Unmarshal(data, &work) == nil && work.ID != "" {

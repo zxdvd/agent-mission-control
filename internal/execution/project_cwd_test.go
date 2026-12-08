@@ -107,7 +107,7 @@ func TestWorkRunUsesOwningProjectDefaultCWD(t *testing.T) {
 // queued input so the original Run and its receipts are the only persisted ones.
 func TestProjectGroupRoundTripPreservesExecutedWork(t *testing.T) {
 	db, router, root := projectCWDRouter(t)
-	if _, err := db.Exec(mission.ProjectWorkGroupsMigration); err != nil {
+	if _, err := db.Exec(mission.ProjectWorkGroupsMigration + mission.GroupPlanMigration); err != nil {
 		t.Fatal(err)
 	}
 	call := func(method, path string, body map[string]any, status int) map[string]any {

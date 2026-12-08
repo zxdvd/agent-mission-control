@@ -7,3 +7,4 @@
 .project-work-groups form { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding-block: .4rem; }
 .project-work-row form { grid-column: 1 / -1; }
 .project-work-groups label, .project-work-groups select, .project-work-groups input { max-width: 100%; }
+.project-group-plan { padding: .45rem .65rem; border-inline-start: 2px solid var(--line); display: grid; gap: .3rem; overflow-wrap: anywhere; }
