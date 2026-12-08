@@ -70,15 +70,24 @@ const conversationReply = `CASE WHEN t.display_reply<>'' AND (t.decision='clarif
 const turnPrefix = `SELECT t.sequence,t.attempt,t.id,t.request_id,t.text,t.state,` + conversationReply + ","
 const turnFields = turnPrefix + "''" + turnSuffix
 const detailDisplayFields = turnPrefix + "t.display_reply" + turnSuffix
+
+// A single domain dispatch uses the originating turn ID as its dispatch request ID.
+// Reading that receipt also links previously answered Web messages.
 const turnSuffix = `,t.decision,
-    t.disposition,t.focus_json,t.error_code,t.error_message,COALESCE(p.id,''),COALESCE(p.title,''),t.work_id,t.run_id,t.blocking_run_id,
+    t.disposition,t.focus_json,t.error_code,t.error_message,COALESCE(p.id,''),COALESCE(p.title,''),t.work_id,COALESCE(r.id,t.run_id),t.blocking_run_id,
     COALESCE(w.title,''),COALESCE(w.status,''),COALESCE(r.status,''),
     CASE WHEN json_valid(r.checkpoint) THEN COALESCE(json_extract(r.checkpoint,'$.summary'),'') ELSE '' END,
     COALESCE(r.error,''),COALESCE(r.needs_review,0),t.created_at,t.updated_at,COALESCE(d.action_json,''),
     d.state='pending' AND d.consumed_by IS NULL
     FROM manager_chat_turns t LEFT JOIN missions p ON p.id=t.project_id AND p.kind='project'
-    LEFT JOIN work_items w ON w.id=t.work_id LEFT JOIN runs r ON r.id=t.run_id
-    LEFT JOIN manager_chat_domain_receipts d ON d.turn_id=t.id AND d.state<>'executing'`
+    LEFT JOIN work_items w ON w.id=t.work_id
+    LEFT JOIN manager_chat_domain_receipts d ON d.turn_id=t.id AND d.state<>'executing'
+    LEFT JOIN runs r ON r.id=CASE WHEN t.run_id<>'' THEN t.run_id
+        WHEN d.state='finished' AND json_extract(d.action_json,'$.name')='create_run'
+          AND json_extract(d.action_json,'$.status')='completed'
+          AND json_extract(t.request_json,'$.origin')='web' AND ` + detailWorkSQL + `=''
+        THEN (SELECT run_id FROM dispatch_requests WHERE request_id=t.id) END
+        AND (t.run_id<>'' OR (r.target_kind='manager' AND r.project_id<>''))`
 
 func scanTurn(row scanner) (Turn, error) {
 	var turn Turn

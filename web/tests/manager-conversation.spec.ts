@@ -828,3 +828,22 @@ test('a deferred Worker result opens its original Work from the original Web req
   await origin.getByRole('button', { name: '查看原工作' }).click()
   await expect(page.getByRole('heading', { name: '核对两份清单', exact: true }).first()).toBeVisible()
 })
+
+test('project Manager results remain readable on the originating messages without a Work', async ({ page }) => {
+  const base = { state: 'answered', decision: 'domain_action', reply: '已接受执行请求', action: { name: 'create_run', status: 'completed' },
+    created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:01Z' }
+  const failed = { ...base, id: 'MC_first', sequence: 1, text: '核对样本项目', run_id: 'R_failed', run_status: 'failed',
+    run_error: 'DSH 返回错误码 FIXTURE_ADAPTER_ERROR (exit 1)' }
+  const success = { ...base, id: 'MC_second', sequence: 2, text: '核对另一组样本', run_id: 'R_done', run_status: 'finished',
+    run_summary: '七条样本记录一致。' }
+  // Two accepted requests can point to the same project Manager execution.
+  const follow = { ...failed, id: 'MC_follow', sequence: 3, text: '请保持只读' }
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [failed, success, follow] } }))
+  await connect(page)
+  const first = page.getByRole('article', { name: failed.text }).getByRole('region', { name: '关联执行', exact: true })
+  await expect(first.getByRole('alert')).toHaveText(failed.run_error)
+  await expect(first.getByRole('button', { name: '查看执行' })).toBeVisible()
+  const second = page.getByRole('article', { name: success.text })
+  await expect(second.getByText(success.run_summary, { exact: true })).toBeVisible()
+  await expect(second.getByRole('button', { name: '查看工作' })).toHaveCount(0)
+})

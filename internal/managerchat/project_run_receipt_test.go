@@ -1,0 +1,99 @@
+package managerchat_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
+)
+
+func TestWebProjectManagerReceiptShowsTheAcceptedRun(t *testing.T) {
+	const dispatch = `{"role":"manager","project_id":"Samples","prompt":"Verify saved measurements"}`
+	for _, outcome := range []string{"finished", "failed"} {
+		t.Run(outcome, func(t *testing.T) {
+			db, chat, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), managerchat.Config{
+				Reasoner: reasonerFunc(func(_ context.Context, input managerchat.ReasoningInput) (managerchat.Decision, error) {
+					if input.Message.Text == "Queue both checks" {
+						return domainDecision("batch_create_runs", nil, nil, "["+dispatch+","+dispatch+"]"), nil
+					}
+					return domainDecision("create_run", nil, nil, dispatch), nil
+				}),
+			})
+			chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
+			root, start := chatWorkerFixture(t, db)
+			installDelegatingDSH(t, root)
+			if outcome == "failed" {
+				hc := filepath.Join(root, "hc-exit")
+				if err := os.WriteFile(hc, []byte(`#!/bin/sh
+if [ "$1" = get ] && [ -f "$CHAT_FIXTURE_DIR/fail-$3" ]; then
+  printf '{"address":"%s","state":"finished","exit_code":1}\n' "$3"
+else
+  exec "$CHAT_FIXTURE_DIR/hc" "$@"
+fi
+`), 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PMC_HC_BIN", hc)
+				if err := os.WriteFile(filepath.Join(root, "dsh"), []byte(`#!/bin/sh
+printf '%s' "$PMC_EXECUTION_CONTEXT" > "$CHAT_FIXTURE_DIR/token-$CHAT_FIXTURE_RUN"
+echo '{"type":"session","sessionId":"sample-session"}'
+echo '{"type":"final","sessionId":"sample-session","reason":{"kind":"error","error":{"code":"FIXTURE_ADAPTER_ERROR"}}}'
+`), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			chatRequest(t, router, "POST", "/missions", `{"kind":"project","title":"Samples"}`, 201, nil)
+			stop := runningChat(t, chat)
+			turn := waitTurn(t, router, sendTurn(t, router, "check-samples", "Verify saved measurements").ID, "answered")
+			if turn.RunID == "" || turn.RunStatus != "queued" || turn.WorkID != "" {
+				t.Fatalf("missing queued project receipt: %+v", turn)
+			}
+			batch := waitTurn(t, router, sendTurn(t, router, "batch", "Queue both checks").ID, "answered")
+			if batch.Action == nil || batch.Action.Status != "completed" || batch.RunID != "" {
+				t.Fatalf("expected a batch receipt without a single Run: %+v", batch)
+			}
+			stop()
+			start()
+			token := waitChatToken(t, root, router, turn.RunID)
+			getTurn := func() managerchat.Turn {
+				var got managerchat.Turn
+				chatRequest(t, router, "GET", "/manager/chat/messages/"+turn.ID, "", 200, &got)
+				return got
+			}
+			if got := getTurn(); got.RunStatus != "running" {
+				t.Fatalf("missing live status: %+v", got)
+			}
+			const summary = "Seven sample records matched."
+			marker := "fail"
+			if outcome == "finished" {
+				actionJSON(t, router, "POST", "/checkpoint", fmt.Sprintf(`{"summary":%q}`, summary), token, 200)
+				marker = "natural"
+			}
+			fixtureMarker(t, root, marker+"-t-"+strings.ToLower(turn.RunID))
+			waitAction(t, func() bool { return getTurn().RunStatus == outcome })
+			var h page
+			chatRequest(t, router, "GET", "/manager/chat", "", 200, &h)
+			for _, got := range h.Items {
+				if got.ID != turn.ID {
+					continue
+				}
+				if got.RunID != turn.RunID || got.RunStatus != outcome || got.State != "answered" {
+					t.Fatalf("wrong original receipt: %+v", got)
+				}
+				if outcome == "finished" && got.RunSummary != summary {
+					t.Fatalf("missing result: %+v", got)
+				}
+				if outcome == "failed" && got.RunError != "DSH 返回错误码 FIXTURE_ADAPTER_ERROR (exit 1)" {
+					t.Fatalf("missing failure: %+v", got)
+				}
+				return
+			}
+			t.Fatal("original message missing from conversation")
+		})
+	}
+}

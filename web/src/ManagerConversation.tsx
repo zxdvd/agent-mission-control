@@ -336,6 +336,10 @@ function taskCards(turns: ManagerTurn[]) {
   const anchors = new Map<string, string>()
   for (const turn of turns) {
     if (!turn.work_id && !turn.run_id && turn.state !== 'dispatched') continue
+    if (!turn.work_id && turn.run_id && turn.action?.name === 'create_run') {
+      cards.set(turn.id, turn)
+      continue
+    }
     const task = turn.work_id || turn.run_id || turn.id
     const anchor = anchors.get(task)
     const previous = anchor ? cards.get(anchor) : undefined
@@ -467,6 +471,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
     {turns.map(turn => {
       const selected = destination.data?.turn.id === turn.id ? selection?.item : undefined
       const card = cards.get(turn.id)
+      const cardTitle = card?.work_title || (card?.run_id && !card.work_id ? '关联执行' : '关联工作')
       const readable = noticeMatches(unread.item, turn, card) ? unread.item : undefined
       const focus = noticeMatches(selected, turn, card) ? selected : undefined
       const result = focus ? undefined : matchingRun(selected, destination.data?.run)
@@ -513,11 +518,11 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
           </div>
         </section>}
         {queryReceipt ? <details><summary>查看查询回执</summary>{receipt}</details> : receipt}
-        {card && (!result || card.run_id !== result.id) && <section className="panel manager-task" aria-label={card.work_title || '关联工作'}
+        {card && (!result || card.run_id !== result.id) && <section className="panel manager-task" aria-label={cardTitle}
           data-manager-unread-target={Boolean(focus?.object_id && focus.object_id === card.run_id) || undefined}
           tabIndex={focus?.object_id && focus.object_id === card.run_id ? -1 : undefined}
           data-manager-readable-notice={Boolean(readable?.object_id && readable.object_id === card.run_id) || undefined}>
-          <div className="row operations-targets"><strong>{card.work_title || '关联工作'}</strong>
+          <div className="row operations-targets"><strong>{cardTitle}</strong>
             {card.work_id && head.data?.current_work_id === card.work_id && <Tag>最近关联</Tag>}
           </div>
           <div className="row operations-targets">
