@@ -75,6 +75,16 @@ func (s *Service) preflightDomain(ctx context.Context, current job) (bool, error
 	if err != nil {
 		return true, err
 	}
+	if pending.Call.Name == projectChangeAction {
+		if current.Request.origin != "web" || current.Request.ConfirmTurnID != confirmation {
+			return true, s.rejectDomain(ctx, current, pending.Action, "Use the confirmation on the original Web receipt.", "请使用原 Web 回执上的确认操作。", "")
+		}
+		var change projectChange
+		if err := json.Unmarshal(pending.Call.Body, &change); err != nil {
+			return true, err
+		}
+		return true, s.confirmProjectChange(ctx, current, change, confirmation)
+	}
 	if dismiss {
 		return true, s.rejectDomain(ctx, current, pending.Action, "Cancelled the proposed operation.", "已取消这项待确认操作。", confirmation)
 	}

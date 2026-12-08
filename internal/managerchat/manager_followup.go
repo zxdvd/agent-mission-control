@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 )
 
 type managerFollowup struct {
@@ -38,6 +40,12 @@ func attachManagerFollowup(ctx context.Context, tx *sql.Tx, turn *Turn) error {
 			return err
 		}
 		turn.RunID, turn.RunStatus, turn.RunSummary, turn.RunError, turn.RunNeedsReview = accepted.RunID, accepted.RunStatus, accepted.RunSummary, accepted.RunError, accepted.RunNeedsReview
+		grant, err := execution.WebProjectDelegation(ctx, tx, originID)
+		if err == nil {
+			turn.ProjectDelegation = &grant
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 	} else if turn.Action.Status != "completed" {
 		return nil
 	}

@@ -961,9 +961,10 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
     }
   }
 
-  async function confirm(id: string) {
-    if (busy || confirmed.has(id)) return
-    const body = { text: '确认执行已预览的操作。', confirm_turn_id: id }
+  async function confirm(id: string, stop?: ManagerTurn['project_delegation']) {
+    if (busy || (!stop && confirmed.has(id))) return
+    const body = stop ? { text: '停止此回执对应的持续委托。', confirm_turn_id: stop.accepted_turn, project_id: stop.project_id,
+      stop_delegation_revision: stop.revision } : { text: '确认执行已预览的操作。', confirm_turn_id: id }
     const payload = JSON.stringify(body)
     const request = attempts.current.get(payload) ?? requestID()
     attempts.current.set(payload, request)
@@ -975,7 +976,11 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
       localRequests.current.add(request)
       history.record(turn)
       attempts.current.delete(payload)
-      setConfirmed(previous => new Set(previous).add(id))
+      if (stop) {
+        const source = await api<ManagerTurn>(`${managerMessagesPath}/${encodeURIComponent(id)}`)
+        if (authRevision !== activeAuth.current) return
+        history.record(source)
+      } else setConfirmed(previous => new Set(previous).add(id))
       setConfirmation(undefined)
       setSubmissionRevision(count => count + 1)
     } catch (cause) {

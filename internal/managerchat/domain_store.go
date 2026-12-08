@@ -121,52 +121,56 @@ func (s *Service) interruptedDomain(ctx context.Context, current job) (*ActionRe
 
 func (s *Service) finishDomain(ctx context.Context, current job, action ActionReceipt, reply string, pending *pendingDomainAction, discard string) error {
 	_, err := transaction(ctx, s.db, nil, func(tx *sql.Tx) (struct{}, error) {
-		if err := requireThinking(ctx, tx, current); err != nil {
-			return struct{}{}, err
-		}
-		if discard != "" {
-			result, err := tx.ExecContext(ctx, `UPDATE manager_chat_domain_receipts SET consumed_by=?,call_json='',version_json=''
-				WHERE turn_id=? AND state='pending' AND consumed_by IS NULL`, current.TurnID, discard)
-			if err != nil {
-				return struct{}{}, err
-			}
-			if count, err := result.RowsAffected(); err != nil || count != 1 {
-				return struct{}{}, errors.Join(err, sql.ErrNoRows)
-			}
-		}
-		state, call, versions := "finished", "", ""
-		if pending != nil {
-			state = "pending"
-			encodedCall, err := json.Marshal(pending.Call)
-			if err != nil {
-				return struct{}{}, err
-			}
-			encodedVersions, err := json.Marshal(pending.Versions)
-			if err != nil {
-				return struct{}{}, err
-			}
-			call, versions = string(encodedCall), string(encodedVersions)
-		}
-		encoded, err := json.Marshal(action)
-		if err != nil {
-			return struct{}{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO manager_chat_domain_receipts(turn_id,state,call_json,version_json,action_json)
-			VALUES (?,?,?,?,?) ON CONFLICT(turn_id) DO UPDATE SET state=excluded.state,action_json=excluded.action_json`,
-			current.TurnID, state, call, versions, string(encoded)); err != nil {
-			return struct{}{}, err
-		}
-		var focus string
-		if current.focus != nil {
-			encoded, err := json.Marshal(current.focus)
-			if err != nil {
-				return struct{}{}, err
-			}
-			focus = string(encoded)
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state='answered',decision=?,reply=?,focus_json=?,updated_at=? WHERE id=?`,
-			DomainDecision, reply, focus, now(), current.TurnID)
-		return struct{}{}, err
+		return struct{}{}, finishDomainTx(ctx, tx, current, action, reply, pending, discard)
 	})
+	return err
+}
+
+func finishDomainTx(ctx context.Context, tx *sql.Tx, current job, action ActionReceipt, reply string, pending *pendingDomainAction, discard string) error {
+	if err := requireThinking(ctx, tx, current); err != nil {
+		return err
+	}
+	if discard != "" {
+		result, err := tx.ExecContext(ctx, `UPDATE manager_chat_domain_receipts SET consumed_by=?,call_json='',version_json=''
+				WHERE turn_id=? AND state='pending' AND consumed_by IS NULL`, current.TurnID, discard)
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			return errors.Join(err, sql.ErrNoRows)
+		}
+	}
+	state, call, versions := "finished", "", ""
+	if pending != nil {
+		state = "pending"
+		encodedCall, err := json.Marshal(pending.Call)
+		if err != nil {
+			return err
+		}
+		encodedVersions, err := json.Marshal(pending.Versions)
+		if err != nil {
+			return err
+		}
+		call, versions = string(encodedCall), string(encodedVersions)
+	}
+	encoded, err := json.Marshal(action)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO manager_chat_domain_receipts(turn_id,state,call_json,version_json,action_json)
+			VALUES (?,?,?,?,?) ON CONFLICT(turn_id) DO UPDATE SET state=excluded.state,action_json=excluded.action_json`,
+		current.TurnID, state, call, versions, string(encoded)); err != nil {
+		return err
+	}
+	var focus string
+	if current.focus != nil {
+		encoded, err := json.Marshal(current.focus)
+		if err != nil {
+			return err
+		}
+		focus = string(encoded)
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state='answered',decision=?,reply=?,focus_json=?,updated_at=? WHERE id=?`,
+		DomainDecision, reply, focus, now(), current.TurnID)
 	return err
 }

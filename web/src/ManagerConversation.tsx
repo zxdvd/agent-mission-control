@@ -32,6 +32,7 @@ export type ManagerTurn = {
   run_id?: string
   run_status?: string
   deferred_results?: {work_id: string; run_id: string; summary: string}[]
+  project_delegation?: { accepted_turn: string; project_id: string; revision: number; active: boolean }
   manager_followup?: { work_id: string; work_title: string; run_id: string; update_id?: string; summary: string }
   run_summary?: string
   run_error?: string
@@ -398,7 +399,7 @@ function WorkerResultText({ value }: { value: string }) {
 export function ManagerHistory({ history, floating, submissionRevision, onOpenDetail, onConfirm, confirmation, confirmed, busy, applyBrowserAction }: {
   history: ReturnType<typeof useManagerConversation>; floating: boolean; submissionRevision: number
   onOpenDetail(kind: ManagerDetailKind, id: string): void
-  onConfirm(id: string): void; confirmation?: { id: string; error?: string }; confirmed: ReadonlySet<string>; busy: boolean
+  onConfirm(id: string, stop?: ManagerTurn['project_delegation']): void; confirmation?: { id: string; error?: string }; confirmed: ReadonlySet<string>; busy: boolean
   applyBrowserAction(action: BrowserAction): void
 }) {
   const panel = useRef<HTMLDivElement>(null)
@@ -527,6 +528,13 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
           </div>
         </section>}
         {queryReceipt ? <details><summary>查看查询回执</summary>{receipt}</details> : receipt}
+        {turn.project_delegation && <div className="row operations-targets">
+          <span>{turn.project_delegation.active ? '持续委托有效' : '持续委托已停止'}</span>
+          {turn.project_delegation.active && <button className="btn small" type="button" disabled={busy}
+            onClick={() => {
+              if (window.confirm('停止这项持续委托并撤回其排队安排？')) onConfirm(turn.id, turn.project_delegation)
+            }}>停止持续委托</button>}
+        </div>}
         {card && (!result || card.run_id !== result.id) && <section className="panel manager-task" aria-label={cardTitle}
           data-manager-unread-target={Boolean(focus?.object_id && focus.object_id === card.run_id) || undefined}
           tabIndex={focus?.object_id && focus.object_id === card.run_id ? -1 : undefined}

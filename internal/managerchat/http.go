@@ -123,6 +123,9 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateRequest(request Request) error {
+	if request.StopDelegationRevision != 0 && (request.StopDelegationRevision < 1 || request.ConfirmTurnID == "" || request.ProjectID == "" || request.DetailWorkID != "" || request.ReplyToTurn != "") {
+		return errors.New("Stopping a delegation requires its Web acceptance, project and current revision.")
+	}
 	if request.RequirePriorSession && (request.DetailWorkID == "" || !request.AllowDispatch) {
 		return errors.New("Requiring a prior Session needs an authorized Work detail dispatch.")
 	}

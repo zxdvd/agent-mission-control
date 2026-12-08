@@ -219,7 +219,7 @@ In the global Web Manager conversation, identify the project, goal, allowed acti
 
 A delegated Worker result or registered linked merge returns through its existing route. When there is a specific ready Work for another occasion, the project Manager can checkpoint with `--ready-work WORK_ID --next 'concrete next step'`. After its Run settles, an ordinary answered Web message in the original global session can release that handoff once. The project Manager resumes its own native session and reads the current grant before acting. A summary alone leaves it idle.
 
-To stop or narrow the delegation, select its project in the Web composer and say what to change. If several grants share the project, identify the original Manager Run. A later restriction invalidates earlier arrangements. A Worker already executing can finish and keep its receipt. After withdrawal its receipt cannot restart the assignment. The original Run and Work records remain available for inspection.
+To stop the delegation, open the receipt beneath the original Web request and select **停止持续委托**. The receipt shows its saved status after refresh. To request a stop or a narrower scope in chat, select the project, describe the change and confirm the resulting proposal. If several grants share the project, identify the original Manager Run. A later restriction invalidates earlier arrangements. A Worker already executing can finish and keep its receipt. After withdrawal its receipt cannot restart the assignment. The original Run and Work records remain available for inspection.
 
 ## Project follow-up drafts
 

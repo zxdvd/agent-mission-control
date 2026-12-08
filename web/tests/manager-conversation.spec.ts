@@ -41,6 +41,38 @@ test('a normal chat reply is shared across the full and floating views and survi
   expect(posts).toBe(1)
 })
 
+test('the original project request stops its precise delegation only after confirmation', async ({ page }) => {
+  await connect(page, '/#/overview')
+  const grant = { accepted_turn: 'MC_confirmation', project_id: 'M_sample', active: true, revision: 1 }
+  const source = { id: 'MC_original', request_id: 'original', text: '持续核对样本，只在原卡记录。', reply: '请确认范围。',
+    state: 'answered', sequence: 1, project_delegation: grant, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
+  let stops = 0
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [source] } }))
+  await page.route('**/api/v1/manager/chat/messages/MC_original', route => route.fulfill({ json: source }))
+  await page.route('**/api/v1/manager/chat/messages', async route => {
+    const body = route.request().postDataJSON()
+    expect(body).toMatchObject({ confirm_turn_id: grant.accepted_turn, project_id: grant.project_id, stop_delegation_revision: 1 })
+    stops++
+    grant.revision++
+    grant.active = false
+    await route.fulfill({ status: 202, json: { ...source, project_delegation: undefined, id: 'MC_stop', request_id: body.request_id,
+      sequence: 2, text: body.text, reply: '持续委托已停止。' } })
+  })
+  await page.goto('/#/manager')
+  const card = page.getByRole('article', { name: source.text })
+  const button = card.getByRole('button', { name: '停止持续委托' })
+  page.once('dialog', dialog => dialog.dismiss())
+  await button.click()
+  expect(stops).toBe(0)
+  page.once('dialog', dialog => dialog.accept())
+  await button.click()
+  await expect(card.getByText('持续委托已停止')).toBeVisible()
+  await page.reload()
+  await expect(card.getByText('持续委托已停止')).toBeVisible()
+  await expect(button).toHaveCount(0)
+  expect(stops).toBe(1)
+})
+
 test('a scheduled review is attributed to the system and links to its original Work', async ({ page, request }) => {
   const title = '样例交接复查'
   const work = await request.post('/api/v1/work', { headers, data: { title } })

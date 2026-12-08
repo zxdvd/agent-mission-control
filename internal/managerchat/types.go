@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
 )
 
@@ -20,22 +21,23 @@ type Request struct {
 	AllowDispatch       bool   `json:"allow_dispatch,omitempty"`
 	RequirePriorSession bool   `json:"require_prior_session,omitempty"`
 
-	ReplyToTurn   string     `json:"reply_to_turn,omitempty"`
-	RequestID     string     `json:"request_id"`
-	Text          string     `json:"text"`
-	Focus         *Reference `json:"focus,omitempty"`
-	Profile       string     `json:"profile,omitempty"`
-	WorkerProfile string     `json:"worker_profile,omitempty"`
-	ProjectID     string     `json:"project_id,omitempty"`
-	CWD           string     `json:"cwd,omitempty"`
-	ModelPreset   string     `json:"model_preset,omitempty"`
-	Model         string     `json:"model,omitempty"`
-	ModelEffort   string     `json:"model_effort,omitempty"`
-	ModelReason   string     `json:"model_reason,omitempty"`
-	ModelRole     string     `json:"model_role,omitempty"`
-	ModelLocked   bool       `json:"model_locked,omitempty"`
-	Independent   bool       `json:"independent,omitempty"`
-	ConfirmTurnID string     `json:"confirm_turn_id,omitempty"`
+	ReplyToTurn            string     `json:"reply_to_turn,omitempty"`
+	RequestID              string     `json:"request_id"`
+	Text                   string     `json:"text"`
+	Focus                  *Reference `json:"focus,omitempty"`
+	Profile                string     `json:"profile,omitempty"`
+	WorkerProfile          string     `json:"worker_profile,omitempty"`
+	ProjectID              string     `json:"project_id,omitempty"`
+	CWD                    string     `json:"cwd,omitempty"`
+	ModelPreset            string     `json:"model_preset,omitempty"`
+	Model                  string     `json:"model,omitempty"`
+	ModelEffort            string     `json:"model_effort,omitempty"`
+	ModelReason            string     `json:"model_reason,omitempty"`
+	ModelRole              string     `json:"model_role,omitempty"`
+	ModelLocked            bool       `json:"model_locked,omitempty"`
+	Independent            bool       `json:"independent,omitempty"`
+	StopDelegationRevision int        `json:"stop_delegation_revision,omitempty"`
+	ConfirmTurnID          string     `json:"confirm_turn_id,omitempty"`
 
 	origin     string
 	secureForm string
@@ -91,8 +93,9 @@ type Turn struct {
 	CreatedAt      string         `json:"created_at"`
 	UpdatedAt      string         `json:"updated_at"`
 
-	DeferredResults []deferredResult `json:"deferred_results,omitempty"`
-	ManagerFollowup *managerFollowup `json:"manager_followup,omitempty"`
+	DeferredResults   []deferredResult                    `json:"deferred_results,omitempty"`
+	ProjectDelegation *execution.ProjectDelegationReceipt `json:"project_delegation,omitempty"`
+	ManagerFollowup   *managerFollowup                    `json:"manager_followup,omitempty"`
 
 	attempt int64
 }

@@ -184,18 +184,24 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, er
 	return err == nil && native != "" && parent.scope == p.scope && parent.SessionID == p.SessionID, err
 }
 
-// ChangeProjectDelegation applies only the authenticated Web reply to its
-// own grant. Restriction text comes from that user turn, never the model.
-func ChangeProjectDelegation(ctx context.Context, tx *sql.Tx, turn, mode, namedRun string) error {
-	if platform.Actor(ctx) != "manager-chat:"+turn {
-		return conflict("a project delegation change requires its original Web conversation")
-	}
-	if mode != "narrow" && mode != "stop" {
-		return invalid("choose narrow or stop")
-	}
-	var scope string
-	var active bool
-	err := tx.QueryRowContext(ctx, `SELECT min(g.scope),min(g.active) FROM manager_chat_turns t
+// ProjectDelegationReceipt identifies the version reviewed by the operator.
+type ProjectDelegationReceipt struct {
+	AcceptedTurn string `json:"accepted_turn"`
+	Project      string `json:"project_id"`
+	Revision     int    `json:"revision"`
+	Active       bool   `json:"active"`
+}
+
+func WebProjectDelegation(ctx context.Context, tx *sql.Tx, accepted string) (g ProjectDelegationReceipt, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT g.accepted_turn,g.project,g.revision,g.active FROM project_delegations g
+ JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=g.acp_session
+ WHERE g.accepted_turn=?`, accepted).Scan(&g.AcceptedTurn, &g.Project, &g.Revision, &g.Active)
+	return
+}
+
+// Resolve the operator's words in their original ACP turn. Nothing is changed until confirmed.
+func ProposedProjectDelegation(ctx context.Context, tx *sql.Tx, turn, namedRun string) (g ProjectDelegationReceipt, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT min(g.accepted_turn),min(g.project),min(g.revision),min(g.active) FROM manager_chat_turns t
  JOIN manager_chat_acp_prompts p ON p.turn_id=t.id
  JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=p.session_id
  JOIN project_delegations g ON g.acp_session=s.session_id
@@ -204,15 +210,22 @@ func ChangeProjectDelegation(ctx context.Context, tx *sql.Tx, turn, mode, namedR
  OR (coalesce(json_extract(t.request_json,'$.reply_to_turn'),'')='' AND g.active
      AND (json_extract(t.request_json,'$.project_id')=g.project OR g.root_run=?)))
  WHERE t.id=? AND t.state='thinking' AND json_extract(t.request_json,'$.origin')='web'
- AND coalesce(json_extract(t.request_json,'$.detail_work_id'),'')='' HAVING count(*)=1`, namedRun, namedRun, namedRun, turn).Scan(&scope, &active)
+ AND coalesce(json_extract(t.request_json,'$.detail_work_id'),'')='' HAVING count(*)=1`, namedRun, namedRun, namedRun, turn).Scan(&g.AcceptedTurn, &g.Project, &g.Revision, &g.Active)
+	return
+}
+
+// Consume only the version shown on this Web receipt. The caller records the
+// confirmation outcome in the same transaction. Limits retain the user's text.
+func ConfirmProjectDelegation(ctx context.Context, tx *sql.Tx, g ProjectDelegationReceipt, mode, restrictionTurn string) error {
+	if mode != "stop" && (mode != "narrow" || restrictionTurn == "") {
+		return invalid("unsupported project delegation change")
+	}
+	var scope string
+	err := tx.QueryRowContext(ctx, `SELECT g.scope FROM project_delegations g
+ JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=g.acp_session
+ WHERE g.accepted_turn=? AND g.project=? AND g.revision=? AND g.active`, g.AcceptedTurn, g.Project, g.Revision).Scan(&scope)
 	if err != nil {
 		return err
-	}
-	if !active {
-		if mode == "stop" {
-			return nil
-		}
-		return conflict("the continuing delegation has been withdrawn")
 	}
 	// Invalidate parked and queued work now. Inputs already being handled
 	// retain their history; their execution credentials cannot submit new work.
@@ -250,6 +263,6 @@ func ChangeProjectDelegation(ctx context.Context, tx *sql.Tx, turn, mode, namedR
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE project_delegations SET active=?, revision=revision+1, ready_input=NULL,released_by=NULL,
- limits=CASE WHEN ?='narrow' THEN json_insert(limits,'$[#]',?) ELSE limits END WHERE scope=?`, mode != "stop", mode, turn, scope)
+ limits=CASE WHEN ?='narrow' THEN json_insert(limits,'$[#]',?) ELSE limits END WHERE scope=?`, mode != "stop", mode, restrictionTurn, scope)
 	return err
 }

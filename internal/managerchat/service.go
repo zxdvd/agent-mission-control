@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -333,6 +332,9 @@ func (s *Service) failRolledBackDispatch(ctx context.Context, current job, failu
 }
 
 func (s *Service) finish(ctx context.Context, current job, input ReasoningInput, decision Decision) error {
+	if decision.ProjectDelegationChange != "" {
+		return s.proposeProjectChange(ctx, current, input, decision)
+	}
 	if decision.Kind == DelegateWorkDecision {
 		if !s.config.GlobalACP || input.Message.DetailWorkID != "" || (input.Message.origin != "web" && input.Message.origin != "private") || s.config.ApplyAction == nil {
 			return &Failure{Code: "outside_origin", Message: "此入口不接受独立派工。"}
@@ -353,35 +355,6 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 		state, kind, reply := "answered", decision.Kind, strings.TrimSpace(decision.Reply)
 		focus := input.CurrentFocus
 		var links Links
-		if change := decision.ProjectDelegationChange; change != "" {
-			if kind != ReplyDecision || len(decision.ResumeStageIDs) > 0 || input.Message.origin != "web" || input.Message.DetailWorkID != "" {
-				return struct{}{}, errors.New("project delegation changes require a reply to the original Web grant")
-			}
-			refs, err := readMessageReferences(ctx, tx, input.Message.Text)
-			if err != nil {
-				return struct{}{}, err
-			}
-			var named string
-			for _, ref := range refs.Found {
-				if ref.Kind == "run" {
-					if named != "" {
-						return struct{}{}, errors.New("specify one original project delegation")
-					}
-					named = ref.ID
-				}
-			}
-			if err := execution.ChangeProjectDelegation(ctx, tx, current.TurnID, change, named); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					return struct{}{}, &Failure{Code: "project_delegation_unresolved", Message: "请在原 Web 会话选择持续委托的项目。项目有多项持续委托时须指明原委托。"}
-				}
-				return struct{}{}, err
-			}
-			links.Disposition = "project_delegation_" + change
-			reply = localizedDomain(current, "The saved project delegation was narrowed. Previous arrangements have been withdrawn.", "已收窄原项目委托，旧版安排已撤回。")
-			if change == "stop" {
-				reply = localizedDomain(current, "The continuing project delegation has been withdrawn.", "原项目的持续委托已撤回。")
-			}
-		}
 		crossEligible := input.deferred != nil && len(decision.ResumeStageIDs) > 0 && (kind == ReplyDecision || input.workResult != nil)
 		if input.workResult != nil && !input.Message.isScheduledReview() && kind == ReplyDecision && (crossEligible || len(decision.RetainStageIDs) > 0) {
 			currentResult, err := currentWorkReview(ctx, tx, input)

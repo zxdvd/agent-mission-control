@@ -165,7 +165,13 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 		var turn managerchat.Turn
 		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":%q,"text":%q,"project_id":%q}`, id, text, project), 202, &turn)
 		out := waitTurn(t, router, turn.ID, "answered")
-		if out.Disposition != "project_delegation_"+id {
+		if out.Action == nil || !out.Action.ConfirmationPending {
+			t.Fatalf("a model decision should only propose the change: %+v", out)
+		}
+		var confirmation managerchat.Turn
+		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":%q,"text":"Confirm this change","confirm_turn_id":%q}`, "confirm-"+id, turn.ID), 202, &confirmation)
+		out = waitTurn(t, router, confirmation.ID, "answered")
+		if out.Action == nil || out.Action.Status != "completed" {
 			t.Fatalf("change failed: %+v", out)
 		}
 	}
@@ -213,7 +219,56 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 		t.Fatalf("expected one released input before withdrawal: %v", queued)
 	}
 	released := queued[0].(map[string]any)["id"]
-	change(stop, "stop")
+	admission := call("GET", "/manager/chat/messages/"+preview.ID, "", "", 200)
+	control, ok := admission["project_delegation"].(map[string]any)
+	if !ok || control["accepted_turn"] != admitted.ID || control["project_id"] != project || control["revision"] != float64(2) || control["active"] != true {
+		t.Fatalf("missing live control on original acceptance: %v", admission)
+	}
+	click := func(key, target, selected string, revision int, want string) {
+		t.Helper()
+		var turn managerchat.Turn
+		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":%q,"text":"Stop this delegation","confirm_turn_id":%q,"project_id":%q,"stop_delegation_revision":%d}`, key, target, selected, revision), 202, &turn)
+		out := waitTurn(t, router, turn.ID, "answered")
+		if out.Action == nil || out.Action.Status != want {
+			t.Fatalf("%s: %+v", key, out)
+		}
+	}
+	var revoke managerchat.Turn
+	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"quoted-stop","text":%q,"reply_to_turn":%q}`, stop, admitted.ID), 202, &revoke)
+	if view := waitTurn(t, router, revoke.ID, "answered"); view.Action == nil || !view.Action.ConfirmationPending {
+		t.Fatal(view)
+	}
+	if got := call("GET", "/manager/chat/messages/"+preview.ID, "", "", 200)["project_delegation"].(map[string]any); got["active"] != true || got["revision"] != float64(2) {
+		t.Fatal(got)
+	}
+
+	// A malformed native response fails before target resolution. The receipt
+	// control still works without running another prompt.
+	t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"stop","reply":"Stop"}}`, stop))
+	var natural managerchat.Turn
+	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"malformed-stop","text":%q,"reply_to_turn":%q}`, stop, admitted.ID), 202, &natural)
+	if fail := waitTurn(t, router, natural.ID, "failed"); fail.Error == nil || fail.Error.Code != "invalid_model_decision" {
+		t.Fatal(fail)
+	}
+	wireBefore, err := os.ReadFile(filepath.Join(root, "wire"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	click("wrong-project", admitted.ID, other, 2, "rejected")
+	click("stale-revision", admitted.ID, project, 1, "rejected")
+	click("unrelated-turn", wrong.ID, project, 2, "rejected")
+	click("withdraw", admitted.ID, project, 2, "completed")
+	click("withdraw", admitted.ID, project, 2, "completed")
+	click("historical-receipt", admitted.ID, project, 2, "rejected")
+	stopped := call("GET", "/manager/chat/messages/"+preview.ID, "", "", 200)["project_delegation"].(map[string]any)
+	if stopped["active"] != false || stopped["revision"] != float64(3) {
+		t.Fatal(stopped)
+	}
+	wireAfter, err := os.ReadFile(filepath.Join(root, "wire"))
+	if err != nil || string(wireAfter) != string(wireBefore) {
+		t.Fatal("a receipt click invoked ACP", err)
+	}
+	t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","operation_name":"create_run","operation_args":%q,"reply":"Review."},%q:{"kind":"reply","reply":"The middle value."}}`, grant, args, hello))
 	ordinary("after-stop")
 	cancelled := call("GET", "/pending?target=default&state=cancelled", "", "", 200)["items"].([]any)
 	found := false
@@ -234,4 +289,25 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 			t.Fatalf("original Work results: %v", items)
 		}
 	}
+	// A later grant in the same project and an ACP session switch must not
+	// retarget a stale receipt click.
+	newProposal := waitTurn(t, router, sendTurn(t, router, "new-proposal", grant).ID, "answered")
+	var renewed managerchat.Turn
+	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"new-grant","text":"Confirm","confirm_turn_id":%q}`, newProposal.ID), 202, &renewed)
+	waitTurn(t, router, renewed.ID, "answered")
+	click("older-grant", admitted.ID, project, 1, "rejected")
+	if got := call("GET", "/manager/chat/messages/"+newProposal.ID, "", "", 200)["project_delegation"].(map[string]any); got["active"] != true || got["revision"] != float64(1) {
+		t.Fatal(got)
+	}
+	newCWD := filepath.Join(root, "another-project-dir")
+	if err := os.Mkdir(newCWD, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_MANAGER_CWD", newCWD)
+	ordinary("new-native-session")
+	click("different-session", renewed.ID, project, 1, "rejected")
+	if got := call("GET", "/manager/chat/messages/"+newProposal.ID, "", "", 200)["project_delegation"]; got != nil {
+		t.Fatal(got)
+	}
+
 }
