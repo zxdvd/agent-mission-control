@@ -257,6 +257,12 @@ func EnqueuePrivate(ctx context.Context, tx *sql.Tx, request Request) (Turn, err
 	return Enqueue(ctx, tx, request)
 }
 
+// EnqueueGroupReply is called after the bridge verifies a quoted group receipt.
+func EnqueueGroupReply(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
+	request.origin = "group"
+	return Enqueue(ctx, tx, request)
+}
+
 // Enqueue stores a Web or Feishu turn atomically with the caller's input receipt.
 func Enqueue(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
 	if err := validateRequest(request); err != nil {
@@ -264,7 +270,7 @@ func Enqueue(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
 	}
 	if form := requestSecureForm(request); form != "" {
 		safe := localizedDomain(job{Request: request}, "Credential entry moved to its secure Web form.", "凭据已转由网页专用表单处理。")
-		request = Request{RequestID: request.RequestID, DetailWorkID: request.DetailWorkID, Text: safe, secureForm: form}
+		request = Request{origin: request.origin, RequestID: request.RequestID, DetailWorkID: request.DetailWorkID, Text: safe, secureForm: form}
 	}
 	if request.ReplyToTurn != "" {
 		var id string
@@ -278,7 +284,7 @@ func Enqueue(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
 		return Turn{}, err
 	}
 	payload := original
-	if request.origin != "" && request.DetailWorkID == "" {
+	if request.origin != "" && (request.DetailWorkID == "" || request.origin == "group") {
 		stored.Origin = request.origin
 		payload, err = json.Marshal(stored)
 		if err != nil {

@@ -181,7 +181,7 @@ To check a backup, start the server with `--db` pointing at a copy of the backup
 
 ## Work reply preferences
 
-The PMC service account can publish one page of Markdown about how to present Work answers. For a read-only **询问 Manager** question on a Work, the Manager receives the current non-sensitive wording preference alongside the question and answers in one model call. The question takes priority. A preference grants no authority to dispatch or approve work. Successful read-only answers stay out of the group digest. If the Manager asks for clarification using a preference, the group reminder points to the question on the Work card. Chat messages never update the preference file.
+The PMC service account can publish one page of Markdown about how to present Work answers. For a read-only **询问 Manager** question on a Work, the Manager receives the current non-sensitive wording preference alongside the question and answers in one model call. The question takes priority. A preference grants no authority to dispatch or approve work. Web answers and clarification requests stay in the original conversation. Chat messages never update the preference file.
 
 本 Memory 仅供 PMC Manager 调整答复风格，Worker 不作执行指令。
 

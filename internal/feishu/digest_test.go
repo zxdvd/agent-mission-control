@@ -68,7 +68,23 @@ func TestPersonalDigestAndQuotedReplies(t *testing.T) {
 	bind := items(t, api, "/feishu/bindings")[0].(map[string]any)["id"].(string)
 	path := "/feishu/bindings/" + bind + "/digest"
 	call(t, api, "PUT", path, map[string]any{"enabled": true, "revision": 1}, 200)
-	turn("q1", "Which option?")
+	// A verified group-origin conversation stays quotable. A Web turn in the same window stays private.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = managerchat.EnqueueGroupReply(ctx, tx, managerchat.Request{RequestID: "q1", Text: "Which option?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, func() bool {
+		var state string
+		return db.QueryRow("SELECT state FROM manager_chat_turns WHERE request_id='q1'").Scan(&state) == nil && state == "answered"
+	})
+	turn("unrelated-web", "Web-only question")
 	att := question("Choose a release date")
 	preview := post("/manager/chat/attentions/"+att+"/advice", map[string]int{"expected_revision": 1}, 200)
 	if preview["reply"] != "A different topic" {

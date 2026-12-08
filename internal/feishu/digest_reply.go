@@ -145,7 +145,7 @@ func (b *Bridge) receiveDigestReply(ctx context.Context, tx *sql.Tx, current bin
 	}
 	request.RequestID = "feishu:" + keyDigest(b.appID+"\x00"+msg.ID)
 	request.Text = text
-	if _, err = managerchat.Enqueue(ctx, tx, request); err != nil {
+	if _, err = managerchat.EnqueueGroupReply(ctx, tx, request); err != nil {
 		return true, err
 	}
 	return reply("已将回复记入网页 Manager Chat。")

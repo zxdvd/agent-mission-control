@@ -294,7 +294,7 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		}
 		var requestBody string
 		if d.RequestID != "" {
-			requestBody = marshal(manualDispatch{request, ref})
+			requestBody = marshal(manualDispatch{Dispatch: request, Return: ref})
 			var body, id string
 			err := tx.QueryRowContext(ctx, "SELECT request_json,run_id FROM dispatch_requests WHERE request_id=?", d.RequestID).Scan(&body, &id)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -350,8 +350,8 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 				return Run{}, err
 			}
 		}
-		var exists int
-		duplicate := `SELECT COUNT(*) FROM pending_events p JOIN events e ON e.id=p.event_id
+		var duplicateEvent string
+		duplicate := `SELECT e.id FROM pending_events p JOIN events e ON e.id=p.event_id
             WHERE ` + platform.LocalPendingSQL + ` AND p.scope=? AND e.kind='manual' AND p.prompt=? AND p.state IN ('queued','claimed') AND p.role=?
               AND COALESCE(NULLIF(p.profile,''),CASE WHEN p.role='manager' THEN 'dsh' ELSE 'codex' END)=?
               AND COALESCE(NULLIF(p.cwd,''),?)=? AND p.session_id=? AND p.project_id=? AND p.model_selection=?`
@@ -367,21 +367,34 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
                 OR EXISTS (SELECT 1 FROM run_inputs i WHERE i.run_id=? AND i.pending_id=p.id))`
 			duplicateArgs = append(duplicateArgs, r.ID, r.ID)
 		}
-		if err = tx.QueryRowContext(ctx, duplicate, duplicateArgs...).Scan(&exists); err != nil {
+		actor := platform.Actor(ctx)
+		if authority.runID != "" {
+			actor = authority.runID
+		}
+		err = tx.QueryRowContext(ctx, duplicate+" ORDER BY p.id LIMIT 1", duplicateArgs...).Scan(&duplicateEvent)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Run{}, err
 		}
-		if exists == 0 {
-			event, _, err := insertEvent(ctx, tx, "manual:"+id, "manual", "", marshal(manualDispatch{d, ref}), true, now)
-			if err != nil {
-				return Run{}, err
-			}
-			preferred := ""
-			if r.Status == "queued" {
-				preferred = r.ID
-			}
-			if _, err = enqueue(ctx, tx, d, scope, event, "", 0, preferred, now); err != nil {
-				return Run{}, err
-			}
+		if duplicateEvent != "" {
+			// Coalescing identical instructions preserves both sources without executing twice.
+			_, err = tx.ExecContext(ctx, `UPDATE events SET payload=json_set(payload,'$.input_actors',
+				json_insert(coalesce(json_extract(payload,'$.input_actors'),'[null]'),'$[#]',?))
+				WHERE id=? AND NOT EXISTS(SELECT 1 FROM json_each(payload,'$.input_actors') WHERE value=?)`, actor, duplicateEvent, actor)
+			return r, err
+		}
+		// The server authenticates the caller. This attribution belongs to the input,
+		// even when the returned Run is already busy with someone else's work.
+		payload := marshal(manualDispatch{Dispatch: d, Return: ref, InputActors: []string{actor}})
+		event, _, err := insertEvent(ctx, tx, "manual:"+id, "manual", "", payload, true, now)
+		if err != nil {
+			return Run{}, err
+		}
+		preferred := ""
+		if r.Status == "queued" {
+			preferred = r.ID
+		}
+		if _, err = enqueue(ctx, tx, d, scope, event, "", 0, preferred, now); err != nil {
+			return Run{}, err
 		}
 		return r, nil
 	})

@@ -106,3 +106,6 @@ var DeferredDeliveryMigration string
 
 //go:embed group_plan_digest.sql
 var GroupPlanDigestMigration string
+
+//go:embed web_origin_digest.sql
+var WebOriginDigestMigration string

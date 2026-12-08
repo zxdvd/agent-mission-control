@@ -50,15 +50,15 @@ func TestWorkQuestionStaysOnCard(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	at := time.Now()
 	for _, tc := range []struct {
-		name, detail, state, wantText string
-		allow, notify                 bool
+		name, detail, state string
+		allow               bool
 	}{
-		{"work-question", work, "answered", answer, false, false},
-		{"global-question", "", "answered", answer, false, true},
-		{"work-execution-request", work, "answered", answer, true, true},
-		{"work-clarification", work, "answered", answer, false, true},
-		{"work-failure", work, "failed", "Manager 对话失败", false, true},
-		{"styled-clarification", work, "answered", "请在原工作详情查看 Manager 的追问。", false, true},
+		{"work-question", work, "answered", false},
+		{"global-question", "", "answered", false},
+		{"work-execution-request", work, "answered", true},
+		{"work-clarification", work, "answered", false},
+		{"work-failure", work, "failed", false},
+		{"styled-clarification", work, "answered", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			published.Store(tc.name == "styled-clarification")
@@ -78,18 +78,14 @@ func TestWorkQuestionStaysOnCard(t *testing.T) {
 			if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM feishu_digest_pending WHERE kind='chat' AND source=?)", id).Scan(&pending); err != nil {
 				t.Fatal(err)
 			}
-			if pending != tc.notify {
-				t.Errorf("queued group reminder = %t, want %t", pending, tc.notify)
+			if pending {
+				t.Error("private chat queued for group reminder")
 			}
 			before := len(wire.recorded("group"))
 			at = at.Add(6 * time.Minute)
 			tickDigest(t, bridge, at)
 			sent := wire.recorded("group")[before:]
-			if tc.notify {
-				if len(sent) != 1 || !strings.Contains(sent[0].text, tc.wantText) || strings.Contains(sent[0].text, preference) {
-					t.Fatalf("missing original reply: %+v", sent)
-				}
-			} else if len(sent) != 0 {
+			if len(sent) != 0 {
 				t.Fatal("Work question sent to group")
 			}
 		})
@@ -121,12 +117,19 @@ func TestWorkQuestionDigestUpgrade(t *testing.T) {
 			if _, err = old.Exec(`UPDATE manager_chat_turns SET state='answered',decision='reply',reply='card-only answer' WHERE id='old-chat'`); err != nil {
 				t.Fatal(err)
 			}
+			if _, err = old.Exec(`INSERT INTO manager_chat_turns(id,request_id,request_json,text,state,created_at,updated_at)
+				VALUES('old-web','old-web','{"origin":"web"}','Global question','thinking','','')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = old.Exec(`UPDATE manager_chat_turns SET state='answered',decision='reply',reply='private global answer' WHERE id='old-web'`); err != nil {
+				t.Fatal(err)
+			}
 			digestQuestion(t, router, work, "Choose a release date")
 			at := time.Now().Add(6 * time.Minute)
 			var snapshot string
 			if stage != "pending" {
 				freezeDigest(t, old, at)
-				if err := old.QueryRow("SELECT items FROM feishu_digests").Scan(&snapshot); err != nil || !strings.Contains(snapshot, "card-only answer") || !strings.Contains(snapshot, "Choose a release date") {
+				if err := old.QueryRow("SELECT items FROM feishu_digests").Scan(&snapshot); err != nil || !strings.Contains(snapshot, "private global answer") || !strings.Contains(snapshot, "card-only answer") || !strings.Contains(snapshot, "Choose a release date") {
 					t.Fatal(snapshot, err)
 				}
 			}
@@ -151,7 +154,7 @@ func TestWorkQuestionDigestUpgrade(t *testing.T) {
 				t.Fatalf("expected one group transport call across upgrade, got %v", calls)
 			}
 			if stage == "pending" || stage == "prepared" {
-				if strings.Contains(calls[0].text, "card-only answer") || !strings.Contains(calls[0].text, "1. 待决定") || !strings.Contains(calls[0].text, "Choose a release date") {
+				if strings.Contains(calls[0].text, "private global answer") || strings.Contains(calls[0].text, "card-only answer") || !strings.Contains(calls[0].text, "1. 待决定") || !strings.Contains(calls[0].text, "Choose a release date") {
 					t.Fatal(calls[0].text)
 				}
 			} else {
@@ -173,8 +176,8 @@ func TestWorkQuestionDigestUpgrade(t *testing.T) {
 	}
 }
 
-// Preserve a recorded action even if an older turn describes it as a reply.
-func TestWorkReplyWithReceiptStillNotifies(t *testing.T) {
+// A receipt does not grant permission to share an old private Work conversation.
+func TestUnattributedWorkReplyWithReceiptStaysPrivate(t *testing.T) {
 	wire := &transportFixture{appID: "app"}
 	db, bridge, api := openBridge(t, filepath.Join(t.TempDir(), "receipts.db"), wire)
 	defer db.Close()
@@ -201,12 +204,7 @@ func TestWorkReplyWithReceiptStillNotifies(t *testing.T) {
 	}
 	tickDigest(t, bridge, time.Now().Add(6*time.Minute))
 	calls := wire.recorded("group")
-	if len(calls) != 1 {
-		t.Fatalf("expected one receipt digest, got %v", calls)
-	}
-	for _, want := range []string{"executed", "blocked", "waiting", "Manager 等你确认"} {
-		if !strings.Contains(calls[0].text, want) {
-			t.Errorf("missing receipt %q in %s", want, calls[0].text)
-		}
+	if len(calls) != 0 {
+		t.Fatalf("private receipts reached the group: %v", calls)
 	}
 }
