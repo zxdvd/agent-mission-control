@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,7 +54,8 @@ echo '{"type":"final","sessionId":"sample-session","reason":{"kind":"error","err
 					t.Fatal(err)
 				}
 			}
-			chatRequest(t, router, "POST", "/missions", `{"kind":"project","title":"Samples"}`, 201, nil)
+			var project struct{ ID string }
+			chatRequest(t, router, "POST", "/missions", `{"kind":"project","title":"Samples"}`, 201, &project)
 			stop := runningChat(t, chat)
 			turn := waitTurn(t, router, sendTurn(t, router, "check-samples", "Verify saved measurements").ID, "answered")
 			if turn.Action == nil || turn.RunID == "" || turn.RunStatus != "queued" || turn.WorkID != "" {
@@ -83,6 +85,28 @@ echo '{"type":"final","sessionId":"sample-session","reason":{"kind":"error","err
 			if got := getTurn(); got.RunStatus != "running" {
 				t.Fatalf("missing live status: %+v", got)
 			}
+			var want []managerchat.ActionReference
+			if tc.name == "project_finished" {
+				var other struct{ ID string }
+				chatRequest(t, router, "POST", "/missions", `{"kind":"project","title":"Calibration"}`, 201, &other)
+				writeResult := func(title, owner, kind, body string) string {
+					t.Helper()
+					var work struct{ ID string }
+					chatRequest(t, router, "POST", "/work", fmt.Sprintf(`{"title":%q,"mission_id":%q}`, title, owner), 201, &work)
+					actionJSON(t, withExecutionActor(db, router), "POST", "/updates", fmt.Sprintf(
+						`{"kind":%q,"target_type":"work","target_id":%q,"summary":%q}`, kind, work.ID, body), token, 201)
+					return work.ID
+				}
+				for _, title := range []string{"Intake samples", "Output samples"} {
+					id := writeResult(title, project.ID, "finding", "Saved counts match the sample records.")
+					want = append(want, managerchat.ActionReference{Kind: "work", ID: id, Label: title})
+				}
+				writeResult("Read queue", project.ID, "progress", "Opened the queue, with verification still pending.")
+				writeResult("Calibration samples", other.ID, "finding", "A result outside the assigned project.")
+				if got := getTurn(); len(got.ReplyRefs) != 0 {
+					t.Fatalf("unfinished Manager results appeared on the receipt: %+v", got.ReplyRefs)
+				}
+			}
 			const summary = "Seven sample records matched."
 			marker := "fail"
 			if outcome == "finished" {
@@ -91,6 +115,13 @@ echo '{"type":"final","sessionId":"sample-session","reason":{"kind":"error","err
 			}
 			fixtureMarker(t, root, marker+"-t-"+strings.ToLower(turn.RunID))
 			waitAction(t, func() bool { return getTurn().RunStatus == outcome })
+			checkRefs := func(got managerchat.Turn) {
+				t.Helper()
+				if !slices.Equal(got.ReplyRefs, want) {
+					t.Fatalf("original receipt links %v, want %v", got.ReplyRefs, want)
+				}
+			}
+			checkRefs(getTurn())
 			var h page
 			chatRequest(t, router, "GET", "/manager/chat", "", 200, &h)
 			for _, got := range h.Items {
@@ -100,6 +131,7 @@ echo '{"type":"final","sessionId":"sample-session","reason":{"kind":"error","err
 				if got.RunID != turn.RunID || got.RunStatus != outcome || got.State != "answered" {
 					t.Fatalf("wrong original receipt: %+v", got)
 				}
+				checkRefs(got)
 				if outcome == "finished" && got.RunSummary != summary {
 					t.Fatalf("missing result: %+v", got)
 				}

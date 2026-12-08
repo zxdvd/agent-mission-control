@@ -54,8 +54,54 @@ func attachManagerFollowup(ctx context.Context, tx *sql.Tx, turn *Turn) error {
 	}
 	var result managerFollowup
 	var cwd, summary string
-	err := tx.QueryRowContext(ctx, `WITH RECURSIVE returns(run_id,work_id) AS (
-		SELECT root.id,'' FROM manager_chat_turns origin
+	args := []any{turn.RunID, originID, turn.ID}
+	err := tx.QueryRowContext(ctx, settledManagerReturns+`
+	SELECT r.id,w.id,w.title,coalesce(u.id,''),r.cwd,coalesce(u.summary,json_extract(r.checkpoint,'$.summary'))
+	FROM returns JOIN runs r ON r.id=returns.run_id JOIN work_items w ON w.id=returns.work_id
+	LEFT JOIN updates u ON u.id=(SELECT id FROM updates WHERE target_type='work' AND target_id=w.id
+		AND run_id=r.id AND actor=r.id AND kind IN ('finding','result') AND created_at<=r.ended_at
+		ORDER BY created_at DESC,id DESC LIMIT 1)
+	WHERE trim(coalesce(u.summary,json_extract(r.checkpoint,'$.summary')))<>''
+	ORDER BY r.ended_at DESC,r.id DESC LIMIT 1`, args...).
+		Scan(&result.Run, &result.Work, &result.WorkTitle, &result.Update, &cwd, &summary)
+	if err == nil {
+		result.WorkTitle = NotificationText(result.WorkTitle)
+		result.Summary = DeliveryExcerpt(summary, cwd, 240)
+		turn.ManagerFollowup = &result
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, settledManagerReturns+`
+	SELECT DISTINCT w.id,w.title,returns.project_id FROM returns
+	JOIN runs r ON r.id=returns.run_id AND r.project_id=returns.project_id
+	JOIN updates u ON u.run_id=r.id AND u.actor=r.id AND u.kind IN ('finding','result')
+		AND u.target_type='work' AND u.created_at BETWEEN r.created_at AND r.ended_at
+	JOIN work_items w ON w.id=u.target_id
+	ORDER BY w.title COLLATE NOCASE,w.id`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		ref := ActionReference{Kind: "work"}
+		var project string
+		if err := rows.Scan(&ref.ID, &ref.Label, &project); err != nil {
+			return err
+		}
+		owner, err := execution.ChatWorkProject(ctx, tx, ref.ID)
+		if err != nil {
+			return err
+		}
+		if owner == project {
+			ref.Label = NotificationExcerpt(ref.Label, 160)
+			turn.ReplyRefs = addActionReference(turn.ReplyRefs, ref)
+		}
+	}
+	return rows.Err()
+}
+
+const settledManagerReturns = `WITH RECURSIVE returns(run_id,work_id,project_id) AS (
+		SELECT root.id,'',root.project_id FROM manager_chat_turns origin
 		JOIN dispatch_requests request ON request.request_id=origin.id
 		JOIN runs root ON root.id=request.run_id AND root.id=? AND root.role='manager' AND root.project_id<>''
 		JOIN run_inputs owned ON owned.run_id=root.id
@@ -67,7 +113,7 @@ func attachManagerFollowup(ctx context.Context, tx *sql.Tx, turn *Turn) error {
 		AND coalesce(json_extract(origin.request_json,'$.detail_work_id'),'')=''
 		AND NOT EXISTS (SELECT 1 FROM run_inputs other WHERE other.run_id=root.id AND other.pending_id<>p.id)
 		UNION
-		SELECT resumed.id,coalesce(json_extract(e.payload,'$.work_id'),json_extract(e.payload,'$.project_ready.work_id')) FROM returns
+		SELECT resumed.id,coalesce(json_extract(e.payload,'$.work_id'),json_extract(e.payload,'$.project_ready.work_id')),returns.project_id FROM returns
 		JOIN runs parent ON parent.id=returns.run_id
 		JOIN pending_events p ON p.scope=parent.scope AND p.state='handled' AND p.created_at>=parent.created_at
 		JOIN events e ON e.id=p.event_id AND NOT e.retired AND (
@@ -81,23 +127,4 @@ func attachManagerFollowup(ctx context.Context, tx *sql.Tx, turn *Turn) error {
 			AND resumed.ended_at=p.updated_at AND resumed.ended_at>parent.ended_at
 		WHERE NOT EXISTS (SELECT 1 FROM run_inputs other WHERE other.run_id=resumed.id AND other.pending_id<>p.id)
 		AND NOT EXISTS (SELECT 1 FROM json_each(resumed.checkpoint,'$.unprocessed') WHERE value=p.id)
-	)
-	SELECT r.id,w.id,w.title,coalesce(u.id,''),r.cwd,coalesce(u.summary,json_extract(r.checkpoint,'$.summary'))
-	FROM returns JOIN runs r ON r.id=returns.run_id JOIN work_items w ON w.id=returns.work_id
-	LEFT JOIN updates u ON u.id=(SELECT id FROM updates WHERE target_type='work' AND target_id=w.id
-		AND run_id=r.id AND actor=r.id AND kind IN ('finding','result') AND created_at<=r.ended_at
-		ORDER BY created_at DESC,id DESC LIMIT 1)
-	WHERE trim(coalesce(u.summary,json_extract(r.checkpoint,'$.summary')))<>''
-	ORDER BY r.ended_at DESC,r.id DESC LIMIT 1`, turn.RunID, originID, turn.ID).
-		Scan(&result.Run, &result.Work, &result.WorkTitle, &result.Update, &cwd, &summary)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	result.WorkTitle = NotificationText(result.WorkTitle)
-	result.Summary = DeliveryExcerpt(summary, cwd, 240)
-	turn.ManagerFollowup = &result
-	return nil
-}
+	)`

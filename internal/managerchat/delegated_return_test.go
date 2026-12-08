@@ -210,6 +210,8 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 	unrelated := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"manager","target":"audit","project_id":%q,"session_id":%q,"prompt":"A separate request"}`, project, session), "", 202)["id"].(string)
 	unrelatedToken := waitChatToken(t, root, router, unrelated)
 	call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":"A separate finding on the same card"}`, work), unrelatedToken, 201)
+	otherWork := call("POST", "/work", fmt.Sprintf(`{"title":"Separate measurement","mission_id":%q}`, project), "", 201)["id"].(string)
+	call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":"Result from the separate request"}`, otherWork), unrelatedToken, 201)
 	settle(unrelated, unrelatedToken, "Handled a separate request")
 	verify := func(item map[string]any) {
 		t.Helper()
@@ -217,6 +219,10 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 		if item["run_id"] != parent || item["run_summary"] != "Delegated the measurement" || followup["run_id"] != successor ||
 			followup["work_id"] != work || followup["update_id"] != proved["id"] || !strings.HasPrefix(fmt.Sprint(followup["summary"]), conclusion) {
 			t.Fatalf("expected the completed return on the original receipt: %v", item)
+		}
+		refs, _ := item["reply_refs"].([]any)
+		if len(refs) != 1 || refs[0].(map[string]any)["id"] != work {
+			t.Fatalf("expected only the attributable Work result, got %v", refs)
 		}
 	}
 	verify(message())

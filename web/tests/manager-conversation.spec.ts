@@ -928,6 +928,9 @@ test('project Manager results and full progress are reachable from the originati
   const work = await request.post('/api/v1/work', { headers, data: { title: '核对样本范围' } })
   expect(work.ok(), await work.text()).toBeTruthy()
   const { id: workID, title } = await work.json()
+  const other = await request.post('/api/v1/work', { headers, data: { title: '核对剩余样本' } })
+  expect(other.ok(), await other.text()).toBeTruthy()
+  const { id: otherID, title: otherTitle } = await other.json()
   const conclusion = '在同一取样范围内，当前 14 项通过，基线 11 项通过。'
   const preview = '已核对原委托范围和执行状态。'
   const summary = preview + '已登记原始样本、核对过程和证据来源。'.repeat(16) + '\n\n' + conclusion
@@ -943,12 +946,15 @@ test('project Manager results and full progress are reachable from the originati
   const success = { ...base, id: 'MC_second', sequence: 2, text: '核对另一组样本', run_id: 'R_done', run_status: 'finished',
     run_summary: '等待 Worker 返回。' }
   const result = { work_id: workID, work_title: title, run_id: 'R_followup', update_id: updateID, summary: preview + '…' }
+  const workRefs = [{ kind: 'work', id: workID, label: title }, { kind: 'work', id: otherID, label: otherTitle }]
   // Two accepted requests can point to the same project Manager execution.
   const follow = { ...failed, id: 'MC_follow', sequence: 3, text: '请保持只读' }
   let returned = false
   await page.clock.install()
   await connect(page, '/#/overview')
-  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [failed, returned ? { ...success, manager_followup: result } : success, follow] } }))
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [failed,
+    returned ? { ...success, manager_followup: result, reply_refs: workRefs } : success, follow,
+  ] } }))
   await page.goto('/#/manager')
   const first = page.getByRole('article', { name: failed.text }).getByRole('region', { name: '关联执行', exact: true })
   await expect(first.getByRole('alert')).toHaveText(failed.run_error)
@@ -960,6 +966,11 @@ test('project Manager results and full progress are reachable from the originati
   await page.clock.fastForward(5000)
   await expect(second.getByText(result.summary, { exact: true })).toBeVisible()
   await expect(second.getByText(success.run_summary, { exact: true })).toHaveCount(0)
+  await expect(second.getByRole('button', { name: title, exact: true })).toHaveCount(0)
+  const otherCard = second.getByRole('button', { name: otherTitle, exact: true })
+  await otherCard.click()
+  await expect(page).toHaveURL(new RegExp('/work/' + otherID + '$'))
+  await page.goBack()
   await expect(page.getByRole('article', { name: follow.text }).getByText(result.summary, { exact: true })).toHaveCount(0)
   await expect(second.getByText(conclusion)).toHaveCount(0)
   await second.getByRole('button', { name: '查看进展记录' }).click()

@@ -506,7 +506,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
             data-manager-readable-notice={readable?.kind === 'clarify' || undefined}>
             <span className="manager-speaker">{turn.work_id || projectID || (turn.action && !queryReceipt) ? 'Manager · 提交回执' : 'Manager'}</span>
             {workerResultReply ? <WorkerResultText value={turn.reply} /> : <RichText value={turn.reply} />}
-            <ManagerReferenceLinks refs={turn.reply_refs} onOpenDetail={onOpenDetail} />
+            <ManagerReferenceLinks refs={turn.reply_refs?.filter(ref => ref.id !== followup?.work_id)} onOpenDetail={onOpenDetail} />
           </div>
         </div>}
         {turn.deferred_results?.map(item => <section className="panel manager-task" key={item.run_id}>
