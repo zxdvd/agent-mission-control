@@ -109,3 +109,6 @@ var GroupPlanDigestMigration string
 
 //go:embed web_origin_digest.sql
 var WebOriginDigestMigration string
+
+//go:embed legacy_input_origin.sql
+var LegacyInputOriginMigration string

@@ -133,4 +133,22 @@ func TestWebDelegationStaysAtOriginWhenWorkerIsReused(t *testing.T) {
 	if got := call(t, api, "GET", "/runs/"+worker, nil, 200)["checkpoint"]; !strings.Contains(fmt.Sprint(got), "Private terminal marker") {
 		t.Fatalf("lost original Worker result: %v", got)
 	}
+	// Older callers could reuse a pinned model selected by a different Run. An
+	// unmarked append with no creator receipt must not borrow that selector's origin.
+	if _, err := db.Exec(`UPDATE events SET payload=json_remove(payload,'$.input_actors')
+		WHERE id IN (SELECT event_id FROM pending_events WHERE prompt IN ('Private verification','Shared verification'))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE pending_events SET model_selection=json_object('source','pinned_session','selected_by_run_id',?)
+		WHERE prompt IN ('Private verification','Shared verification')`, previous); err != nil {
+		t.Fatal(err)
+	}
+	call(t, router, "POST", "/updates", map[string]string{"kind": "highlight", "summary": "Private legacy marker", "target_type": "work", "target_id": work, "run_id": worker}, 201)
+	call(t, router, "POST", "/updates", map[string]string{"kind": "result", "summary": "Second shared marker", "target_type": "work", "target_id": work}, 201)
+	tickDigest(t, bridge, at.Add(10*time.Minute))
+	got = wire.recorded("group")
+	if len(got) != 3 || strings.Contains(got[2].text, "Private") || !strings.Contains(got[2].text, "Second shared marker") {
+		t.Fatalf("legacy input took its model selector's origin: %v", got)
+	}
+
 }
