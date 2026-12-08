@@ -4,8 +4,9 @@ func executionOperations() []Operation {
 	executionTarget := option("", "work", "artifact", "mission", "manager")
 	targetFilters := map[string]Field{"target_kind": executionTarget, "target": reference("$target_kind")}
 	dispatch := merge(nil, "prompt model model_preset model_effort model_reason request_id", map[string]Field{
-		"target_kind": executionTarget, "target": reference("$target_kind"), "project_id": reference("project"),
-		"role": option("", "worker", "manager"), "profile": option("", "codex", "dsh"), "session_id": reference("session"),
+		"target_kind": executionTarget, "target": reference("$target_kind"),
+		"project_id": described(reference("project"), "For a project Manager, use role=manager, target_kind=manager and the project ID here. Omit target for the default Manager. A mission-scoped execution uses target_kind=mission and target without project_id."),
+		"role":       option("", "worker", "manager"), "profile": option("", "codex", "dsh"), "session_id": reference("session"),
 		"cwd":        described(stringField, "Absolute execution-host working directory"),
 		"model_role": described(stringField, "A model purpose from the current model settings"), "model_locked": boolField,
 	})

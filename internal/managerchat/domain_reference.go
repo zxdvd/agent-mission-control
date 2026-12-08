@@ -284,6 +284,16 @@ func resolveOperation(ctx context.Context, q factQueries, operation managerops.O
 			if err := resolveOperationBody(ctx, q, root, *operation.Body, pathTarget, &refs); err != nil {
 				return call, refs, err
 			}
+			switch operation.Name {
+			case "create_run":
+				bindProjectManagerTarget(body, input.Message.ProjectID)
+			case "batch_create_runs":
+				items, _ := root.([]any)
+				for _, item := range items {
+					run, _ := item.(map[string]any)
+					bindProjectManagerTarget(run, input.Message.ProjectID)
+				}
+			}
 			var err error
 			call.Body, err = json.Marshal(root)
 			if err != nil {
@@ -292,6 +302,19 @@ func resolveOperation(ctx context.Context, q factQueries, operation managerops.O
 		}
 	}
 	return call, refs, nil
+}
+
+// A project is also a mission record. Once both references have resolved to
+// the same project, an explicit Manager role can use its normal project binding.
+func bindProjectManagerTarget(run map[string]any, selected string) {
+	project, _ := run["project_id"].(string)
+	if project == "" || (selected != "" && project != selected) {
+		return
+	}
+	if run["role"] == "manager" && run["target_kind"] == "mission" && run["target"] == project {
+		run["target_kind"] = "manager"
+		delete(run, "target") // Use the standard default Manager for this project.
+	}
 }
 
 func resolveOperationBody(ctx context.Context, q factQueries, value any, field managerops.Field, pathTarget ActionReference, refs *[]ActionReference) error {
