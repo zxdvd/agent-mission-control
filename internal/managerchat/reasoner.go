@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"slices"
@@ -91,6 +92,7 @@ func (n nativeReasoner) Decide(ctx context.Context, input ReasoningInput) (Decis
 	if n.persistent && (input.Message.origin == "web" || input.Message.origin == "private") {
 		system = strings.Replace(system, "Choose exactly one action by meaning and established context.", "Return one final decision. For a single assignment keep the ordinary create_work or continue_work decision. For separately delegated Worker assignments, choose delegate_work with an assignments array of independent create_work or continue_work decisions. Each item specifies its own target (title or work_id), instruction with all limits, and requested model selection (copy a named preset into each applicable item’s model_preset). Use lookup_work as a read-only check in this turn when the user asks for deduplication. After lookup_work, a single assignment uses only the existing create_work or continue_work fields. The lookup field belongs only inside a delegate_work assignment. For a conditional new card in a batch, use that item's lookup to record the checked target. Use item kind skip with title and reason for an ambiguous or unnecessary item. A matching Work is not automatically equivalent; clarify any unresolved target. A read result is evidence only and cannot authorize execution. Delegate only what the current operator assigned; ordinary queries may end with no delegation. Retain each same-card followup_stages on its own assignment. When the user requests an admission receipt, let PMC return it with the final decision rather than sending progress via reply_to_origin.", 1)
 		system = strings.Replace(system, "continue_work, domain_action.", "continue_work, domain_action, delegate_work.", 1)
+		system += "\nFor a read-only workspace operation from the catalog, reply may be an empty string because PMC renders the result. All other decisions require a nonempty reply."
 		system += "\nWhen dispatching a Worker, record followup_stages only if this user message explicitly delegates later Worker operations on this same Work after a result. Each entry has instruction describing the whole permitted stage, its prerequisites and every applicable limit (including read-only), and require_prior_session=true if the same native thread is required. Set allow_later=true only for a stage this user explicitly allows to be taken up on a later occasion independently of the result turn. Exclude the current stage, prohibitions, suggestions and actions requiring fresh permission. If no later scope is explicit, omit this field."
 	}
 	return n.decide(ctx, input, system+"\n\nPMC operation catalog (in each argument list, ! means required, = lists permitted values, @ means record ID or exact name, and {} and [] indicate JSON structure):\n"+domainCatalogPrompt, nil)
@@ -285,7 +287,7 @@ func (n nativeReasoner) decide(ctx context.Context, input ReasoningInput, system
 		}
 		return Decision{}, err
 	}
-	return decodeConversationDecision(response)
+	return decodeConversationDecision(response, n.persistent)
 }
 
 // The global conversation always uses DSH. A Codex or Worker selection in
@@ -375,21 +377,29 @@ func unavailable(message string) error {
 	return &Failure{Code: "reasoner_unavailable", Message: message}
 }
 
-func decodeConversationDecision(response string) (Decision, error) {
+func decodeConversationDecision(response string, allowEmptyReadReply bool) (Decision, error) {
 	bad := &Failure{Code: "invalid_model_decision", Message: "The Manager model did not return a valid conversation decision."}
 	if len(response) > maxConversationOutput {
 		return Decision{}, bad
 	}
 	var decision struct {
 		Decision
-		OperationName string `json:"operation_name"`
-		OperationArgs string `json:"operation_args"`
+		Reply         *string `json:"reply"`
+		OperationName string  `json:"operation_name"`
+		OperationArgs string  `json:"operation_args"`
 	}
 	decoder := json.NewDecoder(bytes.NewBufferString(response))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&decision); err != nil || decoder.Decode(new(any)) != io.EOF || strings.TrimSpace(decision.Reply) == "" {
+	if err := decoder.Decode(&decision); err != nil || decoder.Decode(new(any)) != io.EOF || decision.Reply == nil {
 		return Decision{}, bad
 	}
+	if strings.TrimSpace(*decision.Reply) == "" {
+		op, ok := managerops.Lookup(decision.OperationName)
+		if !allowEmptyReadReply || decision.Kind != DomainDecision || !ok || op.Method != http.MethodGet || op.BrowserOnly {
+			return Decision{}, bad
+		}
+	}
+	decision.Decision.Reply = *decision.Reply
 	if len(decision.Assignments) > 0 && decision.Kind != DelegateWorkDecision {
 		return Decision{}, bad
 	}

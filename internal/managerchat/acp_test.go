@@ -1,6 +1,7 @@
 package managerchat_test
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,43 @@ import (
 
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 )
+
+func TestGlobalACPEmptyReplyOnlyForCatalogReads(t *testing.T) {
+	root := t.TempDir()
+	fixture, err := filepath.Abs("testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_MANAGER_DSH_BIN", fixture)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", filepath.Join(root, "wire"))
+	_, chat, router := openChat(t, filepath.Join(root, "chat.db"), managerchat.Config{GlobalACP: true})
+	chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
+	work := actionJSON(t, router, "POST", "/work", `{"title":"Sample delivery"}`, "", http.StatusCreated)["id"].(string)
+	readArgs := fmt.Sprintf(`{"path":{"id":%q}}`, work)
+	t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{
+		"read":{"kind":"domain_action","operation_name":"get_work","operation_args":%q,"reply":""},
+		"write":{"kind":"domain_action","operation_name":"create_work","operation_args":"{\"body\":{\"title\":\"Unexpected Work\"}}","reply":""},
+		"missing-reply":{"kind":"domain_action","operation_name":"get_work","operation_args":%q},
+		"unknown-argument":{"kind":"domain_action","operation_name":"get_work","operation_args":%q,"reply":""}
+	}`, readArgs, readArgs, fmt.Sprintf(`{"path":{"id":%q},"method":"POST"}`, work)))
+	runningChat(t, chat)
+	for _, name := range []string{"write", "missing-reply", "unknown-argument"} {
+		pending := sendTurn(t, router, name, name)
+		done := waitTurn(t, router, pending.ID, "failed")
+		if done.Error == nil || done.Error.Code != "invalid_model_decision" || done.Action != nil {
+			t.Fatalf("%s should fail before running an operation: %+v", name, done)
+		}
+	}
+	pending := sendTurn(t, router, "read", "read")
+	done := waitTurn(t, router, pending.ID, "answered")
+	if done.Action == nil || done.Action.Status != "completed" || done.Action.Name != "get_work" || done.Reply != "[Sample delivery](#/manager/work/"+work+")" {
+		t.Fatalf("expected the server-rendered Work link: %+v", done)
+	}
+	if works := actionJSON(t, router, "GET", "/work", "", "", http.StatusOK)["items"].([]any); len(works) != 1 {
+		t.Fatalf("expected only the original Work, got %+v", works)
+	}
+}
 
 func TestGlobalACPResumesWithoutSendingEarlierChat(t *testing.T) {
 	root := t.TempDir()
