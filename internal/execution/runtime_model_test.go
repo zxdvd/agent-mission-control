@@ -106,7 +106,7 @@ exit 0
 		t.Fatal(err)
 	}
 	cfg := runtimeConfig{dsh: harness, hc: "/bin/sh", cli: "/bin/sh", dir: root}
-	run := Run{ID: "R_dsh_fixture", Attempt: 1, Dispatch: Dispatch{Profile: "dsh", CWD: root, Role: "manager", Prompt: "Delegated task"}}
+	run := Run{ID: "R_dsh_fixture", Attempt: 1, Dispatch: Dispatch{Profile: "dsh", CWD: root, Role: "manager", TargetKind: "manager", ProjectID: "M_fixture", Prompt: "Delegated task"}}
 	run.ModelSelection = &ModelSelection{PresetID: "deep", Profile: "dsh", Model: "deepseek-v4-pro", Effort: "max", Source: "explicit_preset"}
 	path, err := cfg.prepare(t.Context(), launchPlan{run: run, session: Session{NativeID: "existing-dsh-session"}, token: "fixture-token"}, nil)
 	if err != nil {
@@ -120,6 +120,9 @@ exit 0
 	requireNativeOption(t, args, "--session-id", "existing-dsh-session")
 	requireNativeOption(t, args, "--permission-mode", "danger-full-access")
 	requireNativeOption(t, args, "--approval-policy", "never")
+	if prompt := args[len(args)-1]; !strings.HasPrefix(prompt, "You are the assigned PMC Manager. Load the pmc-manager skill first.\n\n") {
+		t.Fatal("project Manager must receive its role and skill before the execution instructions")
+	}
 	raw, err := os.ReadFile(receipt)
 	if err != nil {
 		t.Fatal("the DSH launch did not load a model patch")

@@ -253,8 +253,10 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 			"If the user explicitly asks for a result on the Work, use " + command + " update add --kind result --summary 'actual result' --json and verify the returned record before checkpointing. " +
 			"Read further records or command help only to resolve a missing fact, a resumed handoff, or a command error that affects this assignment."
 	}
+	intro := "Use the PMC CLI for this execution. Use the executable path below for each PMC command. "
 	managerHelp := ""
 	if run.Role == "manager" {
+		intro = "You are the assigned PMC Manager. Load the pmc-manager skill first.\n\n" + intro
 		catalogLookup := "Read the full catalog and current revision with "
 		if run.TargetKind == "manager" && run.ProjectID != "" && !strings.HasPrefix(run.scope, managerChannelScope) {
 			managerHelp = "\n\nWhen the user delegates execution to a Worker and the Work, goal, authorized scope, model and working directory are clear, dispatch the Worker first with " +
@@ -274,8 +276,7 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 		}
 		managerHelp += managerModelInstructions(command, policy, run.ModelSelection, catalogLookup)
 	}
-	return "Use the PMC CLI for this execution. Use the executable path below for each PMC command. " +
-		readContext + managerHelp +
+	return intro + readContext + managerHelp +
 		"\n\nBefore finishing, record the actual result and include any real follow-up or unprocessed inputs:\n\n" +
 		checkpointCommand + "\n\nOnly the primary agent writes the checkpoint.\n\n" + run.Prompt
 }
