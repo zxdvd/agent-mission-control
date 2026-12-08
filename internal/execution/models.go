@@ -35,8 +35,9 @@ type Dispatch struct {
 	modelRequest
 	model *ModelSelection
 
-	OngoingProject  bool `json:"ongoing_project,omitempty"`
-	ReturnToManager bool `json:"return_to_manager,omitempty"`
+	ReviewUntil     string `json:"review_until,omitempty"`
+	OngoingProject  bool   `json:"ongoing_project,omitempty"`
+	ReturnToManager bool   `json:"return_to_manager,omitempty"`
 }
 
 type Run struct {

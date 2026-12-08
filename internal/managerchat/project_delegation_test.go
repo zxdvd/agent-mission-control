@@ -1,6 +1,7 @@
 package managerchat_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
@@ -31,15 +33,7 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 	args := fmt.Sprintf(`{"body":{"target_kind":"manager","project_id":"Samples","profile":"dsh","prompt":%q,"ongoing_project":true}}`, grant)
 	t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","operation_name":"create_run","operation_args":%q,"reply":"Review this delegation."},%q:{"kind":"reply","reply":"The middle value."},%q:{"kind":"reply","project_delegation_change":"narrow","reply":"Narrow."},%q:{"kind":"reply","project_delegation_change":"stop","reply":"Stop."}}`, grant, args, hello, narrow, stop))
 	runningChat(t, chat)
-	// Apply the same execution attribution that pmc-server adds to Work writes.
-	attributed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if token := r.Header.Get(execution.Header); token != "" {
-			if run, err := execution.Resolve(r.Context(), db, token); err == nil {
-				r = r.WithContext(platform.WithActor(r.Context(), run.ID))
-			}
-		}
-		router.ServeHTTP(w, r)
-	})
+	attributed := withExecutionActor(db, router)
 	call := func(method, path, body, token string, status int) map[string]any {
 		return actionJSON(t, attributed, method, path, body, token, status)
 	}
@@ -101,6 +95,7 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 		t.Helper()
 		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q,"next":"Verify the saved sample against its original evidence","ready_work":%q}`, summary, work), token, 200)
 	}
+	call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"wait","next":"verify delivery","ready_work":%q,"after":"1m"}`, a), token, 400)
 	ready(token, a, "Found a concrete sample to verify")
 	settle(accepted.RunID)
 	if len(runs()) != 1 {
@@ -310,4 +305,144 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 		t.Fatal(got)
 	}
 
+}
+
+func withExecutionActor(db *sql.DB, router http.Handler) http.Handler {
+	// Apply the same execution attribution that pmc-server adds to Work writes.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token := r.Header.Get(execution.Header); token != "" {
+			if run, err := execution.Resolve(r.Context(), db, token); err == nil {
+				r = r.WithContext(platform.WithActor(r.Context(), run.ID))
+			}
+		}
+		router.ServeHTTP(w, r)
+	})
+}
+
+func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
+	for _, scenario := range []string{"new delivery", "unchanged", "withdraw after due", "superseded before claim"} {
+		t.Run(scenario, func(t *testing.T) {
+			db, chat, router := openChat(t, filepath.Join(t.TempDir(), "review.db"), managerchat.Config{GlobalACP: true, LoadFacts: managerchat.LoadFacts})
+			chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
+			root, start := chatWorkerFixture(t, db)
+			installDelegatingDSH(t, root)
+			peer, _ := filepath.Abs("testdata/acp.py")
+			t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+			t.Setenv("PMC_MANAGER_CWD", root)
+			t.Setenv("ACP_TEST_LOG", filepath.Join(root, "wire"))
+			runningChat(t, chat)
+			attributed := withExecutionActor(db, router)
+			call := func(method, path, body, token string, status int) map[string]any {
+				return actionJSON(t, attributed, method, path, body, token, status)
+			}
+			project := call("POST", "/missions", `{"kind":"project","title":"Samples"}`, "", 201)["id"].(string)
+			work := call("POST", "/work", fmt.Sprintf(`{"title":"Sample count","mission_id":%q}`, project), "", 201)["id"].(string)
+			until := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+			grant := "Keep verifying sample counts across turns. You may schedule checks for new deliveries until " + until + ". Keep results on the original card."
+			args := fmt.Sprintf(`{"body":{"target_kind":"manager","project_id":"Samples","profile":"dsh","prompt":%q,"ongoing_project":true,"review_until":%q}}`, grant, until)
+			t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","operation_name":"create_run","operation_args":%q,"reply":"Review."}}`, grant, args))
+			proposal := waitTurn(t, router, sendTurn(t, router, "offer", grant).ID, "answered")
+			if proposal.Action == nil || !proposal.Action.ConfirmationPending || strings.Count(proposal.Reply, until) != 2 {
+				t.Fatalf("missing deadline on explicit preview: %+v", proposal)
+			}
+			var acceptance managerchat.Turn
+			chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"accept","confirm_turn_id":%q,"text":"Confirm"}`, proposal.ID), 202, &acceptance)
+			parent := waitTurn(t, router, acceptance.ID, "answered").RunID
+			stopRuntime := start()
+			token := waitChatToken(t, root, router, parent)
+			postDelivery := func(summary string) {
+				call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"execution_delivered","actor":"sample collector","summary":%q}`, work, summary), "", 201)
+			}
+			postDelivery("Baseline 17")
+			cp := func(after string, status int) map[string]any {
+				return call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"Waiting for the sample collector","ready_work":%q,"next":"Verify the new sample count if delivered","after":%q}`, work, after), token, status)
+			}
+			cp("2h", 400)
+			armed := cp("1ms", 200)
+			sid := armed["handoff_schedule_id"].(string)
+			pending := armed["handoff_pending_id"].(string)
+			if cp("1ms", 200)["handoff_schedule_id"] != sid {
+				t.Fatal("duplicate schedule")
+			}
+			stopRuntime()
+			if scenario != "unchanged" {
+				postDelivery("Sample count 23")
+			}
+			fixtureMarker(t, root, "natural-t-"+strings.ToLower(parent))
+			t.Setenv("PMC_RUNTIME_DISABLED", "1")
+			stopTick := start()
+			waitAction(t, func() bool { return call("GET", "/schedules/"+sid, "", "", 200)["state"] == "completed" })
+			stopTick()
+			state := "queued"
+			if scenario == "unchanged" {
+				state = "cancelled"
+			}
+			items := call("GET", "/pending?state="+state, "", "", 200)["items"].([]any)
+			found := false
+			for _, v := range items {
+				if v.(map[string]any)["id"] == pending {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("due input not %s: %v", state, items)
+			}
+			if scenario == "withdraw after due" {
+				var withdrawal managerchat.Turn
+				chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"text":"Stop","request_id":"stop","confirm_turn_id":%q,"project_id":%q,"stop_delegation_revision":1}`, acceptance.ID, project), 202, &withdrawal)
+				if withdrawal.Action == nil || withdrawal.Action.Status != "completed" {
+					t.Fatal(withdrawal)
+				}
+			}
+			if scenario == "superseded before claim" {
+				call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"execution_waiting","actor":"sample collector","summary":"Withdrawn pending a recount"}`, work), "", 201)
+			}
+			t.Setenv("PMC_RUNTIME_DISABLED", "0")
+			start()
+			runs := func() []any { return call("GET", "/runs", "", "", 200)["items"].([]any) }
+			if scenario != "new delivery" {
+				waitAction(t, func() bool {
+					for _, v := range call("GET", "/pending?state=cancelled", "", "", 200)["items"].([]any) {
+						if v.(map[string]any)["id"] == pending {
+							return true
+						}
+					}
+					return false
+				})
+				if len(runs()) != 1 {
+					t.Fatal(runs())
+				}
+				return
+			}
+			var resumed string
+			waitAction(t, func() bool {
+				for _, v := range runs() {
+					r := v.(map[string]any)
+					if r["id"] != parent && r["status"] == "running" {
+						resumed = r["id"].(string)
+						return true
+					}
+				}
+				return false
+			})
+			live := waitChatToken(t, root, router, resumed)
+			native, err := os.ReadFile(filepath.Join(root, "session-"+strings.ToLower(resumed)))
+			if err != nil || string(native) != "native-"+strings.ToLower(parent) {
+				t.Fatal("wrong native session", string(native), err)
+			}
+			delivery := call("GET", "/work/"+work, "", live, 200)["progress"].(map[string]any)["execution_report"].(map[string]any)["summary"]
+			if delivery != "Sample count 23" {
+				t.Fatal(delivery)
+			}
+			result := "Verified: " + delivery.(string)
+			finding := call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"finding","summary":%q}`, work, result), live, 201)
+			call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q}`, result), live, 200)
+			fixtureMarker(t, root, "natural-t-"+strings.ToLower(resumed))
+			waitAction(t, func() bool { return call("GET", "/runs/"+resumed, "", "", 200)["status"] == "finished" })
+			origin := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)["manager_followup"].(map[string]any)
+			if origin["work_id"] != work || origin["run_id"] != resumed || origin["summary"] != result || origin["update_id"] != finding["id"] || len(runs()) != 2 {
+				t.Fatalf("origin receipt %v, runs %v", origin, runs())
+			}
+		})
+	}
 }

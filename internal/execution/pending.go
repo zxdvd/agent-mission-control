@@ -323,6 +323,13 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		if err != nil {
 			return Run{}, err
 		}
+		if d.ReviewUntil != "" {
+			end, err := time.Parse(time.RFC3339, d.ReviewUntil)
+			if !d.OngoingProject || err != nil || !end.After(time.Now()) {
+				return Run{}, invalid("review_until requires a future RFC3339 deadline on a confirmed continuing project delegation")
+			}
+			d.ReviewUntil = stamp(end)
+		}
 		var original, acp string
 		if d.OngoingProject {
 			if token != "" {

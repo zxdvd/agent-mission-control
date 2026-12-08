@@ -207,7 +207,7 @@ func retireInactiveWorkSchedules(ctx context.Context, db *sql.DB) error {
 
 func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
 	if strings.HasPrefix(p.scope, projectGrantScope) {
-		if ok, err := validProjectInput(ctx, tx, p); err != nil || !ok {
+		if ok, err := validProjectInput(ctx, tx, p, time.Now()); err != nil || !ok {
 			return false, err
 		}
 	}
@@ -468,7 +468,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			// The genuine receipt gets first use of the Manager. It can reconsider
 			// the open project work there without a redundant ready-only turn.
 			if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
-         WHERE state IN('queued','parked') AND id=(SELECT ready_input FROM project_delegations WHERE scope=?)`, now, live.scope); err != nil {
+         WHERE scope=? AND state IN('queued','parked') AND (schedule_id<>'' OR id=(SELECT ready_input FROM project_delegations WHERE scope=?))`, now, live.scope, live.scope); err != nil {
 				return empty, err
 			}
 		}

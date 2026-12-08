@@ -70,7 +70,8 @@ type scheduleChange struct {
 }
 
 const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id,model_request,model_selection,
-coalesce((SELECT 'origin_manager' FROM events arm WHERE arm.source_key='origin-review:'||s.id AND arm.kind='manager_chat.review_armed'),'')`
+coalesce((SELECT 'origin_manager' FROM events arm WHERE arm.source_key='origin-review:'||s.id AND arm.kind='manager_chat.review_armed'),
+ (SELECT 'project_manager' FROM pending_events p JOIN events e ON e.id=p.event_id WHERE p.schedule_id=s.id AND e.kind='manual' AND e.source_key GLOB 'project-ready:*' LIMIT 1),'')`
 
 func scanSchedule(s scanner) (Schedule, error) {
 	var x Schedule
@@ -238,7 +239,13 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 	initial := s
 	var changed bool
 	var err error
-	if c.ReviewBy != nil || s.ReviewBy != "" {
+	if s.ReviewBy == projectReviewBy {
+		if c.State == nil || *c.State != "cancelled" {
+			return s, conflict("this one-time project review can only be cancelled")
+		}
+		changed = s.State != "cancelled"
+		s.State, s.NextDueAt = "cancelled", ""
+	} else if c.ReviewBy != nil || s.ReviewBy != "" {
 		changed, err = prepareOriginReview(ctx, tx, &s, c, created, now)
 	} else if c.WhenGitLabMerged != nil || c.WhenGerritMerged != nil || isMergeWait(s.TimingKind) {
 		changed, err = prepareMergeWait(ctx, tx, &s, c, created, now)
@@ -349,6 +356,9 @@ func dispatchSchedule(ctx context.Context, tx *sql.Tx, s Schedule, now time.Time
 	}
 	nowText := stamp(now)
 	key := fmt.Sprintf("schedule:%s:%d:%s", s.ID, s.Revision, s.NextDueAt)
+	if s.ReviewBy == projectReviewBy {
+		return fireProjectReview(ctx, tx, s, now)
+	}
 	if s.ReviewBy == originManager {
 		return fireOriginReview(ctx, tx, s, key, nowText)
 	}

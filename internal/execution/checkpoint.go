@@ -28,7 +28,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 	if noWorkFollowup && (next != "" || cp.Immediate || cp.After != "" || len(cp.Unprocessed) != 0) {
 		return Run{}, invalid("work_followup none conflicts with continuation instructions or unprocessed inputs")
 	}
-	if cp.ReadyWork != "" && (next == "" || cp.Immediate || cp.After != "" || len(cp.Unprocessed) > 0 || cp.WorkFollowup != "") {
+	if cp.ReadyWork != "" && (next == "" || cp.Immediate || cp.CheckDelegations || len(cp.Unprocessed) > 0 || cp.WorkFollowup != "") {
 		return Run{}, invalid("ready_work requires one concrete Work and next instructions without another arrangement")
 	}
 	if cp.CheckDelegations {
@@ -63,7 +63,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		if len(r.Checkpoint) != 0 && !replace {
 			return Run{}, conflict("checkpoint already exists; use replace to amend it")
 		}
-		if strings.HasPrefix(r.scope, projectGrantScope) && (cp.Immediate || cp.After != "" || len(cp.Unprocessed) > 0) {
+		if strings.HasPrefix(r.scope, projectGrantScope) && (cp.Immediate || (cp.After != "" && cp.ReadyWork == "") || len(cp.Unprocessed) > 0) {
 			return Run{}, invalid("use the original result return or a ready Work for this continuing project delegation")
 		}
 		if cp.Immediate || cp.After != "" || len(cp.Unprocessed) > 0 {
@@ -157,12 +157,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 				return Run{}, conflict("execution is under manual control")
 			}
 		}
-		if cp.ReadyWork != "" {
-			pendingID, err = parkProjectReady(ctx, tx, r, cp.ReadyWork, next, nowText)
-			if err != nil {
-				return Run{}, err
-			}
-		}
+		var timed Schedule
 		if cp.After != "" {
 			role, kind, target, session, profile, cwd := r.Role, r.TargetKind, r.Target, r.SessionID, r.Profile, r.CWD
 			schedule, err := upsertSchedule(ctx, tx, "", scheduleChange{TargetKind: &kind, Target: &target, ProjectID: &r.ProjectID, Role: &role, Profile: &profile, SessionID: &session, CWD: &cwd, Prompt: &next, After: &cp.After, modelFromRun: r.ModelSelection}, now)
@@ -170,10 +165,17 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 				return Run{}, err
 			}
 			scheduleID = schedule.ID
+			timed = schedule
 			if cp.CheckDelegations {
 				if err := armDelegationCheck(ctx, tx, r, scheduleID, nowText); err != nil {
 					return Run{}, err
 				}
+			}
+		}
+		if cp.ReadyWork != "" {
+			pendingID, err = parkProjectReady(ctx, tx, r, cp.ReadyWork, next, nowText, timed)
+			if err != nil {
+				return Run{}, err
 			}
 		}
 		if cp.Immediate {

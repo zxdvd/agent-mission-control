@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
 )
 
@@ -136,6 +137,12 @@ func previewDomainReply(current job, action ActionReceipt, call managerops.Input
 	case "create_run":
 		english = "Authorize this project Manager to keep working across turns under the following instruction? Results stay on the original Work and Web delegation.\n" + current.Request.Text
 		chinese = "允许此项目 Manager 按以下原指令跨回合持续推进？结果保存在原卡和原 Web 委托。\n" + current.Request.Text
+		var d execution.Dispatch
+		if json.Unmarshal(call.Body, &d) == nil && d.ReviewUntil != "" {
+			english += "\nAllow one-time offline checks for new Work deliveries until " + d.ReviewUntil + "?"
+			chinese += "\n允许 Manager 自行安排原卡新交付的一次性离线复查，截止 " + d.ReviewUntil + "？"
+		}
+
 	case "cancel_run":
 		english, chinese = "Cancel this queued run or stop its active attempt?", "确认取消这条排队记录，或停止仍在执行的任务？"
 	case "reconcile_run":
