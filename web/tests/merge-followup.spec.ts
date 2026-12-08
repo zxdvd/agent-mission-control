@@ -473,9 +473,13 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     expect(queued.status).toBe('queued')
     await page.goBack()
     const recorded = workDetail.locator('section').filter({ has: page.getByRole('heading', { name: '已记录的进展' }) })
-    await expect(recorded).toContainText(receipt.checkpoint.summary)
+    const preview = receipt.checkpoint.summary.replace(`（${artifact.id}，`, '（')
+    await expect(recorded).toContainText(preview)
+    await expect(recorded).not.toContainText(artifact.id)
+    await expect(recorded.getByRole('link', { name: crURL, exact: true })).toHaveAttribute('href', crURL)
     await recorded.getByRole('button', { name: /PMC 只读核对/ }).click()
     await expect(page).toHaveURL(new RegExp('/run/' + receipt.id + '$'))
+    await expect(run).toContainText(receipt.checkpoint.summary)
   } finally {
     await fixture.close()
   }

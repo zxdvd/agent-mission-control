@@ -24,8 +24,11 @@ const diagnosticOnly = /^[\s,，、;；·|/]*(?:(?:pipeline|流水线)[ \t]*[:�
 // destinations still carry the exact references for evidence and diagnosis.
 export function workPreviewText(value: string | undefined) {
   return (value || '').split(/\r?\n/).map(line => {
-    const prose = line.split(evidenceLink).map((part, index) => index % 2 ? part : part
-      .replace(runReference, '').replace(recordReference, '').replace(revisionReference, '')).join('')
+    const prose = line.split(evidenceLink).map((part, index) => {
+      if (index % 2) return part
+      const cleaned = part.replace(runReference, '').replace(recordReference, '').replace(revisionReference, '')
+      return cleaned === part ? part : cleaned.replace(/([（(])[ \t]*[,，][ \t]*/g, '$1')
+    }).join('')
     if (diagnosticOnly.test(prose)) return ''
     if (prose === line) return line
     return prose.replace(/[（(][ \t,，;；、·|/]*(?:[)）]|$)/g, '')

@@ -27,8 +27,11 @@ test('Work searches keep exact external identifiers after the handoff changes', 
   await search.getByText(work.title, { exact: true }).click()
   const detail = page.getByRole('dialog', { name: '工作详情' })
   await expect(detail.getByRole('heading', { name: work.title, exact: true })).toBeVisible()
-  await expect(detail).toContainText('生产账号走完真实任务')
-  await expect(detail).not.toContainText('等待旧版灰度')
+  await expect(detail.getByRole('heading', { name: '下一步', exact: true })).toBeHidden()
+  await detail.getByRole('button', { name: '动态与运行', exact: true }).click()
+  const handoff = detail.locator('section').filter({ has: page.getByRole('heading', { name: '上次记录的交接', exact: true }) })
+  await expect(handoff).toContainText('生产账号走完真实任务')
+  await expect(handoff).not.toContainText('等待旧版灰度')
   await detail.getByRole('button', { name: '关闭详情' }).click()
 
   const workSearch = page.getByLabel('搜索工作事项')

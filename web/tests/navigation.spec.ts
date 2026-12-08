@@ -190,7 +190,7 @@ test('Escape restores focus through a search overlay and a directly linked drawe
   await page.goto(`/#/work/work/${work.id}`)
   await connect(page)
   const drawer = page.getByRole('dialog', { name: '工作详情' })
-  const opener = drawer.getByRole('button', { name: /复制工作 ID/ })
+  const opener = drawer.getByRole('button', { name: '复制详情链接', exact: true })
   await opener.focus()
   await page.keyboard.press('Control+k')
   const search = page.getByRole('dialog', { name: '全局搜索' })
