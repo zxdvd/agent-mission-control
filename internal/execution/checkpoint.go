@@ -28,6 +28,9 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 	if noWorkFollowup && (next != "" || cp.Immediate || cp.After != "" || len(cp.Unprocessed) != 0) {
 		return Run{}, invalid("work_followup none conflicts with continuation instructions or unprocessed inputs")
 	}
+	if cp.ReadyWork != "" && (next == "" || cp.Immediate || cp.After != "" || len(cp.Unprocessed) > 0 || cp.WorkFollowup != "") {
+		return Run{}, invalid("ready_work requires one concrete Work and next instructions without another arrangement")
+	}
 	if cp.CheckDelegations {
 		if cp.After == "" || next != "" {
 			return Run{}, invalid("use check_delegations with after and without next")
@@ -59,6 +62,9 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		}
 		if len(r.Checkpoint) != 0 && !replace {
 			return Run{}, conflict("checkpoint already exists; use replace to amend it")
+		}
+		if strings.HasPrefix(r.scope, projectGrantScope) && (cp.Immediate || cp.After != "" || len(cp.Unprocessed) > 0) {
+			return Run{}, invalid("use the original result return or a ready Work for this continuing project delegation")
 		}
 		if cp.Immediate || cp.After != "" || len(cp.Unprocessed) > 0 {
 			if err := preventDelegationCheckFollowup(ctx, tx, r.ID); err != nil {
@@ -115,7 +121,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 			}
 		}
 		if r.HandoffPending != "" {
-			if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=? AND state='queued'", nowText, r.HandoffPending); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=? AND state IN ('queued','parked')", nowText, r.HandoffPending); err != nil {
 				return Run{}, err
 			}
 		}
@@ -149,6 +155,12 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 			}
 			if r.ManualHold {
 				return Run{}, conflict("execution is under manual control")
+			}
+		}
+		if cp.ReadyWork != "" {
+			pendingID, err = parkProjectReady(ctx, tx, r, cp.ReadyWork, next, nowText)
+			if err != nil {
+				return Run{}, err
 			}
 		}
 		if cp.After != "" {

@@ -20,6 +20,9 @@ CREATE TABLE schedule_receipts (
 `
 
 func upsertSchedule(ctx context.Context, tx *sql.Tx, id string, change scheduleChange, now time.Time) (Schedule, error) {
+	if change.modelAuthority.ongoingProject != "" && !change.ReturnToManager {
+		return Schedule{}, conflict("a continuing project delegation can register a linked merge return or leave a ready Work")
+	}
 	if change.ReturnToManager {
 		if id != "" || change.TargetKind == nil || *change.TargetKind != "work" || change.Target == nil || (change.WhenGitLabMerged == nil && change.WhenGerritMerged == nil) {
 			return Schedule{}, invalid("return_to_manager requires a new linked Work merge wait")

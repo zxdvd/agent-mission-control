@@ -56,7 +56,7 @@ var pendingScopeFree = `NOT EXISTS (SELECT 1 FROM runs r WHERE ` + blocksScopeOn
 	managerFamilyBlock("p.target_kind", "p.target", "p.scope") + `)
     AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
     AND NOT ` + revokedInputBlock + `
-	AND (e.kind<>'` + delegationCheckInput + `' OR NOT EXISTS (SELECT 1 FROM pending_events received
+	AND (NOT (e.kind='` + delegationCheckInput + `' OR (e.kind='manual' AND e.source_key GLOB 'project-ready:*')) OR NOT EXISTS (SELECT 1 FROM pending_events received
 		JOIN events re ON re.id=received.event_id WHERE received.scope=p.scope AND received.session_id=p.session_id
 		AND received.state='queued' AND NOT re.retired AND re.kind='` + managerResultInput + `'))`
 
@@ -206,6 +206,11 @@ func retireInactiveWorkSchedules(ctx context.Context, db *sql.DB) error {
 }
 
 func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
+	if strings.HasPrefix(p.scope, projectGrantScope) {
+		if ok, err := validProjectInput(ctx, tx, p); err != nil || !ok {
+			return false, err
+		}
+	}
 	if p.kind == managerResultInput {
 		if ok, err := validManagerResult(ctx, tx, p); err != nil || !ok {
 			return false, err
@@ -281,8 +286,11 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			return empty, err
 		}
 		valid, err := validInput(ctx, tx, live)
-		if err == nil && !valid && (live.kind == managerResultInput || live.kind == delegationCheckInput) {
+		if err == nil && !valid && (live.kind == managerResultInput || live.kind == delegationCheckInput || strings.HasPrefix(live.scope, projectGrantScope)) {
 			_, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=? AND state='queued'", nowStamp(), live.id)
+		}
+		if err == nil && !valid && strings.HasPrefix(live.scope, projectGrantScope) && live.preferredRun != "" {
+			_, err = tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',ended_at=?,updated_at=? WHERE id=? AND scope=? AND status='queued'`, nowStamp(), nowStamp(), live.preferredRun, live.scope)
 		}
 		if err != nil || !valid {
 			return empty, err
@@ -410,7 +418,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
             AND e.kind NOT IN `+mergeInputKindsSQL+` AND (p.id=? OR (e.kind NOT IN (?,?,?) AND e.kind NOT IN `+chatInputKindsSQL+` AND ?=0))
             AND NOT EXISTS (SELECT 1 FROM runs r WHERE `+blocksScopeOnThisHost+` AND `+activeArtifactRun+` AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
             AND NOT `+revokedInputBlock+`
-          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, managerResultInput, delegationCheckInput, isDistinctInput(live.kind))
+          ORDER BY p.created_at,p.id LIMIT 100`, scanQueued, live.scope, nowStamp(), d.Role, d.ProjectID, d.SessionID, d.Profile, cfg.cwd, d.CWD, modelSelectionJSON(d.model), r.ID, live.id, live.id, channelInput, managerResultInput, delegationCheckInput, isDistinctInput(live.kind) || strings.HasPrefix(live.scope, projectGrantScope))
 		if err != nil {
 			return empty, err
 		}
@@ -453,6 +461,14 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 				return empty, err
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO run_inputs(run_id,pending_id) VALUES(?,?)", r.ID, p.id); err != nil {
+				return empty, err
+			}
+		}
+		if strings.HasPrefix(live.scope, projectGrantScope) && live.kind == managerResultInput {
+			// The genuine receipt gets first use of the Manager. It can reconsider
+			// the open project work there without a redundant ready-only turn.
+			if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
+         WHERE state IN('queued','parked') AND id=(SELECT ready_input FROM project_delegations WHERE scope=?)`, now, live.scope); err != nil {
 				return empty, err
 			}
 		}
@@ -622,7 +638,9 @@ func recordRunFailure(ctx context.Context, tx *sql.Tx, r Run, reason string, evi
 			return err
 		}
 	}
-	if evidence == processEnded && r.Role == "manager" && r.TargetKind == "manager" && r.ProjectID != "" && !strings.HasPrefix(r.scope, managerChannelScope) {
+	// A continuing grant belongs to its original native Manager. The general
+	// failure inbox cannot enforce that grant's restrictions after withdrawal.
+	if evidence == processEnded && r.Role == "manager" && r.TargetKind == "manager" && r.ProjectID != "" && !strings.HasPrefix(r.scope, managerChannelScope) && !strings.HasPrefix(r.scope, projectGrantScope) {
 		if err := recordProjectManagerFailure(ctx, tx, r, ended); err != nil {
 			return err
 		}

@@ -1,0 +1,222 @@
+package managerchat_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/zxdvd/agent-mission-control/internal/execution"
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+func TestOngoingProjectOnNormalWebWake(t *testing.T) {
+	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "project.db"), managerchat.Config{GlobalACP: true, LoadFacts: managerchat.LoadFacts})
+	chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
+	root, start := chatWorkerFixture(t, db)
+	installDelegatingDSH(t, root)
+	peer, _ := filepath.Abs("testdata/acp.py")
+	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", filepath.Join(root, "wire"))
+	const grant = "Keep the Samples checks moving across turns. Choose useful read-only checks yourself and save findings on their cards. Do not publish."
+	const hello = "What is a median?"
+	const narrow = "From now on check only the second sample."
+	const stop = "Stop following this project."
+	args := fmt.Sprintf(`{"body":{"target_kind":"manager","project_id":"Samples","profile":"dsh","prompt":%q,"ongoing_project":true}}`, grant)
+	t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","operation_name":"create_run","operation_args":%q,"reply":"Review this delegation."},%q:{"kind":"reply","reply":"The middle value."},%q:{"kind":"reply","project_delegation_change":"narrow","reply":"Narrow."},%q:{"kind":"reply","project_delegation_change":"stop","reply":"Stop."}}`, grant, args, hello, narrow, stop))
+	runningChat(t, chat)
+	// Apply the same execution attribution that pmc-server adds to Work writes.
+	attributed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token := r.Header.Get(execution.Header); token != "" {
+			if run, err := execution.Resolve(r.Context(), db, token); err == nil {
+				r = r.WithContext(platform.WithActor(r.Context(), run.ID))
+			}
+		}
+		router.ServeHTTP(w, r)
+	})
+	call := func(method, path, body, token string, status int) map[string]any {
+		return actionJSON(t, attributed, method, path, body, token, status)
+	}
+	project := call("POST", "/missions", `{"kind":"project","title":"Samples"}`, "", 201)["id"].(string)
+	work := func(title string) string {
+		return call("POST", "/work", fmt.Sprintf(`{"title":%q,"mission_id":%q}`, title, project), "", 201)["id"].(string)
+	}
+	a, b := work("First sample"), work("Second sample")
+	for i, w := range []string{a, b} {
+		// The external investigator delivered raw measurements before the delegation.
+		call("POST", "/updates", fmt.Sprintf(`{"kind":"execution_delivered","actor":"external tester","target_type":"work","target_id":%q,"summary":%q}`, w, fmt.Sprintf("%d,%d", 3+i, 7+i)), "", 201)
+	}
+	preview := waitTurn(t, router, sendTurn(t, router, "proposal", grant).ID, "answered")
+	if preview.Action == nil || !preview.Action.ConfirmationPending || !strings.Contains(preview.Reply, grant) {
+		t.Fatalf("missing scoped grant preview: %+v", preview)
+	}
+	runs := func() []any { return call("GET", "/runs", "", "", 200)["items"].([]any) }
+	ordinary := func(id string) {
+		t.Helper()
+		r := waitTurn(t, router, sendTurn(t, router, id, hello).ID, "answered")
+		if r.Reply != "The middle value." {
+			t.Fatal(r.Reply)
+		}
+	}
+	call("POST", "/runs", fmt.Sprintf(`{"target_kind":"manager","project_id":%q,"prompt":"ordinary CLI","ongoing_project":true}`, project), "", 409)
+	ordinary("no-grant")
+	if len(runs()) != 0 {
+		t.Fatal("unconfirmed proposal executed")
+	}
+	var admitted managerchat.Turn
+	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"approve","text":"Confirm","confirm_turn_id":%q}`, preview.ID), 202, &admitted)
+	accepted := waitTurn(t, router, admitted.ID, "answered")
+	if accepted.RunID == "" {
+		t.Fatalf("not accepted: %+v", accepted)
+	}
+	stopRuntime := start()
+	token := waitChatToken(t, root, router, accepted.RunID)
+	settle := func(id string) {
+		t.Helper()
+		fixtureMarker(t, root, "natural-t-"+strings.ToLower(id))
+		waitAction(t, func() bool { return call("GET", "/runs/"+id, "", "", 200)["status"] == "finished" })
+	}
+	ready := func(token, work, summary string) {
+		t.Helper()
+		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q,"next":"Verify the saved sample against its original evidence","ready_work":%q}`, summary, work), token, 200)
+	}
+	ready(token, a, "Found a concrete sample to verify")
+	settle(accepted.RunID)
+	if len(runs()) != 1 {
+		t.Fatal("checkpoint immediately launched work")
+	}
+	ordinary("wake")
+	var next string
+	waitAction(t, func() bool {
+		for _, row := range runs() {
+			r := row.(map[string]any)
+			if r["id"] != accepted.RunID && r["status"] == "running" {
+				next = r["id"].(string)
+				return true
+			}
+		}
+		return false
+	})
+	live := waitChatToken(t, root, router, next)
+	for _, id := range []string{accepted.RunID, next} {
+		native, err := os.ReadFile(filepath.Join(root, "session-"+strings.ToLower(id)))
+		if err != nil || string(native) != "native-"+strings.ToLower(accepted.RunID) {
+			t.Fatalf("changed manager session %s: %s %v", id, native, err)
+		}
+	}
+	ctx := call("GET", "/context", "", live, 200)
+	if !strings.Contains(fmt.Sprint(ctx["project_delegation"]), grant) {
+		t.Fatalf("original scope missing: %v", ctx["project_delegation"])
+	}
+	for _, w := range []string{a, b} {
+		report := call("GET", "/work/"+w, "", live, 200)["progress"].(map[string]any)["execution_report"].(map[string]any)
+		if report["kind"] != "execution_delivered" {
+			t.Fatalf("missing external delivery: %v", report)
+		}
+		total := 0
+		for _, v := range strings.Split(report["summary"].(string), ",") {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			total += n
+		}
+		note := call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":%q}`, w, fmt.Sprintf("Verified total %d", total)), live, 201)
+		if note["run_id"] != next {
+			t.Fatal("finding lost its original Manager")
+		}
+	}
+	child := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"profile":"dsh","prompt":"Independently check the second sample","return_to_manager":true}`, b), live, 202)["id"].(string)
+	childToken := waitChatToken(t, root, router, child)
+	waiting := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"profile":"dsh","prompt":"Another optional check in the original scope","return_to_manager":true}`, b), live, 202)
+	if waiting["id"] != child {
+		t.Fatalf("expected a subsequent input beside the active child: %v", waiting)
+	}
+	ordinary("duplicate")
+	ready(live, b, "Verified both samples; independent check remains")
+	settle(next)
+	source := call("GET", "/manager/chat/messages/"+preview.ID, "", "", 200)
+	if f, ok := source["manager_followup"].(map[string]any); !ok || f["run_id"] != next || f["work_id"] != a || !strings.Contains(fmt.Sprint(f["summary"]), "Verified total 10") {
+		t.Fatalf("missing original Web result: %v", source)
+	}
+	change := func(text, id string) {
+		t.Helper()
+		var turn managerchat.Turn
+		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":%q,"text":%q,"project_id":%q}`, id, text, project), 202, &turn)
+		out := waitTurn(t, router, turn.ID, "answered")
+		if out.Disposition != "project_delegation_"+id {
+			t.Fatalf("change failed: %+v", out)
+		}
+	}
+	change(narrow, "narrow")
+	ordinary("after-narrow")
+	if later := call("GET", "/pending?target="+b+"&state=queued", "", "", 200)["items"].([]any); len(later) != 0 {
+		t.Fatalf("old-version child input still queued: %v", later)
+	}
+	if len(runs()) != 3 {
+		t.Fatalf("old ready work launched after narrowing: %v", runs())
+	}
+	call("POST", "/checkpoint", `{"summary":"Independent total is twelve"}`, childToken, 200)
+	settle(child)
+	var after string
+	waitAction(t, func() bool {
+		for _, row := range runs() {
+			r := row.(map[string]any)
+			if r["role"] == "manager" && r["status"] == "running" {
+				after = r["id"].(string)
+				return true
+			}
+		}
+		return false
+	})
+	restricted := waitChatToken(t, root, router, after)
+	resumed := call("GET", "/context", "", restricted, 200)
+	grantView := resumed["project_delegation"].(map[string]any)
+	if grantView["original_request"] != grant || fmt.Sprint(grantView["additional_restrictions"]) != "["+narrow+"]" || grantView["revision"] != float64(2) {
+		t.Fatalf("returned under wrong scope: %v", grantView)
+	}
+	receipt := resumed["inputs"].([]any)[0].(map[string]any)["payload"].(map[string]any)
+	if receipt["child_run_id"] != child || receipt["grant_revision"] != float64(2) {
+		t.Fatalf("stale receipt: %v", receipt)
+	}
+	// Actual late result, still in scope, source read at consumption.
+	evidence := call("GET", "/runs/"+child, "", restricted, 200)["checkpoint"].(map[string]any)["summary"]
+	body, _ := json.Marshal(map[string]any{"kind": "finding", "target_type": "work", "target_id": b, "summary": evidence})
+	call("POST", "/updates", string(body), restricted, 201)
+	ready(restricted, b, "Await the next scoped opportunity")
+	settle(after)
+	stopRuntime()
+	ordinary("release-before-stop")
+	queued := call("GET", "/pending?target=default&state=queued", "", "", 200)["items"].([]any)
+	if len(queued) != 1 {
+		t.Fatalf("expected one released input before withdrawal: %v", queued)
+	}
+	released := queued[0].(map[string]any)["id"]
+	change(stop, "stop")
+	ordinary("after-stop")
+	cancelled := call("GET", "/pending?target=default&state=cancelled", "", "", 200)["items"].([]any)
+	found := false
+	for _, row := range cancelled {
+		if row.(map[string]any)["id"] == released {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("withdrawal lost the queued input: %v", cancelled)
+	}
+	if len(runs()) != 4 {
+		t.Fatalf("stale or duplicate execution: %v", runs())
+	}
+	for i, w := range []string{a, b} {
+		items := call("GET", "/updates?kind=finding&target_type=work&target_id="+w, "", "", 200)["items"].([]any)
+		if len(items) != i+1 {
+			t.Fatalf("original Work results: %v", items)
+		}
+	}
+}

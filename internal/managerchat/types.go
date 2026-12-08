@@ -151,11 +151,12 @@ type workGroupProposal struct {
 }
 
 type Decision struct {
-	RetainStageIDs []string           `json:"retain_stage_ids,omitempty"`
-	ResumeStageIDs []string           `json:"resume_stage_ids,omitempty"`
-	Assignments    []workerAssignment `json:"assignments,omitempty"`
-	FollowupStages []workerStage      `json:"followup_stages,omitempty"`
-	StageID        string             `json:"stage_id,omitempty"`
+	RetainStageIDs          []string           `json:"retain_stage_ids,omitempty"`
+	ProjectDelegationChange string             `json:"project_delegation_change,omitempty"`
+	ResumeStageIDs          []string           `json:"resume_stage_ids,omitempty"`
+	Assignments             []workerAssignment `json:"assignments,omitempty"`
+	FollowupStages          []workerStage      `json:"followup_stages,omitempty"`
+	StageID                 string             `json:"stage_id,omitempty"`
 
 	GroupProposal         *workGroupProposal `json:"group_proposal,omitempty"`
 	cardOnlyClarification bool

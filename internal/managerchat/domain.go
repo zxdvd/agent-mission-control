@@ -87,6 +87,17 @@ func (s *Service) preflightDomain(ctx context.Context, current job) (bool, error
 			"The target changed since the confirmation prompt. Check its current state and request the operation again.",
 			"确认提示发出后，目标记录已变化。请查看当前状态，再提出操作请求。", confirmation)
 	}
+	if isOngoingProjectProposal(pending.Call) {
+		if current.Request.origin != "web" || current.Request.ConfirmTurnID != confirmation {
+			return true, s.rejectDomain(ctx, current, pending.Action, "Use the confirmation on the original Web proposal.", "请在原 Web 委托上确认持续授权。", "")
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(pending.Call.Body, &fields); err != nil {
+			return true, err
+		}
+		fields["request_id"], _ = json.Marshal(current.TurnID)
+		pending.Call.Body, _ = json.Marshal(fields)
+	}
 	operation, route, body, err := managerops.Prepare(pending.Call)
 	if err != nil || !operation.Confirm && !domainNeedsConfirmation(operation, pending.Call) {
 		return true, s.rejectDomain(ctx, current, pending.Action,
@@ -199,6 +210,9 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 			}
 			return nil
 		}
+	}
+	if isOngoingProjectProposal(resolved) && (current.Request.origin != "web" || current.Request.DetailWorkID != "" || !s.config.GlobalACP) {
+		return s.rejectDomain(ctx, current, action, "Continuing project delegations require their original Web conversation.", "持续项目委托须来自原 Web 对话。", "")
 	}
 	if operation.Confirm || domainNeedsConfirmation(operation, resolved) {
 		withdrawMergeFollowup := ""
@@ -336,7 +350,17 @@ func mergeDomainDefaults(current, changes json.RawMessage) json.RawMessage {
 	return merged
 }
 
+func isOngoingProjectProposal(call managerops.Input) bool {
+	if call.Name == "create_run" {
+		var d execution.Dispatch
+		return json.Unmarshal(call.Body, &d) == nil && d.OngoingProject
+	}
+	return false
+}
 func domainNeedsConfirmation(operation managerops.Operation, call managerops.Input) bool {
+	if isOngoingProjectProposal(call) {
+		return true
+	}
 	if operation.Name != "batch_update_artifacts" {
 		return false
 	}

@@ -288,6 +288,9 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		if err != nil {
 			return Run{}, err
 		}
+		if authority.ongoingProject != "" && !request.ReturnToManager {
+			return Run{}, conflict("delegate to an original project Work with return_to_manager")
+		}
 		ref, err := requestedReturn(ctx, tx, request, authority)
 		if err != nil {
 			return Run{}, err
@@ -320,10 +323,23 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		if err != nil {
 			return Run{}, err
 		}
+		var original, acp string
+		if d.OngoingProject {
+			if token != "" {
+				return Run{}, invalid("a Run cannot grant ongoing project authority")
+			}
+			original, acp, err = projectGrantOrigin(ctx, tx, &d)
+			if err != nil {
+				return Run{}, err
+			}
+		}
 		now, id := nowStamp(), platform.ID("R")
 		scope, err := dispatchScope(ctx, tx, d, id)
 		if err != nil {
 			return Run{}, err
+		}
+		if d.OngoingProject {
+			scope = projectGrantScope + id
 		}
 		defaultCWD := loadRuntime().cwd
 		eligible := "(status IN ('queued','starting','running','unknown') OR needs_review)"
@@ -393,10 +409,14 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		if r.Status == "queued" {
 			preferred = r.ID
 		}
-		if _, err = enqueue(ctx, tx, d, scope, event, "", 0, preferred, now); err != nil {
+		input, err := enqueue(ctx, tx, d, scope, event, "", 0, preferred, now)
+		if err != nil {
 			return Run{}, err
 		}
-		return r, nil
+		if d.OngoingProject {
+			_, err = tx.ExecContext(ctx, `INSERT INTO project_delegations(scope,project,root_run,root_input,original_turn,accepted_turn,acp_session) VALUES(?,?,?,?,?,?,?)`, scope, d.ProjectID, r.ID, input, original, d.RequestID, acp)
+		}
+		return r, err
 	})
 	if err != nil {
 		return run, err

@@ -133,6 +133,9 @@ func unknownDomainReply(current job, action ActionReceipt) string {
 func previewDomainReply(current job, action ActionReceipt, call managerops.Input, withdrawMergeFollowup string) string {
 	var english, chinese string
 	switch action.Name {
+	case "create_run":
+		english = "Authorize this project Manager to keep working across turns under the following instruction? Results stay on the original Work and Web delegation.\n" + current.Request.Text
+		chinese = "允许此项目 Manager 按以下原指令跨回合持续推进？结果保存在原卡和原 Web 委托。\n" + current.Request.Text
 	case "cancel_run":
 		english, chinese = "Cancel this queued run or stop its active attempt?", "确认取消这条排队记录，或停止仍在执行的任务？"
 	case "reconcile_run":

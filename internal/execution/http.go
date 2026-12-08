@@ -474,6 +474,13 @@ func readScopedContext(ctx context.Context, db *sql.DB, token, kind, id string, 
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM pending_events p"+laterWhere, run.scope, run.ProjectID, run.ID).Scan(&laterCount); err != nil {
 		return nil, err
 	}
+	if strings.HasPrefix(run.scope, projectGrantScope) {
+		g, err := loadProjectGrant(ctx, tx, run.scope)
+		if err != nil {
+			return nil, err
+		}
+		result["project_delegation"] = g
+	}
 	result["run"] = run
 	if run.Role == "manager" {
 		policy, err := CurrentModelPolicy(ctx, tx)

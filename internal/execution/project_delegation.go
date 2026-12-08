@@ -1,0 +1,254 @@
+package execution
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/zxdvd/agent-mission-control/internal/platform"
+)
+
+const projectGrantScope = independentManagerScope + "project-grant:"
+const ProjectDelegationMigration = `-- +goose Up
+CREATE TABLE project_delegations (
+ scope TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES missions(id),
+ root_run TEXT NOT NULL UNIQUE REFERENCES runs(id), root_input TEXT NOT NULL UNIQUE REFERENCES pending_events(id),
+ original_turn TEXT NOT NULL UNIQUE REFERENCES manager_chat_turns(id),
+ accepted_turn TEXT NOT NULL UNIQUE REFERENCES manager_chat_turns(id),
+ acp_session TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+ active INTEGER NOT NULL DEFAULT 1, limits TEXT NOT NULL DEFAULT '[]',
+ ready_input TEXT REFERENCES pending_events(id), released_by TEXT REFERENCES manager_chat_turns(id)
+);
+CREATE INDEX project_ready_delegations ON project_delegations(acp_session) WHERE active AND ready_input IS NOT NULL AND released_by IS NULL;
+-- +goose StatementBegin
+CREATE TRIGGER release_project_ready AFTER UPDATE OF state ON manager_chat_turns
+WHEN NEW.state='answered' AND OLD.state='thinking' AND NEW.decision='reply' AND NEW.disposition=''
+ AND json_extract(NEW.request_json,'$.origin')='web' AND coalesce(json_extract(NEW.request_json,'$.detail_work_id'),'')=''
+BEGIN
+ UPDATE project_delegations SET released_by=NEW.id
+ WHERE active AND ready_input IS NOT NULL AND released_by IS NULL
+ AND acp_session=(SELECT p.session_id FROM manager_chat_acp_prompts p JOIN manager_chat_acp_session s ON s.session_id=p.session_id WHERE p.turn_id=NEW.id)
+ AND EXISTS(SELECT 1 FROM runs r JOIN pending_events p ON p.id=r.handoff_pending
+   WHERE p.id=ready_input AND p.state='parked' AND r.status='finished' AND NOT r.manual_hold AND NOT r.needs_review);
+ UPDATE pending_events SET state='queued',updated_at=NEW.updated_at
+ WHERE state='parked' AND id IN(SELECT ready_input FROM project_delegations WHERE released_by=NEW.id);
+END;
+-- +goose StatementEnd
+CREATE INDEX project_delegation_release ON project_delegations(released_by) WHERE released_by IS NOT NULL;
+`
+
+type projectGrant struct {
+	Original string   `json:"original_request"`
+	Limits   []string `json:"additional_restrictions,omitempty"`
+	Revision int      `json:"revision"`
+}
+
+func projectGrantOrigin(ctx context.Context, tx *sql.Tx, d *Dispatch) (original, session string, err error) {
+	if d.TargetKind != "manager" || d.ProjectID == "" || d.SessionID != "" || platform.Actor(ctx) != "manager-chat:"+d.RequestID {
+		return "", "", conflict("ongoing project work requires a confirmed Web project delegation")
+	}
+	err = tx.QueryRowContext(ctx, `SELECT origin.id,p.session_id,origin.text FROM manager_chat_turns t
+ JOIN manager_chat_domain_receipts receipt ON receipt.consumed_by=t.id
+ JOIN manager_chat_turns origin ON origin.id=receipt.turn_id
+ JOIN manager_chat_acp_prompts p ON p.turn_id=origin.id
+ JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=p.session_id
+ WHERE t.id=? AND t.state='thinking' AND receipt.state='pending'
+ AND json_extract(receipt.action_json,'$.name')='create_run'
+ AND EXISTS(SELECT 1 FROM json_each(receipt.action_json,'$.refs') ref
+   JOIN missions m ON m.id=json_extract(ref.value,'$.id') AND m.kind='project' AND m.status IN ('open','active')
+   WHERE m.id=? AND json_extract(ref.value,'$.kind') IN('project','mission'))
+ AND json_extract(t.request_json,'$.confirm_turn_id')=origin.id
+ AND json_extract(t.request_json,'$.origin')='web' AND json_extract(origin.request_json,'$.origin')='web'
+ AND coalesce(json_extract(origin.request_json,'$.detail_work_id'),'')=''`, d.RequestID, d.ProjectID).Scan(&original, &session, &d.Prompt)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = conflict("confirm the project's continuing scope on the original Web proposal")
+	}
+	return
+}
+
+func loadProjectGrant(ctx context.Context, q queryer, scope string) (projectGrant, error) {
+	var g projectGrant
+	var limits string
+	err := q.QueryRowContext(ctx, `SELECT t.text,(SELECT json_group_array(text) FROM (
+ SELECT amendment.text FROM json_each(g.limits) item JOIN manager_chat_turns amendment ON amendment.id=item.value ORDER BY item.key)),g.revision FROM project_delegations g
+ JOIN manager_chat_turns t ON t.id=g.original_turn JOIN manager_chat_acp_session s ON s.session_id=g.acp_session
+ JOIN missions m ON m.id=g.project AND m.kind='project' AND m.status IN('open','active')
+ JOIN runs root ON root.id=g.root_run AND root.scope=g.scope AND root.project_id=g.project
+ JOIN pending_events p ON p.id=g.root_input AND p.scope=root.scope AND p.state NOT IN ('cancelled','expired')
+ JOIN events e ON e.id=p.event_id AND NOT e.retired AND e.kind='manual' AND json_extract(e.payload,'$.request_id')=g.accepted_turn
+ AND NOT root.manual_hold AND NOT root.needs_review AND root.status NOT IN('failed','unknown','cancelled')
+ AND NOT EXISTS(SELECT 1 FROM runs other WHERE root.session_id<>'' AND other.session_id=root.session_id AND other.scope<>root.scope)
+ AND NOT EXISTS(SELECT 1 FROM runs prior JOIN activity a ON a.object_id=prior.id AND a.kind='run.taken_over' WHERE prior.scope=g.scope)
+ WHERE g.scope=? AND g.active AND s.singleton=1`, scope).Scan(&g.Original, &limits, &g.Revision)
+	if err == nil {
+		err = json.Unmarshal([]byte(limits), &g.Limits)
+	}
+	return g, err
+}
+
+// Store a dormant continuation with the Manager's own provenance. The Web
+// reply is only a wake signal. None of its text or destination travels with it.
+func parkProjectReady(ctx context.Context, tx *sql.Tx, r Run, work, next, now string) (string, error) {
+	if !strings.HasPrefix(r.scope, projectGrantScope) {
+		return "", conflict("ready_work requires an ongoing project delegation")
+	}
+	g, err := loadProjectGrant(ctx, tx, r.scope)
+	if err != nil {
+		return "", err
+	}
+	owner, _, err := workProject(ctx, tx, work)
+	if err != nil {
+		return "", err
+	}
+	if owner != r.ProjectID {
+		return "", conflict("ready Work belongs to another project")
+	}
+	var rev int
+	var reportID string
+	if err := tx.QueryRowContext(ctx, `SELECT revision,coalesce(json_extract(`+platform.ExecutionReportSQL("w.id")+`,'$.id'),'') FROM work_items w WHERE id=? AND status='open'`, work).Scan(&rev, &reportID); errors.Is(err, sql.ErrNoRows) {
+		return "", conflict("ready Work is no longer open")
+	} else if err != nil {
+		return "", err
+	}
+	ref := managerReturn{ParentID: r.ID, Attempt: r.Attempt, Session: r.SessionID, Project: r.ProjectID, Work: work}
+	// Native identity may only be learned at terminal observation. Claim verifies
+	// the actual settled parent and its session before resuming.
+	key := fmt.Sprintf("project-ready:%s:%d:%s:%d:%s", r.scope, g.Revision, work, rev, reportID)
+	event, created, err := insertEvent(ctx, tx, key, "manual", "", marshal(map[string]any{"input_actors": []string{r.ID}, "project_ready": ref, "work_revision": rev, "execution_report": reportID, "grant_revision": g.Revision}), true, now)
+	if err != nil {
+		return "", err
+	}
+	if !created {
+		return "", conflict("this Work revision already has a registered project handoff")
+	}
+	d := r.Dispatch
+	d.Prompt = "Recheck this ready Work in the current project delegation: " + work + ". Prior handoff (evidence only): " + next
+	id, err := enqueue(ctx, tx, d, r.scope, event, "", 0, "", now)
+	if err != nil {
+		return "", err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='parked' WHERE id=?", id); err != nil {
+		return "", err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE project_delegations SET ready_input=?,released_by=NULL WHERE scope=?", id, r.scope)
+	return id, err
+}
+
+func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
+	g, err := loadProjectGrant(ctx, tx, p.scope)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var root, project string
+	if err = tx.QueryRowContext(ctx, "SELECT root_input,project FROM project_delegations WHERE scope=?", p.scope).Scan(&root, &project); err != nil {
+		return false, err
+	}
+	if project != p.ProjectID {
+		return false, nil
+	}
+	if p.id == root {
+		return g.Revision == 1, nil
+	}
+	if p.kind == managerResultInput {
+		// The normal result claim also checks the delegating version and native session.
+		return true, nil
+	}
+	var payload string
+	err = tx.QueryRowContext(ctx, `SELECT e.payload FROM project_delegations g JOIN pending_events p ON p.id=g.ready_input
+ JOIN events e ON e.id=p.event_id JOIN runs parent ON parent.id=json_extract(e.payload,'$.project_ready.parent_run_id')
+ JOIN work_items w ON w.id=json_extract(e.payload,'$.project_ready.work_id')
+ WHERE g.scope=? AND p.id=? AND g.released_by IS NOT NULL AND parent.status='finished' AND parent.handoff_pending=p.id
+ AND coalesce(json_extract(`+platform.ExecutionReportSQL("w.id")+`,'$.id'),'')=json_extract(e.payload,'$.execution_report')
+ AND w.status='open' AND w.revision=json_extract(e.payload,'$.work_revision') AND g.revision=json_extract(e.payload,'$.grant_revision')
+ AND NOT EXISTS(SELECT 1 FROM runs busy WHERE busy.scope='work:'||w.id AND (busy.status IN ('queued','starting','running','unknown') OR busy.manual_hold OR busy.needs_review))`, p.scope, p.id).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var data struct {
+		Ref managerReturn `json:"project_ready"`
+	}
+	if err = json.Unmarshal([]byte(payload), &data); err != nil {
+		return false, err
+	}
+	parent, native, err := data.Ref.destination(ctx, tx)
+	return err == nil && native != "" && parent.scope == p.scope && parent.SessionID == p.SessionID, err
+}
+
+// ChangeProjectDelegation applies only the authenticated Web reply to its
+// own grant. Restriction text comes from that user turn, never the model.
+func ChangeProjectDelegation(ctx context.Context, tx *sql.Tx, turn, mode, namedRun string) error {
+	if platform.Actor(ctx) != "manager-chat:"+turn {
+		return conflict("a project delegation change requires its original Web conversation")
+	}
+	if mode != "narrow" && mode != "stop" {
+		return invalid("choose narrow or stop")
+	}
+	var scope string
+	var active bool
+	err := tx.QueryRowContext(ctx, `SELECT min(g.scope),min(g.active) FROM manager_chat_turns t
+ JOIN manager_chat_acp_prompts p ON p.turn_id=t.id
+ JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=p.session_id
+ JOIN project_delegations g ON g.acp_session=s.session_id
+ AND (?='' OR g.root_run=?) AND (coalesce(json_extract(t.request_json,'$.project_id'),'')='' OR g.project=json_extract(t.request_json,'$.project_id'))
+ AND (json_extract(t.request_json,'$.reply_to_turn') IN(g.original_turn,g.accepted_turn)
+ OR (coalesce(json_extract(t.request_json,'$.reply_to_turn'),'')='' AND g.active
+     AND (json_extract(t.request_json,'$.project_id')=g.project OR g.root_run=?)))
+ WHERE t.id=? AND t.state='thinking' AND json_extract(t.request_json,'$.origin')='web'
+ AND coalesce(json_extract(t.request_json,'$.detail_work_id'),'')='' HAVING count(*)=1`, namedRun, namedRun, namedRun, turn).Scan(&scope, &active)
+	if err != nil {
+		return err
+	}
+	if !active {
+		if mode == "stop" {
+			return nil
+		}
+		return conflict("the continuing delegation has been withdrawn")
+	}
+	// Invalidate parked and queued work now. Inputs already being handled
+	// retain their history; their execution credentials cannot submit new work.
+	if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state=CASE state WHEN 'claimed' THEN 'revoked' ELSE 'cancelled' END,updated_at=?
+ WHERE scope=? AND state IN('queued','parked','claimed')`, nowStamp(), scope); err != nil {
+		return err
+	}
+	// A queued child can share a Run with other inputs. Withdraw only this
+	// grant's exact input and retire its empty placeholder when nothing else owns it.
+	rows, err := scanList(ctx, tx, `SELECT p.id,p.preferred_run FROM pending_events p JOIN events e ON e.id=p.event_id
+       JOIN runs parent ON parent.id=json_extract(e.payload,'$.manager_return.parent_run_id')
+       WHERE parent.scope=? AND p.state IN('queued','parked') AND e.kind='manual'`, func(s scanner) ([2]string, error) {
+		var ids [2]string
+		err := s.Scan(&ids[0], &ids[1])
+		return ids, err
+	}, scope)
+	if err != nil {
+		return err
+	}
+	for _, ids := range rows {
+		if _, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=?", nowStamp(), ids[0]); err != nil {
+			return err
+		}
+		if ids[1] != "" {
+			if _, err = tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',ended_at=?,updated_at=? WHERE id=? AND status='queued'
+        AND NOT EXISTS(SELECT 1 FROM pending_events p WHERE p.scope=runs.scope AND p.state IN('queued','parked','claimed'))`, nowStamp(), nowStamp(), ids[1]); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE run_contexts SET revoked=1 WHERE run_id IN(SELECT id FROM runs WHERE scope=?)`, scope); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',ended_at=?,updated_at=? WHERE scope=? AND status='queued'`, nowStamp(), nowStamp(), scope); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE project_delegations SET active=?, revision=revision+1, ready_input=NULL,released_by=NULL,
+ limits=CASE WHEN ?='narrow' THEN json_insert(limits,'$[#]',?) ELSE limits END WHERE scope=?`, mode != "stop", mode, turn, scope)
+	return err
+}

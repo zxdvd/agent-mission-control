@@ -97,8 +97,9 @@ func pinnedModel(ctx context.Context, q queryer, session string) (*ModelSelectio
 }
 
 type modelAuthority struct {
-	runID  string
-	locked *ModelSelection
+	ongoingProject string
+	runID          string
+	locked         *ModelSelection
 }
 
 func dispatchModelAuthority(ctx context.Context, q queryer, token string) (modelAuthority, error) {
@@ -113,6 +114,9 @@ func dispatchModelAuthority(ctx context.Context, q queryer, token string) (model
 		return modelAuthority{}, ErrStaleExecutionContext
 	}
 	authority := modelAuthority{runID: parent.ID}
+	if strings.HasPrefix(parent.scope, projectGrantScope) {
+		authority.ongoingProject = parent.ProjectID
+	}
 	if parent.ModelSelection != nil && parent.ModelSelection.Locked {
 		authority.locked = parent.ModelSelection
 	}

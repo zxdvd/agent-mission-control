@@ -35,6 +35,7 @@ type Dispatch struct {
 	modelRequest
 	model *ModelSelection
 
+	OngoingProject  bool `json:"ongoing_project,omitempty"`
 	ReturnToManager bool `json:"return_to_manager,omitempty"`
 }
 
@@ -121,7 +122,8 @@ type checkpoint struct {
 	Unprocessed  []string `json:"unprocessed,omitempty"`
 	Replace      bool     `json:"replace,omitempty"`
 
-	CheckDelegations bool `json:"check_delegations,omitempty"`
+	ReadyWork        string `json:"ready_work,omitempty"`
+	CheckDelegations bool   `json:"check_delegations,omitempty"`
 }
 
 const timestamp = "2006-01-02T15:04:05.000000000Z"
@@ -193,6 +195,13 @@ func lookupContext(ctx context.Context, q queryer, token string) (Run, string, e
 		return Run{}, "", err
 	}
 	r, err := getRun(ctx, q, id)
+	if err == nil && strings.HasPrefix(r.scope, projectGrantScope) {
+		var revoked bool
+		err = q.QueryRowContext(ctx, "SELECT revoked FROM run_contexts WHERE hash=?", hash).Scan(&revoked)
+		if err == nil && revoked {
+			return r, hash, ErrStaleExecutionContext
+		}
+	}
 	return r, hash, err
 }
 

@@ -17,7 +17,31 @@ type managerFollowup struct {
 // Attach the latest settled return to its Web admission receipt. A Run can
 // receive multiple requests, so the original turn must own its sole input.
 func attachManagerFollowup(ctx context.Context, tx *sql.Tx, turn *Turn) error {
-	if turn.RunStatus != "finished" || turn.Action == nil || turn.Action.Name != "create_run" || turn.Action.Status != "completed" {
+	if turn.Action == nil || turn.Action.Name != "create_run" {
+		return nil
+	}
+	originID := turn.ID
+	if turn.Action.Status == "confirmation_required" && !turn.Action.ConfirmationPending {
+		// The natural request owns progress. Its explicit confirmation keeps
+		// the admission receipt. Resolve only this exact consumed proposal.
+		err := tx.QueryRowContext(ctx, `SELECT q.request_id FROM manager_chat_domain_receipts proposal
+           JOIN dispatch_requests q ON q.request_id=proposal.consumed_by
+           WHERE proposal.turn_id=? AND json_extract(q.request_json,'$.ongoing_project')=1`, turn.ID).Scan(&originID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		accepted, err := turnByID(ctx, tx, originID)
+		if err != nil {
+			return err
+		}
+		turn.RunID, turn.RunStatus, turn.RunSummary, turn.RunError, turn.RunNeedsReview = accepted.RunID, accepted.RunStatus, accepted.RunSummary, accepted.RunError, accepted.RunNeedsReview
+	} else if turn.Action.Status != "completed" {
+		return nil
+	}
+	if turn.RunStatus != "finished" {
 		return nil
 	}
 	var result managerFollowup
@@ -31,15 +55,19 @@ func attachManagerFollowup(ctx context.Context, tx *sql.Tx, turn *Turn) error {
 		JOIN events e ON e.id=p.event_id AND e.kind='manual' AND NOT e.retired
 			AND json_extract(e.payload,'$.request_id')=origin.id
 		WHERE origin.id=? AND json_extract(origin.request_json,'$.origin')='web'
+        AND (coalesce(json_extract(request.request_json,'$.ongoing_project'),0)=0 OR json_extract(origin.request_json,'$.confirm_turn_id')=?)
 		AND coalesce(json_extract(origin.request_json,'$.detail_work_id'),'')=''
 		AND NOT EXISTS (SELECT 1 FROM run_inputs other WHERE other.run_id=root.id AND other.pending_id<>p.id)
 		UNION
-		SELECT resumed.id,json_extract(e.payload,'$.work_id') FROM returns
+		SELECT resumed.id,coalesce(json_extract(e.payload,'$.work_id'),json_extract(e.payload,'$.project_ready.work_id')) FROM returns
 		JOIN runs parent ON parent.id=returns.run_id
 		JOIN pending_events p ON p.scope=parent.scope AND p.state='handled' AND p.created_at>=parent.created_at
-		JOIN events e ON e.id=p.event_id AND e.kind='manager.delegation_result' AND NOT e.retired
-			AND json_extract(e.payload,'$.parent_run_id')=parent.id
-			AND json_extract(e.payload,'$.parent_attempt')=parent.attempt
+		JOIN events e ON e.id=p.event_id AND NOT e.retired AND (
+            (e.kind='manager.delegation_result' AND json_extract(e.payload,'$.parent_run_id')=parent.id
+             AND json_extract(e.payload,'$.parent_attempt')=parent.attempt)
+            OR (e.kind='manual' AND e.source_key GLOB 'project-ready:*' AND p.id=parent.handoff_pending
+             AND json_extract(e.payload,'$.project_ready.parent_run_id')=parent.id
+             AND json_extract(e.payload,'$.project_ready.parent_attempt')=parent.attempt))
 		JOIN run_inputs owned ON owned.pending_id=p.id
 		JOIN runs resumed ON resumed.id=owned.run_id AND resumed.role='manager' AND resumed.status='finished'
 			AND resumed.ended_at=p.updated_at AND resumed.ended_at>parent.ended_at
@@ -52,7 +80,7 @@ func attachManagerFollowup(ctx context.Context, tx *sql.Tx, turn *Turn) error {
 		AND run_id=r.id AND actor=r.id AND kind IN ('finding','result') AND created_at<=r.ended_at
 		ORDER BY created_at DESC,id DESC LIMIT 1)
 	WHERE trim(coalesce(u.summary,json_extract(r.checkpoint,'$.summary')))<>''
-	ORDER BY r.ended_at DESC,r.id DESC LIMIT 1`, turn.RunID, turn.ID).
+	ORDER BY r.ended_at DESC,r.id DESC LIMIT 1`, turn.RunID, originID, turn.ID).
 		Scan(&result.Run, &result.Work, &result.WorkTitle, &result.Update, &cwd, &summary)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

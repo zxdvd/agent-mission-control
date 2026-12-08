@@ -213,6 +213,14 @@ Compare the returned text and revision with `pmc-server preferences check --db "
 
 Open an existing project and use its Manager chat to record or correct a named group's goal, evidence and next steps. A paired private chat can name the same project and group. Identify the original Works and the update or verification supporting each claim. The project drawer shows the saved plan next to its members, with links to the source records. An unspecified owner stays unassigned. Reading or correcting a plan leaves execution to a separately authorized request.
 
+## Continuing a project delegation from Web
+
+In the global Web Manager conversation, identify the project, goal, allowed actions and where results belong. Ask the Manager to keep choosing useful work across turns. Review the project and original instruction in its one-time confirmation. The accepted assignment has its own execution scope. The project Manager checks existing execution and evidence, selects work within that scope and records results on the original cards. The original message shows the settled follow-up.
+
+A delegated Worker result or registered linked merge returns through its existing route. When there is a specific ready Work for another occasion, the project Manager can checkpoint with `--ready-work WORK_ID --next 'concrete next step'`. After its Run settles, an ordinary answered Web message in the original global session can release that handoff once. The project Manager resumes its own native session and reads the current grant before acting. A summary alone leaves it idle.
+
+To stop or narrow the delegation, select its project in the Web composer and say what to change. If several grants share the project, identify the original Manager Run. A later restriction invalidates earlier arrangements. A Worker already executing can finish and keep its receipt. After withdrawal its receipt cannot restart the assignment. The original Run and Work records remain available for inspection.
+
 ## Project follow-up drafts
 
 Open a project, choose **编辑项目 → 主动跟进 → 自动准备工作草稿**, and save. Or run `pmc project update PROJECT_ID --followup-mode draft`. Existing projects start with follow-up off. Enabling it covers existing and newly imported open Work in that project. The running server checks without an open browser. It submits at most one Work per project per minute to the configured Manager model, using the project goal and context, the Work text and its latest saved updates. Model usage follows the configured provider.
