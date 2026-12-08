@@ -53,6 +53,9 @@ function decision(input) {
       return domainAction('move_work_group', { path: { id: input.current_focus.id }, body: { path: [] } })
     case '查看刚打开的交接清单。':
       return { kind: 'reply', reply: input.facts.work.find(row => row.id === input.current_focus.id).outcome }
+    case '请持续核对这个项目的样单，先确认委托范围。':
+      return domainAction('create_run', { body: { target_kind: 'manager', project_id: input.message.project_id,
+        ongoing_project: true, prompt: input.message.text } })
     case '我接着补一句：南库回执已封存。':
       return domainAction('create_update', { body: { target_type: 'work', target_id: input.current_focus.id, kind: 'progress', summary: '南库回执已封存。' } })
     case '保留当前南库这张工作。只读另一张同名的北库原卡作为对照，下一句仍记南库。':

@@ -206,6 +206,21 @@ func chooseFocus(ctx context.Context, q factQueries, request Request, previous *
 	if err != nil {
 		return nil, err
 	}
+	if canonical.Kind == "work" && request.ProjectID != "" && request.ReplyToTurn == "" {
+		owner, err := execution.ChatWorkProject(ctx, q, canonical.ID)
+		if err != nil {
+			return nil, err
+		}
+		if owner != "" && owner != request.ProjectID {
+			project, err := canonicalReference(ctx, q, Reference{Kind: "project", ID: request.ProjectID})
+			if err == nil {
+				return &project, nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+		}
+	}
 	return &canonical, nil
 }
 

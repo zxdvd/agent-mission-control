@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,11 +15,14 @@ import (
 
 	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 func TestOngoingProjectOnNormalWebWake(t *testing.T) {
-	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "project.db"), managerchat.Config{GlobalACP: true, LoadFacts: managerchat.LoadFacts})
+	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "project.db"), managerchat.Config{
+		GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts,
+	}, mission.ProjectWorkGroupsMigration, mission.GroupPlanMigration)
 	chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
 	root, start := chatWorkerFixture(t, db)
 	installDelegatingDSH(t, root)
@@ -53,9 +57,35 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 	if rejected.Action == nil || rejected.Action.Status != "rejected" || rejected.Action.ConfirmationPending {
 		t.Fatalf("wrong project reached approval: %+v", rejected)
 	}
-	preview := waitTurn(t, router, sendTurn(t, router, "proposal", grant).ID, "answered")
-	if preview.Action == nil || !preview.Action.ConfirmationPending || !strings.Contains(preview.Reply, grant) {
+	prior := call("POST", "/work", fmt.Sprintf(`{"title":"Earlier project work","mission_id":%q}`, other), "", 201)["id"].(string)
+	priorCheck := call("POST", "/work", fmt.Sprintf(`{"title":"Earlier project check","parent_id":%q}`, prior), "", 201)["id"].(string)
+	turn := func(key, text, project string, focus *managerchat.Reference) managerchat.Turn {
+		t.Helper()
+		var submitted managerchat.Turn
+		body, err := json.Marshal(managerchat.Request{RequestID: key, Text: text, ProjectID: project, Focus: focus})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chatRequest(t, router, "POST", "/manager/chat/messages", string(body), 202, &submitted)
+		return waitTurn(t, router, submitted.ID, "answered")
+	}
+	oldWork := managerchat.Reference{Kind: "work", ID: priorCheck}
+	for _, receipt := range []managerchat.Turn{
+		turn("prior-work", hello, other, &oldWork),
+		turn("same-project", hello, other, nil),
+		turn("explicit-cross-project-reference", hello, project, &oldWork),
+	} {
+		if receipt.Focus == nil || *receipt.Focus != oldWork {
+			t.Fatalf("the Work focus was lost on %s: %+v", receipt.RequestID, receipt.Focus)
+		}
+	}
+	preview := turn("proposal", grant, project, nil)
+	if preview.Action == nil || !preview.Action.ConfirmationPending || !strings.Contains(preview.Reply, grant) ||
+		!slices.ContainsFunc(preview.Action.Refs, func(ref managerchat.ActionReference) bool { return ref.Kind == "project" && ref.ID == project }) {
 		t.Fatalf("missing scoped grant preview: %+v", preview)
+	}
+	if preview.Focus == nil || *preview.Focus != (managerchat.Reference{Kind: "project", ID: project}) {
+		t.Errorf("the new project's preview inherited the earlier Work focus: %+v", preview.Focus)
 	}
 	runs := func() []any { return call("GET", "/runs", "", "", 200)["items"].([]any) }
 	ordinary := func(id string) {
@@ -75,6 +105,9 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 	accepted := waitTurn(t, router, admitted.ID, "answered")
 	if accepted.RunID == "" {
 		t.Fatalf("not accepted: %+v", accepted)
+	}
+	if run := call("GET", "/runs/"+accepted.RunID, "", "", 200); run["project_id"] != project {
+		t.Fatalf("the confirmed Run belongs to the wrong project: %v", run["project_id"])
 	}
 	stopRuntime := start()
 	token := waitChatToken(t, root, router, accepted.RunID)

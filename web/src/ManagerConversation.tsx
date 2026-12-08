@@ -482,6 +482,8 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       const isRetrying = retrying?.id === turn.id && !retrying.error
       const projectID = turn.project_id
       const reference = turn.focus
+      const projectAlreadyLinked = reference?.kind === 'project' && turn.action?.name === 'create_run' && turn.action.refs?.some(ref =>
+        (ref.kind === 'project' || ref.kind === 'mission') && ref.id === reference.id)
       const followup = turn.manager_followup
       const scheduledReview = turn.request_id?.startsWith('global-schedule/')
       const workerResultReply = turn.decision === 'reply' && turn.request_id?.startsWith('global-work-result/')
@@ -585,7 +587,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
         </section>}
         <div className="row manager-turn-time">
           <time className="tiny muted" dateTime={turn.created_at}>{stamp(turn.created_at)}</time>
-          {reference && !turn.work_id && !projectID && <button className="link tiny" type="button"
+          {reference && !turn.work_id && !projectID && !projectAlreadyLinked && <button className="link tiny" type="button"
             onClick={() => onOpenDetail(reference.kind === 'project' ? 'mission' : reference.kind, reference.id)}>查看关联{managerFocusLabel[reference.kind]}</button>}
         </div>
       </article>

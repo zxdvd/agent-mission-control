@@ -41,6 +41,38 @@ test('a normal chat reply is shared across the full and floating views and survi
   expect(posts).toBe(1)
 })
 
+test('a project confirmation links to the selected project instead of the previous Work', async ({ page, request }) => {
+  async function create(path: string, data: Record<string, unknown>) {
+    const response = await request.post('/api/v1/' + path, { headers, data })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return response.json()
+  }
+  const earlier = await create('missions', { kind: 'project', title: '归档项目' })
+  const selected = await create('missions', { kind: 'project', title: '试点项目' })
+  const work = await create('work', { title: '核对归档清单', outcome: '核对归档样单的状态。', mission_id: earlier.id })
+  const first = await create('manager/chat/messages', {
+    request_id: 'review-prior-project-work', text: '查看刚打开的交接清单。', focus: { kind: 'work', id: work.id },
+  })
+
+  await connect(page)
+  const prior = page.getByRole('article', { name: first.text, exact: true })
+  await expect(prior.getByRole('button', { name: '查看关联工作', exact: true })).toBeVisible()
+  await page.getByRole('combobox', { name: '关联项目' }).selectOption(selected.id)
+  const message = '请持续核对这个项目的样单，先确认委托范围。'
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(message)
+  const sent = page.waitForRequest(outgoing => outgoing.method() === 'POST' && outgoing.url().endsWith('/manager/chat/messages'))
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const body = (await sent).postDataJSON()
+  expect(body.project_id).toBe(selected.id)
+  expect(body).not.toHaveProperty('focus')
+
+  const receipt = page.getByRole('article', { name: message, exact: true })
+  await expect(receipt.getByRole('button', { name: '确认执行', exact: true })).toBeVisible()
+  await expect(receipt.getByRole('button', { name: /^查看关联(?:工作|项目)$/ })).toHaveCount(0)
+  await receipt.getByRole('button', { name: selected.title, exact: true }).click()
+  await expect(page).toHaveURL(new RegExp('/mission/' + selected.id + '$'))
+})
+
 test('the original project request stops its precise delegation only after confirmation', async ({ page }) => {
   await connect(page, '/#/overview')
   const grant = { accepted_turn: 'MC_confirmation', project_id: 'M_sample', active: true, revision: 1 }

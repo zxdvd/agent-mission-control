@@ -226,8 +226,8 @@ func carryChatWorkBinding(request *Dispatch, prior Run, changeModel bool) (model
 }
 
 // ChatWorkProject reads the same project ownership used for execution defaults.
-func ChatWorkProject(ctx context.Context, tx *sql.Tx, work string) (string, error) {
-	project, _, err := workProject(ctx, tx, work)
+func ChatWorkProject(ctx context.Context, q queryer, work string) (string, error) {
+	project, _, err := workProject(ctx, q, work)
 	return project, err
 }
 
