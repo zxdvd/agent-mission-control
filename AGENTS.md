@@ -1,5 +1,7 @@
 # 在 PMC v3 上开发
 
+开始每个任务前必读 [PMC 产品约束](docs/product-constraints.md)。
+
 本分支实现 Personal Mission Control。先按改动范围查 [架构与状态归属](docs/architecture.md)、[领域词汇](GLOSSARY.md) 和 [已有决策](docs/adr/README.md)。通过 PMC 操作实际工作时，使用仓库已有的 [PMC](skills/pmc/SKILL.md)、[Manager](skills/pmc-manager/SKILL.md) 或 [Worker](skills/pmc-worker/SKILL.md) 操作指引。
 
 ## 交付到 GitHub
