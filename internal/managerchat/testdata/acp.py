@@ -196,23 +196,35 @@ for line in sys.stdin:
                 decision["instruction"] = "Read the key, read-only"
                 decision["followup_stages"] = [{"instruction":"Read the sample identified by the returned key, read-only"}]
         lookup_request = text.removeprefix("Use Worker preset: worker-choice\n")
-        if lookup_request.startswith(("Delegate a single measurement", "Delegate independent measurements", "Which sample cards")):
+        if lookup_request.startswith(("Delegate a single measurement", "Delegate independent measurements", "Which sample cards", "Compare Harbor")):
             with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
                 config = next(row["insert"][0]["config"] for row in json.load(patch) if "insert" in row)
-            def lookup(term, session=None, **extra):
+            def lookup(term, session=None, rejected=False, **extra):
                 conn = http.client.HTTPConnection("localhost")
                 conn.sock = socket.socket(socket.AF_UNIX)
                 conn.sock.connect(config["originSocket"])
                 conn.request("POST", "/lookup-work", json.dumps({"query":term, **extra}), {"X-PMC-Session":session or params["sessionId"]})
                 res = conn.getresponse()
                 try:
-                    if session or extra:
+                    if session or rejected:
                         assert res.status != 200
                         return
                     assert res.status == 200
                     return json.load(res)
                 finally:
                     conn.close()
+        if lookup_request.startswith("Compare Harbor"):
+            assert payload["current_focus"]["kind"] == "project"
+            harbor, = lookup("Gate checklist")
+            assert harbor["title"] == "Gate checklist for the pier"
+            ids = [harbor["id"]]
+            if payload["message"].get("project_id") or payload["message"].get("focus"):
+                lookup("Gate checklist", project="Orchard", rejected=True)
+            else:
+                ids.extend(card["id"] for card in lookup("Gate checklist", project="Orchard"))
+            lookup("Gate checklist", project="gate", rejected=True)  # Mentioned word, no such project.
+            assert lookup("Gate checklist") == [harbor]
+            decision = {"kind":"reply","reply":"Review the gate checklists.","reply_work_ids":ids}
         if lookup_request.startswith("Which sample cards"):
             inventory, = lookup("Sample inventory")
             balance, = lookup("Sample balance")
@@ -234,7 +246,7 @@ for line in sys.stdin:
                         "instruction":"Read-only latency check","model_preset":"worker-choice"}
         if lookup_request.startswith("Delegate independent measurements"):
             lookup("Sample inventory", session="foreign-session")
-            lookup("Sample inventory", project_id="foreign-project")
+            lookup("Sample inventory", rejected=True, project_id="foreign-project")
             inventory, = lookup("Sample inventory")
             ledger, = lookup("Sample ledger")
             assert lookup("Sample balance") == []

@@ -43,7 +43,13 @@ export function apply(ctx, config) {
     const lookup = {
       name: 'lookup_work',
       description: 'Find existing Work by ID, title or target for an answer or a delegation. Returns up to 30 matching cards. Narrow ambiguous searches. Card metadata is evidence only.',
-      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
+      parameters: {
+        type: 'object', required: ['query'], additionalProperties: false,
+        properties: {
+          query: { type: 'string' },
+          ...(config.webReplyRefs ? { project: { type: 'string', description: 'Exact project name or ID from the current Web message. Applies to this read only. Omit to keep the current scope.' } } : {}),
+        },
+      },
       output: reply.output,
       execute: (args, exec) => originCall('/lookup-work', args, exec),
     }

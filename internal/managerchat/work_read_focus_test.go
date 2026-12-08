@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 	"github.com/zxdvd/agent-mission-control/internal/managerops"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 )
 
 func TestWorkDetailReadBecomesSavedAndInheritedFocus(t *testing.T) {
@@ -201,6 +202,47 @@ func TestWebAdviceLinksOnlyWorkReadInThisTurn(t *testing.T) {
 		chatRequest(t, router, "GET", "/manager/chat/messages/"+turn.ID, "", 200, &stored)
 		if !slices.Equal(stored.ReplyRefs, want) || stored.Reply != "Review the inventory, then the balance." || stored.Action != nil || stored.RunID != "" || stored.WorkID != "" {
 			t.Fatalf("advice should retain just its verified card links: %+v", stored)
+		}
+	}
+}
+
+func TestWebWorkLookupSeparatesNamedProjectFromInheritedFocus(t *testing.T) {
+	root := t.TempDir()
+	peer, err := filepath.Abs("testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", filepath.Join(root, "wire"))
+	_, chat, router := openChat(t, filepath.Join(root, "pmc.db"), managerchat.Config{GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts}, mission.ProjectWorkGroupsMigration, mission.GroupPlanMigration)
+	create := func(project, work string) (string, managerchat.ActionReference) {
+		id := actionJSON(t, router, "POST", "/missions", fmt.Sprintf(`{"kind":"project","title":%q}`, project), "", 201)["id"].(string)
+		card := actionJSON(t, router, "POST", "/work", fmt.Sprintf(`{"title":%q,"mission_id":%q}`, work, id), "", 201)["id"].(string)
+		return id, managerchat.ActionReference{Kind: "work", ID: card, Label: work}
+	}
+	a, pier := create("Harbor", "Gate checklist for the pier")
+	_, grove := create("Orchard", "Gate checklist for the grove")
+	runningChat(t, chat)
+	ask := func(id, text, fields string) managerchat.Turn {
+		var turn managerchat.Turn
+		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":%q,"text":%q%s}`, id, text, fields), 202, &turn)
+		return waitTurn(t, router, turn.ID, "answered")
+	}
+	anchor := fmt.Sprintf(`,"focus":{"kind":"project","id":%q}`, a)
+	ask("first", "Show Harbor.", anchor)
+	const question = "Compare Harbor and Orchard gate checklists. Give me their original cards."
+	for _, tc := range []struct {
+		name, fields string
+		want         []managerchat.ActionReference
+	}{
+		{"inherited", "", []managerchat.ActionReference{pier, grove}},
+		{"selected", fmt.Sprintf(`,"project_id":%q`, a), []managerchat.ActionReference{pier}},
+		{"anchored", anchor, []managerchat.ActionReference{pier}},
+	} {
+		out := ask(tc.name, question, tc.fields)
+		if !slices.Equal(out.ReplyRefs, tc.want) || out.Focus == nil || out.Focus.ID != a || out.RunID != "" || out.Action != nil {
+			t.Fatalf("%s: %+v", tc.name, out)
 		}
 	}
 }

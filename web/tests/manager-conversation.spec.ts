@@ -1006,3 +1006,42 @@ test('ordinary Web advice opens each verified original Work by name', async ({ p
   await expect(turn.getByRole('button', { name: titles[1], exact: true })).toHaveCount(1)
   await expect(turn.getByText('W_0000000000000000')).toHaveCount(0)
 })
+
+test('named project reads span an inherited focus and respect an explicit project selection', async ({ page, request }) => {
+  const seed = async (project: string, title: string) => {
+    const created = await request.post('/api/v1/missions', { headers, data: { kind: 'project', title: project } })
+    expect(created.ok()).toBeTruthy()
+    const { id } = await created.json()
+    const work = await request.post('/api/v1/work', { headers, data: { mission_id: id, title } })
+    expect(work.ok()).toBeTruthy()
+    return id
+  }
+  const first = '巡检清单 · 岛岸'
+  const second = '巡检清单 · 林地'
+  const a = await seed('青屿样本组', first)
+  await seed('秋林样本组', second)
+  const anchor = await request.post('/api/v1/manager/chat/messages', { headers, data: {
+    request_id: 'sample-project-focus', text: '先看青屿样本组。', focus: { kind: 'project', id: a },
+  } })
+  expect(anchor.ok()).toBeTruthy()
+  await connect(page)
+  await expect(page.getByRole('article', { name: '先看青屿样本组。', exact: true }).getByText('收到这条测试消息。')).toBeVisible()
+  const ask = async (question: string) => {
+    await page.getByRole('textbox', { name: 'Manager 消息' }).fill(question)
+    await page.getByRole('button', { name: '发送消息', exact: true }).click()
+    const turn = page.getByRole('article', { name: question, exact: true })
+    await expect(turn.getByText('已核对本轮可读的原卡。')).toBeVisible({ timeout: 15_000 })
+    return turn
+  }
+  const question = '分别查看青屿样本组和秋林样本组的巡检清单，给我原卡入口。'
+  const both = await ask(question)
+  for (const title of [first, second]) {
+    await both.getByRole('button', { name: title, exact: true }).click()
+    await expect(page.getByRole('dialog', { name: '工作详情' }).getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
+  await page.getByRole('combobox', { name: '关联项目' }).selectOption(a)
+  const selected = await ask(question + '沿用已选择的范围。')
+  await expect(selected.getByRole('button', { name: first, exact: true })).toBeVisible()
+  await expect(selected.getByRole('button', { name: second, exact: true })).toHaveCount(0)
+})

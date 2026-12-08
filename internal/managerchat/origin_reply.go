@@ -39,7 +39,8 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 		}
 		if r.URL.Path == "/lookup-work" {
 			var args struct {
-				Query string `json:"query"`
+				Query   string  `json:"query"`
+				Project *string `json:"project,omitempty"`
 			}
 			if decoder.Decode(&args) != nil || decoder.Decode(&struct{}{}) != io.EOF || !validLookup(args.Query) {
 				http.Error(w, "invalid lookup", 400)
@@ -52,7 +53,23 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 				if err := checkAssignmentOrigin(r.Context(), tx, in); err != nil {
 					return nil, err
 				}
-				return lookupAssignments(r.Context(), tx, in, args.Query)
+				lookup := in
+				if args.Project != nil {
+					project := strings.TrimSpace(*args.Project)
+					if in.replyWorks == nil || !validLookup(project) || !strings.Contains(strings.ToLower(in.Message.Text), strings.ToLower(project)) {
+						return nil, errors.New("expected a project named in this Web request")
+					}
+					ref, err := resolveDomainReference(r.Context(), tx, "project", project)
+					if err != nil {
+						return nil, err
+					}
+					if (in.Message.ProjectID != "" || in.Message.Focus != nil || in.Message.ReplyToTurn != "") && ref.ID != workLookupProject(in) {
+						return nil, errors.New("lookup conflicts with the selected scope")
+					}
+					// Only this read uses the named project. Dispatch still sees the original input.
+					lookup.Message.ProjectID = ref.ID
+				}
+				return lookupAssignments(r.Context(), tx, lookup, args.Query)
 			})
 			if err != nil {
 				http.Error(w, "unavailable", 409)

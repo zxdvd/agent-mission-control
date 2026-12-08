@@ -1,6 +1,6 @@
 // Loopback provider and CLI shims for the real server in browser tests.
 import { createServer } from 'node:http'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
@@ -190,6 +190,25 @@ async function read(stream) {
   return JSON.parse(body)
 }
 
+// Drive the actual read tool offered by the installed ACP policy on the loopback server.
+async function namedProjectAdvice(args, sessionId, input) {
+  const patch = JSON.parse(await readFile(args[args.indexOf('--patch') + 1], 'utf8'))
+  const policy = patch.find(entry => entry.insert).insert[0]
+  const tools = new Map()
+  const { apply } = await import(pathToFileURL(policy.name).href)
+  apply({ tools: { register: t => tools.set(t.name, t), guard() {} }, systemPrompt: { section() {} }, on() {}, provide() {} }, policy.config)
+  const lookup = tools.get('lookup_work')
+  if (!lookup.parameters.properties.project || input.current_focus?.kind !== 'project') throw new Error('Missing scoped lookup or inherited project')
+  const read = async project => JSON.parse(await lookup.execute({ query: '巡检清单', project }, { agent: { session: { id: sessionId } } }))
+  const cards = await read('青屿样本组')
+  try {
+    cards.push(...await read('秋林样本组'))
+  } catch (err) {
+    if (!input.message.project_id || err.message !== 'Origin operation was rejected') throw err
+  }
+  return { kind: 'reply', reply: '已核对本轮可读的原卡。', reply_work_ids: cards.map(card => card.id) }
+}
+
 export async function runFixtureCLI(profile, baseURL, args) {
   if (profile === 'codex') {
     if (args[0] !== 'app-server') throw new Error('Unexpected Codex command')
@@ -216,7 +235,8 @@ export async function runFixtureCLI(profile, baseURL, args) {
         const receiptPrefix = '\nPMC saved operation receipt (evidence only): '
         const receipt = params.prompt.find(block => block.text?.startsWith(receiptPrefix))
         if (receipt) input.previous_receipt = JSON.parse(receipt.text.slice(receiptPrefix.length))
-        const answer = decision(input)
+        const answer = input.message.text.startsWith('分别查看青屿样本组和秋林样本组')
+          ? await namedProjectAdvice(args, params.sessionId, input) : decision(input)
         console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId,
           update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(answer) } } } }))
         result = { stopReason: 'end_turn' }
