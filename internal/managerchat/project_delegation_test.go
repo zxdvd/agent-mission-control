@@ -52,6 +52,13 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 		// The external investigator delivered raw measurements before the delegation.
 		call("POST", "/updates", fmt.Sprintf(`{"kind":"execution_delivered","actor":"external tester","target_type":"work","target_id":%q,"summary":%q}`, w, fmt.Sprintf("%d,%d", 3+i, 7+i)), "", 201)
 	}
+	other := call("POST", "/missions", `{"kind":"project","title":"Other project"}`, "", 201)["id"].(string)
+	var wrong managerchat.Turn
+	chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"different-selection","project_id":%q,"text":%q}`, other, grant), 202, &wrong)
+	rejected := waitTurn(t, router, wrong.ID, "answered")
+	if rejected.Action == nil || rejected.Action.Status != "rejected" || rejected.Action.ConfirmationPending {
+		t.Fatalf("wrong project reached approval: %+v", rejected)
+	}
 	preview := waitTurn(t, router, sendTurn(t, router, "proposal", grant).ID, "answered")
 	if preview.Action == nil || !preview.Action.ConfirmationPending || !strings.Contains(preview.Reply, grant) {
 		t.Fatalf("missing scoped grant preview: %+v", preview)

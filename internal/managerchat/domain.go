@@ -211,8 +211,18 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 			return nil
 		}
 	}
-	if isOngoingProjectProposal(resolved) && (current.Request.origin != "web" || current.Request.DetailWorkID != "" || !s.config.GlobalACP) {
-		return s.rejectDomain(ctx, current, action, "Continuing project delegations require their original Web conversation.", "持续项目委托须来自原 Web 对话。", "")
+	if isOngoingProjectProposal(resolved) {
+		var run execution.Dispatch
+		if err := json.Unmarshal(resolved.Body, &run); err != nil {
+			return err
+		}
+		if current.Request.origin != "web" || current.Request.DetailWorkID != "" || !s.config.GlobalACP {
+			return s.rejectDomain(ctx, current, action, "Continuing project delegations require their original Web conversation.", "持续项目委托须来自原 Web 对话。", "")
+		}
+		if run.ProjectID == "" || (current.Request.ProjectID != "" && current.Request.ProjectID != run.ProjectID) ||
+			(run.TargetKind != "manager" && !(run.TargetKind == "" && run.Role == "manager")) || run.SessionID != "" {
+			return s.rejectDomain(ctx, current, action, "Specify the project for this continuing Manager assignment.", "请指明这项持续委托所属的项目，并与已选项目保持一致。", "")
+		}
 	}
 	if operation.Confirm || domainNeedsConfirmation(operation, resolved) {
 		withdrawMergeFollowup := ""
