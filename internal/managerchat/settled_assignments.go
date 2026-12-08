@@ -54,6 +54,9 @@ func readSettledAssignments(ctx context.Context, tx *sql.Tx, originalTurn, exclu
 // Enrich only the Web read response. The persisted admission receipt is also
 // used by other channels and is never rewritten on Worker completion.
 func attachSettledSummaries(ctx context.Context, tx *sql.Tx, turn *Turn) error {
+	if err := attachManagerFollowup(ctx, tx, turn); err != nil {
+		return err
+	}
 	if (turn.State == "dispatched" || turn.Disposition == "waiting_previous_attempt") && (turn.Decision == ContinueWorkDecision || turn.Decision == CreateWorkDecision || turn.Decision == DelegateWorkDecision) {
 		if err := attachDeferredResults(ctx, tx, turn); err != nil {
 			return err

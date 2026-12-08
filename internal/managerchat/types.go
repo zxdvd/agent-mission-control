@@ -92,6 +92,7 @@ type Turn struct {
 	UpdatedAt      string         `json:"updated_at"`
 
 	DeferredResults []deferredResult `json:"deferred_results,omitempty"`
+	ManagerFollowup *managerFollowup `json:"manager_followup,omitempty"`
 
 	attempt int64
 }

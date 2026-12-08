@@ -837,10 +837,14 @@ test('project Manager results remain readable on the originating messages withou
   const failed = { ...base, id: 'MC_first', sequence: 1, text: '核对样本项目', run_id: 'R_failed', run_status: 'failed',
     run_error: 'DSH 返回错误码 FIXTURE_ADAPTER_ERROR (exit 1)' }
   const success = { ...base, id: 'MC_second', sequence: 2, text: '核对另一组样本', run_id: 'R_done', run_status: 'finished',
-    run_summary: '七条样本记录一致。' }
+    run_summary: '等待 Worker 返回。' }
+  const result = { work_id: 'W_followed_up', work_title: '核对样本范围', run_id: 'R_followup', update_id: 'U_finding',
+    summary: '七条样本记录一致。' }
   // Two accepted requests can point to the same project Manager execution.
   const follow = { ...failed, id: 'MC_follow', sequence: 3, text: '请保持只读' }
-  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [failed, success, follow] } }))
+  let returned = false
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [failed, returned ? { ...success, manager_followup: result } : success, follow] } }))
+  await page.clock.install()
   await connect(page)
   const first = page.getByRole('article', { name: failed.text }).getByRole('region', { name: '关联执行', exact: true })
   await expect(first.getByRole('alert')).toHaveText(failed.run_error)
@@ -848,4 +852,12 @@ test('project Manager results remain readable on the originating messages withou
   const second = page.getByRole('article', { name: success.text })
   await expect(second.getByText(success.run_summary, { exact: true })).toBeVisible()
   await expect(second.getByRole('button', { name: '查看工作' })).toHaveCount(0)
+  returned = true
+  await page.clock.fastForward(5000)
+  await expect(second.getByText(result.summary, { exact: true })).toBeVisible()
+  await expect(second.getByText(success.run_summary, { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('article', { name: follow.text }).getByText(result.summary, { exact: true })).toHaveCount(0)
+  await expect(second.getByRole('button', { name: '查看进展记录' })).toBeVisible()
+  await second.getByRole('button', { name: '查看原工作', exact: true }).click()
+  await expect(page).toHaveURL(/\/work\/W_followed_up$/)
 })

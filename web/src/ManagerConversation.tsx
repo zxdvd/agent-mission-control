@@ -7,6 +7,7 @@ import type { BrowserAction, ManagerAction } from './ManagerActions'
 import { details } from './navigation'
 import type { DetailKind } from './navigation'
 import { workPreviewLine } from './overview-results'
+import { workDisplayName } from './work-continuation'
 
 export const managerMessagesPath = '/manager/chat/messages'
 const unreadPath = '/manager/chat/unread'
@@ -31,6 +32,7 @@ export type ManagerTurn = {
   run_id?: string
   run_status?: string
   deferred_results?: {work_id: string; run_id: string; summary: string}[]
+  manager_followup?: { work_id: string; work_title: string; run_id: string; update_id?: string; summary: string }
   run_summary?: string
   run_error?: string
   run_needs_review?: boolean
@@ -479,6 +481,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       const isRetrying = retrying?.id === turn.id && !retrying.error
       const projectID = turn.project_id
       const reference = turn.focus
+      const followup = turn.manager_followup
       const workerResultReply = turn.decision === 'reply' && turn.request_id?.startsWith('global-work-result/')
       const queryReceipt = turn.action?.status === 'completed' && ['list_artifacts', 'list_delivery', 'get_overview'].includes(turn.action.name)
       const receipt = turn.action && <ManagerActionReceipt
@@ -533,7 +536,16 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
               <span>关联执行状态</span><RunTag run={{ status: card.run_status, needs_review: card.run_needs_review }} showStatus />
             </div>}
           </div>
-          {card.run_summary && (card.run_status === 'finished' ? <WorkerResultText value={card.run_summary} /> : <p className="operations-preserve">{card.run_summary}</p>)}
+          {followup ? <div>
+            <strong>续办进展 · {workDisplayName(followup.work_title, '工作事项')}</strong>
+            <RichText value={followup.summary} linkURLs />
+            <div className="row operations-targets">
+              <button className="btn small" type="button" onClick={() => onOpenDetail('work', followup.work_id)}>查看原工作</button>
+              {followup.update_id
+                ? <button className="btn small" type="button" onClick={() => onOpenDetail('update', followup.update_id!)}>查看进展记录</button>
+                : <button className="btn small" type="button" onClick={() => onOpenDetail('run', followup.run_id)}>查看续办执行</button>}
+            </div>
+          </div> : card.run_summary && (card.run_status === 'finished' ? <WorkerResultText value={card.run_summary} /> : <p className="operations-preserve">{card.run_summary}</p>)}
           {card.run_error && (card.run_status === 'failed' ? <ErrorNote>{card.run_error}</ErrorNote> :
             <p className="source-note operations-preserve">{card.run_error}</p>)}
           <div className="row operations-targets">

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
@@ -46,8 +47,17 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 	root, start := chatWorkerFixture(t, db)
 	installDelegatingDSH(t, root)
 	start()
+	// Match pmc-server's execution attribution for Work updates.
+	attributed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token := r.Header.Get(execution.Header); token != "" {
+			if run, err := execution.Resolve(r.Context(), db, token); err == nil {
+				r = r.WithContext(platform.WithActor(r.Context(), run.ID))
+			}
+		}
+		router.ServeHTTP(w, r)
+	})
 	call := func(method, path, body, token string, status int) map[string]any {
-		return actionJSON(t, router, method, path, body, token, status)
+		return actionJSON(t, attributed, method, path, body, token, status)
 	}
 	project := call("POST", "/missions", `{"kind":"project","title":"Measurements"}`, "", 201)["id"].(string)
 	work := call("POST", "/work", `{"title":"Measure sample"}`, "", 201)["id"].(string)
@@ -107,6 +117,10 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 		waitAction(t, func() bool { return call("GET", "/runs/"+id, "", "", 200)["status"] == "finished" })
 	}
 	settle(parent, parentToken, "Delegated the measurement")
+	message := func() map[string]any { return call("GET", "/manager/chat/messages/"+turn.ID, "", "", 200) }
+	if waiting := message(); waiting["run_summary"] != "Delegated the measurement" || waiting["manager_followup"] != nil {
+		t.Fatalf("expected the original receipt while waiting for its return: %v", waiting)
+	}
 	settle(old, oldToken, "Earlier observation")
 	runs := func(target string) []any { return call("GET", "/runs?target="+target, "", "", 200)["items"].([]any) }
 	var child string
@@ -172,11 +186,38 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 	if len(findings) != 1 || findings[0].(map[string]any)["id"] != oldFinding["id"] {
 		t.Fatalf("original Work history changed: %v", findings)
 	}
+	const finding = "The supported sample limit was verified on the original Work."
+	proved := call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":%q}`, work, finding), managerToken, 201)
+	if proved["run_id"] != successor {
+		t.Fatalf("finding was not attributed to the resumed Manager: %v", proved)
+	}
 	settle(successor, managerToken, "Recorded the next step")
 	handled := call("GET", "/pending?target=audit&state=handled", "", "", 200)["items"].([]any)
 	if len(handled) != 2 || len(pending()) != 2 || len(runs(work)) != 2 || len(runs("audit")) != 2 {
 		t.Fatal("unexpected repeat dispatch or return")
 	}
+	// Another request in this project and native session is not part of this return.
+	session := call("GET", "/runs/"+successor, "", "", 200)["session_id"].(string)
+	unrelated := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"manager","target":"audit","project_id":%q,"session_id":%q,"prompt":"A separate request"}`, project, session), "", 202)["id"].(string)
+	unrelatedToken := waitChatToken(t, root, router, unrelated)
+	call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":"A separate finding on the same card"}`, work), unrelatedToken, 201)
+	settle(unrelated, unrelatedToken, "Handled a separate request")
+	verify := func(item map[string]any) {
+		t.Helper()
+		followup, _ := item["manager_followup"].(map[string]any)
+		if item["run_id"] != parent || item["run_summary"] != "Delegated the measurement" || followup["run_id"] != successor ||
+			followup["work_id"] != work || followup["update_id"] != proved["id"] || !strings.Contains(fmt.Sprint(followup["summary"]), "The supported sample limit was verified") {
+			t.Fatalf("expected the completed return on the original receipt: %v", item)
+		}
+	}
+	verify(message())
+	for _, item := range call("GET", "/manager/chat", "", "", 200)["items"].([]any) {
+		if item := item.(map[string]any); item["id"] == turn.ID {
+			verify(item)
+			return
+		}
+	}
+	t.Fatal("original receipt missing from conversation history")
 }
 
 func TestProjectManagerReceivesConfirmedWorkerFailureOnce(t *testing.T) {
