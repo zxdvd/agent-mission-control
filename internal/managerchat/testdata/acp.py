@@ -196,7 +196,7 @@ for line in sys.stdin:
                 decision["instruction"] = "Read the key, read-only"
                 decision["followup_stages"] = [{"instruction":"Read the sample identified by the returned key, read-only"}]
         lookup_request = text.removeprefix("Use Worker preset: worker-choice\n")
-        if lookup_request.startswith(("Delegate a single measurement", "Delegate independent measurements")):
+        if lookup_request.startswith(("Delegate a single measurement", "Delegate independent measurements", "Which sample cards")):
             with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
                 config = next(row["insert"][0]["config"] for row in json.load(patch) if "insert" in row)
             def lookup(term, session=None, **extra):
@@ -213,6 +213,21 @@ for line in sys.stdin:
                     return json.load(res)
                 finally:
                     conn.close()
+        if lookup_request.startswith("Which sample cards"):
+            inventory, = lookup("Sample inventory")
+            balance, = lookup("Sample balance")
+            decision = {"kind":"reply", "reply":"Review the inventory, then the balance.",
+                        "reply_work_ids":[inventory["id"], "W_0000000000000000", balance["id"], inventory["id"], os.environ["ACP_TEST_UNREAD_WORK"]]}
+            if text.endswith("Reply first."):
+                conn = http.client.HTTPConnection("localhost")
+                conn.sock = socket.socket(socket.AF_UNIX)
+                conn.sock.connect(config["originSocket"])
+                conn.request("POST","/reply",json.dumps({"text":decision["reply"],"reply_work_ids":decision["reply_work_ids"]}),
+                             {"X-PMC-Session":params["sessionId"]})
+                with conn.getresponse() as res:
+                    assert res.status == 200 and res.read() == b"visible"
+                conn.close()
+                decision = {"kind":"reply", "reply":"Finished.", "reply_work_ids":[balance["id"]]}
         if lookup_request.startswith("Delegate a single measurement"):
             assert lookup("Sample latency") == []
             decision = {"kind":"create_work","reply":"Delegate the check","title":"Sample latency",

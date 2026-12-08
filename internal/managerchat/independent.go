@@ -61,12 +61,17 @@ func checkAssignmentOrigin(ctx context.Context, tx *sql.Tx, in ReasoningInput) e
 	return (workResult{originalTurn: in.TurnID, private: in.Message.origin == "private"}).checkOrigin(ctx, tx, in.privateReplies)
 }
 
-// Return only card identity and status in the selected project, using the Work list search terms.
-func lookupAssignments(ctx context.Context, tx *sql.Tx, in ReasoningInput, term string) ([]assignmentMatch, error) {
+func workLookupProject(in ReasoningInput) string {
 	project := in.Message.ProjectID
 	if project == "" && in.CurrentFocus != nil && in.CurrentFocus.Kind == "project" {
 		project = in.CurrentFocus.ID
 	}
+	return project
+}
+
+// Return only card identity and status in the selected project, using the Work list search terms.
+func lookupAssignments(ctx context.Context, tx *sql.Tx, in ReasoningInput, term string) ([]assignmentMatch, error) {
+	project := workLookupProject(in)
 	match := "instr(lower(" + platform.WorkSearchTextSQL + "),lower(?))>0"
 	args := []any{project, project}
 	if ref := platform.WorkIdentifierQuery(term); ref != "" {

@@ -23,6 +23,10 @@ function decision(input) {
     }
     return { kind: 'reply', reply: '本卡验收目标是' + input.facts.work[0].outcome + '。' }
   }
+  if (input.message.text.startsWith('这两张原卡先接哪张')) {
+    const ids = input.facts.message_references.found.map(ref => ref.id)
+    return { kind: 'reply', reply: '先复核样本，再对照库存。', reply_work_ids: [...ids, ids[0], 'W_0000000000000000'] }
+  }
   const mergeWait = input.message.text.match(/^请在 (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)
   if (mergeWait) return domainAction('create_schedule', { body: { target_kind: 'work', target: mergeWait[2], when_gitlab_merged: mergeWait[1] } })
   const gerritWait = input.message.text.match(/^请在 Gerrit CR (A_[\w-]+) 合入后核对 (W_[\w-]+)$/)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -173,5 +174,33 @@ func TestWebInvestigationUsesWorkContextWithoutEndingAtStatus(t *testing.T) {
 	runs := actionJSON(t, router, "GET", "/runs", "", "", 200)["items"].([]any)
 	if len(runs) != 1 || !strings.Contains(runs[0].(map[string]any)["prompt"].(string), request) {
 		t.Fatalf("expected one Run preserving the requested checks and limits: %+v", runs)
+	}
+}
+
+func TestWebAdviceLinksOnlyWorkReadInThisTurn(t *testing.T) {
+	root := t.TempDir()
+	peer, err := filepath.Abs("testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", filepath.Join(root, "wire"))
+	_, chat, router := openChat(t, filepath.Join(root, "pmc.db"), managerchat.Config{GlobalACP: true, LoadFacts: managerchat.LoadFacts})
+	makeWork := func(title string) string {
+		return actionJSON(t, router, "POST", "/work", fmt.Sprintf(`{"title":%q}`, title), "", 201)["id"].(string)
+	}
+	a, b := makeWork("Sample inventory"), makeWork("Sample balance")
+	t.Setenv("ACP_TEST_UNREAD_WORK", makeWork("Unrelated"))
+	runningChat(t, chat)
+	want := []managerchat.ActionReference{{Kind: "work", ID: a, Label: "Sample inventory"}, {Kind: "work", ID: b, Label: "Sample balance"}}
+	for index, text := range []string{"Which sample cards should I pick up next?", "Which sample cards should I pick up next? Reply first."} {
+		turn := sendTurn(t, router, fmt.Sprintf("advice-%d", index), text)
+		waitTurn(t, router, turn.ID, "answered")
+		var stored managerchat.Turn
+		chatRequest(t, router, "GET", "/manager/chat/messages/"+turn.ID, "", 200, &stored)
+		if !slices.Equal(stored.ReplyRefs, want) || stored.Reply != "Review the inventory, then the balance." || stored.Action != nil || stored.RunID != "" || stored.WorkID != "" {
+			t.Fatalf("advice should retain just its verified card links: %+v", stored)
+		}
 	}
 }

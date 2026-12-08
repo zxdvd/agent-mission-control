@@ -142,12 +142,19 @@ export function ManagerActionReceipt({ action, confirming, error, onConfirm, onO
       </li>)}</ul>
     </details> : null}
     {error && <ErrorNote>{error}</ErrorNote>}
-    {action.refs?.length ? <div className="row operations-targets">
-      {action.refs.flatMap(ref => {
-        const detail = referenceDetail(ref)
-        return detail ? [<button className="btn small" type="button" key={`${detail.kind}:${detail.id}`}
-          onClick={() => onOpenDetail(detail.kind, detail.id)}>{ref.label || details[detail.kind].label + ' ' + detail.id}<Icon name="chevron" size={13} /></button>] : []
-      })}
-    </div> : null}
+    <ManagerReferenceLinks refs={action.refs} onOpenDetail={onOpenDetail} />
   </section>
+}
+
+export function ManagerReferenceLinks({ refs, onOpenDetail }: {
+  refs?: ActionReference[]; onOpenDetail(kind: DetailKind, id: string): void
+}) {
+  if (!refs?.length) return null
+  return <div className="row operations-targets">
+    {refs.flatMap(ref => {
+      const detail = referenceDetail(ref)
+      return detail ? [<button className="btn small" type="button" key={`${detail.kind}:${detail.id}`}
+        onClick={() => onOpenDetail(detail.kind, detail.id)}>{ref.label || details[detail.kind].label + ' ' + detail.id}<Icon name="chevron" size={13} /></button>] : []
+    })}
+  </div>
 }

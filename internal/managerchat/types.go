@@ -97,6 +97,8 @@ type Turn struct {
 	ProjectDelegation *execution.ProjectDelegationReceipt `json:"project_delegation,omitempty"`
 	ManagerFollowup   *managerFollowup                    `json:"manager_followup,omitempty"`
 
+	ReplyRefs []ActionReference `json:"reply_refs,omitempty"`
+
 	attempt int64
 }
 
@@ -113,6 +115,7 @@ type chatReceipt struct {
 }
 
 type ReasoningInput struct {
+	replyWorks           *turnReplyWorks
 	ExpressionPreference string          `json:"expression_preference,omitempty"`
 	ArtifactForWork      json.RawMessage `json:"artifact_for_work,omitempty"`
 
@@ -154,6 +157,8 @@ type workGroupProposal struct {
 }
 
 type Decision struct {
+	ReplyWorkIDs            []string `json:"reply_work_ids,omitempty"`
+	replyRefs               []ActionReference
 	RetainStageIDs          []string           `json:"retain_stage_ids,omitempty"`
 	ProjectDelegationChange string             `json:"project_delegation_change,omitempty"`
 	ResumeStageIDs          []string           `json:"resume_stage_ids,omitempty"`

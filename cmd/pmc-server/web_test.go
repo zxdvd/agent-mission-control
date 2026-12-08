@@ -66,7 +66,7 @@ func TestWebShellAndAssetsKeepAPIAndHealthProtected(t *testing.T) {
 	writeWebFile(t, dir, "assets/app-1234abcD.js", "export {}")
 	databasePath := filepath.Join(t.TempDir(), "pmc.db")
 	db, err := platform.Open(databasePath, ledger.Migration, mission.Migration, execution.Migration, execution.ProjectDispatchMigration,
-		managerchat.Migration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, webSessionMigration, managerchat.DisplayReplyMigration)
+		managerchat.Migration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, webSessionMigration, managerchat.DisplayReplyMigration, managerchat.ReplyRefsMigration)
 	if err != nil {
 		t.Fatal(err)
 	}

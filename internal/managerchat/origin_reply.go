@@ -58,6 +58,7 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 				http.Error(w, "unavailable", 409)
 				return
 			}
+			in.replyWorks.add(matches)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(matches)
 			return
@@ -86,7 +87,8 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 			return
 		}
 		var args struct {
-			Text string `json:"text"`
+			Text         string   `json:"text"`
+			ReplyWorkIDs []string `json:"reply_work_ids,omitempty"`
 		}
 		if r.URL.Path != "/reply" || decoder.Decode(&args) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 			http.Error(w, "invalid reply request", 400)
@@ -112,7 +114,12 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 				}
 			}
 			if prior == "" {
-				_, err = tx.ExecContext(ctx, "UPDATE manager_chat_turns SET display_reply=?,updated_at=? WHERE id=?", body, now(), in.TurnID)
+				refs, err := json.Marshal(in.replyWorks.selectRefs(args.ReplyWorkIDs))
+				if err != nil {
+					return struct{}{}, err
+				}
+				_, err = tx.ExecContext(ctx, "UPDATE manager_chat_turns SET display_reply=?,reply_refs=?,updated_at=? WHERE id=?", body, string(refs), now(), in.TurnID)
+				return struct{}{}, err
 			}
 			return struct{}{}, err
 		})

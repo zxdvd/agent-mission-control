@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ErrorNote, RunTag, Tag, stamp, textError } from './operations-ui'
 import { api, Icon, readQuietly, State, useApp, useData, write } from './shared'
 import { RichText } from './RichText'
-import { ManagerActionReceipt } from './ManagerActions'
+import { ManagerActionReceipt, ManagerReferenceLinks } from './ManagerActions'
 import type { BrowserAction, ManagerAction } from './ManagerActions'
 import { details } from './navigation'
 import type { DetailKind } from './navigation'
@@ -24,6 +24,7 @@ export type ManagerTurn = {
   error?: { code: string; message: string }
   focus?: ManagerFocus
   action?: ManagerAction
+  reply_refs?: ManagerAction['refs']
   project_id?: string
   project_title?: string
   work_id?: string
@@ -505,6 +506,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
             data-manager-readable-notice={readable?.kind === 'clarify' || undefined}>
             <span className="manager-speaker">{turn.work_id || projectID || (turn.action && !queryReceipt) ? 'Manager · 提交回执' : 'Manager'}</span>
             {workerResultReply ? <WorkerResultText value={turn.reply} /> : <RichText value={turn.reply} />}
+            <ManagerReferenceLinks refs={turn.reply_refs} onOpenDetail={onOpenDetail} />
           </div>
         </div>}
         {turn.deferred_results?.map(item => <section className="panel manager-task" key={item.run_id}>

@@ -74,7 +74,7 @@ const detailDisplayFields = turnPrefix + "t.display_reply" + turnSuffix
 
 // A single domain dispatch uses the originating turn ID as its dispatch request ID.
 // Reading that receipt also links previously answered Web messages.
-const turnSuffix = `,t.decision,
+const turnSuffix = `,t.reply_refs,t.decision,
     t.disposition,t.focus_json,t.error_code,t.error_message,COALESCE(p.id,''),COALESCE(p.title,''),t.work_id,COALESCE(r.id,t.run_id),t.blocking_run_id,
     COALESCE(w.title,''),COALESCE(w.status,''),COALESCE(r.status,''),
     CASE WHEN json_valid(r.checkpoint) THEN COALESCE(json_extract(r.checkpoint,'$.summary'),'') ELSE '' END,
@@ -92,15 +92,18 @@ const turnSuffix = `,t.decision,
 
 func scanTurn(row scanner) (Turn, error) {
 	var turn Turn
-	var focus, code, message, action string
+	var focus, code, message, action, replyRefs string
 	var confirmationPending sql.NullBool
 	err := row.Scan(&turn.Sequence, &turn.attempt, &turn.ID, &turn.RequestID, &turn.Text,
-		&turn.State, &turn.Reply, &turn.DisplayReply, &turn.Decision, &turn.Disposition, &focus, &code, &message, &turn.ProjectID, &turn.ProjectTitle,
+		&turn.State, &turn.Reply, &turn.DisplayReply, &replyRefs, &turn.Decision, &turn.Disposition, &focus, &code, &message, &turn.ProjectID, &turn.ProjectTitle,
 		&turn.WorkID, &turn.RunID, &turn.BlockingRunID, &turn.WorkTitle, &turn.WorkStatus,
 		&turn.RunStatus, &turn.RunSummary, &turn.RunError, &turn.RunNeedsReview, &turn.CreatedAt, &turn.UpdatedAt,
 		&action, &confirmationPending)
 	if err != nil {
 		return turn, err
+	}
+	if err := json.Unmarshal([]byte(replyRefs), &turn.ReplyRefs); err != nil {
+		return Turn{}, err
 	}
 	if code != "" {
 		turn.Error = &Failure{Code: code, Message: message}

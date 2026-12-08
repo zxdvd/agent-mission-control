@@ -261,6 +261,9 @@ func startACP(ctx context.Context, cwd, system string, db *sql.DB, input Reasoni
 				_ = os.RemoveAll(dir)
 			}
 			config["originSocket"] = socket
+			if input.replyWorks != nil {
+				config["webReplyRefs"] = "true"
+			}
 			if input.deferred != nil && hasDeferredStages(ctx, db, input, cwd) {
 				config["deferredDue"] = "true"
 			}

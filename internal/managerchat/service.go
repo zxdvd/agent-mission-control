@@ -442,9 +442,13 @@ func (s *Service) finish(ctx context.Context, current job, input ReasoningInput,
 			// Group digests include clarifications. Keep the model’s wording on the Work card.
 			displayReply, reply = reply, "请在原工作详情查看 Manager 的追问。"
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state=?,reply=?,display_reply=CASE WHEN display_reply<>'' AND json_extract(request_json,'$.origin') IN ('web','private') THEN display_reply ELSE ? END,decision=?,disposition=?,
+		refs, err := json.Marshal(decision.replyRefs)
+		if err != nil {
+			return struct{}{}, err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE manager_chat_turns SET state=?,reply=?,reply_refs=CASE WHEN display_reply<>'' THEN reply_refs ELSE ? END,display_reply=CASE WHEN display_reply<>'' AND json_extract(request_json,'$.origin') IN ('web','private') THEN display_reply ELSE ? END,decision=?,disposition=?,
 			focus_json=?,project_id=NULLIF(?,''),work_id=?,run_id=?,blocking_run_id=?,updated_at=? WHERE id=? AND state='thinking' AND attempt=?`,
-			state, reply, displayReply, kind, links.Disposition, focusJSON, links.ProjectID, links.WorkID,
+			state, reply, string(refs), displayReply, kind, links.Disposition, focusJSON, links.ProjectID, links.WorkID,
 			links.RunID, links.BlockingRunID, now(), current.TurnID, current.Attempt)
 		if err == nil && crossEligible && (kind == ReplyDecision || links.Disposition == "handoff_saved" || state == "dispatched") {
 			err = resumeOfferedStages(ctx, tx, input, decision.ResumeStageIDs)

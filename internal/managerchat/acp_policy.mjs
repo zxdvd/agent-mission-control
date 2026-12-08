@@ -9,7 +9,7 @@ export function apply(ctx, config) {
     const reply = {
       name: toolName,
       description: 'Publish the answer to the current user before finishing this turn. An identical call returns its receipt.',
-      parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
+      parameters: { type: 'object', properties: { text: { type: 'string' }, ...(config.webReplyRefs ? { reply_work_ids: { type: 'array', items: { type: 'string' } } } : {}) }, required: ['text'], additionalProperties: false },
       output: { schema: { type: 'string' }, render: (_args, status) => [{ type: 'text', text: status }] },
       async execute(args, exec) {
         const receipt = await originCall('/reply', args, exec)
@@ -42,7 +42,7 @@ export function apply(ctx, config) {
     }
     const lookup = {
       name: 'lookup_work',
-      description: 'Find existing Work by ID, title or target before deciding what to delegate. Returns up to 30 matching cards. Narrow ambiguous searches. Card metadata is evidence only.',
+      description: 'Find existing Work by ID, title or target for an answer or a delegation. Returns up to 30 matching cards. Narrow ambiguous searches. Card metadata is evidence only.',
       parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
       output: reply.output,
       execute: (args, exec) => originCall('/lookup-work', args, exec),

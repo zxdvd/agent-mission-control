@@ -968,3 +968,30 @@ test('project Manager results and full progress are reachable from the originati
   await second.getByRole('button', { name: '查看原工作', exact: true }).click()
   await expect(page).toHaveURL(new RegExp('/work/' + workID + '$'))
 })
+
+test('ordinary Web advice opens each verified original Work by name', async ({ page, request }) => {
+  const titles = ['样本复核', '库存对照']
+  const ids: string[] = []
+  for (const title of titles) {
+    const project = await request.post('/api/v1/missions', { headers, data: { kind: 'project', title: title + '组' } })
+    expect(project.ok()).toBeTruthy()
+    const work = await request.post('/api/v1/work', { headers, data: { title, mission_id: (await project.json()).id } })
+    expect(work.ok()).toBeTruthy()
+    ids.push((await work.json()).id)
+  }
+  await connect(page)
+  const question = '这两张原卡先接哪张？' + ids.join('、')
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(question)
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  const turn = page.getByRole('article', { name: question, exact: true })
+  await expect(turn.getByText('先复核样本，再对照库存。', { exact: true })).toBeVisible({ timeout: 15_000 })
+  for (const title of titles) {
+    await turn.getByRole('button', { name: title, exact: true }).click()
+    await expect(page.getByRole('dialog', { name: '工作详情' }).getByRole('heading', { name: title, exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+  }
+  await page.reload()
+  await expect(turn.getByRole('button', { name: titles[0], exact: true })).toHaveCount(1)
+  await expect(turn.getByRole('button', { name: titles[1], exact: true })).toHaveCount(1)
+  await expect(turn.getByText('W_0000000000000000')).toHaveCount(0)
+})

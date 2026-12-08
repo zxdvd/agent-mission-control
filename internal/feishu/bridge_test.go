@@ -62,7 +62,7 @@ func (s *transportFixture) recorded(original string) []replyCall {
 	return result
 }
 
-var bridgeBaseMigrations = []string{ledger.Migration, mission.Migration, execution.Migration, execution.ConcurrencyMigration, feishu.Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, feishu.DigestMigration, managerchat.DisplayReplyMigration}
+var bridgeBaseMigrations = []string{ledger.Migration, mission.Migration, execution.Migration, execution.ConcurrencyMigration, feishu.Migration, mission.ProjectDefaultCWDMigration, execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration, managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, feishu.DigestMigration, managerchat.DisplayReplyMigration, managerchat.ReplyRefsMigration}
 
 func openBridge(t *testing.T, path string, transport feishu.Transport) (*sql.DB, *feishu.Bridge, http.Handler) {
 	t.Helper()
