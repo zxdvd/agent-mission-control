@@ -87,7 +87,7 @@ const turnSuffix = `,t.decision,
           AND json_extract(d.action_json,'$.status')='completed'
           AND json_extract(t.request_json,'$.origin')='web' AND ` + detailWorkSQL + `=''
         THEN (SELECT run_id FROM dispatch_requests WHERE request_id=t.id) END
-        AND (t.run_id<>'' OR (r.target_kind='manager' AND r.project_id<>''))`
+        AND (t.run_id<>'' OR r.target_kind='manager')`
 
 func scanTurn(row scanner) (Turn, error) {
 	var turn Turn

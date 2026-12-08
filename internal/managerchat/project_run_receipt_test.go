@@ -12,10 +12,16 @@ import (
 	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 )
 
-func TestWebProjectManagerReceiptShowsTheAcceptedRun(t *testing.T) {
-	const dispatch = `{"role":"manager","project_id":"Samples","prompt":"Verify saved measurements"}`
-	for _, outcome := range []string{"finished", "failed"} {
-		t.Run(outcome, func(t *testing.T) {
+func TestWebManagerReceiptShowsTheAcceptedRun(t *testing.T) {
+	const projectDispatch = `{"role":"manager","project_id":"Samples","prompt":"Verify saved measurements"}`
+	const crossProjectDispatch = `{"role":"manager","profile":"codex","prompt":"Verify saved measurements across projects"}`
+	for _, tc := range []struct{ name, dispatch, outcome string }{
+		{"project_finished", projectDispatch, "finished"},
+		{"project_failed", projectDispatch, "failed"},
+		{"cross_project_finished", crossProjectDispatch, "finished"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dispatch, outcome := tc.dispatch, tc.outcome
 			db, chat, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), managerchat.Config{
 				Reasoner: reasonerFunc(func(_ context.Context, input managerchat.ReasoningInput) (managerchat.Decision, error) {
 					if input.Message.Text == "Queue both checks" {
@@ -50,8 +56,17 @@ echo '{"type":"final","sessionId":"sample-session","reason":{"kind":"error","err
 			chatRequest(t, router, "POST", "/missions", `{"kind":"project","title":"Samples"}`, 201, nil)
 			stop := runningChat(t, chat)
 			turn := waitTurn(t, router, sendTurn(t, router, "check-samples", "Verify saved measurements").ID, "answered")
-			if turn.RunID == "" || turn.RunStatus != "queued" || turn.WorkID != "" {
-				t.Fatalf("missing queued project receipt: %+v", turn)
+			if turn.Action == nil || turn.RunID == "" || turn.RunStatus != "queued" || turn.WorkID != "" {
+				t.Fatalf("missing queued Manager receipt: %+v", turn)
+			}
+			var runRefs []string
+			for _, ref := range turn.Action.Refs {
+				if ref.Kind == "run" {
+					runRefs = append(runRefs, ref.ID)
+				}
+			}
+			if len(runRefs) != 1 || runRefs[0] != turn.RunID {
+				t.Fatalf("projected Run %q differs from the accepted receipt: %v", turn.RunID, runRefs)
 			}
 			batch := waitTurn(t, router, sendTurn(t, router, "batch", "Queue both checks").ID, "answered")
 			if batch.Action == nil || batch.Action.Status != "completed" || batch.RunID != "" {
