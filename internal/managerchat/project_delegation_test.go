@@ -24,7 +24,7 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
 	t.Setenv("PMC_MANAGER_CWD", root)
 	t.Setenv("ACP_TEST_LOG", filepath.Join(root, "wire"))
-	const grant = "Keep the Samples checks moving across turns. Choose useful read-only checks yourself and save findings on their cards. Do not publish."
+	const grant = "Keep the Samples checks moving across turns. First show me the scope for confirmation. Then choose useful read-only checks yourself and save findings on their cards. Ask separately before publishing."
 	const hello = "What is a median?"
 	const narrow = "From now on check only the second sample."
 	const stop = "Stop following this project."
@@ -84,6 +84,14 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 	}
 	stopRuntime := start()
 	token := waitChatToken(t, root, router, accepted.RunID)
+	initial := call("GET", "/context", "", token, 200)["project_delegation"].(map[string]any)
+	if initial["confirmed_by_web_turn"] != admitted.ID || initial["original_request"] != grant {
+		t.Fatalf("first project context lost the Web confirmation or original scope: %v", initial)
+	}
+	prompt, err := os.ReadFile(filepath.Join(root, "prompt-"+strings.ToLower(accepted.RunID)))
+	if err != nil || !strings.Contains(string(prompt), grant) || !strings.Contains(string(prompt), "already confirmed") || !strings.Contains(string(prompt), "confirmed_by_web_turn") {
+		t.Fatalf("first project prompt did not distinguish the completed scope review from the original request: %s (%v)", prompt, err)
+	}
 	settle := func(id string) {
 		t.Helper()
 		fixtureMarker(t, root, "natural-t-"+strings.ToLower(id))

@@ -41,9 +41,10 @@ CREATE INDEX project_delegation_release ON project_delegations(released_by) WHER
 `
 
 type projectGrant struct {
-	Original string   `json:"original_request"`
-	Limits   []string `json:"additional_restrictions,omitempty"`
-	Revision int      `json:"revision"`
+	ConfirmedByWebTurn string   `json:"confirmed_by_web_turn"`
+	Original           string   `json:"original_request"`
+	Limits             []string `json:"additional_restrictions,omitempty"`
+	Revision           int      `json:"revision"`
 }
 
 func projectGrantOrigin(ctx context.Context, tx *sql.Tx, d *Dispatch) (original, session string, err error) {
@@ -72,7 +73,7 @@ func projectGrantOrigin(ctx context.Context, tx *sql.Tx, d *Dispatch) (original,
 func loadProjectGrant(ctx context.Context, q queryer, scope string) (projectGrant, error) {
 	var g projectGrant
 	var limits string
-	err := q.QueryRowContext(ctx, `SELECT t.text,(SELECT json_group_array(text) FROM (
+	err := q.QueryRowContext(ctx, `SELECT g.accepted_turn,t.text,(SELECT json_group_array(text) FROM (
  SELECT amendment.text FROM json_each(g.limits) item JOIN manager_chat_turns amendment ON amendment.id=item.value ORDER BY item.key)),g.revision FROM project_delegations g
  JOIN manager_chat_turns t ON t.id=g.original_turn JOIN manager_chat_acp_session s ON s.session_id=g.acp_session
  JOIN missions m ON m.id=g.project AND m.kind='project' AND m.status IN('open','active')
@@ -82,7 +83,7 @@ func loadProjectGrant(ctx context.Context, q queryer, scope string) (projectGran
  AND NOT root.manual_hold AND NOT root.needs_review AND root.status NOT IN('failed','unknown','cancelled')
  AND NOT EXISTS(SELECT 1 FROM runs other WHERE root.session_id<>'' AND other.session_id=root.session_id AND other.scope<>root.scope)
  AND NOT EXISTS(SELECT 1 FROM runs prior JOIN activity a ON a.object_id=prior.id AND a.kind='run.taken_over' WHERE prior.scope=g.scope)
- WHERE g.scope=? AND g.active AND s.singleton=1`, scope).Scan(&g.Original, &limits, &g.Revision)
+ WHERE g.scope=? AND g.active AND s.singleton=1`, scope).Scan(&g.ConfirmedByWebTurn, &g.Original, &limits, &g.Revision)
 	if err == nil {
 		err = json.Unmarshal([]byte(limits), &g.Limits)
 	}

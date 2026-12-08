@@ -21,6 +21,7 @@ func installDelegatingDSH(t *testing.T, root string) {
 set -eu
 native="native-$CHAT_FIXTURE_RUN"
 while [ "$#" -gt 0 ]; do
+  if [ "$#" -eq 1 ]; then printf '%s' "$1" > "$CHAT_FIXTURE_DIR/prompt-$CHAT_FIXTURE_RUN"; fi
   if [ "$1" = --session-id ]; then
     native="$2"; shift
     test -f "$CHAT_FIXTURE_DIR/$native"
