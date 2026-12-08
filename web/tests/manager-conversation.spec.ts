@@ -892,21 +892,32 @@ test('a deferred Worker result opens its original Work from the original Web req
   await expect(page.getByRole('heading', { name: '核对两份清单', exact: true }).first()).toBeVisible()
 })
 
-test('project Manager results remain readable on the originating messages without a Work', async ({ page }) => {
+test('project Manager results and full progress are reachable from the originating message', async ({ page, request }) => {
+  const work = await request.post('/api/v1/work', { headers, data: { title: '核对样本范围' } })
+  expect(work.ok(), await work.text()).toBeTruthy()
+  const { id: workID, title } = await work.json()
+  const conclusion = '在同一取样范围内，当前 14 项通过，基线 11 项通过。'
+  const preview = '已核对原委托范围和执行状态。'
+  const summary = preview + '已登记原始样本、核对过程和证据来源。'.repeat(16) + '\n\n' + conclusion
+  const update = await request.post('/api/v1/updates', { headers, data: {
+    kind: 'finding', target_type: 'work', target_id: workID, summary,
+  } })
+  expect(update.ok(), await update.text()).toBeTruthy()
+  const { id: updateID } = await update.json()
   const base = { state: 'answered', decision: 'domain_action', reply: '已接受执行请求', action: { name: 'create_run', status: 'completed' },
     created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:01Z' }
   const failed = { ...base, id: 'MC_first', sequence: 1, text: '核对样本项目', run_id: 'R_failed', run_status: 'failed',
     run_error: 'DSH 返回错误码 FIXTURE_ADAPTER_ERROR (exit 1)' }
   const success = { ...base, id: 'MC_second', sequence: 2, text: '核对另一组样本', run_id: 'R_done', run_status: 'finished',
     run_summary: '等待 Worker 返回。' }
-  const result = { work_id: 'W_followed_up', work_title: '核对样本范围', run_id: 'R_followup', update_id: 'U_finding',
-    summary: '七条样本记录一致。' }
+  const result = { work_id: workID, work_title: title, run_id: 'R_followup', update_id: updateID, summary: preview + '…' }
   // Two accepted requests can point to the same project Manager execution.
   const follow = { ...failed, id: 'MC_follow', sequence: 3, text: '请保持只读' }
   let returned = false
-  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [failed, returned ? { ...success, manager_followup: result } : success, follow] } }))
   await page.clock.install()
-  await connect(page)
+  await connect(page, '/#/overview')
+  await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [failed, returned ? { ...success, manager_followup: result } : success, follow] } }))
+  await page.goto('/#/manager')
   const first = page.getByRole('article', { name: failed.text }).getByRole('region', { name: '关联执行', exact: true })
   await expect(first.getByRole('alert')).toHaveText(failed.run_error)
   await expect(first.getByRole('button', { name: '查看执行' })).toBeVisible()
@@ -918,7 +929,10 @@ test('project Manager results remain readable on the originating messages withou
   await expect(second.getByText(result.summary, { exact: true })).toBeVisible()
   await expect(second.getByText(success.run_summary, { exact: true })).toHaveCount(0)
   await expect(page.getByRole('article', { name: follow.text }).getByText(result.summary, { exact: true })).toHaveCount(0)
-  await expect(second.getByRole('button', { name: '查看进展记录' })).toBeVisible()
+  await expect(second.getByText(conclusion)).toHaveCount(0)
+  await second.getByRole('button', { name: '查看进展记录' }).click()
+  await expect(page.getByRole('dialog', { name: '进展详情' }).getByRole('heading', { name: new RegExp(conclusion) })).toBeVisible()
+  await page.goBack()
   await second.getByRole('button', { name: '查看原工作', exact: true }).click()
-  await expect(page).toHaveURL(/\/work\/W_followed_up$/)
+  await expect(page).toHaveURL(new RegExp('/work/' + workID + '$'))
 })

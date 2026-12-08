@@ -236,10 +236,14 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	contextCommand := "    " + command + " context"
 	checkpointCommand := "    " + command + " checkpoint --summary 'actual result'"
 	workerOnWork := run.Role == "worker" && run.TargetKind == "work"
+	projectManager := run.Role == "manager" && run.TargetKind == "manager" && run.ProjectID != "" && !strings.HasPrefix(run.scope, managerChannelScope)
 	if workerOnWork {
 		checkpointCommand += "\n\nUse the first 1–3 sentences of --summary to answer the assignment directly with the results the user needs, key limits, and any necessary next step. " +
 			"Put writeback details, versions, and evidence references afterward. Keep full details on the Work.\n\n" +
 			"Add --work-followup none only if the whole Work has no remaining responsibility. Omit it if only this run has finished or the outcome is uncertain."
+	} else if projectManager {
+		checkpointCommand += "\n\nLead the checkpoint summary and any finding or result you record with the verified outcome and the scope checked. " +
+			"Keep the opening short and include any material limit or action needed from the user. Put supporting evidence after the conclusion and leave internal IDs and execution bookkeeping in the underlying records."
 	}
 	if run.Attempt > 1 {
 		return "Only record the outcome of the original PMC execution task. Do not perform it again. Read the current context:\n\n" +
@@ -258,7 +262,7 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	if run.Role == "manager" {
 		intro = "You are the assigned PMC Manager. Load the pmc-manager skill first.\n\n" + intro
 		catalogLookup := "Read the full catalog and current revision with "
-		if run.TargetKind == "manager" && run.ProjectID != "" && !strings.HasPrefix(run.scope, managerChannelScope) {
+		if projectManager {
 			managerHelp = "\n\nWhen the user delegates execution to a Worker and the Work, goal, authorized scope, model and working directory are clear, dispatch the Worker first with " +
 				command + " run dispatch --work WORK_ID. If only the Work ID is missing, look for the same responsibility in context or with a focused " +
 				command + " work list --project PROJECT_ID --q QUERY --json and reuse the matching ID. If no Work matches and the user authorized creation, use " +

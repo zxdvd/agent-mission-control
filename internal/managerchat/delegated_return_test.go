@@ -173,6 +173,13 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 	if err != nil || string(native) != "native-"+strings.ToLower(parent) {
 		t.Fatalf("resumed session %s: %v", native, err)
 	}
+	prompt, err := os.ReadFile(filepath.Join(root, "prompt-"+strings.ToLower(successor)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(prompt), "Lead the checkpoint summary and any finding or result you record with the verified outcome and the scope checked.") {
+		t.Fatal("the resumed Manager was not told to lead the saved receipt with the verified result")
+	}
 	result := call("GET", "/runs/"+receipt["child_run_id"].(string), "", managerToken, 200)["checkpoint"].(map[string]any)["summary"].(string)
 	next, _ := json.Marshal(map[string]string{"kind": "progress", "target_type": "work", "target_id": receipt["work_id"].(string), "summary": "Verify " + result})
 	note := call("POST", "/updates", string(next), managerToken, 201)
@@ -187,7 +194,8 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 	if len(findings) != 1 || findings[0].(map[string]any)["id"] != oldFinding["id"] {
 		t.Fatalf("original Work history changed: %v", findings)
 	}
-	const finding = "The supported sample limit was verified on the original Work."
+	const conclusion = "The current sample returned 14 passing checks versus 11 on the baseline, within the same local scope."
+	finding := conclusion + "\n\n" + strings.Repeat("Reviewed the saved comparison with the same fixture and inputs. ", 6)
 	proved := call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":%q}`, work, finding), managerToken, 201)
 	if proved["run_id"] != successor {
 		t.Fatalf("finding was not attributed to the resumed Manager: %v", proved)
@@ -207,7 +215,7 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 		t.Helper()
 		followup, _ := item["manager_followup"].(map[string]any)
 		if item["run_id"] != parent || item["run_summary"] != "Delegated the measurement" || followup["run_id"] != successor ||
-			followup["work_id"] != work || followup["update_id"] != proved["id"] || !strings.Contains(fmt.Sprint(followup["summary"]), "The supported sample limit was verified") {
+			followup["work_id"] != work || followup["update_id"] != proved["id"] || !strings.HasPrefix(fmt.Sprint(followup["summary"]), conclusion) {
 			t.Fatalf("expected the completed return on the original receipt: %v", item)
 		}
 	}
