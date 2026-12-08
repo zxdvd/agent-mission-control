@@ -50,13 +50,14 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 		return actionJSON(t, router, method, path, body, token, status)
 	}
 	project := call("POST", "/missions", `{"kind":"project","title":"Measurements"}`, "", 201)["id"].(string)
-	work := call("POST", "/work", fmt.Sprintf(`{"title":"Measure sample","mission_id":%q}`, project), "", 201)["id"].(string)
+	work := call("POST", "/work", `{"title":"Measure sample"}`, "", 201)["id"].(string)
+	oldFinding := call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":"Baseline sample was recorded"}`, work), "", 201)
 	dispatch := func(target, prompt string) string {
 		return fmt.Sprintf(`{"target_kind":"work","target":%q,"profile":"dsh","prompt":%q}`, target, prompt)
 	}
 	old := call("POST", "/runs", dispatch(work, "Earlier assignment"), "", 202)["id"].(string)
 	oldToken := waitChatToken(t, root, router, old)
-	const assignment = "Keep the sample measurement module moving in Measurements. Choose independent checks from existing work, then use the results to decide what to do next. Read-only checks and PMC notes only."
+	const assignment = "Keep the sample measurement module moving in Measurements. Choose independent checks from existing work, then use the results to decide what to do next. Read-only checks and PMC notes only. The existing Measure sample card belongs to Measurements; record that association if missing."
 	peer, err := filepath.Abs("testdata/acp.py")
 	if err != nil {
 		t.Fatal(err)
@@ -82,8 +83,20 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 	body := strings.TrimSuffix(dispatch(work, "Measure once"), "}") + `,"return_to_manager":true,"request_id":"measure-once"}`
 	call("POST", "/runs", body, "", 400)
 	call("POST", "/runs", body, oldToken, 409)
-	foreign := call("POST", "/work", `{"title":"Outside this project"}`, "", 201)["id"].(string)
+	call("POST", "/runs", body, parentToken, 409) // An unowned Work cannot return to this project.
+	other := call("POST", "/missions", `{"kind":"project","title":"Calibration"}`, "", 201)["id"].(string)
+	foreign := call("POST", "/work", fmt.Sprintf(`{"title":"Outside this project","mission_id":%q}`, other), "", 201)["id"].(string)
 	call("POST", "/runs", strings.Replace(body, work, foreign, 1), parentToken, 409)
+	original := call("GET", "/work/"+work, "", parentToken, 200)
+	if original["mission_id"] != "" || original["parent_id"] != "" {
+		t.Fatalf("expected an unowned original Work: %v", original)
+	}
+	link := fmt.Sprintf(`{"mission_id":%q,"expected_revision":%v}`, project, original["revision"])
+	linked := call("PATCH", "/work/"+work, link, parentToken, 200)
+	if linked["id"] != work || linked["mission_id"] != project {
+		t.Fatalf("wrong project link: %v", linked)
+	}
+	call("PATCH", "/work/"+work, link, parentToken, 409)
 	if got := call("POST", "/runs", body, parentToken, 202)["id"]; got != old {
 		t.Fatalf("expected active Run receipt, got %v", got)
 	}
@@ -155,8 +168,13 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 	if len(notes) != 1 || notes[0].(map[string]any)["id"] != note["id"] {
 		t.Fatalf("saved next step: %v", notes)
 	}
+	findings := call("GET", "/updates?target_type=work&target_id="+work+"&kind=finding", "", managerToken, 200)["items"].([]any)
+	if len(findings) != 1 || findings[0].(map[string]any)["id"] != oldFinding["id"] {
+		t.Fatalf("original Work history changed: %v", findings)
+	}
 	settle(successor, managerToken, "Recorded the next step")
-	if len(pending()) != 2 || len(runs(work)) != 2 || len(runs("audit")) != 2 {
+	handled := call("GET", "/pending?target=audit&state=handled", "", "", 200)["items"].([]any)
+	if len(handled) != 2 || len(pending()) != 2 || len(runs(work)) != 2 || len(runs("audit")) != 2 {
 		t.Fatal("unexpected repeat dispatch or return")
 	}
 }
