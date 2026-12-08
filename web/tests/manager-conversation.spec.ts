@@ -544,7 +544,8 @@ test('a loaded message that leaves the newest page still receives its saved repl
   const conclusion = '后台执行已核对并记录结果。'
   const mr = 'https://gitlab.example.test/demo/sdk/-/merge_requests/42'
   const pr = 'https://github.example.test/demo/sdk/pull/17?view=changes'
-  const summary = `${conclusion}证据 ${'a'.repeat(40)} 和 ${'b'.repeat(40)}，/workspace/demo/check.go，更新 U_0123456789abcdef。[MR !42](${mr}) ${pr}。`
+  const diagnostic = 'Worker Run R_1122334455667788 attempt 1 finished'
+  const summary = `${conclusion.slice(0, -1)}（${diagnostic}）。证据 ${'a'.repeat(40)} 和 ${'b'.repeat(40)}，/workspace/demo/check.go，更新 U_0123456789abcdef。[MR !42](${mr}) ${pr}。`
   const initial = { id: 'MC_paged_thinking', sequence: 1, request_id: 'paged-thinking', text: '跨标签继续原来的工作', state: 'thinking',
     created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
   const newer = Array.from({ length: 30 }, (_, index) => ({ id: `MC_newer_${index}`, sequence: index + 2,
@@ -583,6 +584,7 @@ test('a loaded message that leaves the newest page still receives its saved repl
     await expect(result.getByText(evidence)).toBeHidden()
     await result.getByText('查看完整结果', { exact: true }).press('Enter')
     await expect(result.getByText(evidence)).toBeVisible()
+    await expect(result.getByText(diagnostic, { exact: false })).toBeVisible()
     await expect(result.getByRole('link', { name: 'MR !42' })).toHaveAttribute('href', mr)
     await expect(result.getByRole('link', { name: pr, exact: true })).toHaveAttribute('href', pr)
   }

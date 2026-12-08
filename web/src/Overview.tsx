@@ -9,7 +9,7 @@ import { safeExternal } from './RichText'
 import type { Artifact, Coverage, DeliveryScope, Option } from './delivery-ui'
 import { executionReportLabel, retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import { useDeskStream } from './overview-work'
-import { recordLine } from './overview-results'
+import { recordLine, workPreviewLine, workPreviewText } from './overview-results'
 import { ResultRow } from './Operations'
 import type { WorkRow, WorkState } from './overview-work'
 import './overview.css'
@@ -314,7 +314,7 @@ function ReportLine({ report }: { report?: WorkRow['execution_report'] }) {
   if (!report) return null
   return <span className="desk-progress">
     <span className="small muted">{executionReportLabel(report)} · <time dateTime={report.recorded_at}>{timeText(report.recorded_at)}</time></span>
-    <span className="desk-report-summary">{report.summary}</span>
+    <span className="desk-report-summary">{workPreviewText(report.summary)}</span>
   </span>
 }
 
@@ -333,9 +333,9 @@ function WorkFact({ item }: { item: WorkRow }) {
     external: '已绑定产物事件接续',
     unarranged: '',
   }
-  const progress = recordLine(item.progress)
-  const action = recordLine(item.attention_question) || (item.next_step ? workNextStepText(item.next_step) : '')
-  const background = recordLine(item.continuation)
+  const progress = workPreviewLine(item.progress)
+  const action = workPreviewLine(item.attention_question) || (item.next_step ? workNextStepText(item.next_step) : '')
+  const background = workPreviewLine(item.continuation)
   const statusDetail = statusDetails[item.reason]
   return <>
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
@@ -390,9 +390,9 @@ function ResumeSection({ rows }: { rows?: ResumeWork[] }) {
     <ul className="home-resume-list" role="list">
       {rows.map(row => {
         const { id, title, continuation, reason, evidence, next_step: step, progress } = row
-        const fact = recordLine(progress)
+        const fact = workPreviewLine(progress)
         const action = step ? workNextStepText(step) : ''
-        const background = recordLine(continuation)
+        const background = workPreviewLine(continuation)
         const hasOriginalHandoff = step?.kind === 'merged' && background && step.merged + step.open + step.unknown + step.closed > 1
         return <li key={id} className="home-resume-row">
         <button type="button" className="home-resume-work" aria-current={overviewWorkID === id || undefined} onClick={() => open('work', id)}>

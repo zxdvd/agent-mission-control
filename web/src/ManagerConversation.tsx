@@ -6,7 +6,7 @@ import { ManagerActionReceipt } from './ManagerActions'
 import type { BrowserAction, ManagerAction } from './ManagerActions'
 import { details } from './navigation'
 import type { DetailKind } from './navigation'
-import { recordLine } from './overview-results'
+import { workPreviewLine } from './overview-results'
 
 export const managerMessagesPath = '/manager/chat/messages'
 const unreadPath = '/manager/chat/unread'
@@ -382,7 +382,7 @@ function matchingRun(item: UnreadItem | undefined, run: LiveRun | undefined) {
 
 function WorkerResultText({ value }: { value: string }) {
   const [expanded, setExpanded] = useState(false)
-  const preview = recordLine(value)
+  const preview = workPreviewLine(value)
   if (preview === value.trim()) return <p className="operations-preserve">{value}</p>
   return <>
     {!expanded && preview && <p>{preview}</p>}

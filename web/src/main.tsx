@@ -525,10 +525,10 @@ function App() {
             aria-label={details[detail.kind].title} aria-hidden={covered} inert={covered} ref={active ? setDrawerPanel : undefined} tabIndex={-1}>
             <div className="drawer-top">
               <div className="row"><span className="small bold">{details[detail.kind].title}</span>
-                <button className="link muted drawer-id-copy" type="button" aria-label={copyIDLabel} title={copyIDLabel}
+                {(detail.kind !== 'work' || detail.tab === 'history') && <button className="link muted drawer-id-copy" type="button" aria-label={copyIDLabel} title={copyIDLabel}
                   onClick={() => void copyText(detail.id, `已${copyIDLabel}`, '可从详情链接中复制 ID')}>
                   复制 ID<Icon name="copy" size="sm" />
-                </button></div>
+                </button>}</div>
               <div className="row">
                 {View && <ManagerLauncher drawer buttonRef={active ? drawerLauncher : null} onOpen={showChat} />}
                 <button className="iconbtn" type="button" aria-label="复制详情链接" title="复制详情链接"

@@ -359,6 +359,54 @@ test('Work overview only collapses long backgrounds when it shows a Run result',
   await expect(disclosure).toHaveCount(0)
 })
 
+test('Work overview keeps business results and evidence ahead of diagnostic references', async ({ page, context, request }) => {
+  const mr = 'https://gitlab.example.test/demo/sdk/-/merge_requests/853'
+  const ci = 'https://gitlab.example.test/demo/sdk/-/pipelines/771'
+  const artifact = await create(request, '/artifacts', { uri: mr, title: '检查样例发布' })
+  const worker = 'R_1122334455667788'
+  const manager = 'R_0102030405060708'
+  const input = 'P_2233445566778899'
+  const head = 'b123456789012345678901234567890123456789'
+  const handoff = `!853 核验已完成 (Worker Run ${worker} attempt 1 finished)`
+  const work = await create(request, '/work', { title: '核验发布风险', continuation_md: handoff,
+    outcome: `核对风险和修订建议（Artifact ${artifact.id}）`,
+    context_md: `核对预览环境的发布范围。\n\nhead: ${head} · pipeline #771` })
+  await create(request, `/work/${work.id}/artifacts/${artifact.id}`, { relation: 'produces' })
+  await create(request, '/updates', { target_type: 'work', target_id: work.id, kind: 'progress',
+    summary: `!853 核对通过（Manager Run ${manager}、Worker Run ${worker} attempt 1 finished、输入 ${input}）。\n\n[查看 CI 证据](${ci})` })
+  const evidence = await (await request.get(`/api/v1/artifacts/${artifact.id}`, { headers })).json()
+  await page.route('**/api/v1/artifacts/' + artifact.id + '?*', route => route.fulfill({ json: {
+    ...evidence, observation_supported: true, delivery: { ...evidence.delivery, merge: 'merged', freshness: 'fresh' },
+  } }))
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await connect(page, '#/work/work/' + work.id)
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  await expect(detail.getByText('!853 核对通过。', { exact: true })).toBeVisible()
+  await expect(detail.getByText('核对风险和修订建议', { exact: true })).toBeVisible()
+  await expect(detail.getByRole('link', { name: /MR !853/ })).toHaveAttribute('href', mr)
+  await expect(detail.getByText('Merged', { exact: true })).toBeVisible()
+  await expect(detail.getByRole('link', { name: '查看 CI 证据' })).toHaveAttribute('href', ci)
+  await expect(detail.getByRole('heading', { name: '下一步', exact: true })).toBeHidden()
+  await expect(detail.getByRole('button', { name: '复制工作 ID' })).toHaveCount(0)
+  for (const diagnostic of [worker, manager, input, artifact.id, head, 'pipeline #771']) {
+    await expect(detail.getByText(diagnostic, { exact: false }).filter({ visible: true })).toHaveCount(0)
+  }
+  await detail.getByText('查看完整背景', { exact: true }).click()
+  await expect(detail.getByText(head, { exact: false })).toBeVisible()
+  await detail.getByRole('button', { name: '动态与运行' }).click()
+  await expect(detail.getByText(handoff, { exact: true })).toBeVisible()
+  await expect(detail.getByRole('button', { name: new RegExp(manager) })).toBeVisible()
+  await detail.getByRole('button', { name: '复制工作 ID' }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(work.id)
+
+  const decision = await create(request, '/attentions', { target_type: 'work', target_id: work.id, question: '请确认是否启用预览入口。' })
+  await page.goto('/#/work/work/' + work.id)
+  await page.reload()
+  await expect(detail.getByText('需要我处理', { exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: decision.question, exact: true }).click()
+  await expect(page).toHaveURL(new RegExp('/attention/' + decision.id + '$'))
+})
+
 test('a sparse Work keeps its links and editing controls without invented progress', async ({ page, context, request }, info) => {
   const work = await create(request, '/work', { title: 'DOC-218 · 整理发布说明' })
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])

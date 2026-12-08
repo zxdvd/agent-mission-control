@@ -13,3 +13,36 @@ export function recordLine(text: string | undefined) {
   const characters = Array.from(sentences[0] || '')
   return characters.length > 120 ? characters.slice(0, 119).join('').trimEnd() + '…' : characters.join('')
 }
+
+const evidenceLink = /(\[[^\]\n]+\]\([^\s)]+\)|https?:\/\/[^\s<>"`。，；！？（）)]+)/g
+const runReference = /\b(?:(?:Manager|Worker)[ \t]+)?Run(?:[ \t]+ID)?(?:[ \t]*[:：][ \t]*|[ \t]+)`?R_[0-9a-f]{16}\b`?(?:[ \t]+attempt[ \t]+\d+(?:[ \t]+(?:queued|starting|running|finished|failed|cancelled|unknown)\b)?)?/gi
+const recordReference = /(?:\b(?:Artifact|Work|Input|Pending|Event|Update|Verification)(?:[ \t]+ID)?[ \t]*[:：]?[ \t]*|(?:产物|输入)[ \t]*[:：]?[ \t]*)?`?\b(?:A|AT|E|M|P|R|S|Ssn|U|V|W)_[0-9a-f]{16}\b`?/gi
+const revisionReference = /\b(?:head|base|commit|revision|sha)(?:[ _-]+(?:sha|revision))?[ \t]*[:：=]?[ \t]*`?(?:[0-9a-f]{40}|[0-9a-f]{64})\b`?/gi
+const diagnosticOnly = /^[\s,，、;；·|/]*(?:(?:pipeline|流水线)[ \t]*[:：=]?[ \t]*#?\d+)?[\s,，、;；·|/]*$/i
+
+// Work previews elide typed references in prose. The source records and link
+// destinations still carry the exact references for evidence and diagnosis.
+export function workPreviewText(value: string | undefined) {
+  return (value || '').split(/\r?\n/).map(line => {
+    const prose = line.split(evidenceLink).map((part, index) => index % 2 ? part : part
+      .replace(runReference, '').replace(recordReference, '').replace(revisionReference, '')).join('')
+    if (diagnosticOnly.test(prose)) return ''
+    if (prose === line) return line
+    return prose.replace(/[（(][ \t,，;；、·|/]*(?:[)）]|$)/g, '')
+      .replace(/^[ \t]*[·、,，;；|]+[ \t]*|[ \t]+[·、,，;；|]+[ \t]*$/g, '')
+      .replace(/[ \t]+(?=[。！？；，、,.!?;：:)）])/g, '').trimEnd()
+  }).join('\n').trim()
+}
+
+export function workPreviewLine(value: string | undefined) {
+  return recordLine(workPreviewText(value))
+}
+
+export function workBackgroundPreview(value: string) {
+  const [paragraph] = value.split(/\n{2,}/, 1)
+  const prefix = [...paragraph].slice(0, 100).join('')
+  if (prefix === value) return value
+  const crossingLink = [...paragraph.matchAll(evidenceLink)].find(link => link.index < prefix.length && link.index + link[0].length > prefix.length)
+  const end = crossingLink ? crossingLink.index + crossingLink[0].length : prefix.length
+  return paragraph.slice(0, end).trimEnd() + '…'
+}

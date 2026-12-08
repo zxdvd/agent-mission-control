@@ -52,7 +52,7 @@ test('Delivery density and drawer tabs survive copied links, reload and history'
   await expect(main.getByRole('table')).toHaveClass(/\bcompact\b/)
 })
 
-test('Work and Run drawer headers copy the IDs used by assignment forms', async ({ page, context, request }) => {
+test('Work history and Run details copy the IDs used by assignment forms', async ({ page, context, request }) => {
   const workResponse = await request.post('/api/v1/work', { headers, data: { title: '用于复制 ID 的工作' } })
   expect(workResponse.ok(), await workResponse.text()).toBeTruthy()
   const work = await workResponse.json()
@@ -69,6 +69,8 @@ test('Work and Run drawer headers copy the IDs used by assignment forms', async 
   await expect(login).toBeHidden()
 
   const workDrawer = page.getByRole('dialog', { name: '工作详情' })
+  await expect(workDrawer.getByRole('button', { name: /复制工作 ID/ })).toHaveCount(0)
+  await workDrawer.getByRole('button', { name: '动态与运行' }).click()
   await workDrawer.getByRole('button', { name: /复制工作 ID/ }).click()
   await expect(page.getByText('已复制工作 ID', { exact: true })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(work.id)
