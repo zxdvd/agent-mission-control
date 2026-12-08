@@ -288,7 +288,7 @@ test('a Manager operation preview is passive until confirmed and the receipt ope
   const submission = page.waitForResponse(response => response.url().endsWith('/manager/chat/messages') && response.request().method() === 'POST')
   await page.getByRole('button', { name: '发送消息', exact: true }).click()
   const preview = await (await submission).json()
-  const confirm = page.getByRole('button', { name: '确认执行' })
+  const confirm = page.getByRole('article', { name: message, exact: true }).getByRole('button', { name: '确认执行', exact: true })
   await expect(confirm).toBeVisible({ timeout: 10_000 })
   const readRun = async () => (await request.get('/api/v1/runs/' + run.id, { headers })).json()
   expect((await readRun()).status).toBe('queued')
