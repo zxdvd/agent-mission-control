@@ -451,6 +451,10 @@ done
 		script.WriteString("capture " + errEvidence + " < " + errFIFO + " >&2 &\n")
 		output = fifo + " 2> " + errFIFO
 		cleanup += " " + errFIFO
+	} else if r.Role == "manager" && r.Profile == "dsh" {
+		// DSH emits its JSON protocol on stdout; leave stderr visible to HC.
+		output = fifo
+		marker = dshStdoutMarker
 	}
 	script.WriteString("printf %s " + shellQuote(marker) + " > " + start + " || exit 125\n")
 	script.WriteString("capture " + evidence + " < " + fifo + " &\n")
@@ -481,11 +485,15 @@ func (c runtimeConfig) launch(ctx context.Context, r Run, script string) (termin
 }
 
 // Older launch scripts recorded combined stdout and stderr under a "1" marker.
+const dshStdoutMarker = "dsh-json-stdout"
 const codexStdoutMarker = "codex-json-stdout"
 const launcherRejectedMarker = "codex-launcher-unverified"
 const launcherRejectedReason = "approved Codex Worker launcher could not be verified at execution"
 
+var dshErrorCodePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,47}$`)
+
 type runtimeEvidence struct {
+	dshErrorCode         string
 	launcherRejected     bool
 	nativeID             string
 	conflictingThreads   bool
@@ -510,11 +518,12 @@ func (c runtimeConfig) evidence(r Run) runtimeEvidence {
 	if workerJSON {
 		evidence.readEvents(filepath.Join(dir, "stderr-evidence.jsonl"), r.Profile, false)
 	}
-	evidence.readEvents(filepath.Join(dir, "evidence.jsonl"), r.Profile, workerJSON)
+	managerJSON := r.Role == "manager" && r.Profile == "dsh" && string(marker) == dshStdoutMarker
+	evidence.readEvents(filepath.Join(dir, "evidence.jsonl"), r.Profile, workerJSON || managerJSON)
 	return evidence
 }
 
-func (evidence *runtimeEvidence) readEvents(path, profile string, codexStdout bool) {
+func (evidence *runtimeEvidence) readEvents(path, profile string, protocolStdout bool) {
 	file, err := os.Open(path)
 	if err != nil {
 		return
@@ -561,7 +570,7 @@ func (evidence *runtimeEvidence) readEvents(path, profile string, codexStdout bo
 		case "turn.failed":
 			if profile == "codex" {
 				evidence.failed = true
-				if codexStdout {
+				if protocolStdout {
 					evidence.codexFailure = codexFailureReason(event.Error)
 				}
 			}
@@ -573,8 +582,12 @@ func (evidence *runtimeEvidence) readEvents(path, profile string, codexStdout bo
 				var failure struct {
 					Code string `json:"code"`
 				}
-				evidence.dshMissingCredential = event.Reason.Kind == "error" &&
-					json.Unmarshal(event.Reason.Error, &failure) == nil && failure.Code == "MISSING_CREDENTIAL"
+				typedError := event.Reason.Kind == "error" && json.Unmarshal(event.Reason.Error, &failure) == nil
+				evidence.dshMissingCredential = typedError && failure.Code == "MISSING_CREDENTIAL"
+				evidence.dshErrorCode = ""
+				if typedError && protocolStdout && event.SessionID != "" && event.SessionID == evidence.nativeID && dshErrorCodePattern.MatchString(failure.Code) {
+					evidence.dshErrorCode = failure.Code
+				}
 			}
 		}
 	}

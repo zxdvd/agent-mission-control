@@ -783,6 +783,8 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 				errReason = dshOutputLimit
 			case r.Role == "worker" && e.dshMissingCredential:
 				errReason = dshCredentialMissing
+			case e.dshErrorCode != "" && t.ExitCode != nil && *t.ExitCode != 0:
+				errReason = "DSH 返回错误码 " + e.dshErrorCode
 			case e.codexFailure != "":
 				errReason = e.codexFailure
 			case required != "":
