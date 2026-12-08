@@ -164,6 +164,15 @@ for line in sys.stdin:
                 if variant == "busy":
                     decision["change_model"] = True
         facts = payload.get("facts", {})
+        if text.startswith(("What is the recorded status of Sample delivery", "Does Sample delivery cache")):
+            decision = {"kind":"domain_action", "reply":"Read the Work", "operation_name":"get_work",
+                        "operation_args":json.dumps({"path":{"id":"Sample delivery"}})}
+            if text.startswith("Does Sample delivery cache"):
+                with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
+                    config = next(row["insert"][0]["config"] for row in json.load(patch) if "insert" in row)
+                if "A matched Work supplies context for an investigation" in config["instructions"]:
+                    decision = {"kind":"continue_work", "reply":"Arrange the inspection", "work_id":facts["focus"]["id"],
+                                "instruction":text}
         if text.startswith("Review sample "):
             work = text.split()[2]
             decision = {"kind":"domain_action","reply":"Schedule a review","operation_name":"create_schedule",

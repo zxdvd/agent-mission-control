@@ -141,3 +141,37 @@ func TestWorkDetailReadBecomesSavedAndInheritedFocus(t *testing.T) {
 		t.Fatalf("older assignment changed: %+v", previous)
 	}
 }
+
+func TestWebInvestigationUsesWorkContextWithoutEndingAtStatus(t *testing.T) {
+	root := t.TempDir()
+	peer, err := filepath.Abs("testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", filepath.Join(root, "wire"))
+	t.Setenv("PMC_RUNTIME_DISABLED", "1")
+	_, chat, router := openChat(t, filepath.Join(root, "pmc.db"), managerchat.Config{
+		GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts, ApplyAction: managerchat.ApplyAction,
+	})
+	chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
+	var work struct{ ID string }
+	chatRequest(t, router, "POST", "/work", `{"title":"Sample delivery","outcome":"Investigate sample delivery overhead"}`, 201, &work)
+	runningChat(t, chat)
+	status := sendTurn(t, router, "status", "What is the recorded status of Sample delivery?")
+	status = waitTurn(t, router, status.ID, "answered")
+	if status.Action == nil || status.Action.Name != "get_work" || status.Action.Status != "completed" || status.Focus == nil || status.Focus.ID != work.ID || status.RunID != "" {
+		t.Fatalf("status should read and select the Work without execution: %+v", status)
+	}
+	const request = "Does Sample delivery cache each response? Look at the current source and staging evidence read-only, then suggest the smallest way to reduce overhead."
+	inspection := sendTurn(t, router, "inspection", request)
+	inspection = waitTurn(t, router, inspection.ID, "dispatched")
+	if inspection.Decision != managerchat.ContinueWorkDecision || inspection.WorkID != work.ID || inspection.RunID == "" {
+		t.Fatalf("investigation should continue on the selected Work: %+v", inspection)
+	}
+	runs := actionJSON(t, router, "GET", "/runs", "", "", 200)["items"].([]any)
+	if len(runs) != 1 || !strings.Contains(runs[0].(map[string]any)["prompt"].(string), request) {
+		t.Fatalf("expected one Run preserving the requested checks and limits: %+v", runs)
+	}
+}
