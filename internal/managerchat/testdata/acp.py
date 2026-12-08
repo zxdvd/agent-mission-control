@@ -118,6 +118,10 @@ for line in sys.stdin:
     if method == "session/prompt":
         payload = json.loads(params["prompt"][0]["text"])
         text = payload["message"]["text"]
+        with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
+            policy = next(row["insert"][0]["config"] for row in json.load(patch) if "insert" in row)
+        with open(os.environ["ACP_TEST_LOG"] + ".instructions", "w") as saved:
+            saved.write(policy["instructions"])
         publish_before_conflict = private_preset and "。fixture published-conflict " in text
         if publish_before_conflict or text.startswith("early reply fixture"):
             with open(sys.argv[sys.argv.index("--patch") + 1]) as patch:
@@ -211,8 +215,6 @@ for line in sys.stdin:
                     conn.close()
         if lookup_request.startswith("Delegate a single measurement"):
             assert lookup("Sample latency") == []
-            with open(os.environ["ACP_TEST_LOG"] + ".instructions", "w") as saved:
-                saved.write(config["instructions"])
             decision = {"kind":"create_work","reply":"Delegate the check","title":"Sample latency",
                         "instruction":"Read-only latency check","model_preset":"worker-choice"}
         if lookup_request.startswith("Delegate independent measurements"):

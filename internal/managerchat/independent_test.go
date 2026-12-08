@@ -38,7 +38,7 @@ func TestOriginLooksUpAndDelegatesSingleWork(t *testing.T) {
 		t.Fatal("expected one ordinary dispatch after lookup", turn, run)
 	}
 	contract, err := os.ReadFile(log + ".instructions")
-	if err != nil || !strings.Contains(string(contract), "a single assignment uses only the existing create_work or continue_work fields") ||
+	if err != nil || !strings.Contains(string(contract), "a single bounded Worker assignment uses only the existing create_work or continue_work fields") ||
 		!strings.Contains(string(contract), "The lookup field belongs only inside a delegate_work assignment.") {
 		t.Fatal("the ACP prompt does not distinguish the single decision from the batch lookup field", err)
 	}

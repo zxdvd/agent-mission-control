@@ -3,11 +3,13 @@ package managerchat_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/zxdvd/agent-mission-control/internal/managerchat"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -39,7 +41,8 @@ printf '{"type":"final","sessionId":"%s","reason":{"kind":"completed"}}\n' "$nat
 // The fake native harness persists just its session identity. Only the resumed
 // Manager can read the result reference and decide what to record on the Work.
 func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
-	db, router := actionFixture(t)
+	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), managerchat.Config{GlobalACP: true, LoadFacts: managerchat.LoadFacts})
+	chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
 	root, start := chatWorkerFixture(t, db)
 	installDelegatingDSH(t, root)
 	start()
@@ -53,7 +56,28 @@ func TestProjectManagerReceivesOnlyItsSettledDelegation(t *testing.T) {
 	}
 	old := call("POST", "/runs", dispatch(work, "Earlier assignment"), "", 202)["id"].(string)
 	oldToken := waitChatToken(t, root, router, old)
-	parent := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"manager","target":"audit","project_id":%q,"profile":"dsh","prompt":"Delegate a measurement"}`, project), "", 202)["id"].(string)
+	const assignment = "Keep the sample measurement module moving in Measurements. Choose independent checks from existing work, then use the results to decide what to do next. Read-only checks and PMC notes only."
+	peer, err := filepath.Abs("testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := filepath.Join(root, "wire")
+	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	t.Setenv("ACP_TEST_LOG", wire)
+	// Script the model choice; separately check the actual routing contract sent to ACP.
+	args := fmt.Sprintf(`{"body":{"target_kind":"manager","target":"audit","project_id":"Measurements","prompt":%q}}`, assignment)
+	t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","reply":"Coordinate the checks","operation_name":"create_run","operation_args":%q}}`, assignment, args))
+	runningChat(t, chat)
+	turn := waitTurn(t, router, sendTurn(t, router, "module-review", assignment).ID, "answered")
+	parent := turn.RunID
+	if parent == "" || turn.Action == nil || turn.Action.Status != "completed" || call("GET", "/runs/"+parent, "", "", 200)["prompt"] != assignment {
+		t.Fatalf("missing scoped Manager dispatch: %+v", turn)
+	}
+	policy, err := os.ReadFile(wire + ".instructions")
+	if err != nil || !strings.Contains(string(policy), "who chooses the next work after results arrive") || !strings.Contains(string(policy), "--return-to-manager") {
+		t.Fatalf("ACP routing instructions do not distinguish ongoing ownership from a bounded Worker assignment: %v", err)
+	}
 	parentToken := waitChatToken(t, root, router, parent)
 	body := strings.TrimSuffix(dispatch(work, "Measure once"), "}") + `,"return_to_manager":true,"request_id":"measure-once"}`
 	call("POST", "/runs", body, "", 400)
