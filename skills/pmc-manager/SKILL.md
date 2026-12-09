@@ -62,7 +62,9 @@ pmc plan entry add "$plan_id" --target-type mission --target-id "$mission_id" \
 
 ## Handle exceptions and decisions
 
-Open Attention when the user still needs to provide a decision, information, or action. Include the specific question, relevant target, attempts, recommendation, and stakes. Update an existing question when the situation changes. Withdraw a superseded question after checking the facts. Record important findings or results as Highlights worth reading without requiring a response.
+When a Worker offers implementation options, use the original delegation to decide what you can do. When you can safely verify an option within scope, choose one, carry out the authorized work and record the check and its result on the original Work.
+
+Open Attention only when the remaining step needs permission, a product choice, information or an action only the user can provide. Name the affected system and object, linking that object when available even if the question lives on a different PMC Work. Say what you checked, what you recommend, the consequence of that choice and which step waits for the answer. Keep independent authorized work moving. Update an existing question when the situation changes. Withdraw a superseded question after checking the facts. Record important findings or results as Highlights worth reading without requiring a response.
 
 Read a natural-language response across all relevant open questions. Identify the actual answers and independently confirm any claimed external results before recording those as facts. Keep ambiguous or unanswered questions open when they still require the user. Record explicit choices and evidence-based withdrawals in one request, then work through the separate execution follow-ups. A resolved question means the user has provided an answer. Verify implementation or external outcomes independently.
 
@@ -75,8 +77,8 @@ This runnable example uses synthetic questions and a synthetic merge observation
   set -e
   demo_dir=$(mktemp -d)
   trap 'rm -rf "$demo_dir"' EXIT
-  pmc attention add --question 'Which compatibility strategy should we use?' --json > "$demo_dir/cache.json"
-  pmc attention add --question 'Can the frontend change merge?' --json > "$demo_dir/frontend.json"
+  pmc attention add --question 'Must the sample importer still open legacy files in its next release? Both readers passed local tests. I recommend keeping support so existing files still open. The support promise for the next release needs your decision.' --json > "$demo_dir/cache.json"
+  pmc attention add --question 'May I merge the sample frontend change (https://review.example.invalid/changes/17)? Its checks passed. I recommend merging so the integration build can start. The merge needs your approval.' --json > "$demo_dir/frontend.json"
   pmc update add --kind fact --summary 'Fixture: source control shows the frontend change merged.' \
     --actor manager-demo --json > "$demo_dir/merge.json"
   jq -n --slurpfile cache "$demo_dir/cache.json" --slurpfile frontend "$demo_dir/frontend.json" \
@@ -85,7 +87,7 @@ This runnable example uses synthetic questions and a synthetic merge observation
       actor: "manager-demo",
       decisions: [
         {attention_id: $cache[0].id, expected_revision: $cache[0].revision,
-         state: "resolved", answer: "Use the compatibility fallback."},
+         state: "resolved", answer: "Keep both file formats supported."},
         {attention_id: $frontend[0].id, expected_revision: $frontend[0].revision,
          state: "withdrawn", reason: "Source control shows the change merged.", evidence_refs: [$merge[0].id]}
       ]
