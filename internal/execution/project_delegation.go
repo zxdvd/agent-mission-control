@@ -152,8 +152,12 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 	if err != nil {
 		return false, err
 	}
-	var root, project string
-	if err = tx.QueryRowContext(ctx, "SELECT root_input,project FROM project_delegations WHERE scope=?", p.scope).Scan(&root, &project); err != nil {
+	var root, project, instructionRoot, native string
+	if err = tx.QueryRowContext(ctx, `SELECT g.root_input,g.project,CASE WHEN e.kind='manual'
+ AND e.source_key='project-instruction:'||json_extract(e.payload,'$.operator_turn')
+ AND json_extract(e.payload,'$.grant_revision')=g.revision AND json_extract(e.payload,'$.parent_run_id')=g.root_run
+ THEN g.root_run ELSE '' END,coalesce(json_extract(e.payload,'$.parent_native_id'),'')
+ FROM project_delegations g JOIN events e ON e.id=? WHERE g.scope=?`, p.event, p.scope).Scan(&root, &project, &instructionRoot, &native); err != nil {
 		return false, err
 	}
 	if project != p.ProjectID {
@@ -161,6 +165,17 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 	}
 	if p.id == root {
 		return g.Revision == 1, nil
+	}
+	if instructionRoot != "" {
+		r, err := getRun(ctx, tx, instructionRoot)
+		if err != nil {
+			return false, err
+		}
+		if r.SessionID != p.SessionID || r.LocationReason != "" || r.ProjectID != p.ProjectID || r.scope != p.scope || r.Target != p.Target {
+			return false, nil
+		}
+		actual, err := projectNativeSession(ctx, tx, r)
+		return native != "" && actual == native, err
 	}
 	if p.kind == managerResultInput {
 		// The normal result claim also checks the delegating version and native session.
@@ -251,6 +266,52 @@ func ProposedProjectDelegation(ctx context.Context, tx *sql.Tx, turn, namedRun s
  WHERE t.id=? AND t.state='thinking' AND json_extract(t.request_json,'$.origin')='web'
  AND coalesce(json_extract(t.request_json,'$.detail_work_id'),'')='' HAVING count(*)=1`, namedRun, namedRun, namedRun, turn).Scan(&g.AcceptedTurn, &g.Project, &g.Revision, &g.Active)
 	return
+}
+
+// Queue the operator's own words for the already confirmed Manager. This input
+// neither replaces the grant nor consumes a Work handoff.
+func QueueProjectInstruction(ctx context.Context, tx *sql.Tx, grant ProjectDelegationReceipt, turn string) error {
+	var rootID, text string
+	err := tx.QueryRowContext(ctx, `SELECT g.root_run,t.text FROM project_delegations g
+ JOIN manager_chat_turns t ON t.id=? AND t.state='thinking' AND json_extract(t.request_json,'$.origin')='web'
+ JOIN manager_chat_acp_prompts p ON p.turn_id=t.id AND p.session_id=g.acp_session
+ WHERE g.accepted_turn=? AND g.project=? AND g.active AND g.revision=?`, turn, grant.AcceptedTurn, grant.Project, grant.Revision).Scan(&rootID, &text)
+	if err != nil {
+		return err
+	}
+	root, err := getRun(ctx, tx, rootID)
+	if err != nil {
+		return err
+	}
+	g, err := loadProjectGrant(ctx, tx, root.scope)
+	if err != nil {
+		return err
+	}
+	if g.Revision != grant.Revision || root.SessionID == "" || root.LocationReason != "" {
+		return sql.ErrNoRows
+	}
+	native, err := projectNativeSession(ctx, tx, root)
+	if err != nil {
+		return err
+	}
+	if native == "" {
+		return sql.ErrNoRows
+	}
+	d := root.Dispatch
+	d.Prompt = "The operator has updated the order of work within the current project delegation. Read project_delegation and current evidence. Use operator_message from this fixed input to choose the next authorized work. Keep the original scope, restrictions, deadline and independent waits. If the request needs new authority, leave that part unexecuted."
+	now := nowStamp()
+	event, created, err := insertEvent(ctx, tx, "project-instruction:"+turn, "manual", "", marshal(map[string]any{
+		"operator_turn": turn, "operator_message": text, "parent_run_id": root.ID, "parent_native_id": native, "grant_revision": grant.Revision,
+		"input_actors": []string{"manager-chat:" + turn, root.ID},
+	}), true, now)
+	if err != nil {
+		return err
+	}
+	if !created {
+		return conflict("this operator message already has a project input")
+	}
+	_, err = enqueue(ctx, tx, d, root.scope, event, "", 0, "", now)
+	return err
 }
 
 // Consume only the version shown on this Web receipt. The caller records the

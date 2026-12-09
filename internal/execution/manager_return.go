@@ -103,19 +103,24 @@ func (ref managerReturn) destination(ctx context.Context, tx *sql.Tx) (Run, stri
 	if err != nil || project != parent.ProjectID {
 		return parent, "", err
 	}
+	native, err := projectNativeSession(ctx, tx, parent)
+	return parent, native, err
+}
+
+func projectNativeSession(ctx context.Context, tx *sql.Tx, parent Run) (string, error) {
 	session, ok, err := compatibleSession(ctx, tx, loadRuntime(), parent.Dispatch)
 	if errors.Is(err, sql.ErrNoRows) {
-		return parent, "", nil
+		return "", nil
 	}
 	if err != nil || !ok || session.NativeID == "" {
-		return parent, "", err
+		return "", err
 	}
 	// Codex also accepts thread names, which can start a new thread.
 	if session.Harness != "dsh" && !(session.Harness == "codex" && codexThreadUUID.MatchString(session.NativeID)) {
-		return parent, "", nil
+		return "", nil
 	}
 	// The native ID is write-once and may be observed after dispatch.
-	return parent, session.NativeID, nil
+	return session.NativeID, nil
 }
 
 // Failed inputs stay claimed for reconciliation. Only report this attempt's

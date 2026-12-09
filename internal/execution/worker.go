@@ -466,9 +466,12 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		}
 		if strings.HasPrefix(live.scope, projectGrantScope) && live.kind == managerResultInput {
 			// The genuine receipt gets first use of the Manager. It can reconsider
-			// the open project work there without a redundant ready-only turn.
+			// the open project work there. A timed check on another Work still owns its wait.
 			if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
-         WHERE scope=? AND state IN('queued','parked') AND (schedule_id<>'' OR id=(SELECT ready_input FROM project_delegations WHERE scope=?))`, now, live.scope, live.scope); err != nil {
+         WHERE scope=? AND state IN('queued','parked') AND (id=(SELECT ready_input FROM project_delegations WHERE scope=?) OR
+         (schedule_id<>'' AND EXISTS (SELECT 1 FROM events ready JOIN events receipt ON receipt.id=?
+           WHERE ready.id=pending_events.event_id AND ready.kind='manual' AND ready.source_key GLOB 'project-ready:*'
+             AND json_extract(ready.payload,'$.project_ready.work_id')=json_extract(receipt.payload,'$.work_id'))))`, now, live.scope, live.scope, live.event); err != nil {
 				return empty, err
 			}
 		}

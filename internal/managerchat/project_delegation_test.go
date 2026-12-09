@@ -353,7 +353,7 @@ func withExecutionActor(db *sql.DB, router http.Handler) http.Handler {
 }
 
 func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
-	for _, scenario := range []string{"new delivery", "unchanged", "withdraw after due", "superseded before claim"} {
+	for _, scenario := range []string{"new delivery", "user changes order", "unchanged", "withdraw after due", "superseded before claim"} {
 		t.Run(scenario, func(t *testing.T) {
 			db, chat, router := openChat(t, filepath.Join(t.TempDir(), "review.db"), managerchat.Config{GlobalACP: true, LoadFacts: managerchat.LoadFacts})
 			chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
@@ -373,7 +373,8 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			until := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 			grant := "Keep verifying sample counts across turns. You may schedule checks for new deliveries until " + until + ". Keep results on the original card."
 			args := fmt.Sprintf(`{"body":{"target_kind":"manager","project_id":"Samples","profile":"dsh","prompt":%q,"ongoing_project":true,"review_until":%q}}`, grant, until)
-			t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","operation_name":"create_run","operation_args":%q,"reply":"Review."}}`, grant, args))
+			const adjustment = "Leave the second sample at its current conclusion. Check the third sample now. Keep waiting for the first as agreed, within the same read-only scope and deadline."
+			t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","operation_name":"create_run","operation_args":%q,"reply":"Review."},%q:{"kind":"reply","project_delegation_change":"reorder","reply":"Recorded."}}`, grant, args, adjustment))
 			proposal := waitTurn(t, router, sendTurn(t, router, "offer", grant).ID, "answered")
 			if proposal.Action == nil || !proposal.Action.ConfirmationPending || strings.Count(proposal.Reply, until) != 2 {
 				t.Fatalf("missing deadline on explicit preview: %+v", proposal)
@@ -383,6 +384,7 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			parent := waitTurn(t, router, acceptance.ID, "answered").RunID
 			stopRuntime := start()
 			token := waitChatToken(t, root, router, parent)
+			originalDeadline := call("GET", "/context", "", token, 200)["project_delegation"].(map[string]any)["review_until"]
 			postDelivery := func(summary string) {
 				call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"execution_delivered","actor":"sample collector","summary":%q}`, work, summary), "", 201)
 			}
@@ -391,13 +393,108 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 				return call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"Waiting for the sample collector","ready_work":%q,"next":"Verify the new sample count if delivered","after":%q}`, work, after), token, status)
 			}
 			cp("2h", 400)
-			armed := cp("1ms", 200)
+			after := "1ms"
+			var b, c, previousFinding string
+			if scenario == "user changes order" {
+				after = "30m"
+				b = call("POST", "/work", fmt.Sprintf(`{"title":"Second sample","mission_id":%q}`, project), "", 201)["id"].(string)
+				c = call("POST", "/work", fmt.Sprintf(`{"title":"Third sample","mission_id":%q}`, project), "", 201)["id"].(string)
+				previousFinding = call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":"Second sample already verified"}`, b), token, 201)["id"].(string)
+			}
+			armed := cp(after, 200)
 			sid := armed["handoff_schedule_id"].(string)
 			pending := armed["handoff_pending_id"].(string)
-			if cp("1ms", 200)["handoff_schedule_id"] != sid {
+			if cp(after, 200)["handoff_schedule_id"] != sid {
 				t.Fatal("duplicate schedule")
 			}
+			if scenario == "user changes order" {
+				settle := func(id string) {
+					fixtureMarker(t, root, "natural-t-"+strings.ToLower(id))
+					waitAction(t, func() bool { return call("GET", "/runs/"+id, "", "", 200)["status"] == "finished" })
+				}
+				settle(parent)
+				originalGrant := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)["project_delegation"]
+				originalClock := call("GET", "/schedules/"+sid, "", "", 200)
+				other := call("POST", "/missions", `{"kind":"project","title":"Unrelated samples"}`, "", 201)["id"].(string)
+				var wrong managerchat.Turn
+				chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"wrong-order","reply_to_turn":%q,"project_id":%q,"text":%q}`, proposal.ID, other, adjustment), 202, &wrong)
+				if failed := waitTurn(t, router, wrong.ID, "failed"); failed.Error == nil || failed.Error.Code != "project_delegation_unresolved" {
+					t.Fatalf("cross-project instruction: %+v", failed)
+				}
+				body := fmt.Sprintf(`{"request_id":"adjust-order","reply_to_turn":%q,"text":%q}`, proposal.ID, adjustment)
+				var turn managerchat.Turn
+				chatRequest(t, router, "POST", "/manager/chat/messages", body, 202, &turn)
+				reply := waitTurn(t, router, turn.ID, "answered")
+				if reply.Action == nil || reply.Action.Status != "completed" || reply.Action.ConfirmationPending {
+					t.Fatalf("adjustment did not reach original Manager: %+v", reply)
+				}
+				var duplicate managerchat.Turn
+				chatRequest(t, router, "POST", "/manager/chat/messages", body, 202, &duplicate)
+				if duplicate.ID != turn.ID {
+					t.Fatal("duplicate adjustment")
+				}
+				nextManager := func(exclude string) (id, token string) {
+					waitAction(t, func() bool {
+						for _, item := range call("GET", "/runs", "", "", 200)["items"].([]any) {
+							r := item.(map[string]any)
+							if r["role"] == "manager" && r["status"] == "running" && r["id"] != exclude {
+								id = r["id"].(string)
+								return true
+							}
+						}
+						return false
+					})
+					token = waitChatToken(t, root, router, id)
+					native, err := os.ReadFile(filepath.Join(root, "session-"+strings.ToLower(id)))
+					if err != nil || string(native) != "native-"+strings.ToLower(parent) {
+						t.Fatalf("wrong native: %s %v", native, err)
+					}
+					return
+				}
+				resumed, live := nextManager(parent)
+				context := call("GET", "/context", "", live, 200)
+				if inputs := context["inputs"].([]any); len(inputs) != 1 || inputs[0].(map[string]any)["payload"].(map[string]any)["operator_message"] != adjustment {
+					t.Fatalf("no operator input: %v", context["inputs"])
+				}
+				g := context["project_delegation"].(map[string]any)
+				if g["original_request"] != grant || g["review_until"] != originalDeadline || g["revision"] != float64(1) {
+					t.Fatal(g)
+				}
+				child := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"profile":"dsh","prompt":"Verify the third sample","return_to_manager":true}`, c), live, 202)["id"].(string)
+				call("POST", "/checkpoint", `{"summary":"Third sample submitted for verification"}`, live, 200)
+				settle(resumed)
+				childToken := waitChatToken(t, root, router, child)
+				call("POST", "/checkpoint", `{"summary":"Measured 37 entries in the third sample"}`, childToken, 200)
+				settle(child)
+				returned, live := nextManager(resumed)
+				summary := call("GET", "/runs/"+child, "", live, 200)["checkpoint"].(map[string]any)["summary"]
+				finding := call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"finding","summary":%q}`, c, summary), live, 201)
+				call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q}`, summary), live, 200)
+				settle(returned)
+				source := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)
+				if f, ok := source["manager_followup"].(map[string]any); !ok || f["update_id"] != finding["id"] || f["work_id"] != c {
+					t.Fatalf("missing third sample on original delegation: %v", source)
+				}
+				var remaining int
+				if err := db.QueryRow("SELECT COUNT(*) FROM updates WHERE target_id=? AND kind='finding' AND id<>?", b, previousFinding).Scan(&remaining); err != nil || remaining != 0 {
+					t.Fatalf("second sample received another finding: %d %v", remaining, err)
+				}
+				var state string
+				if err := db.QueryRow("SELECT state FROM pending_events WHERE id=?", pending).Scan(&state); err != nil || state != "parked" {
+					t.Fatalf("first sample check lost: %s %v", state, err)
+				}
+				clock := call("GET", "/schedules/"+sid, "", "", 200)
+				if clock["state"] != "active" || clock["next_due_at"] != originalClock["next_due_at"] || clock["revision"] != originalClock["revision"] || fmt.Sprint(source["project_delegation"]) != fmt.Sprint(originalGrant) {
+					t.Fatalf("original schedule or grant changed: %v %v", clock, source["project_delegation"])
+				}
+			}
 			stopRuntime()
+			if scenario == "user changes order" {
+				// Advance only the fixture's due instant. The normal tick and claim below handle A.
+				if _, err := db.Exec("UPDATE schedules SET next_due_at=? WHERE id=? AND state='active'", time.Now().UTC().Add(-time.Second).Format("2006-01-02T15:04:05.000000000Z"), sid); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if scenario != "unchanged" {
 				postDelivery("Sample count 23")
 			}
@@ -433,7 +530,7 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			t.Setenv("PMC_RUNTIME_DISABLED", "0")
 			start()
 			runs := func() []any { return call("GET", "/runs", "", "", 200)["items"].([]any) }
-			if scenario != "new delivery" {
+			if scenario != "new delivery" && scenario != "user changes order" {
 				waitAction(t, func() bool {
 					for _, v := range call("GET", "/pending?state=cancelled", "", "", 200)["items"].([]any) {
 						if v.(map[string]any)["id"] == pending {
@@ -473,7 +570,11 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			fixtureMarker(t, root, "natural-t-"+strings.ToLower(resumed))
 			waitAction(t, func() bool { return call("GET", "/runs/"+resumed, "", "", 200)["status"] == "finished" })
 			origin := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)["manager_followup"].(map[string]any)
-			if origin["work_id"] != work || origin["run_id"] != resumed || origin["summary"] != result || origin["update_id"] != finding["id"] || len(runs()) != 2 {
+			wantRuns := 2
+			if scenario == "user changes order" {
+				wantRuns = 5
+			}
+			if origin["work_id"] != work || origin["run_id"] != resumed || origin["summary"] != result || origin["update_id"] != finding["id"] || len(runs()) != wantRuns {
 				t.Fatalf("origin receipt %v, runs %v", origin, runs())
 			}
 		})

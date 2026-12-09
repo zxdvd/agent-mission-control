@@ -397,9 +397,10 @@ function WorkerResultText({ value }: { value: string }) {
   </>
 }
 
-export function ManagerHistory({ history, floating, submissionRevision, onOpenDetail, onConfirm, confirmation, confirmed, busy, applyBrowserAction }: {
+export function ManagerHistory({ history, floating, submissionRevision, onOpenDetail, onReplyToDelegation, onConfirm, confirmation, confirmed, busy, applyBrowserAction }: {
   history: ReturnType<typeof useManagerConversation>; floating: boolean; submissionRevision: number
   onOpenDetail(kind: ManagerDetailKind, id: string): void
+  onReplyToDelegation(turn: ManagerTurn): void
   onConfirm(id: string, stop?: ManagerTurn['project_delegation']): void; confirmation?: { id: string; error?: string }; confirmed: ReadonlySet<string>; busy: boolean
   applyBrowserAction(action: BrowserAction): void
 }) {
@@ -534,6 +535,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
         {queryReceipt ? <details><summary>查看查询回执</summary>{receipt}</details> : receipt}
         {turn.project_delegation && <div className="row operations-targets">
           <span>{turn.project_delegation.active ? '持续委托有效' : '持续委托已停止'}</span>
+          {turn.project_delegation.active && <button className="btn small" type="button" disabled={busy} onClick={() => onReplyToDelegation(turn)}>回复此委托</button>}
           {turn.project_delegation.active && <button className="btn small" type="button" disabled={busy}
             onClick={() => {
               if (window.confirm('停止这项持续委托并撤回其排队安排？')) onConfirm(turn.id, turn.project_delegation)

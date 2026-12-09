@@ -880,6 +880,7 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
   const projects = useExecutionProjects(enabled && !workID)
   const modelSettings = useModelSettings(enabled && !workID)
   const [draft, setDraft] = useState('')
+  const [replyTo, setReplyTo] = useState<ManagerTurn>()
   const [profile, setProfile] = useState<ModelProfile | ''>('')
   const [model, setModel] = useState(() => modelDraftFrom())
   const [projectID, setProjectID] = useState('')
@@ -905,6 +906,7 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
   }
 
   useEffect(() => {
+    setReplyTo(undefined)
     localRequests.current.clear()
     setBrowserActions([])
     setConfirmation(undefined)
@@ -937,8 +939,9 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
     const body = {
       text, profile,
       ...modelDispatchFields({ ...model, model_role: model.model_role || presetRole || '' }),
-      ...(focus ? { focus } : {}),
-      ...(projectID ? { project_id: projectID } : {}),
+      ...(replyTo?.project_delegation
+        ? { reply_to_turn: replyTo.id, project_id: replyTo.project_delegation.project_id }
+        : { ...(focus ? { focus } : {}), ...(projectID ? { project_id: projectID } : {}) }),
     }
     const payload = JSON.stringify(body)
     const id = attempts.current.get(payload) ?? requestID()
@@ -951,6 +954,7 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
       localRequests.current.add(id)
       history.record(turn)
       setDraft('')
+      setReplyTo(undefined)
       setModel(previous => ({ ...previous, model_reason: '' }))
       attempts.current.delete(payload)
       setSubmissionRevision(count => count + 1)
@@ -990,7 +994,7 @@ function useManagerSession(enabled: boolean, visible: boolean, watchUnread: bool
     }
   }
 
-  return { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel, presetRole, modelConflict,
+  return { history, projects, projectID, setProjectID, draft, setDraft, replyTo, setReplyTo, profile, setProfile, modelSettings, model, setModel, presetRole, modelConflict,
     busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision, confirmation, confirm, confirmed, browserActions, setBrowserActions }
 }
 
@@ -1029,8 +1033,9 @@ export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpen
   const { navigate } = useApp()
   const session = useContext(ManagerContext)
   if (!session) throw new Error('Manager session is missing')
-  const { history, projects, projectID, setProjectID, draft, setDraft, profile, setProfile, modelSettings, model, setModel, presetRole, modelConflict,
+  const { history, projects, projectID, setProjectID, draft, setDraft, replyTo, setReplyTo, profile, setProfile, modelSettings, model, setModel, presetRole, modelConflict,
     busy, error, optionsOpen, setOptionsOpen, submit, submissionRevision, confirmation, confirm, confirmed, browserActions, setBrowserActions } = session
+  const composerInput = useRef<HTMLTextAreaElement>(null)
   const openedWorkTitle = useWorkChatTitle(workID)
   const receiptWorkTitle = workID ? history.head.data?.items.filter(turn => turn.work_id === workID && turn.work_title).at(-1)?.work_title : undefined
   const workTitle = workDisplayName(receiptWorkTitle || openedWorkTitle, '')
@@ -1041,7 +1046,8 @@ export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpen
     setBrowserActions(previous => previous.slice(1))
     applyBrowserAction(browserAction)
   }, [applyBrowserAction, browserActions, history.visible, setBrowserActions])
-  const project = projects.data?.find(item => item.id === projectID)
+  const selectedProjectID = replyTo?.project_delegation?.project_id ?? projectID
+  const project = projects.data?.find(item => item.id === selectedProjectID)
   const focusComposer = floating && !busy && !window.matchMedia('(pointer: coarse)').matches
   const unreadItem = history.unread.item
   const retryRead = history.unread.readError
@@ -1052,7 +1058,10 @@ export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpen
         <span className="manager-unread-dot" aria-hidden="true" />{retryRead ? '重试标记已读' : '查看未读事项'}
       </button></div>}
     <ManagerHistory history={history} floating={floating} submissionRevision={submissionRevision} onOpenDetail={onOpenDetail}
-      onConfirm={confirm} confirmation={confirmation} confirmed={confirmed} busy={busy} applyBrowserAction={applyBrowserAction} />
+      onReplyToDelegation={turn => {
+        setReplyTo(turn)
+        composerInput.current?.focus()
+      }} onConfirm={confirm} confirmation={confirmation} confirmed={confirmed} busy={busy} applyBrowserAction={applyBrowserAction} />
   </>
   const options = <>
     <div className="operations-fields operations-manager-options">
@@ -1064,23 +1073,26 @@ export function Manager({ floating = false, workID, focus, onRemoveFocus, onOpen
         </select>
       </label>
       <label className="form-row"><span>关联项目</span>
-        <ProjectSelect value={projectID} onChange={setProjectID} projects={projects.data} disabled={busy} />
+        <ProjectSelect value={selectedProjectID} onChange={setProjectID} projects={projects.data} disabled={busy || Boolean(replyTo)} />
       </label>
       {projects.error && <div className="operations-field-wide"><State error={projects.error} retry={projects.reload} /></div>}
     </div>
     <ModelOptions draft={model} change={setModel} settings={modelSettings} profile={profile || 'dsh'} disabled={busy} presetRole={presetRole} />
   </>
   const composer = <form className="chat-composer" onSubmit={event => void submit(event, focus)}>
-    {focus && <div className="tag manager-focus-chip"><span>关联{managerFocusLabel[focus.kind]} · <code>{focus.id}</code></span>
+    {replyTo && <div className="tag manager-focus-chip"><span>回复原项目委托{project?.title && ` · ${project.title}`}</span>
+      <button className="link" type="button" aria-label="取消引用委托" onClick={() => setReplyTo(undefined)} disabled={busy}><Icon name="x" size={13} /></button>
+    </div>}
+    {!replyTo && focus && <div className="tag manager-focus-chip"><span>关联{managerFocusLabel[focus.kind]} · <code>{focus.id}</code></span>
       <button className="link" type="button" aria-label="移除当前关联" onClick={onRemoveFocus} disabled={busy}><Icon name="x" size={13} /></button>
     </div>}
-    <textarea aria-label="Manager 消息" data-autofocus={focusComposer || undefined} placeholder="查询记录、操作工作区或发起委托…"
+    <textarea ref={composerInput} aria-label="Manager 消息" data-autofocus={focusComposer || undefined} placeholder="查询记录、操作工作区或发起委托…"
       value={draft} onChange={event => setDraft(event.target.value)} disabled={busy} required
       onKeyDown={event => managerComposerKey(event, setDraft, () => event.currentTarget.form?.requestSubmit())} />
     {floating ? <details className="manager-float-options" open={optionsOpen}
       onToggle={event => setOptionsOpen(event.currentTarget.open)}>
       <summary>执行选项{profile && <span className="muted"> · {profileOf({ profile })}</span>}
-        {projectID && <span className="muted"> · {project?.title ?? projectID}</span>}
+        {selectedProjectID && <span className="muted"> · {project?.title ?? selectedProjectID}</span>}
         {(model.model_preset || model.model) && <span className="muted"> · {model.model_preset || model.model}</span>}
       </summary>
       <div className="manager-float-options-fields">{options}</div>

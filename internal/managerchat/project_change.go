@@ -19,21 +19,25 @@ type projectChange struct {
 
 func (s *Service) proposeProjectChange(ctx context.Context, current job, input ReasoningInput, decision Decision) error {
 	mode := decision.ProjectDelegationChange
-	if (mode != "stop" && mode != "narrow") || decision.Kind != ReplyDecision || len(decision.ResumeStageIDs) > 0 || input.Message.origin != "web" || input.Message.DetailWorkID != "" {
+	if (mode != "stop" && mode != "narrow" && mode != "reorder") || decision.Kind != ReplyDecision || len(decision.ResumeStageIDs) > 0 || input.Message.origin != "web" || input.Message.DetailWorkID != "" {
 		return errors.New("invalid project delegation proposal")
 	}
 	_, err := transaction(ctx, s.db, nil, func(tx *sql.Tx) (struct{}, error) {
-		refs, err := readMessageReferences(ctx, tx, input.Message.Text)
-		if err != nil {
-			return struct{}{}, err
-		}
 		var named string
-		for _, ref := range refs.Found {
-			if ref.Kind == "run" {
-				if named != "" {
-					return struct{}{}, errors.New("specify one original project delegation")
+		// An explicit reply identifies the delegation. Other Run references in the
+		// instruction can be evidence about the work being reordered.
+		if mode != "reorder" || input.Message.ReplyToTurn == "" {
+			refs, err := readMessageReferences(ctx, tx, input.Message.Text)
+			if err != nil {
+				return struct{}{}, err
+			}
+			for _, ref := range refs.Found {
+				if ref.Kind == "run" {
+					if named != "" {
+						return struct{}{}, errors.New("specify one original project delegation")
+					}
+					named = ref.ID
 				}
-				named = ref.ID
 			}
 		}
 		g, err := execution.ProposedProjectDelegation(ctx, tx, current.TurnID, named)
@@ -42,6 +46,18 @@ func (s *Service) proposeProjectChange(ctx context.Context, current job, input R
 		}
 		if err != nil {
 			return struct{}{}, err
+		}
+		if mode == "reorder" {
+			err := execution.QueueProjectInstruction(ctx, tx, g, current.TurnID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return struct{}{}, &Failure{Code: "project_delegation_unavailable", Message: "无法核实此委托的原 Manager 会话，调整未送出。"}
+			}
+			if err != nil {
+				return struct{}{}, err
+			}
+			reply := localizedDomain(current, "Your instruction is queued for the original project Manager under the existing delegation.", "已把本条指示排入原项目 Manager 的会话，沿用当前委托。")
+			action := ActionReceipt{Name: "instruct_project_manager", Status: "completed", Refs: []ActionReference{{Kind: "project", ID: g.Project}}}
+			return struct{}{}, finishDomainTx(ctx, tx, current, action, reply, nil, "")
 		}
 		body, err := json.Marshal(projectChange{Mode: mode, Grant: g})
 		if err != nil {

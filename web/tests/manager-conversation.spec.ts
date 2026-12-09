@@ -73,16 +73,25 @@ test('a project confirmation links to the selected project instead of the previo
   await expect(page).toHaveURL(new RegExp('/mission/' + selected.id + '$'))
 })
 
-test('the original project request stops its precise delegation only after confirmation', async ({ page }) => {
+test('the original project receipt addresses a follow-up and stops its delegation only after confirmation', async ({ page }) => {
   await connect(page, '/#/overview')
   const grant = { accepted_turn: 'MC_confirmation', project_id: 'M_sample', active: true, revision: 1 }
   const source = { id: 'MC_original', request_id: 'original', text: '持续核对样本，只在原卡记录。', reply: '请确认范围。',
     state: 'answered', sequence: 1, project_delegation: grant, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
+  const instruction = "保留原等待，在原范围内核对另一份样本。"
+  let replies = 0
   let stops = 0
   await page.route('**/api/v1/manager/chat?*', route => route.fulfill({ json: { items: [source] } }))
   await page.route('**/api/v1/manager/chat/messages/MC_original', route => route.fulfill({ json: source }))
   await page.route('**/api/v1/manager/chat/messages', async route => {
     const body = route.request().postDataJSON()
+    if (body.text === instruction) {
+      expect(body).toMatchObject({ reply_to_turn: source.id, project_id: grant.project_id })
+      expect(body).not.toHaveProperty('confirm_turn_id')
+      replies++
+      return route.fulfill({ status: 202, json: { ...source, project_delegation: undefined, id: 'MC_order', request_id: body.request_id,
+        sequence: 2, text: instruction, reply: '已排入原 Manager 会话。' } })
+    }
     expect(body).toMatchObject({ confirm_turn_id: grant.accepted_turn, project_id: grant.project_id, stop_delegation_revision: 1 })
     stops++
     grant.revision++
@@ -92,6 +101,13 @@ test('the original project request stops its precise delegation only after confi
   })
   await page.goto('/#/manager')
   const card = page.getByRole('article', { name: source.text })
+  await card.getByRole('button', { name: '回复此委托' }).click()
+  await page.getByRole('textbox', { name: 'Manager 消息' }).fill(instruction)
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect(page.getByText('已排入原 Manager 会话。')).toBeVisible()
+  await expect(page.getByRole('button', { name: '取消引用委托' })).toHaveCount(0)
+  expect(replies).toBe(1)
+  expect(stops).toBe(0)
   const button = card.getByRole('button', { name: '停止持续委托' })
   page.once('dialog', dialog => dialog.dismiss())
   await button.click()

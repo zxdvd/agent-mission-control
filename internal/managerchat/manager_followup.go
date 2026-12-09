@@ -119,6 +119,8 @@ const settledManagerReturns = `WITH RECURSIVE returns(run_id,work_id,project_id)
 		JOIN events e ON e.id=p.event_id AND NOT e.retired AND (
             (e.kind='manager.delegation_result' AND json_extract(e.payload,'$.parent_run_id')=parent.id
              AND json_extract(e.payload,'$.parent_attempt')=parent.attempt)
+            OR (e.kind='manual' AND e.source_key='project-instruction:'||json_extract(e.payload,'$.operator_turn')
+             AND json_extract(e.payload,'$.parent_run_id')=parent.id AND p.session_id=parent.session_id)
             OR (e.kind='manual' AND e.source_key GLOB 'project-ready:*' AND p.id=parent.handoff_pending
              AND json_extract(e.payload,'$.project_ready.parent_run_id')=parent.id
              AND json_extract(e.payload,'$.project_ready.parent_attempt')=parent.attempt))
