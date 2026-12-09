@@ -353,8 +353,9 @@ func withExecutionActor(db *sql.DB, router http.Handler) http.Handler {
 }
 
 func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
-	for _, scenario := range []string{"new delivery", "user changes order", "unchanged", "withdraw after due", "superseded before claim"} {
+	for _, scenario := range []string{"new delivery", "user changes order", "user continues within scope", "unchanged", "withdraw after due", "superseded before claim"} {
 		t.Run(scenario, func(t *testing.T) {
+			operatorInput := scenario == "user changes order" || scenario == "user continues within scope"
 			db, chat, router := openChat(t, filepath.Join(t.TempDir(), "review.db"), managerchat.Config{GlobalACP: true, LoadFacts: managerchat.LoadFacts})
 			chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
 			root, start := chatWorkerFixture(t, db)
@@ -373,8 +374,13 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			until := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 			grant := "Keep verifying sample counts across turns. You may schedule checks for new deliveries until " + until + ". Keep results on the original card."
 			args := fmt.Sprintf(`{"body":{"target_kind":"manager","project_id":"Samples","profile":"dsh","prompt":%q,"ongoing_project":true,"review_until":%q}}`, grant, until)
-			const adjustment = "Leave the second sample at its current conclusion. Check the third sample now. Keep waiting for the first as agreed, within the same read-only scope and deadline."
-			t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","operation_name":"create_run","operation_args":%q,"reply":"Review."},%q:{"kind":"reply","project_delegation_change":"reorder","reply":"Recorded."}}`, grant, args, adjustment))
+			adjustment := "Leave the second sample at its current conclusion. Check the third sample now. Keep waiting for the first as agreed, within the same read-only scope and deadline."
+			mode := "reorder"
+			if scenario == "user continues within scope" {
+				adjustment = "The third sample and its comparison are now available. Please carry out the agreed read-only count check and record it on its existing card. If the collector has done the check, use their receipt. The other samples stay with their owners."
+				mode = "instruct"
+			}
+			t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","operation_name":"create_run","operation_args":%q,"reply":"Review."},%q:{"kind":"reply","project_delegation_change":%q,"reply":"Recorded."}}`, grant, args, adjustment, mode))
 			proposal := waitTurn(t, router, sendTurn(t, router, "offer", grant).ID, "answered")
 			if proposal.Action == nil || !proposal.Action.ConfirmationPending || strings.Count(proposal.Reply, until) != 2 {
 				t.Fatalf("missing deadline on explicit preview: %+v", proposal)
@@ -395,7 +401,7 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			cp("2h", 400)
 			after := "1ms"
 			var b, c, previousFinding string
-			if scenario == "user changes order" {
+			if operatorInput {
 				after = "30m"
 				b = call("POST", "/work", fmt.Sprintf(`{"title":"Second sample","mission_id":%q}`, project), "", 201)["id"].(string)
 				c = call("POST", "/work", fmt.Sprintf(`{"title":"Third sample","mission_id":%q}`, project), "", 201)["id"].(string)
@@ -407,7 +413,7 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			if cp(after, 200)["handoff_schedule_id"] != sid {
 				t.Fatal("duplicate schedule")
 			}
-			if scenario == "user changes order" {
+			if operatorInput {
 				settle := func(id string) {
 					fixtureMarker(t, root, "natural-t-"+strings.ToLower(id))
 					waitAction(t, func() bool { return call("GET", "/runs/"+id, "", "", 200)["status"] == "finished" })
@@ -421,12 +427,58 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 				if failed := waitTurn(t, router, wrong.ID, "failed"); failed.Error == nil || failed.Error.Code != "project_delegation_unresolved" {
 					t.Fatalf("cross-project instruction: %+v", failed)
 				}
-				body := fmt.Sprintf(`{"request_id":"adjust-order","reply_to_turn":%q,"text":%q}`, proposal.ID, adjustment)
+				body := fmt.Sprintf(`{"request_id":"adjust-order","reply_to_turn":%q,"project_id":%q,"text":%q}`, proposal.ID, project, adjustment)
+				if scenario == "user continues within scope" {
+					comment := call("POST", "/updates", fmt.Sprintf(`{"kind":"progress","target_type":"work","target_id":%q,"summary":"Collector noted that both samples arrived"}`, c), "", 201)
+					var forwarded int
+					if err := db.QueryRow("SELECT count(*) FROM events WHERE source_key LIKE 'project-instruction:%'").Scan(&forwarded); err != nil || forwarded != 0 || comment["target_id"] != c || len(call("GET", "/runs", "", "", 200)["items"].([]any)) != 1 {
+						t.Fatalf("passive progress changed execution: %v %d %v", comment, forwarded, err)
+					}
+				}
 				var turn managerchat.Turn
 				chatRequest(t, router, "POST", "/manager/chat/messages", body, 202, &turn)
 				reply := waitTurn(t, router, turn.ID, "answered")
 				if reply.Action == nil || reply.Action.Status != "completed" || reply.Action.ConfirmationPending {
 					t.Fatalf("adjustment did not reach original Manager: %+v", reply)
+				}
+				if scenario == "user continues within scope" {
+					wire, err := os.ReadFile(filepath.Join(root, "wire"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var matched int
+					for _, line := range strings.Split(strings.TrimSpace(string(wire)), "\n") {
+						var rpc struct {
+							Method string
+							Params struct{ Prompt []struct{ Text string } }
+						}
+						if err := json.Unmarshal([]byte(line), &rpc); err != nil {
+							t.Fatal(err)
+						}
+						if rpc.Method != "session/prompt" {
+							continue
+						}
+						var input managerchat.ReasoningInput
+						if err := json.Unmarshal([]byte(rpc.Params.Prompt[0].Text), &input); err != nil {
+							t.Fatal(err)
+						}
+						if input.Message.Text != adjustment {
+							continue
+						}
+						matched++
+						q := input.QuotedReply
+						if q == nil || q.TurnID != proposal.ID {
+							t.Fatal("missing quoted proposal")
+						}
+						g := q.ActiveProjectGrant
+						if input.Message.ProjectID == other && g != nil || input.Message.ProjectID == project &&
+							(g == nil || g.Revision != 1 || g.Original != grant || g.ConfirmedByWebTurn != acceptance.ID) {
+							t.Fatalf("incorrect grant on quoted proposal: %+v", g)
+						}
+					}
+					if matched != 2 {
+						t.Fatalf("expected both project lookups, got %d", matched)
+					}
 				}
 				var duplicate managerchat.Turn
 				chatRequest(t, router, "POST", "/manager/chat/messages", body, 202, &duplicate)
@@ -489,7 +541,7 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 				}
 			}
 			stopRuntime()
-			if scenario == "user changes order" {
+			if operatorInput {
 				// Advance only the fixture's due instant. The normal tick and claim below handle A.
 				if _, err := db.Exec("UPDATE schedules SET next_due_at=? WHERE id=? AND state='active'", time.Now().UTC().Add(-time.Second).Format("2006-01-02T15:04:05.000000000Z"), sid); err != nil {
 					t.Fatal(err)
@@ -530,7 +582,7 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			t.Setenv("PMC_RUNTIME_DISABLED", "0")
 			start()
 			runs := func() []any { return call("GET", "/runs", "", "", 200)["items"].([]any) }
-			if scenario != "new delivery" && scenario != "user changes order" {
+			if scenario != "new delivery" && !operatorInput {
 				waitAction(t, func() bool {
 					for _, v := range call("GET", "/pending?state=cancelled", "", "", 200)["items"].([]any) {
 						if v.(map[string]any)["id"] == pending {
@@ -571,7 +623,7 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			waitAction(t, func() bool { return call("GET", "/runs/"+resumed, "", "", 200)["status"] == "finished" })
 			origin := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)["manager_followup"].(map[string]any)
 			wantRuns := 2
-			if scenario == "user changes order" {
+			if operatorInput {
 				wantRuns = 5
 			}
 			if origin["work_id"] != work || origin["run_id"] != resumed || origin["summary"] != result || origin["update_id"] != finding["id"] || len(runs()) != wantRuns {

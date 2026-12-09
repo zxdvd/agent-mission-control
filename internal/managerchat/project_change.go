@@ -19,14 +19,14 @@ type projectChange struct {
 
 func (s *Service) proposeProjectChange(ctx context.Context, current job, input ReasoningInput, decision Decision) error {
 	mode := decision.ProjectDelegationChange
-	if (mode != "stop" && mode != "narrow" && mode != "reorder") || decision.Kind != ReplyDecision || len(decision.ResumeStageIDs) > 0 || input.Message.origin != "web" || input.Message.DetailWorkID != "" {
+	if (mode != "stop" && mode != "narrow" && mode != "instruct") || decision.Kind != ReplyDecision || len(decision.ResumeStageIDs) > 0 || input.Message.origin != "web" || input.Message.DetailWorkID != "" {
 		return errors.New("invalid project delegation proposal")
 	}
 	_, err := transaction(ctx, s.db, nil, func(tx *sql.Tx) (struct{}, error) {
 		var named string
 		// An explicit reply identifies the delegation. Other Run references in the
-		// instruction can be evidence about the work being reordered.
-		if mode != "reorder" || input.Message.ReplyToTurn == "" {
+		// instruction can be evidence for the requested next step.
+		if mode != "instruct" || input.Message.ReplyToTurn == "" {
 			refs, err := readMessageReferences(ctx, tx, input.Message.Text)
 			if err != nil {
 				return struct{}{}, err
@@ -47,7 +47,13 @@ func (s *Service) proposeProjectChange(ctx context.Context, current job, input R
 		if err != nil {
 			return struct{}{}, err
 		}
-		if mode == "reorder" {
+		if mode == "instruct" {
+			if quoted := input.QuotedReply; quoted != nil {
+				grant := quoted.ActiveProjectGrant
+				if grant == nil || grant.ConfirmedByWebTurn != g.AcceptedTurn || grant.Revision != g.Revision {
+					return struct{}{}, &Failure{Code: "project_delegation_unavailable", Message: "原委托已变更或无法核实，本条指示未送出。"}
+				}
+			}
 			err := execution.QueueProjectInstruction(ctx, tx, g, current.TurnID)
 			if errors.Is(err, sql.ErrNoRows) {
 				return struct{}{}, &Failure{Code: "project_delegation_unavailable", Message: "无法核实此委托的原 Manager 会话，调整未送出。"}

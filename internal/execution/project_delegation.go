@@ -41,7 +41,7 @@ END;
 CREATE INDEX project_delegation_release ON project_delegations(released_by) WHERE released_by IS NOT NULL;
 `
 
-type projectGrant struct {
+type ProjectGrant struct {
 	ReviewUntil        string   `json:"review_until,omitempty"`
 	ConfirmedByWebTurn string   `json:"confirmed_by_web_turn"`
 	Original           string   `json:"original_request"`
@@ -72,8 +72,8 @@ func projectGrantOrigin(ctx context.Context, tx *sql.Tx, d *Dispatch) (original,
 	return
 }
 
-func loadProjectGrant(ctx context.Context, q queryer, scope string) (projectGrant, error) {
-	var g projectGrant
+func loadProjectGrant(ctx context.Context, q queryer, scope string) (ProjectGrant, error) {
+	var g ProjectGrant
 	var limits string
 	err := q.QueryRowContext(ctx, `SELECT CASE WHEN g.revision=1 THEN coalesce(json_extract(e.payload,'$.review_until'),'') ELSE '' END,g.accepted_turn,t.text,(SELECT json_group_array(text) FROM (
  SELECT amendment.text FROM json_each(g.limits) item JOIN manager_chat_turns amendment ON amendment.id=item.value ORDER BY item.key)),g.revision FROM project_delegations g
@@ -90,6 +90,25 @@ func loadProjectGrant(ctx context.Context, q queryer, scope string) (projectGran
 		err = json.Unmarshal([]byte(limits), &g.Limits)
 	}
 	return g, err
+}
+
+// A Web reply can quote the original proposal or its acceptance. Read the
+// current grant with the same session and ownership checks used at execution.
+func QuotedProjectGrant(ctx context.Context, tx *sql.Tx, quoted, project string) (*ProjectGrant, error) {
+	var scope string
+	err := tx.QueryRowContext(ctx, `SELECT scope FROM project_delegations
+ WHERE ? IN(original_turn,accepted_turn) AND (?='' OR project=?)`, quoted, project, project).Scan(&scope)
+	if err == nil {
+		var g ProjectGrant
+		g, err = loadProjectGrant(ctx, tx, scope)
+		if err == nil {
+			return &g, nil
+		}
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return nil, err
 }
 
 // Park a continuation with the original Manager’s provenance. A later Web
@@ -298,7 +317,7 @@ func QueueProjectInstruction(ctx context.Context, tx *sql.Tx, grant ProjectDeleg
 		return sql.ErrNoRows
 	}
 	d := root.Dispatch
-	d.Prompt = "The operator has updated the order of work within the current project delegation. Read project_delegation and current evidence. Use operator_message from this fixed input to choose the next authorized work. Keep the original scope, restrictions, deadline and independent waits. If the request needs new authority, leave that part unexecuted."
+	d.Prompt = "The operator has sent an instruction under the existing project delegation. Read project_delegation and operator_message. Check new evidence and the current executor before continuing the requested work or changing its order; reuse their result if available. Keep the original scope, restrictions, deadline and independent waits. If the request needs new authority, leave that part unexecuted."
 	now := nowStamp()
 	event, created, err := insertEvent(ctx, tx, "project-instruction:"+turn, "manual", "", marshal(map[string]any{
 		"operator_turn": turn, "operator_message": text, "parent_run_id": root.ID, "parent_native_id": native, "grant_revision": grant.Revision,
@@ -376,7 +395,7 @@ func ConfirmProjectDelegation(ctx context.Context, tx *sql.Tx, g ProjectDelegati
 const GrantFailurePrefix = "project-manager-failure/grant/"
 
 type ProjectFailureGrant struct {
-	projectGrant
+	ProjectGrant
 	Work          string `json:"work_id"`
 	Child         string `json:"worker_run_id"`
 	Session       string `json:"-"`
@@ -409,7 +428,7 @@ func claimedFailureGrant(ctx context.Context, tx *sql.Tx, run string, attempt in
 	if owner != project {
 		return g, sql.ErrNoRows
 	}
-	g.projectGrant, err = loadProjectGrant(ctx, tx, scope)
+	g.ProjectGrant, err = loadProjectGrant(ctx, tx, scope)
 	return g, err
 }
 

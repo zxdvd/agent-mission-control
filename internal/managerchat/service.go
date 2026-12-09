@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -160,6 +161,13 @@ func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInp
 				receipt := &chatReceipt{TurnID: last.ID, Reply: historyExcerpt(last.Reply, 2400), Action: last.Action, WorkID: last.WorkID, RunID: last.RunID, ProjectID: last.ProjectID, Focus: last.Focus}
 				if current.Request.ReplyToTurn != "" {
 					receipt.Text = historyExcerpt(last.Text, 1600)
+					if current.Request.origin == "web" {
+						grant, err := execution.QuotedProjectGrant(ctx, tx, last.ID, current.Request.ProjectID)
+						if err != nil {
+							return input, err
+						}
+						receipt.ActiveProjectGrant = grant
+					}
 					input.QuotedReply = receipt
 				} else if last.Action != nil || last.WorkID != "" || last.ProjectID != "" {
 					input.previousReceipt = receipt

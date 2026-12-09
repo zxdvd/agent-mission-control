@@ -104,14 +104,15 @@ type Turn struct {
 
 // A saved PMC result can differ from the decision proposed by the agent.
 type chatReceipt struct {
-	TurnID    string         `json:"turn_id"`
-	Text      string         `json:"text,omitempty"`
-	Reply     string         `json:"reply,omitempty"`
-	Action    *ActionReceipt `json:"action,omitempty"`
-	WorkID    string         `json:"work_id,omitempty"`
-	RunID     string         `json:"run_id,omitempty"`
-	ProjectID string         `json:"project_id,omitempty"`
-	Focus     *Reference     `json:"focus,omitempty"`
+	ActiveProjectGrant *execution.ProjectGrant `json:"active_project_grant,omitempty"`
+	TurnID             string                  `json:"turn_id"`
+	Text               string                  `json:"text,omitempty"`
+	Reply              string                  `json:"reply,omitempty"`
+	Action             *ActionReceipt          `json:"action,omitempty"`
+	WorkID             string                  `json:"work_id,omitempty"`
+	RunID              string                  `json:"run_id,omitempty"`
+	ProjectID          string                  `json:"project_id,omitempty"`
+	Focus              *Reference              `json:"focus,omitempty"`
 }
 
 type ReasoningInput struct {
