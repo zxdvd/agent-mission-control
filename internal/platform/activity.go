@@ -143,16 +143,25 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		Error(w, http.StatusBadRequest, "invalid_category", "activity category must be all, feed, results, external, operations or planning")
 		return
 	}
+	if category != "feed" && !since.IsZero() {
+		statement += " AND julianday(created_at) >= julianday(?)"
+		args = append(args, since.UTC().Format(time.RFC3339Nano))
+	}
+	if category == "results" && query.Get("group_by") == "artifact" {
+		// Limit the overview after choosing the most recent result per original Artifact.
+		// The full feed keeps every event. The inner lookup can use activity_by_object.
+		statement = `WITH matching AS NOT MATERIALIZED (` + statement + `)
+			SELECT id, kind, object_id, summary, actor, created_at FROM matching AS m
+			WHERE (m.object_id NOT GLOB 'A_*' OR NOT EXISTS (
+				SELECT 1 FROM matching AS newer WHERE newer.object_id=m.object_id AND newer.id>m.id
+			))`
+	}
 	if older && cursor != "" {
 		statement += " AND id < ?"
 		args = append(args, boundary)
 	} else if !older {
 		statement += " AND id > ?"
 		args = append(args, boundary)
-	}
-	if category != "feed" && !since.IsZero() {
-		statement += " AND julianday(created_at) >= julianday(?)"
-		args = append(args, since.UTC().Format(time.RFC3339Nano))
 	}
 	switch {
 	case older:

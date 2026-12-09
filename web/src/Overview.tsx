@@ -461,7 +461,7 @@ function DeliveryDesk({ result, summary, scope, view, show, expanded, expand, co
 
 function HomeRail({ desk, preview, tasks, delivery, showFocus }: { desk: ViewResult<Desk>; preview: boolean; tasks?: ReactNode; delivery?: ReactNode; showFocus(offset: number): void }) {
   const { open } = useApp()
-  const resultsPath = '/activity?category=results&view=result_summary&order=desc&limit=2'
+  const resultsPath = '/activity?category=results&view=result_summary&group_by=artifact&order=desc&limit=2'
   const results = useData(resultsPath, signal => api<Page>(resultsPath, { signal }), preview)
   const focusOffset = desk.data?.focus_offset ?? 0
   const nextFocus = focusOffset + (desk.data?.focus.length ?? 0)

@@ -284,10 +284,15 @@ test('assigned reviews and recorded artifact conclusions have distinct places on
   const reviewed = await post('artifacts', { uri: 'https://example.invalid/demo/-/merge_requests/321', title: '复核样表导入' })
   const ready = await post('artifacts', { uri: 'https://example.invalid/demo/-/merge_requests/322', title: '保留空列' })
   const checked = await post('artifacts', { uri: 'https://example.invalid/demo/-/merge_requests/323', title: '跨页导入' })
-  const conclusion = '预发布环境双端回读一致，跨页样本没有遗漏。'
-  const fact = '已存档本次样表路径。'
-  await post('updates', { target_type: 'artifact', target_id: checked.id, kind: 'finding', summary: conclusion })
-  await post('updates', { target_type: 'artifact', target_id: checked.id, kind: 'fact', summary: fact })
+  const deployed = await post('artifacts', { uri: 'https://example.invalid/demo/-/merge_requests/324', title: '核对导入版本' })
+  const deploymentFact = await post('updates', { target_type: 'artifact', target_id: deployed.id, kind: 'fact', summary: '预发布实际版本已对齐构建清单。' })
+  const externalFact = await post('updates', { target_type: 'artifact', target_id: checked.id, kind: 'fact', summary: '外部执行者已提交跨页复测回执。' })
+  const result = '发布负责人核对预发布两端版本均已更新，无需操作。'
+  const conclusion = '外部执行者实测跨页样本没有遗漏，无需操作。'
+  await post('updates', { target_type: 'artifact', target_id: deployed.id, kind: 'result', summary: result, evidence_refs: [deploymentFact.id] })
+  for (const summary of ['首页样本通过。', '末页样本通过。']) {
+    await post('updates', { target_type: 'artifact', target_id: checked.id, kind: 'finding', summary })
+  }
   await post('updates', { target_type: 'artifact', target_id: checked.id, kind: 'progress', summary: '已开始整理交接材料。' })
   const coverage = { state: 'confirmed', confirmed_zero: true }
   await page.route('**/api/v1/attentions?*', route => route.fulfill({ json: { items: [] } }))
@@ -309,14 +314,25 @@ test('assigned reviews and recorded artifact conclusions have distinct places on
   await expect(page.getByText('合入前仍需核对评审意见')).toBeVisible()
   await expect(page.getByRole('button', { name: new RegExp(ready.title) })).toContainText('有未解决发现')
   const results = page.getByRole('region', { name: '最近成果' })
-  await expect(results.getByText(conclusion, { exact: true })).toBeInViewport()
-  await expect(results).not.toContainText(fact)
+  await expect(results.getByText('末页样本通过。', { exact: true })).toBeVisible()
+  await expect(results.getByText('首页样本通过。', { exact: true })).toHaveCount(0)
+  await expect(results.getByText(result, { exact: true })).toBeVisible()
+  const milestone = await post('updates', { target_type: 'artifact', target_id: checked.id, kind: 'highlight', actor: 'PMC',
+    summary: conclusion, evidence_refs: [externalFact.id] })
+  expect(milestone.evidence_refs).toEqual([externalFact.id])
+  await page.reload()
+  await expect(results.getByRole('button')).toHaveCount(3) // two original records and the full results list
   await expect(results).not.toContainText('已开始整理交接材料')
-  await results.getByRole('button', { name: new RegExp(conclusion) }).click()
-  const drawer = page.getByRole('dialog', { name: '产物详情' })
-  await expect(drawer.getByRole('tab', { name: '相关动态' })).toHaveAttribute('aria-selected', 'true')
-  await expect(drawer.getByText(conclusion, { exact: true })).toBeVisible()
-  await expect(drawer.getByText(fact, { exact: true })).toBeVisible()
+  await expect(results).not.toContainText(externalFact.summary)
+  for (const [artifact, summary, fact] of [[deployed, result, deploymentFact], [checked, conclusion, externalFact]] as const) {
+    await results.getByRole('button', { name: new RegExp(summary) }).click()
+    const drawer = page.getByRole('dialog', { name: '产物详情' })
+    await expect(drawer.getByRole('tab', { name: '相关动态' })).toHaveAttribute('aria-selected', 'true')
+    await expect(drawer.getByText(summary, { exact: true })).toBeVisible()
+    await expect(drawer.getByText(fact.summary, { exact: true })).toBeVisible()
+    await expect(drawer.getByRole('link', { name: '打开外部引用' }).first()).toHaveAttribute('href', artifact.uri)
+    await drawer.getByRole('button', { name: '关闭详情' }).click()
+  }
   assignedCount = 0
   await page.goto('/#/overview')
   await page.reload()

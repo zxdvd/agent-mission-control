@@ -248,7 +248,7 @@ export function ResultRow({ entry, completed, compact = false }: { entry: Row; c
   const { open } = useApp()
   const kind = objectKind(entry.object_id)
   const facts = entry.result
-  const finding = kind === 'artifact' && entry.kind === 'update.finding'
+  const artifactUpdate = kind === 'artifact' && ['update.finding', 'update.result', 'update.highlight'].includes(entry.kind)
   const summary = recordLine(entry.summary)
   const label = completed ? activityLabels['work.completed'] : activityLabels[entry.kind] || '成果记录'
   const title = recordLine(facts?.title) || summary || label
@@ -261,12 +261,12 @@ export function ResultRow({ entry, completed, compact = false }: { entry: Row; c
   const content = <>
     <span className="result-record-copy"><strong>{title}</strong>
       {!completed && summary && summary !== title && <span className="result-record-summary">{summary}</span>}
-      <span className="result-record-facts">{[label, !finding && (verification || merge), !finding && !verification && !compact && '部署未核实'].filter(Boolean).join(' · ')}</span>
+      <span className="result-record-facts">{[label, !artifactUpdate && (verification || merge), !artifactUpdate && !verification && !compact && '部署未核实'].filter(Boolean).join(' · ')}</span>
     </span>
     <time className="tiny muted" dateTime={entry.created_at}>{completed ? '完成于' : '记录于'} {stamp(entry.created_at)}</time>
     {kind && <Icon name="chevron" size="sm" />}
   </>
-  return kind ? <button type="button" className="result-record" onClick={() => open(kind, entry.object_id, finding ? 'history' : undefined)}>{content}</button>
+  return kind ? <button type="button" className="result-record" onClick={() => open(kind, entry.object_id, artifactUpdate ? 'history' : undefined)}>{content}</button>
     : <div className="result-record">{content}</div>
 }
 
