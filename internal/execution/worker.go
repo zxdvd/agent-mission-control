@@ -641,9 +641,7 @@ func recordRunFailure(ctx context.Context, tx *sql.Tx, r Run, reason string, evi
 			return err
 		}
 	}
-	// A continuing grant belongs to its original native Manager. The general
-	// failure inbox cannot enforce that grant's restrictions after withdrawal.
-	if evidence == processEnded && r.Role == "manager" && r.TargetKind == "manager" && r.ProjectID != "" && !strings.HasPrefix(r.scope, managerChannelScope) && !strings.HasPrefix(r.scope, projectGrantScope) {
+	if evidence == processEnded && r.Role == "manager" && r.TargetKind == "manager" && r.ProjectID != "" && !strings.HasPrefix(r.scope, managerChannelScope) {
 		if err := recordProjectManagerFailure(ctx, tx, r, ended); err != nil {
 			return err
 		}

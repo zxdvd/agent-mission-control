@@ -66,7 +66,14 @@ func decideWithACP(ctx context.Context, db *sql.DB, input ReasoningInput, reques
 	if err != nil {
 		return "", unavailable("The Manager working directory is unavailable.")
 	}
-	if fact := input.workResult; fact != nil && (b.session != fact.session || b.cwd != cwd) {
+	originSession := ""
+	if input.workResult != nil {
+		originSession = input.workResult.session
+	}
+	if input.failureGrant != nil {
+		originSession = input.failureGrant.Session
+	}
+	if originSession != "" && (b.session != originSession || b.cwd != cwd) {
 		return "", unavailable("The originating Manager session or working directory has changed.")
 	}
 	client, cleanup, err := startACP(ctx, cwd, request.System, db, input)
@@ -115,7 +122,7 @@ func decideWithACP(ctx context.Context, db *sql.DB, input ReasoningInput, reques
 		}
 	}
 	client.session = b.session
-	if err := client.selectOptions(state.ConfigOptions, b, request, input.workResult != nil); err != nil {
+	if err := client.selectOptions(state.ConfigOptions, b, request, originSession != ""); err != nil {
 		return "", err
 	}
 	prompt := []map[string]string{{"type": "text", "text": request.User}}

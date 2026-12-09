@@ -81,6 +81,12 @@ func (s store) createUpdate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// RecordWorkProgress appends a factual note in the caller's settlement transaction.
+func RecordWorkProgress(ctx context.Context, tx *sql.Tx, work, text string) error {
+	_, err := addUpdate(ctx, tx, updateInput{TargetType: "work", TargetID: work, Kind: "progress", Summary: text}, identity{actor: platform.Actor(ctx)})
+	return err
+}
+
 func addUpdate(ctx context.Context, tx *sql.Tx, input updateInput, identity identity) (record, error) {
 	if strings.TrimSpace(input.Summary) == "" {
 		return nil, bad("summary is required")

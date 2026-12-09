@@ -24,6 +24,12 @@ func TestProjectFailureInboxSchemaAvoidsJSONOperators(t *testing.T) {
 }
 
 func TestGlobalManagerReceivesEndedProjectFailure(t *testing.T) {
+	for _, mode := range []string{"ordinary", "active", "stop during decision", "narrow before consumption"} {
+		t.Run(mode, func(t *testing.T) { projectFailure(t, mode) })
+	}
+}
+
+func projectFailure(t *testing.T, mode string) {
 	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), managerchat.Config{
 		GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts,
 	})
@@ -47,15 +53,46 @@ fi
 		t.Fatal(err)
 	}
 	t.Setenv("PMC_HC_BIN", hc)
-	stopChat := runningChat(t, chat)
-	waitTurn(t, router, sendTurn(t, router, "operator", "普通提问").ID, "answered")
-	stopChat()
-	start()
 	call := func(method, path, body, token string, status int) map[string]any {
 		return actionJSON(t, router, method, path, body, token, status)
 	}
 	project := call("POST", "/missions", `{"kind":"project","title":"Receipts"}`, "", 201)["id"].(string)
-	parent := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"manager","target":"audit","project_id":%q,"profile":"dsh","prompt":"Record the two results on their original cards"}`, project), "", 202)["id"].(string)
+	text := "Record the two results on their original cards"
+	ongoing := mode != "ordinary"
+	if ongoing {
+		text += ". Continue within this project across turns, without publishing. Confirm this scope first."
+	}
+	args := fmt.Sprintf(`{"body":{"target_kind":"manager","project_id":"Receipts","profile":"dsh","prompt":%q,"ongoing_project":%t}}`, text, ongoing)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	const restriction = "From now on, only inspect the first sample."
+	t.Setenv("ACP_TEST_DECISIONS", fmt.Sprintf(`{%q:{"kind":"domain_action","operation_name":"create_run","operation_args":%q,"reply":"Review the results"},%q:{"kind":"reply","project_delegation_change":"narrow","reply":"Review the restriction"}}`, text, args, restriction))
+	stopChat := runningChat(t, chat)
+	source := waitTurn(t, router, sendTurn(t, router, "operator", text).ID, "answered")
+	accepted := source
+	if ongoing {
+		var confirmation managerchat.Turn
+		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"accept","confirm_turn_id":%q,"text":"Confirm"}`, source.ID), 202, &confirmation)
+		accepted = waitTurn(t, router, confirmation.ID, "answered")
+	}
+	parent := accepted.RunID
+	if parent == "" {
+		t.Fatalf("no admitted Manager: %+v", accepted)
+	}
+	// Prepare a real operator restriction. Confirm it only after the returning
+	// Manager reports uncertain status, ahead of the failure in the global inbox.
+	var proposal, confirmation managerchat.Turn
+	lastSequence := accepted.Sequence
+	if mode == "narrow before consumption" {
+		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"narrow","text":%q,"project_id":%q}`, restriction, project), 202, &proposal)
+		proposal = waitTurn(t, router, proposal.ID, "answered")
+		if proposal.Action == nil || !proposal.Action.ConfirmationPending {
+			t.Fatal(proposal)
+		}
+		lastSequence = proposal.Sequence
+	}
+	stopChat()
+	t.Setenv("ACP_TEST_DECISIONS", "{}")
+	start()
 	token := waitChatToken(t, root, router, parent)
 	type sample struct{ work, run, value string }
 	finish := func(run string) {
@@ -76,7 +113,7 @@ fi
 	next := func() string {
 		var id string
 		waitAction(t, func() bool {
-			for _, item := range call("GET", "/runs?target=audit", "", "", 200)["items"].([]any) {
+			for _, item := range call("GET", "/runs?role=manager", "", "", 200)["items"].([]any) {
 				r := item.(map[string]any)
 				if r["status"] == "running" {
 					id = r["id"].(string)
@@ -101,21 +138,66 @@ fi
 		chatRequest(t, router, "GET", "/manager/chat", "", 200, &h)
 		return h.Items
 	}
-	if len(history()) != 1 {
+	if len(history()) != int(lastSequence) {
 		t.Fatal("an uncertain process woke the global Manager")
+	}
+	if proposal.ID != "" {
+		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"confirm-narrow","text":"Confirm","confirm_turn_id":%q}`, proposal.ID), 202, &confirmation)
+		lastSequence = confirmation.Sequence
 	}
 	start() // independent observers can both report the terminal exit
 	fixtureMarker(t, root, "fail-t-"+strings.ToLower(failed))
 	waitAction(t, func() bool { return call("GET", "/runs/"+failed, "", "", 200)["status"] == "failed" })
 	h := history()
-	if len(h) != 2 || h[1].State != "queued" {
+	if len(h) != int(lastSequence)+1 || h[len(h)-1].State != "queued" {
 		t.Fatalf("expected one durable pending handoff: %+v", h)
+	}
+	failureTurn := h[len(h)-1]
+	if mode == "stop during decision" {
+		t.Setenv("ACP_TEST_HOLD_FAILURE", root)
 	}
 	// Resume the existing conversation service after delivery, before processing.
 	resumed := managerchat.New(db, managerchat.Config{GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts})
 	resumed.UseDomainHandler(http.StripPrefix("/api/v1", router))
 	runningChat(t, resumed)
-	result := waitTurn(t, router, h[1].ID, "answered")
+	if mode == "stop during decision" {
+		waitAction(t, func() bool { _, err := os.Stat(filepath.Join(root, "decided")); return err == nil })
+		var stopped managerchat.Turn
+		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"stop","confirm_turn_id":%q,"project_id":%q,"stop_delegation_revision":1,"text":"Stop"}`, accepted.ID, project), 202, &stopped)
+		if stopped.Action == nil || stopped.Action.Status != "completed" {
+			t.Fatal(stopped)
+		}
+		fixtureMarker(t, root, "release-decision")
+	}
+	result := waitTurn(t, router, failureTurn.ID, "answered")
+	for _, w := range []sample{a, b} {
+		var inputs int
+		if err := db.QueryRow("SELECT count(*) FROM pending_events WHERE target_kind='work' AND target=?", w.work).Scan(&inputs); err != nil {
+			t.Fatal(err)
+		}
+		if inputs != 1 || call("GET", "/runs/"+w.run, "", "", 200)["attempt"] != float64(1) || len(call("GET", "/runs?target="+w.work, "", "", 200)["items"].([]any)) != 1 {
+			t.Fatal("Worker reran")
+		}
+	}
+	if call("GET", "/runs/"+failed, "", "", 200)["needs_review"] != true {
+		t.Fatal("delivery cleared the original review")
+	}
+	if mode == "stop during decision" || mode == "narrow before consumption" {
+		var original managerchat.Turn
+		chatRequest(t, router, "GET", "/manager/chat/messages/"+source.ID, "", 200, &original)
+		if g := original.ProjectDelegation; g == nil || g.Revision != 2 || g.Active != (proposal.ID != "") {
+			t.Fatalf("expected the operator's revision to take effect: %+v", original.ProjectDelegation)
+		}
+		notes := call("GET", "/updates?target_type=work&target_id="+b.work, "", "", 200)["items"].([]any)
+		if len(notes) != 1 || notes[0].(map[string]any)["kind"] != "evidence" {
+			t.Fatal(notes)
+		}
+		wire, err := os.ReadFile(filepath.Join(root, "wire"))
+		if err != nil || mode == "narrow before consumption" && strings.Count(string(wire), `"session/prompt"`) != 2 {
+			t.Fatal("stale failure was sent to model", err)
+		}
+		return
+	}
 	if result.Action == nil || result.Action.Name != "create_update" {
 		t.Fatalf("missing recovery write: %+v", result)
 	}
@@ -137,15 +219,8 @@ fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence != 1 || progress != 1 || strings.Count(string(wire), `"session/prompt"`) != 2 || strings.Count(string(wire), `"session/resume"`) != 1 || len(history()) != 2 {
+	if evidence != 1 || progress != 1 || strings.Count(string(wire), `"session/prompt"`) != 2 || strings.Count(string(wire), `"session/resume"`) != 1 || len(history()) != int(lastSequence)+1 {
 		t.Fatalf("unexpected recovery: %v", notes)
 	}
-	for _, w := range []sample{a, b} {
-		if len(call("GET", "/runs?target="+w.work, "", "", 200)["items"].([]any)) != 1 {
-			t.Fatal("Worker reran")
-		}
-	}
-	if call("GET", "/runs/"+failed, "", "", 200)["needs_review"] != true {
-		t.Fatal("delivery cleared the original review")
-	}
+
 }

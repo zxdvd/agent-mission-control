@@ -121,6 +121,7 @@ type ReasoningInput struct {
 
 	QuotedReply     *chatReceipt `json:"quoted_turn,omitempty"`
 	attempt         int64
+	failureGrant    *execution.ProjectFailureGrant
 	workResult      *workResult
 	deferred        *deferredOffers
 	projectDrafts   bool

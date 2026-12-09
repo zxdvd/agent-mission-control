@@ -235,13 +235,28 @@ func recordProjectManagerFailure(ctx context.Context, tx *sql.Tx, run Run, ended
 		return err
 	}
 	fact := struct {
-		Run         string `json:"run_id"`
-		Attempt     int    `json:"attempt"`
-		Project     string `json:"project_id"`
-		Session     string `json:"session_id"`
-		ResultInput string `json:"result_input_id,omitempty"`
-	}{run.ID, run.Attempt, run.ProjectID, run.SessionID, resultInput}
-	_, _, err = insertEvent(ctx, tx, fmt.Sprintf("project-manager-failure/%s/%d", run.ID, run.Attempt),
+		Run           string `json:"run_id"`
+		Attempt       int    `json:"attempt"`
+		Project       string `json:"project_id"`
+		Session       string `json:"session_id"`
+		ResultInput   string `json:"result_input_id,omitempty"`
+		GrantTurn     string `json:"grant_turn,omitempty"`
+		GrantRevision int    `json:"grant_revision,omitempty"`
+		Work          string `json:"work_id,omitempty"`
+	}{Run: run.ID, Attempt: run.Attempt, Project: run.ProjectID, Session: run.SessionID, ResultInput: resultInput}
+	prefix := "project-manager-failure/"
+	if strings.HasPrefix(run.scope, projectGrantScope) {
+		g, err := claimedFailureGrant(ctx, tx, run.ID, run.Attempt, resultInput)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		fact.GrantTurn, fact.GrantRevision, fact.Work = g.ConfirmedByWebTurn, g.Revision, g.Work
+		prefix = GrantFailurePrefix
+	}
+	_, _, err = insertEvent(ctx, tx, fmt.Sprintf("%s%s/%d", prefix, run.ID, run.Attempt),
 		"manager.project_failed", "", marshal(fact), false, ended)
 	return err
 }

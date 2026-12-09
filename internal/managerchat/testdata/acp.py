@@ -287,7 +287,7 @@ for line in sys.stdin:
                         decision.update(instruction=receipt["worker_next"], followup_stages=[{"instruction":receipt["worker_next"]}])
         if "project_manager_failure" in facts:
             handoff = facts["project_manager_failure"]
-            assert handoff["original_assignment"] == "Record the two results on their original cards"
+            assert handoff["original_assignment"].startswith("Record the two results on their original cards")
             assert handoff["delegated_instruction"] == "Measure one sample"
             result = handoff["delegation_result"]
             work = next(w for w in facts["work"] if w["id"] == result["work_id"])
@@ -299,6 +299,15 @@ for line in sys.stdin:
                     "summary": "Verified " + child["checkpoint_summary"] + " against " + saved["summary"]}
             decision = {"kind": "domain_action", "reply": "Record verified result", "operation_name": "create_update",
                         "operation_args": json.dumps({"body": body})}
+            if "project_delegation" in facts:
+                grant = facts["project_delegation"]
+                assert "without publishing" in grant["original_request"] and grant["revision"] == 1
+                decision = {"kind": "update_work", "work_id": work["id"], "reply": "Verified", "instruction": body["summary"]}
+                gate = os.environ.get("ACP_TEST_HOLD_FAILURE")
+                if gate:
+                    open(os.path.join(gate, "decided"), "w").close()
+                    while not os.path.exists(os.path.join(gate, "release-decision")):
+                        time.sleep(.02)
         if "record synthetic goal" in text:
             decision = {"kind": "domain_action", "reply": "Record goal", "operation_name": "create_mission",
                         "operation_args": json.dumps({"body": {"kind": "goal", "title": "ACP synthetic goal"}})}

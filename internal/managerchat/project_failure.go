@@ -2,8 +2,14 @@ package managerchat
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
+
+	"github.com/zxdvd/agent-mission-control/internal/execution"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
+	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
 // A slash is outside the public chat request ID alphabet. The immutable event
@@ -72,4 +78,63 @@ func projectFailureFact(ctx context.Context, q factQueries, key string) (json.Ra
 		LEFT JOIN pending_events d ON d.id=receipt.payload->>'$.delegated_input_id'
 		WHERE e.kind='manager.project_failed' AND e.source_key=?`, contextEvidenceLimit, key).Scan(&raw)
 	return json.RawMessage(raw), err
+}
+
+func (r Request) isGrantFailure() bool {
+	return strings.HasPrefix(r.RequestID, execution.GrantFailurePrefix)
+}
+
+func loadGrantFailure(ctx context.Context, tx *sql.Tx, in ReasoningInput) (ReasoningInput, error) {
+	g, err := execution.CurrentProjectFailureGrant(ctx, tx, in.Message.RequestID)
+	if err != nil {
+		return in, err
+	}
+	var original storedRequest
+	if err = json.Unmarshal([]byte(g.OriginRequest), &original); err != nil {
+		return in, err
+	}
+	in.Message.Profile, in.Message.ModelRole, in.Message.ModelPreset = original.Profile, original.ModelRole, original.ModelPreset
+	in.Message.Model, in.Message.ModelEffort = original.Model, original.ModelEffort
+	evidence, err := projectFailureFact(ctx, tx, in.Message.RequestID)
+	if err != nil {
+		return in, err
+	}
+	work, err := readWorkFact(ctx, tx, g.Work)
+	if err != nil {
+		return in, err
+	}
+	child, err := readRunFact(ctx, tx, g.Child, in.Message)
+	if err != nil {
+		return in, err
+	}
+	in.failureGrant = &g
+	in.Facts, err = json.Marshal(map[string]any{"project_manager_failure": evidence, "project_delegation": g, "work": []workFact{work}, "runs": []runFact{child}})
+	return in, err
+}
+
+func (s *Service) finishGrantFailure(ctx context.Context, current job, in ReasoningInput, d Decision) error {
+	_, err := transaction(ctx, s.db, nil, func(tx *sql.Tx) (struct{}, error) {
+		g, err := execution.CurrentProjectFailureGrant(ctx, tx, in.Message.RequestID)
+		action := ActionReceipt{Name: "review_project_failure", Status: "rejected"}
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (g.Session != in.failureGrant.Session || g.WorkRevision != in.failureGrant.WorkRevision) {
+			return struct{}{}, finishDomainTx(ctx, tx, current, action, "原委托或工作已变更，已保留已有回执。", nil, "")
+		}
+		if err != nil {
+			return struct{}{}, err
+		}
+		if d.Kind == ReplyDecision && validResultInstruction(d.Reply) {
+			action.Status = "completed"
+			return struct{}{}, finishDomainTx(ctx, tx, current, action, d.Reply, nil, "")
+		}
+		if d.Kind != UpdateWorkDecision || d.WorkID != g.Work || !validResultInstruction(d.Instruction) {
+			return struct{}{}, finishDomainTx(ctx, tx, current, action, "此失败交接只允许在原工作记录核对结果。", nil, "")
+		}
+		ctx = platform.WithActor(ctx, "manager-chat:"+current.TurnID)
+		if err = mission.RecordWorkProgress(ctx, tx, g.Work, d.Instruction); err != nil {
+			return struct{}{}, err
+		}
+		action = ActionReceipt{Name: "create_update", Status: "completed", Refs: []ActionReference{{Kind: "work", ID: g.Work}}}
+		return struct{}{}, finishDomainTx(ctx, tx, current, action, "原卡已记录："+NotificationExcerpt(d.Instruction, 240), nil, "")
+	})
+	return err
 }

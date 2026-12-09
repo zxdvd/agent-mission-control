@@ -115,11 +115,14 @@ func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInp
 	if s.config.GlobalACP && current.Request.DetailWorkID == "" && current.Request.ConfirmTurnID == "" && (current.Request.origin == "web" || current.Request.origin == "private" || strings.HasPrefix(current.Request.RequestID, "global-work-result/")) {
 		input.deferred = &deferredOffers{}
 	}
-	if current.Request.isOriginWorkReview() {
+	if current.Request.isOriginWorkReview() || current.Request.isGrantFailure() {
 		if !s.config.GlobalACP {
 			return input, sql.ErrNoRows
 		}
 		return transaction(ctx, s.db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) (ReasoningInput, error) {
+			if current.Request.isGrantFailure() {
+				return loadGrantFailure(ctx, tx, input)
+			}
 			return loadWorkResult(ctx, tx, input)
 		})
 	}
@@ -210,7 +213,7 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	reasonCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	input, err := s.reasoningInput(reasonCtx, current)
-	if current.Request.isOriginWorkReview() && errors.Is(err, sql.ErrNoRows) {
+	if (current.Request.isOriginWorkReview() || current.Request.isGrantFailure()) && errors.Is(err, sql.ErrNoRows) {
 		return true, s.finish(ctx, current, input, Decision{Kind: ReplyDecision, Reply: "原委托交接已失效，保留原卡现状。"})
 	}
 	if err != nil {
@@ -238,6 +241,12 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 	}
 	if err != nil {
 		return true, s.fail(ctx, current, publicFailure(err, "reasoner_failed", "Manager could not decide how to respond."))
+	}
+	if input.failureGrant != nil {
+		if err := s.finishGrantFailure(ctx, current, input, decision); err != nil {
+			return true, s.fail(ctx, current, publicFailure(err, "action_failed", "The handoff could not be saved."))
+		}
+		return true, nil
 	}
 	if current.Request.isOriginWorkReview() && decision.Kind != ReplyDecision && (input.workResult.RetainOnly ||
 		decision.Kind != UpdateWorkDecision && (current.Request.isScheduledReview() || decision.Kind != ContinueWorkDecision)) {

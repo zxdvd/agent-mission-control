@@ -370,3 +370,61 @@ func ConfirmProjectDelegation(ctx context.Context, tx *sql.Tx, g ProjectDelegati
  limits=CASE WHEN ?='narrow' THEN json_insert(limits,'$[#]',?) ELSE limits END WHERE scope=?`, mode != "stop", mode, restrictionTurn, scope)
 	return err
 }
+
+// A failed result turn can hand its evidence back only while its exact claimed
+// input, originating grant, Work and global session still agree.
+const GrantFailurePrefix = "project-manager-failure/grant/"
+
+type ProjectFailureGrant struct {
+	projectGrant
+	Work          string `json:"work_id"`
+	Child         string `json:"worker_run_id"`
+	Session       string `json:"-"`
+	OriginRequest string `json:"-"`
+	WorkRevision  int    `json:"-"`
+}
+
+func claimedFailureGrant(ctx context.Context, tx *sql.Tx, run string, attempt int, input string) (ProjectFailureGrant, error) {
+	var g ProjectFailureGrant
+	var scope, project string
+	err := tx.QueryRowContext(ctx, `SELECT g.scope,g.project,g.acp_session,t.request_json,w.id,w.revision,child.id
+ FROM runs r JOIN project_delegations g ON g.scope=r.scope AND g.project=r.project_id
+ JOIN manager_chat_turns t ON t.id=g.original_turn
+ JOIN run_inputs i ON i.run_id=r.id AND i.pending_id=?
+ JOIN pending_events p ON p.id=i.pending_id AND p.scope=r.scope AND p.state='claimed' AND p.session_id=r.session_id
+ JOIN events e ON e.id=p.event_id AND e.kind='manager.delegation_result' AND NOT e.retired
+ JOIN work_items w ON w.id=json_extract(e.payload,'$.work_id') AND w.status='open'
+ JOIN runs child ON child.id=json_extract(e.payload,'$.child_run_id') AND child.role='worker'
+ AND child.target_kind='work' AND child.target=w.id AND child.attempt=json_extract(e.payload,'$.child_attempt')
+ JOIN run_inputs ci ON ci.run_id=child.id AND ci.pending_id=json_extract(e.payload,'$.delegated_input_id')
+ WHERE r.id=? AND r.attempt=? AND r.status='failed' AND r.needs_review AND NOT r.manual_hold
+ AND g.revision=json_extract(e.payload,'$.grant_revision')`, input, run, attempt).Scan(&scope, &project, &g.Session, &g.OriginRequest, &g.Work, &g.WorkRevision, &g.Child)
+	if err != nil {
+		return g, err
+	}
+	owner, _, err := workProject(ctx, tx, g.Work)
+	if err != nil {
+		return g, err
+	}
+	if owner != project {
+		return g, sql.ErrNoRows
+	}
+	g.projectGrant, err = loadProjectGrant(ctx, tx, scope)
+	return g, err
+}
+
+func CurrentProjectFailureGrant(ctx context.Context, tx *sql.Tx, key string) (ProjectFailureGrant, error) {
+	var run, input, turn, work string
+	var attempt, rev int
+	err := tx.QueryRowContext(ctx, `SELECT json_extract(payload,'$.run_id'),json_extract(payload,'$.attempt'),json_extract(payload,'$.result_input_id'),
+ json_extract(payload,'$.grant_turn'),json_extract(payload,'$.grant_revision'),json_extract(payload,'$.work_id')
+ FROM events WHERE source_key=? AND kind='manager.project_failed' AND NOT retired`, key).Scan(&run, &attempt, &input, &turn, &rev, &work)
+	if err != nil {
+		return ProjectFailureGrant{}, err
+	}
+	g, err := claimedFailureGrant(ctx, tx, run, attempt, input)
+	if err == nil && (g.ConfirmedByWebTurn != turn || g.Revision != rev || g.Work != work) {
+		err = sql.ErrNoRows
+	}
+	return g, err
+}
