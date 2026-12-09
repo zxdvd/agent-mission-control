@@ -48,13 +48,13 @@ CREATE VIEW manager_current_work_result AS
 // current Worker handoff or a still-authorized later stage on the original input.
 var StageCompletionMigration = `-- +goose Up
 ` + stageCompletionSchema("json_extract(r.checkpoint,'$.work_followup')='none'",
-	"CASE WHEN json_valid(NEW.checkpoint) THEN json_extract(NEW.checkpoint,'$.work_followup') END='none'")
+	"CASE WHEN json_valid(NEW.checkpoint) THEN json_extract(NEW.checkpoint,'$.work_followup') END='none'", "")
 
 // Replace the live eligibility check on upgrade, without replaying past settlements.
 var SummaryStageCompletionMigration = `-- +goose Up
 DROP TRIGGER manager_completed_stage_result;
 DROP VIEW manager_settled_result_inputs;
-` + stageCompletionSchema(checkpointWithoutHandoff("r"), checkpointWithoutHandoff("NEW"))
+` + stageCompletionSchema(checkpointWithoutHandoff("r"), checkpointWithoutHandoff("NEW"), "")
 
 // A validated checkpoint has a summary. Only a settled result with no Worker
 // arrangement or returned inputs can leave a user-authorized stage for later.
@@ -67,7 +67,25 @@ func checkpointWithoutHandoff(row string) string {
 	 AND coalesce(json_array_length(%[1]s.checkpoint,'$.unprocessed'),0)=0 END`, row)
 }
 
-func stageCompletionSchema(settled, finishing string) string {
+// Opt-in is part of the committed per-item admission. An inbox receipt conveys
+// the checkpoint only. It creates no stage, changes no Work and replays no old Run.
+var AssignmentReturnMigration = `-- +goose Up
+CREATE VIEW manager_requested_assignment_returns AS
+ SELECT t.id AS original_turn, 'manager-chat:'||t.id||'/'||(item.key+1) AS source_key,
+        item.value->>'work_id' AS work, item.value->>'run_id' AS run
+ FROM manager_chat_turns t JOIN manager_chat_domain_receipts receipt ON receipt.turn_id=t.id AND receipt.state='finished'
+ JOIN json_each(receipt.action_json,'$.assignments') item
+ WHERE t.state='dispatched' AND t.decision='delegate_work' AND json_extract(t.request_json,'$.origin')='web'
+   AND item.value->>'return_to_manager'=1 AND item.value->>'run_id' IS NOT NULL;
+
+DROP TRIGGER manager_completed_stage_result;
+DROP VIEW manager_settled_result_inputs;
+` + stageCompletionSchema(checkpointWithoutHandoff("r"), checkpointWithoutHandoff("NEW"), `
+ OR (`+checkpointWithoutHandoff("r")+` AND p.updated_at=r.ended_at
+     AND EXISTS(SELECT 1 FROM manager_requested_assignment_returns ask
+       WHERE ask.original_turn=t.id AND ask.source_key=src.source_key AND ask.work=w.id AND ask.run=r.id))`)
+
+func stageCompletionSchema(settled, finishing, requestedReturn string) string {
 	return `CREATE VIEW manager_settled_result_inputs AS
  SELECT p.id AS input,t.id AS original_turn,t.request_json AS original,prompt.session_id,w.id AS work,w.revision,r.id AS run,r.attempt
  FROM run_inputs owned JOIN runs r ON r.id=owned.run_id
@@ -85,7 +103,7 @@ func stageCompletionSchema(settled, finishing string) string {
    AND EXISTS(SELECT 1 FROM manager_work_result_stages s
      LEFT JOIN manager_chat_turns kept ON kept.id=s.retained_by
      WHERE s.original_turn=t.id AND s.work=w.id AND s.allow_later AND s.consumed_by IS NULL AND s.resumed_by IS NULL
-     AND (s.retained_by IS NULL OR kept.request_id='global-work-result/'||p.id))))
+     AND (s.retained_by IS NULL OR kept.request_id='global-work-result/'||p.id)))` + requestedReturn + `)
 ` + currentSettledScope + `
 DROP VIEW manager_current_work_result;
 CREATE VIEW manager_current_work_result AS

@@ -288,8 +288,10 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		if err != nil {
 			return Run{}, err
 		}
-		if authority.ongoingProject != "" && !request.ReturnToManager {
-			return Run{}, conflict("delegate to an original project Work with return_to_manager")
+		if authority.ongoingProject != "" {
+			// The confirmed Manager owns the decision after a delegated Work returns.
+			// requestedReturn still verifies this exact Work, session, and grant.
+			request.ReturnToManager = true
 		}
 		ref, err := requestedReturn(ctx, tx, request, authority)
 		if err != nil {
@@ -312,6 +314,15 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 					err = lockedModelConflict()
 				}
 				return prior, err
+			}
+		}
+		if authority.ongoingProject != "" {
+			owned, err := hasExternalExecutor(ctx, tx, d.Target)
+			if err != nil {
+				return Run{}, err
+			}
+			if owned {
+				return Run{}, conflict("the Work's latest execution report still belongs to an external executor; check their handoff before dispatch")
 			}
 		}
 		if authority.runID != "" {

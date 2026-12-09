@@ -19,11 +19,13 @@ import (
 type queuedInput struct {
 	id, event, artifact, schedule, preferredRun, scope, kind, requiredNativeID string
 	revision, size                                                             int
+	grantChild                                                                 bool
 	Dispatch
 }
 
 const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload),e.kind,p.project_id,p.model_selection,
-	CASE WHEN e.kind IN ` + chatInputKindsSQL + ` THEN COALESCE(json_extract(e.payload,'$.required_native_id'),'') ELSE '' END`
+	CASE WHEN e.kind IN ` + chatInputKindsSQL + ` THEN COALESCE(json_extract(e.payload,'$.required_native_id'),'') ELSE '' END,
+	CASE WHEN e.kind='manual' THEN coalesce(json_extract(e.payload,'$.manager_return.grant_revision'),0)>0 ELSE 0 END`
 
 // A direct Artifact run may have started under the former placement of an
 // Artifact. Its process still owns that input until it settles or is reviewed.
@@ -63,7 +65,7 @@ var pendingScopeFree = `NOT EXISTS (SELECT 1 FROM runs r WHERE ` + blocksScopeOn
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput
 	var model string
-	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind, &p.ProjectID, &model, &p.requiredNativeID)
+	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind, &p.ProjectID, &model, &p.requiredNativeID, &p.grantChild)
 	if err == nil {
 		p.model, err = parseModelSelection(model)
 	}
@@ -205,7 +207,17 @@ func retireInactiveWorkSchedules(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
+// Called inside claim, both for the initiating input and for inputs sharing its Run.
 func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
+	if p.grantChild {
+		owned, err := hasExternalExecutor(ctx, tx, p.Target)
+		if err != nil {
+			return false, err
+		}
+		if owned {
+			return false, cancelQueuedProjectChild(ctx, tx, p.id, p.preferredRun)
+		}
+	}
 	if strings.HasPrefix(p.scope, projectGrantScope) {
 		if ok, err := validProjectInput(ctx, tx, p, time.Now()); err != nil || !ok {
 			return false, err
@@ -449,6 +461,15 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 				return empty, err
 			}
 			d.SessionID = s.ID
+		}
+		if strings.HasPrefix(live.scope, projectGrantScope) && live.kind == managerResultInput && r.ID == "" {
+			handoff, err := projectHandoffOnReturn(ctx, tx, live)
+			if err != nil {
+				return empty, err
+			}
+			if handoff != "" {
+				d.Prompt += "\nAnother Work was left ready by this Manager. Check its current ownership and prerequisites before acting under the original grant.\n" + handoff
+			}
 		}
 		if r.ID == "" {
 			r, err = createRun(ctx, tx, d, platform.ID("R"), live.scope, now)

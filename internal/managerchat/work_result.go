@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
+	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -64,6 +65,7 @@ const currentSettledScope = ` AND coalesce(json_extract(t.request_json,'$.detail
 `
 
 type workResult struct {
+	RequestedReview bool                `json:"requested_review,omitempty"`
 	RetainOnly      bool                `json:"retain_only,omitempty"`
 	OtherDeliveries []settledAssignment `json:"other_deliveries,omitempty"`
 	AvailableStages []availableStage    `json:"available_stages,omitempty"`
@@ -127,6 +129,15 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 		if err := q.QueryRowContext(ctx, `SELECT prompt,coalesce(json_extract(checkpoint,'$.next'),'')='' FROM runs WHERE id=?`, fact.Run).Scan(&fact.Assignment, &fact.RetainOnly); err != nil {
 			return input, err
 		}
+		if !fact.private {
+			err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM manager_requested_assignment_returns ask
+				JOIN events src ON src.source_key=ask.source_key JOIN pending_events p ON p.event_id=src.id
+				WHERE ask.original_turn=? AND ask.work=? AND ask.run=? AND p.id=?)`, fact.originalTurn, fact.Work, fact.Run,
+				strings.TrimPrefix(fact.sourceKey, "global-work-result/")).Scan(&fact.RequestedReview)
+			if err != nil {
+				return input, err
+			}
+		}
 		fact.Assignment = historyExcerpt(fact.Assignment, 2400)
 		fact.OtherDeliveries, err = readSettledAssignments(ctx, q, fact.originalTurn, fact.Work)
 		if err != nil {
@@ -152,6 +163,19 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 	}
 	input.Facts, err = json.Marshal(facts)
 	return input, err
+}
+
+func (fact workResult) allows(kind DecisionKind, scheduled bool) bool {
+	switch kind {
+	case ReplyDecision:
+		return true
+	case UpdateWorkDecision:
+		return !fact.RetainOnly || fact.RequestedReview
+	case ContinueWorkDecision:
+		return !scheduled && !fact.RetainOnly
+	default:
+		return false
+	}
 }
 
 func (fact workResult) checkOrigin(ctx context.Context, q OriginReader, private PrivateReplies) error {
@@ -203,6 +227,12 @@ func saveResultNext(ctx context.Context, tx *sql.Tx, input ReasoningInput, decis
 	}
 	if decision.Kind != UpdateWorkDecision || !validResultInstruction(decision.Instruction) {
 		return Links{}, errors.New("invalid result handoff decision")
+	}
+	if fact.RequestedReview {
+		if err := mission.RecordWorkProgress(ctx, tx, fact.Work, strings.TrimSpace(decision.Instruction)); err != nil {
+			return Links{}, err
+		}
+		return Links{WorkID: fact.Work, Disposition: "review_recorded", Message: "已将核对结果记回原工作。"}, nil
 	}
 	if err := ledger.SaveWorkContinuation(ctx, tx, fact.Work, strings.TrimSpace(decision.Instruction), fact.revision); err != nil {
 		return Links{}, err

@@ -200,21 +200,26 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 		// The normal result claim also checks the delegating version and native session.
 		return true, nil
 	}
+	return validProjectReady(ctx, tx, p, g, now, false)
+}
+
+func validProjectReady(ctx context.Context, tx *sql.Tx, p queuedInput, g ProjectGrant, now time.Time, onReceipt bool) (bool, error) {
 	var payload string
-	err = tx.QueryRowContext(ctx, `SELECT e.payload FROM project_delegations g JOIN pending_events p ON p.scope=g.scope
+	err := tx.QueryRowContext(ctx, `SELECT e.payload FROM project_delegations g JOIN pending_events p ON p.scope=g.scope
  JOIN events e ON e.id=p.event_id JOIN runs parent ON parent.id=json_extract(e.payload,'$.project_ready.parent_run_id')
  JOIN work_items w ON w.id=json_extract(e.payload,'$.project_ready.work_id')
  LEFT JOIN updates latest ON latest.id=json_extract(`+platform.ExecutionReportSQL("w.id")+`,'$.id')
  WHERE g.scope=? AND p.id=? AND parent.status='finished' AND parent.handoff_pending=p.id
  AND CASE WHEN p.schedule_id='' THEN
-   g.ready_input=p.id AND g.released_by IS NOT NULL
+   g.ready_input=p.id AND (g.released_by IS NOT NULL OR ?)
    AND coalesce(latest.id,'')=json_extract(e.payload,'$.execution_report')
+   AND (NOT ? OR latest.id IS NULL OR coalesce(latest.run_id,'')<>'' OR latest.kind='execution_delivered')
  ELSE parent.handoff_schedule=p.schedule_id AND p.schedule_revision=1 AND ? >= ?
    AND latest.kind='execution_delivered'
    AND latest.id<>json_extract(e.payload,'$.execution_report')
  END
  AND w.status='open' AND w.revision=json_extract(e.payload,'$.work_revision') AND g.revision=json_extract(e.payload,'$.grant_revision')
- AND NOT EXISTS(SELECT 1 FROM runs busy WHERE busy.scope='work:'||w.id AND (busy.status IN ('queued','starting','running','unknown') OR busy.manual_hold OR busy.needs_review))`, p.scope, p.id, g.ReviewUntil, stamp(now)).Scan(&payload)
+ AND NOT EXISTS(SELECT 1 FROM runs busy WHERE busy.scope='work:'||w.id AND (busy.status IN ('queued','starting','running','unknown') OR busy.manual_hold OR busy.needs_review))`, p.scope, p.id, onReceipt, onReceipt, g.ReviewUntil, stamp(now)).Scan(&payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -229,6 +234,40 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 	}
 	parent, native, err := data.Ref.destination(ctx, tx)
 	return err == nil && native != "" && parent.scope == p.scope && parent.SessionID == p.SessionID, err
+}
+
+// A return supersedes the untimed Web wake. Carry its independent, still-current
+// handoff into the one receiving Run before the competing input is cancelled.
+func projectHandoffOnReturn(ctx context.Context, tx *sql.Tx, receipt queuedInput) (string, error) {
+	ready, err := scanQueued(tx.QueryRowContext(ctx, "SELECT "+queueColumns+pendingJoin+`
+ JOIN project_delegations g ON g.ready_input=p.id AND g.scope=p.scope
+ JOIN events receipt ON receipt.id=?
+ WHERE p.scope=? AND p.session_id=? AND p.project_id=? AND p.state IN('parked','queued')
+ AND p.schedule_id='' AND NOT e.retired AND e.kind='manual'
+ AND json_extract(e.payload,'$.project_ready.work_id')<>json_extract(receipt.payload,'$.work_id')`,
+		receipt.event, receipt.scope, receipt.SessionID, receipt.ProjectID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	g, err := loadProjectGrant(ctx, tx, ready.scope)
+	if err != nil {
+		return "", err
+	}
+	valid, err := validProjectReady(ctx, tx, ready, g, time.Now(), true)
+	if err != nil || !valid {
+		return "", err
+	}
+	return ready.Prompt, nil
+}
+
+func hasExternalExecutor(ctx context.Context, tx *sql.Tx, work string) (bool, error) {
+	var owned bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM updates
+ WHERE id=json_extract(`+platform.ExecutionReportSQL("?")+`,'$.id') AND coalesce(run_id,'')='' AND kind<>'execution_delivered')`, work).Scan(&owned)
+	return owned, err
 }
 
 const projectReviewBy = "project_manager"
@@ -369,14 +408,8 @@ func ConfirmProjectDelegation(ctx context.Context, tx *sql.Tx, g ProjectDelegati
 		return err
 	}
 	for _, ids := range rows {
-		if _, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=?", nowStamp(), ids[0]); err != nil {
+		if err = cancelQueuedProjectChild(ctx, tx, ids[0], ids[1]); err != nil {
 			return err
-		}
-		if ids[1] != "" {
-			if _, err = tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',ended_at=?,updated_at=? WHERE id=? AND status='queued'
-        AND NOT EXISTS(SELECT 1 FROM pending_events p WHERE p.scope=runs.scope AND p.state IN('queued','parked','claimed'))`, nowStamp(), nowStamp(), ids[1]); err != nil {
-				return err
-			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE run_contexts SET revoked=1 WHERE run_id IN(SELECT id FROM runs WHERE scope=?)`, scope); err != nil {
@@ -387,6 +420,19 @@ func ConfirmProjectDelegation(ctx context.Context, tx *sql.Tx, g ProjectDelegati
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE project_delegations SET active=?, revision=revision+1, ready_input=NULL,released_by=NULL,
  limits=CASE WHEN ?='narrow' THEN json_insert(limits,'$[#]',?) ELSE limits END WHERE scope=?`, mode != "stop", mode, restrictionTurn, scope)
+	return err
+}
+
+func cancelQueuedProjectChild(ctx context.Context, tx *sql.Tx, input, preferredRun string) error {
+	now := nowStamp()
+	if _, err := tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=? AND state IN('queued','parked')", now, input); err != nil {
+		return err
+	}
+	if preferredRun == "" {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE runs SET status='cancelled',ended_at=?,updated_at=? WHERE id=? AND status='queued'
+		AND NOT EXISTS(SELECT 1 FROM pending_events p WHERE p.scope=runs.scope AND p.state IN('queued','parked','claimed'))`, now, now, preferredRun)
 	return err
 }
 

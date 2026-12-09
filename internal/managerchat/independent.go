@@ -20,6 +20,7 @@ var IndependentWorkMigration = independentSQL + settledResultGuards
 
 // Each item can select the existing Worker contract, never an arbitrary domain operation.
 type workerAssignment struct {
+	ReturnToManager     bool          `json:"return_to_manager,omitempty"`
 	Kind                DecisionKind  `json:"kind"`
 	WorkID              string        `json:"work_id,omitempty"`
 	Title               string        `json:"title,omitempty"`
@@ -38,13 +39,14 @@ type workerAssignment struct {
 }
 
 type assignmentReceipt struct {
-	SettledSummary string `json:"settled_summary,omitempty"`
-	Label          string `json:"label"`
-	Work           string `json:"work_id,omitempty"`
-	Run            string `json:"run_id,omitempty"`
-	BlockingRun    string `json:"blocking_run_id,omitempty"`
-	Disposition    string `json:"disposition"`
-	Message        string `json:"message"`
+	ReturnToManager bool   `json:"return_to_manager,omitempty"`
+	SettledSummary  string `json:"settled_summary,omitempty"`
+	Label           string `json:"label"`
+	Work            string `json:"work_id,omitempty"`
+	Run             string `json:"run_id,omitempty"`
+	BlockingRun     string `json:"blocking_run_id,omitempty"`
+	Disposition     string `json:"disposition"`
+	Message         string `json:"message"`
 }
 
 type assignmentMatch struct {
@@ -239,6 +241,9 @@ func (s *Service) recordAssignment(ctx context.Context, tx *sql.Tx, in Reasoning
 		}
 		out.Message = "未派工。" + failure.Message
 	} else {
+		// Bind the requested factual return to the admitted Web item in its original transaction.
+		out.ReturnToManager = a.ReturnToManager && in.Message.origin == "web" && links.RunID != "" &&
+			(links.Disposition == "queued" || links.Disposition == "waiting_previous_attempt")
 		out.Work, out.Run, out.BlockingRun, out.Message = links.WorkID, links.RunID, links.BlockingRunID, links.Message
 		if links.Disposition != "" {
 			out.Disposition = links.Disposition
