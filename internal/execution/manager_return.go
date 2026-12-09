@@ -9,6 +9,9 @@ import (
 	"strings"
 )
 
+// GlobalAssignmentFailurePrefix identifies a terminal attempt on one accepted Web batch input.
+const GlobalAssignmentFailurePrefix = "global-work-failure/"
+
 const managerResultInput = "manager.delegation_result"
 
 // Stored on the delegated manual event. The caller supplies only the opt-in;
@@ -128,17 +131,38 @@ func projectNativeSession(ctx context.Context, tx *sql.Tx, parent Run) (string, 
 func queueFailedDelegations(ctx context.Context, tx *sql.Tx, child Run, failure managerFailure) error {
 	pending, err := scanList(ctx, tx, "SELECT "+pendingColumns+pendingJoin+`
 		JOIN run_inputs i ON i.pending_id=p.id WHERE i.run_id=? AND p.state='claimed' AND NOT e.retired
-		AND e.kind='manual' AND json_type(e.payload,'$.manager_return')='object'
+		AND ((e.kind='manual' AND json_type(e.payload,'$.manager_return')='object') OR e.kind IN `+chatInputKindsSQL+`)
 		AND NOT EXISTS (SELECT 1 FROM json_each(NULLIF(?,''),'$.unprocessed') WHERE value=p.id)`, scanPending, child.ID, string(child.Checkpoint))
 	if err != nil {
 		return err
 	}
 	for _, p := range pending {
-		if err := queueManagerResult(ctx, tx, child, p, &failure, failure.EndedAt); err != nil {
+		if p.Kind == "manual" {
+			err = queueManagerResult(ctx, tx, child, p, &failure, failure.EndedAt)
+		} else {
+			err = queueAssignmentFailure(ctx, tx, child, p, failure)
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// The ordinal identifies the item to look up. Only the committed Web admission
+// can bind that exact source key, Work and Run to a requested Manager return.
+func queueAssignmentFailure(ctx context.Context, tx *sql.Tx, child Run, p Pending, failure managerFailure) error {
+	turn, _, batch := strings.Cut(strings.TrimPrefix(p.SourceKey, "manager-chat:"), "/")
+	if !batch || p.TargetKind != "work" || p.Target != child.Target || p.scope != child.scope {
+		return nil
+	}
+	key := fmt.Sprintf("%s%s/%s/%d", GlobalAssignmentFailurePrefix, p.ID, child.ID, child.Attempt)
+	payload := marshal(map[string]any{"original_turn": turn, "input": p.ID, "run": child.ID, "attempt": child.Attempt, "failure": failure})
+	_, err := tx.ExecContext(ctx, `INSERT INTO events(id,source_key,kind,payload,observed_at)
+		SELECT 'E_'||lower(hex(randomblob(8))),?,'manager_chat.work_result',?,?
+		FROM manager_requested_assignment_returns WHERE original_turn=? AND source_key=? AND work=? AND run=?
+		ON CONFLICT(source_key) DO NOTHING`, key, payload, failure.EndedAt, turn, p.SourceKey, p.Target, child.ID)
+	return err
 }
 
 func queueManagerResult(ctx context.Context, tx *sql.Tx, child Run, p Pending, failure *managerFailure, now string) error {

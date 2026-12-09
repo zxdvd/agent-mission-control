@@ -43,7 +43,7 @@ func openChat(t *testing.T, path string, config managerchat.Config, extraMigrati
 		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration,
 		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration,
 		managerchat.ProjectReceiptMigration, managerchat.DomainReceiptMigration, managerchat.DetailWorkMigration, execution.NativeReceiptMigration, managerchat.DisplayReplyMigration, managerchat.ACPMigration,
-		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration, mission.ProjectFollowupMigration, managerchat.WorkResultMigration, managerchat.OriginReviewMigration, managerchat.WorkResultStageMigration, managerchat.IndependentWorkMigration, managerchat.DeferredStagesMigration, managerchat.StageCompletionMigration, managerchat.SummaryStageCompletionMigration, execution.ProjectDelegationMigration, managerchat.ReplyRefsMigration, managerchat.AssignmentReturnMigration}
+		managerchat.ProjectManagerFailureMigration, managerchat.ProjectManagerFailureReaderMigration, mission.ProjectFollowupMigration, managerchat.WorkResultMigration, managerchat.OriginReviewMigration, managerchat.WorkResultStageMigration, managerchat.IndependentWorkMigration, managerchat.DeferredStagesMigration, managerchat.StageCompletionMigration, managerchat.SummaryStageCompletionMigration, execution.ProjectDelegationMigration, managerchat.ReplyRefsMigration, managerchat.AssignmentReturnMigration, managerchat.AssignmentFailureMigration}
 	db, err := platform.Open(path, append(migrations, extraMigrations...)...)
 	if err != nil {
 		t.Fatal(err)

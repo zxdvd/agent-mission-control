@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/ledger"
 	"github.com/zxdvd/agent-mission-control/internal/mission"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
@@ -65,6 +66,8 @@ const currentSettledScope = ` AND coalesce(json_extract(t.request_json,'$.detail
 `
 
 type workResult struct {
+	Failure         json.RawMessage     `json:"failure,omitempty"`
+	Attempt         int                 `json:"attempt,omitempty"`
 	RequestedReview bool                `json:"requested_review,omitempty"`
 	RetainOnly      bool                `json:"retain_only,omitempty"`
 	OtherDeliveries []settledAssignment `json:"other_deliveries,omitempty"`
@@ -84,10 +87,16 @@ type workResult struct {
 }
 
 func (r Request) isScheduledReview() bool { return strings.HasPrefix(r.RequestID, "global-schedule/") }
+func (r Request) isAssignmentFailure() bool {
+	return strings.HasPrefix(r.RequestID, execution.GlobalAssignmentFailurePrefix)
+}
 func (r Request) isOriginWorkReview() bool {
-	return r.isScheduledReview() || strings.HasPrefix(r.RequestID, "global-work-result/")
+	return r.isScheduledReview() || r.isAssignmentFailure() || strings.HasPrefix(r.RequestID, "global-work-result/")
 }
 func (r Request) reviewView() string {
+	if r.isAssignmentFailure() {
+		return "manager_current_assignment_failure"
+	}
 	if r.isScheduledReview() {
 		return "manager_current_scheduled_review"
 	}
@@ -113,7 +122,15 @@ func loadWorkResult(ctx context.Context, q *sql.Tx, input ReasoningInput) (Reaso
 		return input, err
 	}
 	key := "delegated_work_result"
-	if input.Message.isScheduledReview() {
+	if input.Message.isAssignmentFailure() {
+		key = "failed_worker_assignment"
+		var failure string
+		if err := q.QueryRowContext(ctx, `SELECT json_extract(payload,'$.failure'),json_extract(payload,'$.attempt')
+			FROM events WHERE source_key=?`, fact.sourceKey).Scan(&failure, &fact.Attempt); err != nil {
+			return input, err
+		}
+		fact.Failure = json.RawMessage(failure)
+	} else if input.Message.isScheduledReview() {
 		key = "scheduled_work_review"
 		card, err := readWorkFact(ctx, q, fact.Work)
 		if err != nil {

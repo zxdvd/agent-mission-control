@@ -189,3 +189,148 @@ func TestIndependentWebWorkersReturnRequestedFactsWithoutANextStep(t *testing.T)
 		t.Fatalf("verified result missing or repeated on its original card: %v", updates)
 	}
 }
+
+func TestIndependentWebWorkerReturnsOnlyRequestedConfirmedFailure(t *testing.T) {
+	config := managerchat.Config{GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts, ApplyAction: managerchat.ApplyAction}
+	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "pmc.db"), config)
+	root, start := chatWorkerFixture(t, db)
+	peer, err := filepath.Abs("testdata/acp.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_MANAGER_DSH_BIN", peer)
+	t.Setenv("PMC_MANAGER_CWD", root)
+	wire := filepath.Join(root, "wire")
+	t.Setenv("ACP_TEST_LOG", wire)
+	hc := filepath.Join(root, "terminal")
+	if err := os.WriteFile(hc, []byte(`#!/bin/sh
+if [ "$1" = get ] && [ -f "$CHAT_FIXTURE_DIR/failed-$3" ]; then
+  printf '{"address":"%s","state":"finished","exit_code":17,"reason":"private terminal output"}\n' "$3"
+  exit 0
+fi
+exec "$CHAT_FIXTURE_DIR/hc" "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_HC_BIN", hc)
+	call := func(method, path, body string, status int) map[string]any {
+		t.Helper()
+		return actionJSON(t, router, method, path, body, "", status)
+	}
+	worker, err := filepath.Abs("testdata/worker-dsh.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PMC_DSH_BIN", worker)
+	call("PATCH", "/settings/models", `{"revision":0,"presets":[{"id":"worker-choice","profile":"dsh","model":"fixture-worker"}]}`, 200)
+	var items []map[string]any
+	for i, title := range []string{"Northern sample", "Southern sample"} {
+		card := call("POST", "/work", fmt.Sprintf(`{"title":%q}`, title), 201)
+		items = append(items, map[string]any{"kind": "continue_work", "work_id": card["id"], "change_model": true, "model_preset": "worker-choice", "instruction": "Read the sample once.", "return_to_manager": i == 0})
+	}
+	original := fmt.Sprintf("Delegate the two read-only checks on %s and %s. Bring the first outcome back here even if it fails; keep the second on its card.", items[0]["work_id"], items[1]["work_id"])
+	decision, _ := json.Marshal(map[string]any{original: map[string]any{"kind": "delegate_work", "reply": "Delegate the two checks.", "assignments": items}})
+	t.Setenv("ACP_TEST_DECISIONS", string(decision))
+	stopRuntime := start()
+	stopChat := runningChat(t, chat)
+	admitted := waitTurn(t, router, sendTurn(t, router, "two-checks", original).ID, "dispatched")
+	stopChat()
+	if admitted.Action == nil || len(admitted.Action.Assignments) != 2 {
+		t.Fatalf("missing batch receipt: %+v", admitted)
+	}
+	a, b := admitted.Action.Assignments[0], admitted.Action.Assignments[1]
+	history := func() []managerchat.Turn {
+		var h page
+		chatRequest(t, router, "GET", "/manager/chat", "", 200, &h)
+		return h.Items
+	}
+	state := func(id string) string { return call("GET", "/runs/"+id, "", 200)["status"].(string) }
+	waitChatToken(t, root, router, a.Run)
+	waitChatToken(t, root, router, b.Run)
+	fixtureMarker(t, root, "unknown-t-"+strings.ToLower(a.Run))
+	fixtureMarker(t, root, "failed-t-"+strings.ToLower(b.Run))
+	waitAction(t, func() bool { return state(a.Run) == "unknown" && state(b.Run) == "failed" })
+	if got := history(); len(got) != 1 {
+		t.Fatalf("uncertain or unrequested failure woke Manager: %+v", got)
+	}
+	fixtureMarker(t, root, "failed-t-"+strings.ToLower(a.Run))
+	waitAction(t, func() bool { return state(a.Run) == "failed" })
+	receipts := history()
+	if len(receipts) != 2 || receipts[1].State != "queued" {
+		t.Fatalf("expected exactly one requested failure in the Manager inbox, got %d turns", len(receipts))
+	}
+	stopRuntime()
+	start() // Same observed terminal after restart must not wake a second time.
+	answer := "The first Worker ended unsuccessfully. Its external effects remain unverified."
+	data, _ := json.Marshal(map[string]any{receipts[1].Text: map[string]any{"kind": "reply", "reply": answer, "project_delegation_change": "instruct"}})
+	t.Setenv("ACP_TEST_DECISIONS", string(data))
+	runningChat(t, managerchat.New(db, config))
+	got := waitTurn(t, router, receipts[1].ID, "answered")
+	if got.Reply != answer || len(history()) != 2 || len(call("GET", "/runs", "", 200)["items"].([]any)) != 2 {
+		t.Fatalf("lost or repeated the failure: %+v", got)
+	}
+	r := call("GET", "/runs/"+a.Run, "", 200)
+	if r["status"] != "failed" || r["needs_review"] != true {
+		t.Fatalf("failure was cleared: %+v", r)
+	}
+	raw, err := os.ReadFile(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session string
+	var consumed int
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var rpc struct {
+			Method string
+			Params struct {
+				SessionID string
+				Prompt    []struct{ Text string }
+			}
+		}
+		if err = json.Unmarshal([]byte(line), &rpc); err != nil {
+			t.Fatal(err)
+		}
+		if rpc.Method != "session/prompt" {
+			continue
+		}
+		var in managerchat.ReasoningInput
+		if err = json.Unmarshal([]byte(rpc.Params.Prompt[0].Text), &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.Message.RequestID == "two-checks" {
+			session = rpc.Params.SessionID
+			continue
+		}
+		var facts struct {
+			Failure struct {
+				Work     string `json:"work_id"`
+				Run      string `json:"run_id"`
+				Original string `json:"original_request"`
+				Attempt  int    `json:"attempt"`
+				Terminal struct {
+					Reason      string `json:"reason"`
+					EndedAt     string `json:"ended_at"`
+					NeedsReview bool   `json:"needs_review"`
+				} `json:"failure"`
+			} `json:"failed_worker_assignment"`
+		}
+		if err = json.Unmarshal(in.Facts, &facts); err != nil {
+			t.Fatal(err)
+		}
+		f := facts.Failure
+		if session == "" || rpc.Params.SessionID != session || f.Work != a.Work || f.Run != a.Run || f.Original != original || float64(f.Attempt) != r["attempt"] {
+			t.Fatalf("wrong failure context: %s", in.Facts)
+		}
+		if f.Terminal.EndedAt != r["ended_at"] || !f.Terminal.NeedsReview || !strings.HasSuffix(f.Terminal.Reason, "(exit 17)") || strings.Contains(string(in.Facts), "private terminal output") {
+			t.Fatalf("wrong terminal facts: %+v", f.Terminal)
+		}
+		consumed++
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM events WHERE source_key LIKE 'global-work-failure/%'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("failure markers %d, want only the opted-in input: %v", count, err)
+	}
+	if consumed != 1 {
+		t.Fatalf("failure prompts %d", consumed)
+	}
+}

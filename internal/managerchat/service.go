@@ -256,6 +256,13 @@ func (s *Service) advance(ctx context.Context) (bool, error) {
 		}
 		return true, nil
 	}
+	if current.Request.isAssignmentFailure() {
+		if decision.Kind != ReplyDecision {
+			return true, s.fail(ctx, current, &Failure{Code: "outside_result_scope", Message: "此回执只允许报告已结束的 Worker 尝试。"})
+		}
+		// Drop optional mutation fields (including grant changes or stage selection).
+		decision = Decision{Kind: ReplyDecision, Reply: decision.Reply}
+	}
 	if current.Request.isOriginWorkReview() && !input.workResult.allows(decision.Kind, current.Request.isScheduledReview()) {
 		return true, s.fail(ctx, current, &Failure{Code: "outside_result_scope", Message: "此操作超出原卡回执的允许范围。"})
 	}
