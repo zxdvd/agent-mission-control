@@ -56,7 +56,7 @@ test('overview separates adjacent work and keeps the list available beside the d
   await info.attach('overview', { path: info.outputPath('overview.png'), contentType: 'image/png' })
   await row(2).click()
   const detail = page.getByRole('dialog', { name: '工作详情' })
-  await expect(detail.getByRole('button', { name: '在 Chat 中继续' })).toBeAttached()
+  await expect(detail.getByRole('textbox', { name: '补充指令' })).toBeAttached()
   await expect(detail.getByRole('button', { name: '预发布样单回执', exact: true })).toBeAttached()
   const panel = (await detail.boundingBox())!
   const selected = (await row(2).boundingBox())!
@@ -85,7 +85,7 @@ test('overview separates adjacent work and keeps the list available beside the d
   await page.setViewportSize({ width: 390, height: 844 })
   await row(1).click()
   await expect(detail).toHaveAttribute('aria-modal', 'true')
-  await expect(detail.getByRole('button', { name: '在 Chat 中继续' })).toBeVisible()
+  await expect(detail.getByRole('textbox', { name: '补充指令' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(row(1)).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)

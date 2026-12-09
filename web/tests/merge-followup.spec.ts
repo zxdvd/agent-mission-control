@@ -463,7 +463,7 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     await expect(run).toContainText('核对时原工作已记录的交接 · 核对当前发布清单')
     await expect(run.getByText('原生执行入口', { exact: true })).toHaveCount(0)
     await page.goto(base + workURL)
-    await workDetail.getByRole('button', { name: '在 Chat 中继续' }).click()
+    await workDetail.getByLabel('执行选项').click()
     const instruction = page.getByRole('region', { name: '补充指令' })
     await instruction.getByRole('textbox').fill('按已批准的范围核对样单。')
     await instruction.getByRole('button', { name: '请 Worker 执行' }).click()
@@ -471,7 +471,6 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     const queued = (await get('/runs?active=true&target=' + work.id)).items[0]
     expect(queued.id).not.toBe(receipt.id)
     expect(queued.status).toBe('queued')
-    await page.goBack()
     const recorded = workDetail.locator('section').filter({ has: page.getByRole('heading', { name: '已记录的进展' }) })
     const preview = receipt.checkpoint.summary.replace(`（${artifact.id}，`, '（')
     await expect(recorded).toContainText(preview)

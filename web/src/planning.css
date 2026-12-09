@@ -68,3 +68,12 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+
+.work-composer { flex: none; min-width: 0; padding: 10px 16px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--panel); }
+.work-composer > [role=status], .work-composer > .inline-alert { max-height: min(16dvh, 7rem); overflow: auto; overflow-wrap: anywhere; margin: 0 0 8px; font-size: 12px; }
+.work-composer-input { display: flex; align-items: center; gap: 6px; }
+.work-composer-input textarea { field-sizing: content; max-height: min(6rem, 15dvh); flex: 1; min-width: 0; padding: 7px 10px; resize: none; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; }
+.work-composer-options { position: relative; }
+.work-composer-options summary { list-style: none; cursor: pointer; min-width: 32px; min-height: 32px; display: grid; place-items: center; }
+.work-composer-options summary::-webkit-details-marker { display: none; }
+.work-composer-options > div { position: absolute; bottom: 100%; right: 0; z-index: 1; display: grid; gap: 4px; padding: 6px; width: max-content; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: var(--shadow); }

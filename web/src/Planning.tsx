@@ -975,7 +975,7 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
   useEffect(() => {
     if (expanded && work?.id) disclosure.current?.scrollIntoView({ block: 'start' })
   }, [expanded, work?.id])
-  if (!work) return <State loading={data.loading} error={data.error} retry={data.reload} />
+  if (!work) return <div className="drawer-main"><State loading={data.loading} error={data.error} retry={data.reload} /></div>
   const background: string = work.context_md ?? ''
   const latestFact: Row | undefined = work.progress?.latest?.[0]
   const step: WorkNextStep | undefined = work.next_step
@@ -991,7 +991,7 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
     <RichText value={work.continuation_md} />
     {step?.handoff_at && <time className="tiny muted">{displayDate(step.handoff_at, true)}</time>}
   </Section>
-  return <div className="planning-detail">
+  return <><div className="drawer-main planning-detail">
     <State error={data.error} retry={data.reload} />
     {missionID && <div className="eyebrow"><TargetLink kind="mission" id={missionID}>{workDisplayName(mission.data?.title, '所属项目、目标或服务')}</TargetLink></div>}
     <h1>{workDisplayName(workPreviewText(work.title), '工作事项')}</h1>
@@ -1016,7 +1016,6 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
         choose={value => setDetailTab(value === 'history' ? 'history' : 'overview')} /></div>
       {tab === 'history' ? <><WorkProgressFacts work={work} history />{handoff}<WorkHistory work={work} /></> : <>
         <WorkProgressFacts work={work} />
-        <WorkInstruction key={work.id} workID={work.id} workTitle={work.title} visible={visible} />
         <CurrentRuns key={work.id} workID={work.id} visible={visible} />
         <section className="drawer-section work-next">
           <h3>下一步</h3>
@@ -1064,6 +1063,8 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
     </>}
     {work.id !== id && <button type="button" className="link" onClick={() => open('work', work.id)}>打开完整 ID 的详情</button>}
   </div>
+    <WorkInstruction key={work.id} workID={work.id} workTitle={work.title} visible={visible} />
+  </>
 }
 
 export function MissionDetail({ id }: DetailProps) {

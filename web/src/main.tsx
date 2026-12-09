@@ -539,7 +539,7 @@ function App() {
             {parentTitle && <button className="link drawer-return" type="button" title={`返回 ${parentTitle}`} onClick={close}>
               <Icon name="arrow" size="sm" />返回 <span className="truncate">{parentTitle}</span>
             </button>}
-            {detail.kind === 'artifact' ? contents : <div className="drawer-main">{contents}</div>}
+            {detail.kind === 'artifact' || detail.kind === 'work' ? contents : <div className="drawer-main">{contents}</div>}
           </aside>
         </AppContext.Provider>
       </DrawerActivity>

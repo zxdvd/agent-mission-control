@@ -1,11 +1,11 @@
-import { createContext, useContext, useState } from 'react'
+import { createContext, useContext, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { ManagerTurn } from './ManagerConversation'
 import { managerMessagesPath, runInProgress, turnNeedsReply } from './ManagerConversation'
 import { modelSelectionSources } from './model-options'
 import { requestID, runInfo, textError } from './operations-ui'
 import { RichText } from './RichText'
-import { api, State, useApp, useData, write } from './shared'
+import { api, Icon, State, useApp, useData, write } from './shared'
 
 type WorkerReceipt = {
   status: string
@@ -73,8 +73,10 @@ export function managerComposerKey(event: KeyboardEvent<HTMLTextAreaElement>, ch
 }
 
 export function WorkInstruction({ workID, workTitle, visible, onRecord }: { workID: string; workTitle?: string; visible: boolean; onRecord?(turn: ManagerTurn): void }) {
-  const { refresh, open, navigate } = useApp()
+  const { refresh, open } = useApp()
   const { drafts, save, rememberTitle } = useContext(DraftContext)!
+  const inputID = useId()
+  const options = useRef<HTMLDetailsElement>(null)
   const draft = drafts.get(workID)
   const text = draft?.text ?? ''
   const sending = draft?.sending
@@ -94,6 +96,7 @@ export function WorkInstruction({ workID, workTitle, visible, onRecord }: { work
 
   async function send(action: InstructionAction) {
     if (!draft || sending || pending || !text.trim()) return
+    if (options.current) options.current.open = false
     const attempt = draft.attempt?.action === action ? draft.attempt : { id: requestID(), action }
     save(workID, { text, attempt, sending: true })
     try {
@@ -101,6 +104,7 @@ export function WorkInstruction({ workID, workTitle, visible, onRecord }: { work
         request_id: attempt.id, detail_work_id: workID, text: text.trim(), allow_dispatch: action !== 'ask',
         ...(action === 'resume' && { require_prior_session: true }),
       })
+      if (workTitle) rememberTitle(workID, workTitle)
       onRecord?.(receipt)
       setAccepted(receipt)
       save(workID)
@@ -112,21 +116,23 @@ export function WorkInstruction({ workID, workTitle, visible, onRecord }: { work
 
   const change = (value: string) => save(workID, value ? { text: value } : undefined)
   const disabled = !text.trim() || sending || pending
-  return <section className="drawer-section work-instruction" aria-label="补充指令">
-    {onRecord ? <>
-      <h3><label htmlFor={'work-instruction-' + workID}>补充指令</label></h3>
-      <textarea id={'work-instruction-' + workID} rows={2} maxLength={8000} value={text}
-        disabled={sending} placeholder="询问这项工作，或写下要执行的指令" onChange={event => change(event.target.value)} onKeyDown={event => managerComposerKey(event, change, () => void send('ask'))} />
-      <div className="row">
-        <button className="btn" type="button" disabled={disabled} onClick={() => void send('ask')}>询问 Manager</button>
-        <button className="btn" type="button" disabled={disabled} onClick={() => void send('execute')}>请 Worker 执行</button>
-        <button className="btn" type="button" disabled={disabled} onClick={() => void send('resume')}>仅沿用原会话执行</button>
-      </div>
-    </> : <button type="button" className="btn" onClick={() => {
-      rememberTitle(workID, workTitle ?? '')
-      navigate('manager', new URLSearchParams({ detail_work_id: workID }))
-    }}>补充指示 · 在 Chat 中继续</button>}
-    <State error={(onRecord && draft?.error) || readError} retry={readError ? reload : undefined} />
+  const input = <textarea id={inputID} aria-label="补充指令" rows={onRecord ? 2 : 1} maxLength={8000} value={text}
+    disabled={sending} title="Enter 发送，Ctrl+Enter 换行" placeholder={onRecord ? '询问这项工作，或写下要执行的指令' : '给这项工作补充指示…'}
+    onChange={event => change(event.target.value)} onKeyDown={event => managerComposerKey(event, change, () => void send('ask'))} />
+  const sendButton = <button className="btn" type="button" disabled={disabled} onClick={() => void send('ask')}>
+    {sending ? '发送中…' : onRecord ? '询问 Manager' : '发送'}
+  </button>
+  const workerActions = <>
+    <button className="btn" type="button" disabled={disabled} onClick={() => void send('execute')}>请 Worker 执行</button>
+    <button className="btn" type="button" disabled={disabled} onClick={() => void send('resume')}>仅沿用原会话执行</button>
+  </>
+  return <section className={onRecord ? 'drawer-section work-instruction' : 'work-instruction work-composer'} aria-label="补充指令">
+    {onRecord && <>
+      <h3><label htmlFor={inputID}>补充指令</label></h3>
+      {input}
+      <div className="row">{sendButton}{workerActions}</div>
+    </>}
+    <State error={draft?.error || readError} retry={readError ? reload : undefined} />
     {turn && <div role="status">
       <strong>本条指令回执{pending && ' · Manager 处理中'}</strong>
       <div className="small muted truncate" title={turn.text}>{turn.text}</div>
@@ -142,6 +148,13 @@ export function WorkInstruction({ workID, workTitle, visible, onRecord }: { work
         {resumeIssue && <p>{resumeIssue}</p>}
       </div>}
       {blockingID && turn.run_id && blockingID !== turn.run_id && <button type="button" className="link" onClick={() => open('run', blockingID)}>查看阻塞执行 · {blockingID}</button>}
+    </div>}
+    {!onRecord && <div className="work-composer-input">
+      {input}{sendButton}
+      <details ref={options} className="work-composer-options">
+        <summary aria-label="执行选项" title="执行选项"><Icon name="chevron-down" size={14} /></summary>
+        <div>{workerActions}</div>
+      </details>
     </div>}
   </section>
 }

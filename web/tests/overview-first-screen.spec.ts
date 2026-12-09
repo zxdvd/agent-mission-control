@@ -67,13 +67,8 @@ test('a keyboard answer from the overview reaches the original decision and Work
   await expect(page).toHaveURL(new RegExp('/overview/work/' + work.id))
   await page.reload()
   await expect(dialog.getByRole('heading', { name: work.title })).toBeVisible()
-  await dialog.getByRole('button', { name: '在 Chat 中继续' }).press('Enter')
-  await expect(page).toHaveURL(new RegExp('detail_work_id=' + work.id))
-  const associated = page.getByRole('button', { name: '关联工作 · ' + work.title, exact: true })
-  await expect(associated).toBeVisible()
-  await associated.press('Enter')
-  await expect(page).toHaveURL(new RegExp('/manager/work/' + work.id + '\\?'))
-  await expect(dialog.getByRole('heading', { name: work.title, exact: true })).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: '补充指令' })).toBeInViewport()
+  await expect(page).toHaveURL(new RegExp('/overview/work/' + work.id))
 })
 
 test('the question count respects the loaded page', async ({ page }) => {
