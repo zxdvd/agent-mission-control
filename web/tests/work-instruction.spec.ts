@@ -422,10 +422,10 @@ test('execution details show Codex token counts for one attempt, with cache and 
   const detail = page.getByRole('dialog', { name: '执行详情' })
   await expect(detail.getByText('Codex 用量在执行结束后可见（如有上报）')).toBeVisible()
 
-  usage = { input_tokens: 120, cached_input_tokens: 40, output_tokens: 30, reasoning_output_tokens: 10 }
+  usage = { input_tokens: 12_345_678, cached_input_tokens: 9_876_543, output_tokens: 32_100, reasoning_output_tokens: 4_321 }
   await detail.getByRole('button', { name: '刷新', exact: true }).click()
   await expect(detail.getByText('Codex 本次尝试上报')).toBeVisible()
-  await expect(detail.getByText('输入 120（含缓存 40） · 输出 30（含推理 10） · 合计 150')).toBeVisible()
+  await expect(detail.getByText('输入 12,345,678（含缓存 9,876,543） · 输出 32,100（含推理 4,321） · 合计 12,377,778')).toBeVisible()
 
   usage = { input_tokens: 0 }
   await detail.getByRole('button', { name: '刷新', exact: true }).click()

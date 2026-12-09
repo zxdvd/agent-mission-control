@@ -638,14 +638,16 @@ type CodexUsage = {
   reasoning_output_tokens?: number
 }
 
+const tokenCountFormat = new Intl.NumberFormat('zh-CN')
+
 function CodexUsageSummary({ usage }: { usage: CodexUsage }) {
   const { input_tokens: input, cached_input_tokens: cached, output_tokens: output, reasoning_output_tokens: reasoning } = usage
   const total = input === undefined || output === undefined ? undefined : input + output
   return <>
     <div className="small muted">Codex 本次尝试上报</div>
-    <div>输入 {input ?? '未知'}{cached !== undefined && `（含缓存 ${cached}）`}
-      {' · '}输出 {output ?? '未知'}{reasoning !== undefined && `（含推理 ${reasoning}）`}
-      {total !== undefined && Number.isSafeInteger(total) && ` · 合计 ${total}`}</div>
+    <div>输入 {input === undefined ? '未知' : tokenCountFormat.format(input)}{cached !== undefined && `（含缓存 ${tokenCountFormat.format(cached)}）`}
+      {' · '}输出 {output === undefined ? '未知' : tokenCountFormat.format(output)}{reasoning !== undefined && `（含推理 ${tokenCountFormat.format(reasoning)}）`}
+      {total !== undefined && Number.isSafeInteger(total) && ` · 合计 ${tokenCountFormat.format(total)}`}</div>
   </>
 }
 
