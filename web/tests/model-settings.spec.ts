@@ -220,7 +220,7 @@ test('a Manager role default chooses its runtime until the operator selects a ru
     expect(resolved.model_selection).toMatchObject({ model: preset.model, source: 'role_default', effort: preset.effort })
     const detail = page.getByRole('dialog', { name: '执行详情' })
     await expect(detail.getByText('角色默认预设', { exact: true })).toBeVisible()
-    await expect(detail.getByText('未知（Runtime 未报告）', { exact: true })).toBeVisible()
+    await expect(detail.getByText('本次执行记录未上报', { exact: true })).toBeVisible()
     await page.goto('/#/' + route)
     const explicit = await submit('显式使用 DSH 运行时', 'model-explicit-fixture', 'dsh')
     expect(explicit.profile).toBe('dsh')
@@ -265,7 +265,7 @@ test('the generic Run form can lock an explicit native model without a catalog',
     const detail = page.getByRole('dialog', { name: '执行详情' })
     await expect(detail.getByText('本次指定', { exact: true })).toBeVisible()
     await expect(detail.getByText(reason, { exact: true })).toBeVisible()
-    await expect(detail.getByText('未知（Runtime 未报告）', { exact: true })).toBeVisible()
+    await expect(detail.getByText('本次执行记录未上报', { exact: true })).toBeVisible()
   } finally {
     const latest = await (await request.get(path, { headers })).json()
     const restored = await request.patch(path, { headers, data: { ...original, revision: latest.revision } })
@@ -348,7 +348,7 @@ test('saves a named model purpose and dispatches it through the existing Run for
     const detail = page.getByRole('dialog', { name: '执行详情' })
     await expect(detail.getByText('night-reader', { exact: true })).toBeVisible()
     await expect(detail.getByText(preset.model, { exact: true })).toBeVisible()
-    await expect(detail.getByText('未知（Runtime 未报告）', { exact: true })).toBeVisible()
+    await expect(detail.getByText('本次执行记录未上报', { exact: true })).toBeVisible()
   } finally {
     const latest = await (await request.get(path, { headers })).json()
     const restored = await request.patch(path, { headers, data: { ...original, revision: latest.revision } })

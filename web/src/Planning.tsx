@@ -4,7 +4,7 @@ import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write
 import type { Row } from './shared'
 import { applicabilityLabel, observedApplicability, artifactRef, platformName, DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
 import type { Artifact, Verification } from './delivery-ui'
-import { isMergeWait, mergeFollowupPending, Pagination, queueLabels, requestID, RunTag, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
+import { isMergeWait, mergeFollowupPending, Pagination, queueLabels, requestID, RunTag, runDuration, runRole, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
 import { executionReportLabel, retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
 import { workBackgroundPreview, workPreviewLine, workPreviewText } from './overview-results'
@@ -875,6 +875,9 @@ function CurrentRuns({ workID, visible }: { workID: string; visible: boolean }) 
     {items?.map(run => <div key={run.id}>
       <TargetLink kind="run" id={run.id}><span className="row"><Icon size="sm" name="terminal" />
         {workDisplayName(workPreviewLine(runTitle(run)), '查看执行')} <RunTag run={run} showStatus /></span></TargetLink>
+      <div className="small muted">{[runRole(run), runDuration(run),
+        run.model_selection?.model && `已选 ${run.model_selection.model}${run.model_selection.effort ? ' · ' + run.model_selection.effort : ''}`,
+      ].filter(Boolean).join(' · ')}</div>
       {run.waiting && <div className="small muted">
         {[queueLabels[run.waiting.code]?.[0], workPreviewText(run.waiting.message)].filter(Boolean).join(' · ')}
         {run.waiting.run_id && run.waiting.run_id !== run.id && <> · <TargetLink kind="run" id={run.waiting.run_id}>查看阻塞执行</TargetLink></>}

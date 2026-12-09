@@ -208,6 +208,24 @@ export function RunTag({ run, showStatus = false }: { run: Row; showStatus?: boo
   </>
 }
 
+// Use only the current phase's observed boundaries. A later attempt has its own start.
+export function runDuration(run: Row) {
+  const queued = run.status === 'queued'
+  const start = Date.parse(queued ? run.created_at : run.started_at)
+  const end = run.ended_at ? Date.parse(run.ended_at)
+    : !run.location_reason && (queued || run.status === 'running') ? Date.now() : NaN
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined
+  const minutes = Math.floor((end - start) / 60000)
+  const duration = minutes < 1 ? '不足 1 分钟' : minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
+  return `${queued ? '排队' : '本次执行'} ${duration}`
+}
+
+export function runRole(run: Row) {
+  if (run.profile === 'pmc-readonly') return 'PMC 只读核对'
+  if (run.role === 'manager') return 'Manager'
+  if (run.role === 'worker') return 'Worker'
+}
+
 export function runTitle(run: Row) {
   return firstLine(run.prompt, run.role === 'manager' ? 'Manager 执行' : run.id)
 }

@@ -194,9 +194,12 @@ test('A queued replacement and its blocking Run each open the corresponding deta
   const prior = await post('/runs', { ...target, prompt: '先前的执行', cwd: '/tmp' })
   const replacement = await post('/runs', { ...target, prompt: '替换后等待的执行', cwd: '/' })
   expect(prior.id).not.toBe(replacement.id)
+  await page.clock.setFixedTime(new Date('2026-01-02T10:20:00Z'))
+  const created_at = '2026-01-02T10:00:00Z'
+  const started_at = '2026-01-02T10:08:00Z'
   const waiting = { code: 'active_scope', run_id: prior.id }
   await page.route(url => url.pathname.endsWith('/runs') && url.searchParams.get('active') === 'true' && url.searchParams.get('target') === work.id,
-    route => route.fulfill({ json: { items: [{ ...replacement, waiting }, { ...prior, status: 'running', manual_hold: true }] } }))
+    route => route.fulfill({ json: { items: [{ ...replacement, created_at, waiting }, { ...prior, status: 'running', started_at, manual_hold: true }] } }))
   await page.route(url => url.pathname.endsWith('/manager/chat') && url.searchParams.get('detail_work_id') === work.id,
     route => route.fulfill({ json: { items: [{
       state: 'dispatched', text: '按新要求继续', reply: '新执行等待先前执行收尾。', disposition: 'waiting_previous_attempt',
@@ -205,6 +208,8 @@ test('A queued replacement and its blocking Run each open the corresponding deta
   await connect(page, '/#/work/work/' + work.id)
   const current = page.getByRole('group', { name: '当前执行' })
   await expect(current).toContainText('等待当前执行收尾')
+  await expect(current).toContainText('排队 20 分钟')
+  await expect(current).toContainText('本次执行 12 分钟')
   const held = current.getByRole('button', { name: /先前的执行/ })
   await expect(held).toContainText('执行中')
   await expect(held).toContainText('手动接管')
@@ -318,7 +323,10 @@ test('the Work receipt labels the selected Worker default and links to execution
     await receipt.getByRole('button', { name: /本条安排的执行/ }).click()
     await expect(page).toHaveURL(new RegExp('/run/' + run.id + '(?:[?]|$)'))
     const detail = page.getByRole('dialog', { name: '执行详情' })
-    await expect(detail.getByText('未知（Runtime 未报告）', { exact: true })).toBeVisible()
+    await expect(detail.getByText(preset.model, { exact: true })).toBeVisible()
+    await expect(detail.getByText('本次执行记录未上报', { exact: true })).toBeVisible()
+    await expect(detail.getByText('暂无用量或账单记录', { exact: true })).toBeVisible()
+    await expect(detail.getByRole('button', { name: '取消排队', exact: true })).toBeVisible()
   } finally {
     const { revision } = await get(settings)
     const restored = await request.patch('/api/v1' + settings, { headers, data: { ...original, revision } })

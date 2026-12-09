@@ -4,7 +4,7 @@ import { api, APIError, Icon, listAll, PageHeader, State, useApp, useData, write
 import type { Row } from './shared'
 import {
   ErrorNote, Facts, Pagination, ProjectSelect, RunTag, ScheduleTag, Section, Tag, TargetLink, firstLine,
-  isMergeWait, mergeFollowupPending, mergeWaitChange, profileOf, queueLabels, requestID, rowTarget, runInfo, runTitle, runtimeActive, scheduleTitle, stamp,
+  isMergeWait, mergeFollowupPending, mergeWaitChange, profileOf, queueLabels, requestID, rowTarget, runDuration, runInfo, runRole, runTitle, runtimeActive, scheduleTitle, stamp,
   textError, timing, useExecutionProjects, useList, whenDue, withQuery,
 } from './operations-ui'
 import { ExecutionForm } from './ExecutionForms'
@@ -657,14 +657,18 @@ export function RunDetail({ id }: { id: string }) {
   const canResume = run.manual_hold && !run.needs_review && run.status !== 'unknown' && !run.error?.startsWith('cancellation requested')
   const instruction = run.checkpoint
   const readOnly = run.profile === 'pmc-readonly'
+  const duration = runDuration(run)
+  const role = runRole(run)
   const waiting = run.waiting
   const waitLabel = queueLabels[waiting?.code]?.[0]
   const historical: HistoricalRunReview | undefined = run.historical_review
   const visibleRunError = run.status === 'queued' && waitLabel ? undefined : run.error
-  const runtimeFacts: [string, ReactNode][] = [
-    ['已解析模型', model?.model ? <>{model.preset_id ? `${model.preset_id} · ` : ''}<code>{model.model}</code>{model.effort ? ` · ${model.effort}` : ''}{model.locked ? ' · 已锁定' : ''}</> : '未记录具体模型选择'],
-    ['实际使用模型', '未知（Runtime 未报告）'],
+  const modelFacts: [string, ReactNode][] = [
+    ['已选模型与推理力度', model?.model ? <>{model.preset_id ? `${model.preset_id} · ` : ''}<code>{model.model}</code>{model.effort ? ` · ${model.effort}` : ''}{model.locked ? ' · 已锁定' : ''}</> : '未记录具体模型选择'],
+    ['实际模型与推理力度', '本次执行记录未上报'],
+    ['Token 用量与费用', '暂无用量或账单记录'],
   ]
+  const runtimeFacts: [string, ReactNode][] = []
   if (model) {
     if (model.model_role) runtimeFacts.push(['请求的模型用途', model.model_role])
     runtimeFacts.push(['模型选择来源', modelSelectionSources[model.source] ?? model.source], ['模型选择理由', model.reason])
@@ -686,10 +690,11 @@ export function RunDetail({ id }: { id: string }) {
     }
   }
   return <>
-    <div className="eyebrow">{profileOf(run)}{run.role === 'manager' ? ' · 自动 Manager' : ''}{run.independent ? ' · 独立委托' : ''}</div>
+    <div className="eyebrow">{!readOnly && role && `${role} · `}{profileOf(run)}{run.independent ? ' · 独立委托' : ''}</div>
     <h1>{runTitle(run)}</h1>
     <div className="row operations-targets"><RunTag run={run} showStatus />{run.location_reason && <Tag>历史 · 本机不可接续</Tag>}</div>
-    {run.prompt && <p className="desc operations-preserve">{run.prompt}</p>}
+    {duration && <p className="small">{duration}</p>}
+    {!readOnly && <Facts entries={modelFacts} />}
     {runRecord.error && <ErrorNote>{runRecord.error}</ErrorNote>}
     {historical && <HistoricalRunFacts review={historical} run={run} />}
     {visibleRunError && (!historical || visibleRunError.includes('reminder unavailable:')) && <ErrorNote>{visibleRunError}</ErrorNote>}
@@ -697,33 +702,6 @@ export function RunDetail({ id }: { id: string }) {
     {waitLabel && !historical && <Section title={waitLabel}><div className="note">
       <QueueExplanation reason={waiting} runID={run.id} shownMessage={visibleRunError} />
     </div></Section>}
-    <Facts entries={[
-      ['Run', <code>{run.id}</code>], ['关联责任', historical && run.target_kind === 'work' ? undefined : <TargetLink row={run} />],
-      ['执行载体', readOnly ? profileOf(run) : run.execution_ref || undefined],
-      ...(readOnly ? [] : runtimeFacts),
-      ['请求时间', stamp(run.requested_at || run.created_at)], ['提交时间', stamp(run.submitted_at)],
-      ['开始时间', stamp(run.started_at)], ['结束时间', stamp(run.ended_at)],
-      ['Checkpoint', instruction ? <Tag tone={run.status === 'finished' ? 'green' : 'blue'}>{run.status === 'finished' ? '已结算' : '已登记交接'}</Tag>
-        : run.status === 'queued' ? '尚未执行' : ended || canReconcile ? <Tag tone="amber">未结算</Tag> : '本轮尚未提交'],
-    ]} />
-    {sessionRecord.error && <ErrorNote>{sessionRecord.error}</ErrorNote>}
-    {instruction && <Section title={readOnly ? '核对回执' : '本轮交接'}><div className="note">
-      <div className="operations-preserve">{instruction.summary}</div>
-      {instruction.next && <p className="source-note operations-preserve">{readOnly ? '核对时原工作已记录的交接' : '下一步'} · {instruction.next}</p>}
-      {!!instruction.unprocessed?.length && <p className="source-note">保留 {instruction.unprocessed.length} 项未处理输入</p>}
-      {run.handoff_schedule_id && <button className="link" type="button" onClick={() => open('schedule', run.handoff_schedule_id)}>查看关联安排 <Icon name="chevron" size={13} /></button>}
-    </div></Section>}
-    {!readOnly && <Section title="原生执行入口">
-      <div className="note">
-        {run.attach ? <>
-          <p className="operations-native">{run.execution_host && <span className="muted">{run.execution_host} · </span>}<code>{run.attach}</code></p>
-          <button className="link" type="button" onClick={() => void copyAttach()}><Icon name="copy" size={14} /> 复制 Attach 指令</button>
-        </> : <>
-          <div>{run.status === 'queued' ? '尚未启动原生执行。' : '当前没有已确认的原生执行入口。'}</div>
-          <p className="source-note">查询执行事实 · <code>pmc run get {run.id}</code></p>
-        </>}
-      </div>
-    </Section>}
     {(control === 'reconcile' || retryingInputs) && <Section title={retryingInputs ? '重新入队保留输入' : '核对执行'}>
       <div className="note"><p>确认进程实际已结束，并对照外部结果检查未处理的输入。</p>
         {retryingInputs && <p className="source-note">当前有 {retryableInputs} 项保留输入可重新入队。</p>}
@@ -763,6 +741,34 @@ export function RunDetail({ id }: { id: string }) {
       {canReconcile && <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={() => setControl('reconcile')}><Icon name="checkcircle" size={14} /> 核对执行</button>}
       {canRetry && <button className="btn primary" type="button" disabled={Boolean(busy)} onClick={() => setControl('retry')}>重新入队保留输入</button>}
     </div>}
+    {instruction && <Section title={readOnly ? '核对回执' : '本轮交接'}><div className="note">
+      <div className="operations-preserve">{instruction.summary}</div>
+      {instruction.next && <p className="source-note operations-preserve">{readOnly ? '核对时原工作已记录的交接' : '下一步'} · {instruction.next}</p>}
+      {!!instruction.unprocessed?.length && <p className="source-note">保留 {instruction.unprocessed.length} 项未处理输入</p>}
+      {run.handoff_schedule_id && <button className="link" type="button" onClick={() => open('schedule', run.handoff_schedule_id)}>查看关联安排 <Icon name="chevron" size={13} /></button>}
+    </div></Section>}
+    {run.prompt && <p className="desc operations-preserve">{run.prompt}</p>}
+    <Facts entries={[
+      ['Run', <code>{run.id}</code>], ['关联责任', historical && run.target_kind === 'work' ? undefined : <TargetLink row={run} />],
+      ['执行载体', readOnly ? profileOf(run) : run.execution_ref || undefined],
+      ...(readOnly ? [] : runtimeFacts),
+      ['请求时间', stamp(run.requested_at || run.created_at)], ['提交时间', stamp(run.submitted_at)],
+      ['开始时间', stamp(run.started_at)], ['结束时间', stamp(run.ended_at)],
+      ['Checkpoint', instruction ? <Tag tone={run.status === 'finished' ? 'green' : 'blue'}>{run.status === 'finished' ? '已结算' : '已登记交接'}</Tag>
+        : run.status === 'queued' ? '尚未执行' : ended || canReconcile ? <Tag tone="amber">未结算</Tag> : '本轮尚未提交'],
+    ]} />
+    {sessionRecord.error && <ErrorNote>{sessionRecord.error}</ErrorNote>}
+    {!readOnly && <Section title="原生执行入口">
+      <div className="note">
+        {run.attach ? <>
+          <p className="operations-native">{run.execution_host && <span className="muted">{run.execution_host} · </span>}<code>{run.attach}</code></p>
+          <button className="link" type="button" onClick={() => void copyAttach()}><Icon name="copy" size={14} /> 复制 Attach 指令</button>
+        </> : <>
+          <div>{run.status === 'queued' ? '尚未启动原生执行。' : '当前没有已确认的原生执行入口。'}</div>
+          <p className="source-note">查询执行事实 · <code>pmc run get {run.id}</code></p>
+        </>}
+      </div>
+    </Section>}
   </>
 }
 
