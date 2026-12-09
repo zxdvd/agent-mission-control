@@ -198,8 +198,11 @@ test('A queued replacement and its blocking Run each open the corresponding deta
   const created_at = '2026-01-02T10:00:00Z'
   const started_at = '2026-01-02T10:08:00Z'
   const waiting = { code: 'active_scope', run_id: prior.id }
+  const queued = { ...replacement, created_at, waiting, model_selection: null }
+  const running = { ...prior, status: 'running', started_at, manual_hold: true, model_selection: { model: 'fixture-selected', effort: 'high' } }
   await page.route(url => url.pathname.endsWith('/runs') && url.searchParams.get('active') === 'true' && url.searchParams.get('target') === work.id,
-    route => route.fulfill({ json: { items: [{ ...replacement, created_at, waiting }, { ...prior, status: 'running', started_at, manual_hold: true }] } }))
+    route => route.fulfill({ json: { items: [queued, running] } }))
+  await page.route(url => url.pathname.endsWith('/runs/' + replacement.id), route => route.fulfill({ json: queued }))
   await page.route(url => url.pathname.endsWith('/manager/chat') && url.searchParams.get('detail_work_id') === work.id,
     route => route.fulfill({ json: { items: [{
       state: 'dispatched', text: '按新要求继续', reply: '新执行等待先前执行收尾。', disposition: 'waiting_previous_attempt',
@@ -208,12 +211,23 @@ test('A queued replacement and its blocking Run each open the corresponding deta
   await connect(page, '/#/work/work/' + work.id)
   const current = page.getByRole('group', { name: '当前执行' })
   await expect(current).toContainText('等待当前执行收尾')
+  await expect(current).toContainText('已选 fixture-selected · high')
+  await expect(current).toContainText('模型未上报')
   await expect(current).toContainText('排队 20 分钟')
   await expect(current).toContainText('本次执行 12 分钟')
+  await page.clock.setFixedTime(new Date('2026-01-02T10:21:00Z'))
+  await expect(current).toContainText('排队 21 分钟', { timeout: 10_000 })
+  await expect(current).toContainText('本次执行 13 分钟')
   const held = current.getByRole('button', { name: /先前的执行/ })
   await expect(held).toContainText('执行中')
   await expect(held).toContainText('手动接管')
-  await openRun(page, current.getByRole('button', { name: /替换后等待的执行/ }), replacement.id)
+  await current.getByRole('button', { name: /替换后等待的执行/ }).click()
+  await expect(page).toHaveURL(new RegExp('/run/' + replacement.id + '$'))
+  const detail = page.getByRole('dialog', { name: '执行详情' })
+  await expect(detail.getByText('排队 21 分钟', { exact: true })).toBeVisible()
+  await page.clock.setFixedTime(new Date('2026-01-02T10:22:00Z'))
+  await expect(detail.getByText('排队 22 分钟', { exact: true })).toBeVisible({ timeout: 10_000 })
+  await page.getByRole('button', { name: '关闭详情' }).click()
   await openRun(page, current.getByRole('button', { name: /查看阻塞执行/ }), prior.id)
   const receipt = page.getByRole('region', { name: '补充指令' }).getByRole('status')
   await openRun(page, receipt.getByRole('button', { name: /本条安排的执行/ }), replacement.id)

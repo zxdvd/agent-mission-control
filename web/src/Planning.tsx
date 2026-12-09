@@ -876,7 +876,9 @@ function CurrentRuns({ workID, visible }: { workID: string; visible: boolean }) 
       <TargetLink kind="run" id={run.id}><span className="row"><Icon size="sm" name="terminal" />
         {workDisplayName(workPreviewLine(runTitle(run)), '查看执行')} <RunTag run={run} showStatus /></span></TargetLink>
       <div className="small muted">{[runRole(run), runDuration(run),
-        run.model_selection?.model && `已选 ${run.model_selection.model}${run.model_selection.effort ? ' · ' + run.model_selection.effort : ''}`,
+        run.model_selection?.model
+          ? `已选 ${run.model_selection.model}${run.model_selection.effort ? ' · ' + run.model_selection.effort : ''}`
+          : run.profile !== 'pmc-readonly' && '模型未上报',
       ].filter(Boolean).join(' · ')}</div>
       {run.waiting && <div className="small muted">
         {[queueLabels[run.waiting.code]?.[0], workPreviewText(run.waiting.message)].filter(Boolean).join(' · ')}
