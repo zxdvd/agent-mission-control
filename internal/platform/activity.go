@@ -132,7 +132,7 @@ func listActivity(w http.ResponseWriter, r *http.Request, db *sql.DB) {
         WHERE ` + externalActivitySQL + ` GROUP BY date(created_at))
         SELECT id,kind,object_id,summary,actor,created_at FROM feed WHERE 1=1`
 	case "results":
-		statement += ` AND (kind LIKE 'verification.%' OR kind IN ('update.highlight','update.result') OR ` + WorkCompletionSQL + `)`
+		statement += ` AND (kind LIKE 'verification.%' OR kind IN ('update.highlight','update.result') OR (kind='update.finding' AND object_id GLOB 'A_*') OR ` + WorkCompletionSQL + `)`
 	case "external":
 		statement += ` AND kind LIKE 'artifact.%' AND kind NOT IN ('artifact.registered','artifact.updated','artifact.merged','artifact.binding_conflict')`
 	case "operations":

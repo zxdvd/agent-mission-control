@@ -18,7 +18,7 @@ test('reading the same Work survives a late suggestion after reloading the overv
   const list = page.getByRole('region', { name: '当前工作列表' })
   const row = list.getByRole('button', { name: /回归核对 18/ })
   await expect(row).toBeAttached()
-  await expect(page.getByRole('heading', { name: '接着做', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '当前工作', exact: true })).toBeVisible()
   await list.evaluate(el => { el.scrollTop = 900 })
   const offset = () => row.evaluate(el => el.getBoundingClientRect().top)
   const before = await offset()
@@ -31,12 +31,20 @@ test('reading the same Work survives a late suggestion after reloading the overv
     await route.fulfill({ json: { items: [{ kind: 'gitlab_merge_wait_satisfied', id: 'suggestion', work_id: items[0].id,
       work_title: items[0].title, reason: '合入后核对回归', evidence_url: 'https://example.invalid/mr/42', merged_at: '2026-12-03T08:00:00Z' }] } })
   })
+  await page.route('**/api/v1/delivery/summary', async route => {
+    await held
+    const coverage = { state: 'confirmed', confirmed_zero: false }
+    await route.fulfill({ json: {
+      mine: { counts: { ready: 0 }, coverage }, review: { counts: { open: 2 }, coverage }, all: { counts: {}, coverage },
+    } })
+  })
   await page.reload()
   await expect(row).toBeAttached()
   try {
     await expect.poll(async () => Math.abs(await offset() - before)).toBeLessThan(3)
   } finally { release() }
   await expect(page.getByRole('region', { name: '建议安排后续验证' })).toBeVisible()
+  await expect(page.getByRole('region', { name: '需要你处理' }).getByRole('button', { name: /2 指派给我评审/ })).toBeVisible()
   expect(Math.abs(await offset() - before)).toBeLessThan(3)
 })
 
@@ -151,20 +159,16 @@ test('ordinary Work shows its progress and handoff without claiming external exe
   await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
   await page.goto('/#/overview')
   const question = page.getByRole('button', { name: '确认样单范围？，查看详情' })
-  const next = page.getByRole('heading', { name: '接着做', exact: true })
   await expect(question).toBeVisible()
-  expect((await question.boundingBox())!.y).toBeLessThan((await next.boundingBox())!.y)
+  await expect(page.getByRole('region', { name: '需要你处理' })).toContainText('确认样单范围')
+  await expect(page.getByText(saved.title, { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: /^其他 / }).click()
   const row = page.getByRole('button', { name: /普通样单交接/ })
-  await expect(row).toContainText('已保存')
   await expect(row).not.toContainText('外部')
   await expect(row).not.toContainText('执行中')
   await expect(row).toContainText('样单回读通过')
   await expect(row).toContainText('下次核对边界')
-  const recent = page.getByRole('button', { name: /刚保存的样单/ })
-  await expect(recent).toContainText('PMC 未登记启动')
-  expect((await recent.boundingBox())!.y).toBeLessThan((await row.boundingBox())!.y)
-  await recent.click()
-  await expect(page).toHaveURL(new RegExp('/work/' + saved.id + '$'))
+  await expect(page.getByRole('button', { name: /刚保存的样单/ })).toContainText('PMC 未登记启动')
   await page.goto('/#/overview')
   const reported = page.getByRole('button', { name: /外部核对样单/ })
   await expect(reported).toContainText('外部执行方 Codex 上报 · 等待中')
@@ -194,10 +198,10 @@ test('a recorded external finish and a historical external running record have d
     id: 'W_' + last_run, title: '合成回执 ' + last_run, continuation: '核对样单', reason: 'unarranged', state: 'other', foreign_run: true, last_run,
   }))
   await page.route('**/api/v1/overview/desk*', route => route.fulfill({ json: {
-    items: [], saved, counts: { current: 0, running: 0 }, focus: [], resume: [], operations: {},
+    items: new URL(route.request().url()).searchParams.get('state') === 'other' ? saved : [], saved, counts: { current: 0, other: 2 }, focus: [], resume: [], operations: {},
   } }))
   await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
-  await page.goto('/#/overview')
+  await page.goto('/#/overview?homeWork=other')
   await expect(page.getByRole('button', { name: /合成回执 finished/ })).toContainText('外部上轮已记录结束')
   const historical = page.getByRole('button', { name: /合成回执 running/ })
   await expect(historical).toContainText('外部状态未核实')
@@ -244,7 +248,7 @@ for (const running of [false, true]) {
     await page.goto('/#/overview')
     const main = page.getByRole('main')
     await expect(main.getByRole('button', { name: /指派给我评审/ }).first()).toContainText('4')
-    await expect(main.getByText('整理导出示例', { exact: true })).toBeVisible()
+    await expect(main.getByText('整理导出示例', { exact: true })).toHaveCount(0)
     const work = main.getByRole('region', { name: '当前工作列表' })
     if (running) {
       const active = work.getByRole('button', { name: /核对新版导出格式/ })
@@ -269,3 +273,54 @@ for (const running of [false, true]) {
     await expect(page).toHaveURL(/overview\/artifact\/A_review0$/)
   })
 }
+
+test('assigned reviews and recorded artifact conclusions have distinct places on the overview', async ({ page, request }) => {
+  const headers = { Authorization: 'Bearer browser-test-token' }
+  async function post(path: string, data: object) {
+    const response = await request.post('/api/v1/' + path, { headers, data })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return response.json()
+  }
+  const reviewed = await post('artifacts', { uri: 'https://example.invalid/demo/-/merge_requests/321', title: '复核样表导入' })
+  const ready = await post('artifacts', { uri: 'https://example.invalid/demo/-/merge_requests/322', title: '保留空列' })
+  const checked = await post('artifacts', { uri: 'https://example.invalid/demo/-/merge_requests/323', title: '跨页导入' })
+  const conclusion = '预发布环境双端回读一致，跨页样本没有遗漏。'
+  const fact = '已存档本次样表路径。'
+  await post('updates', { target_type: 'artifact', target_id: checked.id, kind: 'finding', summary: conclusion })
+  await post('updates', { target_type: 'artifact', target_id: checked.id, kind: 'fact', summary: fact })
+  await post('updates', { target_type: 'artifact', target_id: checked.id, kind: 'progress', summary: '已开始整理交接材料。' })
+  const coverage = { state: 'confirmed', confirmed_zero: true }
+  await page.route('**/api/v1/attentions?*', route => route.fulfill({ json: { items: [] } }))
+  let assignedCount = 3
+  await page.route('**/api/v1/delivery/summary', route => route.fulfill({ json: {
+    mine: { counts: { ready: 1 }, coverage }, review: { counts: { open: assignedCount }, coverage }, all: { counts: {}, coverage },
+  } }))
+  await page.route('**/api/v1/delivery?*', route => {
+    const mine = new URL(route.request().url()).searchParams.get('audience') === 'mine'
+    return route.fulfill({ json: { items: mine ? [{ ...ready, delivery: { merge: 'open', mergeability: 'eligible',
+      freshness: 'fresh', verification: 'failed', review_steps: ['ready'] } }] : [reviewed], coverage } })
+  })
+  await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
+  await page.goto('/#/overview')
+  const needsYou = page.getByRole('region', { name: '需要你处理', exact: true })
+  await expect(needsYou.getByRole('button', { name: /3 指派给我评审/ })).toBeVisible()
+  await expect(needsYou.getByRole('button', { name: reviewed.title })).toBeVisible()
+  await expect(needsYou).not.toContainText(ready.title)
+  await expect(page.getByText('合入前仍需核对评审意见')).toBeVisible()
+  await expect(page.getByRole('button', { name: new RegExp(ready.title) })).toContainText('有未解决发现')
+  const results = page.getByRole('region', { name: '最近成果' })
+  await expect(results.getByText(conclusion, { exact: true })).toBeInViewport()
+  await expect(results).not.toContainText(fact)
+  await expect(results).not.toContainText('已开始整理交接材料')
+  await results.getByRole('button', { name: new RegExp(conclusion) }).click()
+  const drawer = page.getByRole('dialog', { name: '产物详情' })
+  await expect(drawer.getByRole('tab', { name: '相关动态' })).toHaveAttribute('aria-selected', 'true')
+  await expect(drawer.getByText(conclusion, { exact: true })).toBeVisible()
+  await expect(drawer.getByText(fact, { exact: true })).toBeVisible()
+  assignedCount = 0
+  await page.goto('/#/overview')
+  await page.reload()
+  await expect(results.getByText(conclusion, { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /0 指派给我评审/ })).toBeVisible()
+  await expect(needsYou).toHaveCount(0)
+})

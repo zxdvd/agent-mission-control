@@ -215,7 +215,7 @@ export function ScheduleDetail({ id }: { id: string }) {
 function activityKind(entry: Row) {
   const kind = String(entry.kind || '')
   if (kind.startsWith('artifact.') && !['artifact.registered', 'artifact.updated', 'artifact.merged'].includes(kind)) return 'external'
-  if (kind.startsWith('verification.') || ['update.highlight', 'update.result', 'work.completed'].includes(kind)) return 'results'
+  if ((kind === 'update.finding' && objectKind(entry.object_id) === 'artifact') || kind.startsWith('verification.') || ['update.highlight', 'update.result', 'work.completed'].includes(kind)) return 'results'
   if (/^(update|attention|mission|plan|schedule)\./.test(kind)) return 'operations'
   return 'all'
 }
@@ -230,7 +230,7 @@ const activityLabels: Record<string, string> = {
   'artifact.ci': '外部 CI 更新', 'artifact.review': '外部评审更新', 'artifact.status': '外部状态更新',
   'artifact.merge': '外部合并事实', 'artifact.external_labels': '外部标签更新', 'artifact.sync_failed': '外部同步失败',
   'artifact.registered': '登记产物', 'artifact.updated': '更新产物', 'artifact.merged': '合并重复产物档案',
-  'scm.digest': '外部事实汇总', 'work.completed': '完成工作', 'update.result': '交付结果', 'update.highlight': '重要成果', 'update.progress': '进展', 'update.decision': '决定',
+  'scm.digest': '外部事实汇总', 'work.completed': '完成工作', 'update.result': '交付结果', 'update.highlight': '重要成果', 'update.finding': '核对发现', 'update.progress': '进展', 'update.decision': '决定',
   'verification.recorded': '登记验证证据', 'verification.target_linked': '关联验证证据',
   'run.checkpoint': '登记执行交接', 'run.finished': '执行结算', 'run.queued': '已登记执行请求',
   'run.starting': '已认领执行', 'run.unknown': '执行状态未知', 'run.failed': '执行异常',
@@ -248,6 +248,7 @@ export function ResultRow({ entry, completed, compact = false }: { entry: Row; c
   const { open } = useApp()
   const kind = objectKind(entry.object_id)
   const facts = entry.result
+  const finding = kind === 'artifact' && entry.kind === 'update.finding'
   const summary = recordLine(entry.summary)
   const label = completed ? activityLabels['work.completed'] : activityLabels[entry.kind] || '成果记录'
   const title = recordLine(facts?.title) || summary || label
@@ -260,12 +261,12 @@ export function ResultRow({ entry, completed, compact = false }: { entry: Row; c
   const content = <>
     <span className="result-record-copy"><strong>{title}</strong>
       {!completed && summary && summary !== title && <span className="result-record-summary">{summary}</span>}
-      <span className="result-record-facts">{[label, verification || merge, !verification && !compact && '部署未核实'].filter(Boolean).join(' · ')}</span>
+      <span className="result-record-facts">{[label, !finding && (verification || merge), !finding && !verification && !compact && '部署未核实'].filter(Boolean).join(' · ')}</span>
     </span>
     <time className="tiny muted" dateTime={entry.created_at}>{completed ? '完成于' : '记录于'} {stamp(entry.created_at)}</time>
     {kind && <Icon name="chevron" size="sm" />}
   </>
-  return kind ? <button type="button" className="result-record" onClick={() => open(kind, entry.object_id)}>{content}</button>
+  return kind ? <button type="button" className="result-record" onClick={() => open(kind, entry.object_id, finding ? 'history' : undefined)}>{content}</button>
     : <div className="result-record">{content}</div>
 }
 

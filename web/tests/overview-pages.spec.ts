@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 const token = 'browser-test-token'
 const headers = { Authorization: 'Bearer ' + token }
 
-test('overview handoff opens the current work and its linked CR', async ({ page, request }) => {
+test('a saved-only Work is searchable with its original handoff and linked reviews', async ({ page, request }) => {
   const workResponse = await request.post('/api/v1/work', { headers, data: {
     title: '继续核对发布验证', continuation_md: '从预发布环境的验证记录开始',
   } })
@@ -14,18 +14,30 @@ test('overview handoff opens the current work and its linked CR', async ({ page,
   } })
   expect(changeResponse.ok(), await changeResponse.text()).toBeTruthy()
   const change = await changeResponse.json()
-  await page.addInitScript((credential) => window.sessionStorage.setItem('pmc.apiToken', credential), token)
+  const second = await request.post('/api/v1/artifacts', { headers, data: {
+    title: '第二项独立交付', uri: 'https://gerrit.example.org/c/release/service/+/30942', work_id: work.id,
+  } })
+  expect(second.ok(), await second.text()).toBeTruthy()
+  await page.addInitScript(credential => sessionStorage.setItem('pmc.apiToken', credential), token)
   await page.goto('/#/overview')
-
-  const resume = page.getByRole('region', { name: '最近保存' })
-  await expect(resume).toContainText('从预发布环境的验证记录开始')
-  await resume.getByRole('button', { name: /继续核对发布验证/ }).click()
-  await expect(page.getByRole('dialog', { name: '工作详情' }).getByRole('heading', { name: '继续核对发布验证' })).toBeVisible()
-  await expect(page).toHaveURL(new RegExp('/overview/work/' + work.id + '$'))
-  await page.getByRole('button', { name: '关闭详情' }).click()
-  await resume.getByRole('button', { name: /发布验证代码变更/ }).click()
-  await expect(page.getByRole('dialog', { name: '产物详情' }).getByRole('heading', { name: '发布验证代码变更' })).toBeVisible()
-  await expect(page).toHaveURL(new RegExp('/overview/artifact/' + change.id + '$'))
+  await expect(page.getByRole('heading', { name: '当前工作', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '最近保存' })).toHaveCount(0)
+  await expect(page.getByText(work.title, { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '全部工作', exact: true }).click()
+  const search = page.getByLabel('搜索工作事项')
+  await search.fill(work.title)
+  await search.press('Enter')
+  await page.getByText(work.title, { exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '工作详情' })
+  await drawer.getByRole('button', { name: '动态与运行' }).click()
+  await expect(drawer.getByText('从预发布环境的验证记录开始', { exact: true })).toBeVisible()
+  await drawer.getByRole('button', { name: '概况' }).click()
+  await expect(drawer.getByRole('link', { name: /第二项独立交付/ })).toBeVisible()
+  await drawer.getByRole('button', { name: /产物与证据/ }).click()
+  const cr = drawer.locator('.planning-artifact-row').filter({ has: page.getByRole('link', { name: /发布验证代码变更/ }) })
+  await expect(cr.getByRole('link', { name: /发布验证代码变更/ })).toHaveAttribute('href', change.uri)
+  await cr.getByRole('button', { name: 'PMC 记录' }).click()
+  await expect(page.getByRole('dialog', { name: '产物详情' })).toContainText(change.title)
 })
 
 test('overview lists reach records past the first hundred and retain batch selections while paging', async ({ page, request }) => {
@@ -101,26 +113,4 @@ test('overview lists reach records past the first hundred and retain batch selec
   await expect(target).toHaveCount(0)
   for (let index = 0; index < 4; index++) await page.getByRole('button', { name: '显示更多产物' }).click()
   await expect(target).toBeVisible()
-})
-
-test('a merge check leads a multi-delivery Work while its saved instructions remain readable', async ({ page }) => {
-  const continuation = '在原卡核对 A 的生产发布回执'
-  await page.route('**/api/v1/overview/desk', async route => {
-    const response = await route.fetch()
-    const desk = await response.json()
-    await route.fulfill({ response, json: { ...desk, resume: [{
-      id: 'W_release', title: '核对两项交付', continuation,
-      next_step: { kind: 'merged', artifact_id: 'A_b', artifact_title: '变更 B', source: 'detail',
-        recorded_at: '2026-12-01T12:00:00Z', merged: 2, open: 0, closed: 0, unknown: 0 },
-    }] } })
-  })
-  await page.addInitScript(credential => sessionStorage.setItem('pmc.apiToken', credential), token)
-  await page.goto('/#/overview')
-  const resume = page.getByRole('region', { name: '最近保存' })
-  await expect(resume.getByRole('button', { name: /核对两项交付/ })).toContainText('关联代码已合并 · 核对后续安排')
-  await expect(resume.getByText(continuation, { exact: true })).toBeHidden()
-  await resume.getByText('查看原交接', { exact: true }).click()
-  await expect(resume.getByText(continuation, { exact: true })).toBeVisible()
-  await resume.getByRole('button', { name: /变更 B/ }).click()
-  await expect(page).toHaveURL(/\/overview\/artifact\/A_b$/)
 })
