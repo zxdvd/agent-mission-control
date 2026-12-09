@@ -631,6 +631,24 @@ function HistoricalRunFacts({ review, run }: { review: HistoricalRunReview; run:
   </>
 }
 
+type CodexUsage = {
+  input_tokens?: number
+  cached_input_tokens?: number
+  output_tokens?: number
+  reasoning_output_tokens?: number
+}
+
+function CodexUsageSummary({ usage }: { usage: CodexUsage }) {
+  const { input_tokens: input, cached_input_tokens: cached, output_tokens: output, reasoning_output_tokens: reasoning } = usage
+  const total = input === undefined || output === undefined ? undefined : input + output
+  return <>
+    <div className="small muted">Codex 本次尝试上报</div>
+    <div>输入 {input ?? '未知'}{cached !== undefined && `（含缓存 ${cached}）`}
+      {' · '}输出 {output ?? '未知'}{reasoning !== undefined && `（含推理 ${reasoning}）`}
+      {total !== undefined && Number.isSafeInteger(total) && ` · 合计 ${total}`}</div>
+  </>
+}
+
 export function RunDetail({ id }: { id: string }) {
   const { open, notify } = useApp()
   const path = `/runs/${encodeURIComponent(id)}`
@@ -666,7 +684,10 @@ export function RunDetail({ id }: { id: string }) {
   const modelFacts: [string, ReactNode][] = [
     ['已选模型与推理力度', model?.model ? <>{model.preset_id ? `${model.preset_id} · ` : ''}<code>{model.model}</code>{model.effort ? ` · ${model.effort}` : ''}{model.locked ? ' · 已锁定' : ''}</> : '未记录具体模型选择'],
     ['实际模型与推理力度', '本次执行记录未上报'],
-    ['Token 用量与费用', '暂无用量或账单记录'],
+    ['Token 用量', run.codex_usage ? <CodexUsageSummary usage={run.codex_usage} />
+      : run.profile === 'codex' && run.role === 'worker' && !ended && ['queued', 'starting', 'running'].includes(run.status)
+        ? <><div>暂无用量或账单记录</div><div className="small muted">Codex 用量在执行结束后可见（如有上报）</div></>
+        : '暂无用量或账单记录'],
   ]
   const runtimeFacts: [string, ReactNode][] = []
   if (model) {

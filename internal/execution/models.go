@@ -70,6 +70,31 @@ type Run struct {
 	scope, slot, contextHash string
 }
 
+// codexUsage contains only counters reported on the current attempt's stdout.
+type codexUsage struct {
+	Input     *uint64 `json:"input_tokens,omitempty"`
+	Cached    *uint64 `json:"cached_input_tokens,omitempty"`
+	Output    *uint64 `json:"output_tokens,omitempty"`
+	Reasoning *uint64 `json:"reasoning_output_tokens,omitempty"`
+}
+
+func (u codexUsage) valid() bool {
+	known := false
+	for _, count := range []*uint64{u.Input, u.Cached, u.Output, u.Reasoning} {
+		if count != nil {
+			if *count > (1<<53)-1 { // Keep counts exact for JSON clients.
+				return false
+			}
+			known = true
+		}
+	}
+	return known && !exceeds(u.Cached, u.Input) && !exceeds(u.Reasoning, u.Output)
+}
+
+func exceeds(part, total *uint64) bool {
+	return part != nil && total != nil && *part > *total
+}
+
 type Pending struct {
 	Historical     bool         `json:"historical,omitempty"`
 	Waiting        *QueueStatus `json:"waiting,omitempty"`

@@ -408,3 +408,27 @@ test('the Work drawer keeps its composer on the original card and submits once a
   expect(await body.evaluate(el => el.scrollTop)).toBe(scroll)
   expect((await get('/runs?target=' + work.id)).items).toHaveLength(0)
 })
+
+test('execution details show Codex token counts for one attempt, with cache and reasoning as subsets', async ({ page, request }) => {
+  const { post } = workAPI(request)
+  const work = await post('/work', { title: '用量回执样本' })
+  const run = await post('/runs', { target_kind: 'work', target: work.id, prompt: '核对样本' })
+  let usage: Record<string, number> | undefined
+  await page.route(url => url.pathname.endsWith('/runs/' + run.id), route => route.fulfill({ json: {
+    ...run, profile: 'codex', status: usage ? 'finished' : 'running',
+    ended_at: usage ? '2026-01-02T10:00:00Z' : undefined, codex_usage: usage,
+  } }))
+  await connect(page, '/#/work/run/' + run.id)
+  const detail = page.getByRole('dialog', { name: '执行详情' })
+  await expect(detail.getByText('Codex 用量在执行结束后可见（如有上报）')).toBeVisible()
+
+  usage = { input_tokens: 120, cached_input_tokens: 40, output_tokens: 30, reasoning_output_tokens: 10 }
+  await detail.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(detail.getByText('Codex 本次尝试上报')).toBeVisible()
+  await expect(detail.getByText('输入 120（含缓存 40） · 输出 30（含推理 10） · 合计 150')).toBeVisible()
+
+  usage = { input_tokens: 0 }
+  await detail.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(detail.getByText('输入 0 · 输出 未知', { exact: true })).toBeVisible()
+  await expect(detail.getByText(/合计/)).toHaveCount(0)
+})

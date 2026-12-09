@@ -113,7 +113,14 @@ func Register(router chi.Router, db *sql.DB, watch ...WatchMatchers) {
 		if err == nil && hasMissingCheckpoint(run) {
 			run.HistoricalReview, err = reviewHistoricalRun(ctx, db, run)
 		}
-		reply(w, 200, run, err)
+		if err != nil {
+			reply(w, 200, run, err)
+			return
+		}
+		reply(w, 200, struct {
+			Run
+			CodexUsage *codexUsage `json:"codex_usage,omitempty"`
+		}{run, readCodexUsage(loadRuntime(), run)}, nil)
 	})
 	router.Post("/runs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		run, err := cancelRun(r.Context(), db, id(r))
