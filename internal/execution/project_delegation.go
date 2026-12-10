@@ -92,12 +92,28 @@ func loadProjectGrant(ctx context.Context, q queryer, scope string) (ProjectGran
 	return g, err
 }
 
-// A Web reply can quote the original proposal or its acceptance. Read the
-// current grant with the same session and ownership checks used at execution.
+// An accepted instruction has a server-recorded input for this delegation.
+// An ordinary quoted reply never creates this link.
+const projectGrantQuoteMatch = `(quoted.id IN(g.original_turn,g.accepted_turn) OR EXISTS (
+ SELECT 1 FROM events e
+ JOIN pending_events p ON p.event_id=e.id AND p.scope=g.scope AND p.target_kind='manager' AND p.project_id=g.project
+ JOIN manager_chat_acp_prompts q ON q.turn_id=quoted.id AND q.session_id=g.acp_session
+ JOIN manager_chat_domain_receipts receipt ON receipt.turn_id=quoted.id AND receipt.state='finished'
+    AND json_extract(receipt.action_json,'$.name')='instruct_project_manager'
+    AND json_extract(receipt.action_json,'$.status')='completed'
+ WHERE quoted.state='answered' AND json_extract(quoted.request_json,'$.origin')='web'
+   AND e.source_key='project-instruction:'||quoted.id AND e.kind='manual' AND NOT e.retired
+   AND json_extract(e.payload,'$.operator_turn')=quoted.id AND json_extract(e.payload,'$.parent_run_id')=g.root_run
+))`
+
+// Read the current grant for an original receipt or accepted instruction quote,
+// using the same session and ownership checks as execution.
 func QuotedProjectGrant(ctx context.Context, tx *sql.Tx, quoted, project string) (*ProjectGrant, error) {
 	var scope string
-	err := tx.QueryRowContext(ctx, `SELECT scope FROM project_delegations
- WHERE ? IN(original_turn,accepted_turn) AND (?='' OR project=?)`, quoted, project, project).Scan(&scope)
+	err := tx.QueryRowContext(ctx, `SELECT g.scope FROM manager_chat_turns quoted
+ JOIN project_delegations g ON `+projectGrantQuoteMatch+`
+ JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=g.acp_session
+ WHERE quoted.id=? AND g.active AND (?='' OR g.project=?)`, quoted, project, project).Scan(&scope)
 	if err == nil {
 		var g ProjectGrant
 		g, err = loadProjectGrant(ctx, tx, scope)
@@ -316,9 +332,10 @@ func ProposedProjectDelegation(ctx context.Context, tx *sql.Tx, turn, namedRun s
 	err = tx.QueryRowContext(ctx, `SELECT min(g.accepted_turn),min(g.project),min(g.revision),min(g.active) FROM manager_chat_turns t
  JOIN manager_chat_acp_prompts p ON p.turn_id=t.id
  JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=p.session_id
+ LEFT JOIN manager_chat_turns quoted ON quoted.id=json_extract(t.request_json,'$.reply_to_turn')
  JOIN project_delegations g ON g.acp_session=s.session_id
  AND (?='' OR g.root_run=?) AND (coalesce(json_extract(t.request_json,'$.project_id'),'')='' OR g.project=json_extract(t.request_json,'$.project_id'))
- AND (json_extract(t.request_json,'$.reply_to_turn') IN(g.original_turn,g.accepted_turn)
+ AND (`+projectGrantQuoteMatch+`
  OR (coalesce(json_extract(t.request_json,'$.reply_to_turn'),'')='' AND g.active
      AND (json_extract(t.request_json,'$.project_id')=g.project OR g.root_run=?)))
  WHERE t.id=? AND t.state='thinking' AND json_extract(t.request_json,'$.origin')='web'
