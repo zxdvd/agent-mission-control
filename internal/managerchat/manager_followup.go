@@ -121,6 +121,9 @@ const settledManagerReturns = `WITH RECURSIVE returns(run_id,work_id,project_id)
              AND json_extract(e.payload,'$.parent_attempt')=parent.attempt)
             OR (e.kind='manual' AND e.source_key='project-instruction:'||json_extract(e.payload,'$.operator_turn')
              AND json_extract(e.payload,'$.parent_run_id')=parent.id AND p.session_id=parent.session_id)
+            OR (e.kind='manual' AND e.source_key GLOB 'project-scm:*' AND json_extract(e.payload,'$.scm_observation')=1
+             AND json_extract(e.payload,'$.parent_run_id')=parent.id AND json_extract(e.payload,'$.parent_attempt')=parent.attempt
+             AND p.session_id=parent.session_id AND p.project_id=parent.project_id)
             OR (e.kind='manual' AND e.source_key GLOB 'project-ready:*' AND p.id=parent.handoff_pending
              AND json_extract(e.payload,'$.project_ready.parent_run_id')=parent.id
              AND json_extract(e.payload,'$.project_ready.parent_attempt')=parent.attempt))

@@ -1,5 +1,8 @@
 package platform
 
+// WorkConclusionSQL finds substantive Work updates and excludes background drafts.
+const WorkConclusionSQL = `(kind IN ('finding','result') AND NOT (actor='manager-followup' AND kind='finding') AND trim(summary)<>'')`
+
 // A Run's corrected Work receipt covers its own earlier reports and handoff writes.
 // Compare the checkpoint write time, not the later time when the process settled.
 func coveredByWorkReceiptSQL(workID, actor, at string) string {

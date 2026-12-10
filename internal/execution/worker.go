@@ -253,6 +253,9 @@ func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
 		if err := tx.QueryRowContext(ctx, `SELECT `+blockedSCMObservationSQL()+` FROM events e WHERE e.id=?`, cutoff, cutoff, p.event).Scan(&blocked); err != nil || blocked {
 			return false, err
 		}
+		if strings.HasPrefix(p.scope, projectGrantScope) {
+			return true, nil // validProjectInput already checked the exact owner binding.
+		}
 		d, err := currentBinding(ctx, tx, p.artifact)
 		profileMatches := d.Profile == p.Profile || (d.Profile == "" && p.model != nil)
 		return err == nil && d.TargetKind == p.TargetKind && d.Target == p.Target && profileMatches, err

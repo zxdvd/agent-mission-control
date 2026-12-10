@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
 
@@ -132,6 +133,11 @@ func addUpdate(ctx context.Context, tx *sql.Tx, input updateInput, identity iden
 	item, err := add(ctx, tx, "updates", "", "", fields)
 	if err != nil {
 		return nil, err
+	}
+	if identity.role == "manager" && input.TargetType == "work" && oneOf(input.Kind, "finding", "result") {
+		if err := execution.RecordProjectWorkEvidence(ctx, tx, identity.runID, input.TargetID); err != nil {
+			return nil, err
+		}
 	}
 	objectID := item["target_id"].(string)
 	if objectID == "" {

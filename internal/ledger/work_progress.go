@@ -64,8 +64,7 @@ func readWorkProgress(ctx context.Context, db queryer, w Work) (*workProgress, e
 	// Project drafts share the finding kind but do not report observed results.
 	conclusion := workFact{Kind: "update"}
 	err := db.QueryRowContext(ctx, `SELECT id,summary,created_at FROM updates
-		WHERE target_type='work' AND target_id=? AND kind IN ('finding','result')
-		  AND NOT (actor='manager-followup' AND kind='finding') AND trim(summary)<>''
+		WHERE target_type='work' AND target_id=? AND `+platform.WorkConclusionSQL+`
 		ORDER BY created_at DESC,id DESC LIMIT 1`, w.ID).Scan(&conclusion.ID, &conclusion.Summary, &conclusion.RecordedAt)
 	if err == nil {
 		p.Conclusion = &conclusion

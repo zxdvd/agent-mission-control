@@ -21,6 +21,7 @@ export type WorkRow = {
   blocked_reason?: string
   attention_question?: string
   next_step?: WorkNextStep
+  merge_wait?: { kind: 'gitlab_mr' | 'gerrit_change'; title: string; count: number }
 }
 
 type WorkPage = {

@@ -187,12 +187,12 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 	if err != nil {
 		return false, err
 	}
-	var root, project, instructionRoot, native string
+	var root, project, instructionRoot, native, sourceKey string
 	if err = tx.QueryRowContext(ctx, `SELECT g.root_input,g.project,CASE WHEN e.kind='manual'
  AND e.source_key='project-instruction:'||json_extract(e.payload,'$.operator_turn')
  AND json_extract(e.payload,'$.grant_revision')=g.revision AND json_extract(e.payload,'$.parent_run_id')=g.root_run
- THEN g.root_run ELSE '' END,coalesce(json_extract(e.payload,'$.parent_native_id'),'')
- FROM project_delegations g JOIN events e ON e.id=? WHERE g.scope=?`, p.event, p.scope).Scan(&root, &project, &instructionRoot, &native); err != nil {
+ THEN g.root_run ELSE '' END,coalesce(json_extract(e.payload,'$.parent_native_id'),''),e.source_key
+ FROM project_delegations g JOIN events e ON e.id=? WHERE g.scope=?`, p.event, p.scope).Scan(&root, &project, &instructionRoot, &native, &sourceKey); err != nil {
 		return false, err
 	}
 	if project != p.ProjectID {
@@ -211,6 +211,9 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 		}
 		actual, err := projectNativeSession(ctx, tx, r)
 		return native != "" && actual == native, err
+	}
+	if p.artifact != "" && strings.HasPrefix(sourceKey, projectSCMPrefix) {
+		return validProjectSCMInput(ctx, tx, p)
 	}
 	if p.kind == managerResultInput {
 		// The normal result claim also checks the delegating version and native session.

@@ -71,7 +71,7 @@ const workLabels: Record<string, [string, string, string]> = {
   reconcile: ['待核对', 'amber', 'alert'],
   queued_run: ['待执行', 'amber', 'clock'],
   pending: ['待执行', 'amber', 'clock'],
-  schedule: ['已安排巡检', '', 'clock'],
+  schedule: ['已安排接续', '', 'clock'],
   attention: ['待你决定', 'amber', 'chat'],
   external: [managedWorkLabel, '', 'clock'],
   parked: [`暂搁 · ${noPendingQuestion}`, '', 'clock'],
@@ -141,7 +141,9 @@ function readAttentions(max: number, signal?: AbortSignal) {
   return readPages<Row>('/attentions', { state: 'open' }, max, signal)
 }
 
-function OperatorTasks({ count, assignedReviews }: { count?: number; assignedReviews?: ReactNode }) {
+function OperatorTasks({ count, assignedReviews, onVisibleQuestions }: {
+  count?: number; assignedReviews?: ReactNode; onVisibleQuestions(rows: Row[]): void
+}) {
   const { open, notify } = useApp()
   const [limit, setLimit] = useState(4)
   const [expanded, setExpanded] = useState(false)
@@ -158,6 +160,10 @@ function OperatorTasks({ count, assignedReviews }: { count?: number; assignedRev
   useEffect(() => {
     if (count !== undefined) reload()
   }, [count, reload])
+  const items = list.data?.items
+  useEffect(() => {
+    onVisibleQuestions(expanded ? items ?? [] : !list.error ? items?.slice(0, 1) ?? [] : [])
+  }, [expanded, items, list.error, onVisibleQuestions])
   async function copyQuestions() {
     setCopying(true)
     try {
@@ -304,11 +310,23 @@ function ReportLine({ report }: { report?: WorkRow['execution_report'] }) {
   </span>
 }
 
-function parkedCondition(item: WorkRow) {
-  return workPreviewLine(recordedWaitCondition(item.blocked_reason, item.execution_report)) || unknownWaitCondition
+function sameVisibleQuestion(item: WorkRow, questions: Row[]) {
+  // Match the desk's stored preview length in Unicode code points, as SQLite substr does.
+  return Boolean(item.attention_question && questions.some(question => question.target_type === 'work' &&
+    question.target_id === item.id && typeof question.question === 'string' &&
+    Array.from(question.question).slice(0, 240).join('') === item.attention_question))
 }
 
-function WorkFact({ item }: { item: WorkRow }) {
+function scheduledReview(item: WorkRow) {
+  const due = timeText(item.next_due_at)
+  const wait = item.merge_wait
+  const artifactKind = wait?.kind === 'gerrit_change' ? 'Gerrit CR' : 'GitLab MR'
+  const title = wait && workDisplayName(workPreviewLine(wait.title), '')
+  const merge = wait && `等 ${artifactKind}${title ? `「${title}」` : ''}合入回执${wait.count > 1 ? `（共 ${wait.count} 项）` : ''}`
+  return [merge, due && due + ' · 计划接续'].filter(Boolean).join(' · ')
+}
+
+function WorkFact({ item, visibleQuestions }: { item: WorkRow; visibleQuestions: Row[] }) {
   const [baseLabel, color, icon] = workLabels[item.reason] ?? workLabels.unarranged
   const label = item.reason === 'unarranged' ? unarrangedStatus(item) : baseLabel
   const statusDetails: Record<string, string> = {
@@ -319,15 +337,18 @@ function WorkFact({ item }: { item: WorkRow }) {
     queued_run: /automatic runtime is disabled|Herdr Core executable is unavailable|runtime profile is unsupported|harness executable is unavailable|harness path cannot be resolved/i.test(item.run_error || '')
       ? '待执行环境 · 请求已保留' : '执行请求已保留',
     pending: '已保留待处理输入',
-    schedule: item.next_due_at ? timeText(item.next_due_at) + ' · 计划接续' : '已记录接续安排',
+    schedule: scheduledReview(item) || '已记录接续安排',
     unarranged: '',
   }
   const parked = item.reason === 'parked'
+  const explicitWait = parked || item.reason === 'external'
   const progress = workPreviewLine(item.progress)
-  const action = workPreviewLine(item.attention_question) || (!parked && item.next_step ? workNextStepText(item.next_step) : '')
+  const question = workPreviewLine(item.attention_question)
+  const action = question ? (sameVisibleQuestion(item, visibleQuestions) ? '' : question) :
+    (!parked && item.next_step ? workNextStepText(item.next_step) : '')
   const background = workPreviewLine(item.continuation)
   const statusDetail = statusDetails[item.reason]
-  const waitCondition = parked ? parkedCondition(item) : ''
+  const waitCondition = explicitWait ? workPreviewLine(recordedWaitCondition(item.blocked_reason, item.execution_report)) || unknownWaitCondition : ''
   const reportSummary = workPreviewLine(item.execution_report?.summary)
   return <>
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
@@ -337,7 +358,7 @@ function WorkFact({ item }: { item: WorkRow }) {
       {progress && (!parked || (![background, reportSummary, waitCondition].includes(progress))) && <span className="desk-progress">{progress}</span>}
       {action && action !== progress && <span className="desk-next">下一步 · {action}</span>}
       {!action && statusDetail && statusDetail !== progress && <span className="desk-next">{statusDetail}</span>}
-      {!parked && background && background !== progress && background !== action && background !== statusDetail && <span className="desk-next">{background}</span>}
+      {!explicitWait && background && ![progress, action, question, statusDetail].includes(background) && <span className="desk-next">{background}</span>}
     </span>
   </>
 }
@@ -376,9 +397,11 @@ function unarrangedStatus(row: WorkRow) {
   return row.last_run ? '未安排' : '未安排 · PMC 未登记启动'
 }
 
-const bandLabels = { reported: '外部执行方已上报', human: '需要我处理', running: '进行中', scheduled: '已有明确安排' }
+const bandLabels = { reported: '外部执行方已上报', human: '需要我处理', running: '进行中', scheduled: '已有安排或纳管产物' }
 
-function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; filter(value: WorkState): void }) {
+function WorkDesk({ current, filter, desk, visibleQuestions }: {
+  desk?: Desk; current: WorkState; filter(value: WorkState): void; visibleQuestions: Row[]
+}) {
   const { open, overviewWorkID } = useApp()
   const { page, error, retry, viewport, sentinel } = useDeskStream(current)
   const counts = page?.counts
@@ -403,7 +426,8 @@ function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; 
           <button type="button" className="home-work-row" data-work-id={row.id} aria-current={overviewWorkID === row.id || undefined} onClick={() => open('work', row.id)}>
             <span className="home-work-title"><span className="home-primary">{workDisplayName(recordLine(row.title), '工作事项')}</span>
               {row.mission_title && <span className="home-sub">{row.mission_title}</span>}</span>
-            <WorkFact item={row.reason === 'parked' ? row : { ...row, ...desk?.resume?.find(item => item.id === row.id), reason: row.reason }} /><Icon name="chevron" size="sm" />
+            <WorkFact item={row.reason === 'parked' ? row : { ...row, ...desk?.resume?.find(item => item.id === row.id), reason: row.reason }}
+              visibleQuestions={visibleQuestions} /><Icon name="chevron" size="sm" />
           </button>
         </Fragment>)}
       </> : page && <div className="home-quiet">{current === 'all' ? '暂无当前工作' : '没有匹配的开放工作'}</div>}
@@ -412,11 +436,15 @@ function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; 
     </div>
     {showWaiting && !waiting.error && waitingRows.length > 0 && <HomeSection title="等待中的工作"
       action={<button type="button" className="link" onClick={() => filter('waiting')}>全部等待 <Icon name="chevron" size="sm" /></button>}>
-      {waitingRows.map(row => <button type="button" className="home-preview-row" key={row.id} onClick={() => open('work', row.id)}>
-        <span><span>{recordLine(row.title) || '工作事项'}</span>
-          {row.reason === 'parked' && <span className="home-sub">{parkedCondition(row)}</span>}
-        </span><span className="small muted">{workLabels[row.reason]?.[0]}</span><Icon name="chevron" size="sm" />
-      </button>)}
+      {waitingRows.map(row => {
+        const details = row.reason === 'attention' ? (sameVisibleQuestion(row, visibleQuestions) ? '' : workPreviewLine(row.attention_question)) :
+          [workPreviewLine(recordedWaitCondition(row.blocked_reason, row.execution_report)), row.reason === 'schedule' && scheduledReview(row)]
+            .filter(Boolean).join(' · ') || unknownWaitCondition
+        return <button type="button" className="home-preview-row" key={row.id} onClick={() => open('work', row.id)}>
+          <span><span>{recordLine(row.title) || '工作事项'}</span>{details && <span className="home-sub">{details}</span>}</span>
+          <span className="small muted">{workLabels[row.reason]?.[0]}</span><Icon name="chevron" size="sm" />
+        </button>
+      })}
     </HomeSection>}
   </div>
 }
@@ -548,6 +576,7 @@ export function Overview() {
   const view = deliveryFilters.some(([id]) => id === rawView) ? rawView! : 'open'
   const rawWork = query.get('homeWork')
   const work = workFilters.find(([id]) => id === rawWork)?.[0] ?? 'all'
+  const [visibleQuestions, setVisibleQuestions] = useState<Row[]>([])
   const [expansion, setExpansion] = useState({ key: '', limit: 8 })
   const activeKey = isDelivery ? scope + ':' + view : work
   const limit = activeKey === expansion.key ? expansion.limit : 8
@@ -643,7 +672,8 @@ export function Overview() {
   const hasAssigned = Boolean(reviewScope && reviewScope.counts.open > 0)
   const reviewShortcut = reviewScope && <AssignedReviews review={reviewScope} rows={previewReview && !assigned.error ? assigned.data?.items : undefined}
     selected={isDelivery ? scope === 'review' && view === 'open' : undefined} show={() => showDelivery('review', 'open')} />
-  const tasks = <OperatorTasks assignedReviews={hasAssigned && reviewShortcut} count={desk.error ? undefined : desk.data?.attention_count} />
+  const tasks = <OperatorTasks assignedReviews={hasAssigned && reviewShortcut} count={desk.error ? undefined : desk.data?.attention_count}
+    onVisibleQuestions={setVisibleQuestions} />
   const deliveryLinks = <HumanDelivery summary={summary} mergeRows={previewMine && !mine.error ? mine.data?.items : undefined}
     reviewShortcut={!hasAssigned && reviewShortcut} scope={isDelivery ? scope : ''} view={view} show={showDelivery} />
   return <>
@@ -660,7 +690,8 @@ export function Overview() {
         </div> : null}
         {isDelivery ? <DeliveryDesk result={delivery} summary={summary.error ? undefined : summary.data?.[scope]} scope={scope} view={view}
           show={showDelivery} expanded={expanded} expand={expand} collapse={collapse} /> :
-          !desk.data && !desk.error ? <LoadNote {...desk} /> : <WorkDesk key={authRevision + ':' + work} desk={desk.data} current={work} filter={showWork} />}
+          !desk.data && !desk.error ? <LoadNote {...desk} /> : <WorkDesk key={authRevision + ':' + work} desk={desk.data} current={work} filter={showWork}
+            visibleQuestions={visibleQuestions} />}
         <div className="overview-work-links">
           {isDelivery ? <DeskLink page="delivery" query={params({ audience: scope, view })}>打开代码交付</DeskLink> : <div className="row">
             <DeskLink page="work" query={work === 'all' ? params({ status: 'open' }) : params({ status: 'open', operational: work })}>

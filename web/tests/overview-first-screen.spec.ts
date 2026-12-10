@@ -50,13 +50,28 @@ test('reading the same Work survives a late suggestion after reloading the overv
 
 test('a keyboard answer from the overview reaches the original decision and Work', async ({ page, request }) => {
   const headers = { Authorization: 'Bearer browser-test-token' }
+  const other = await (await request.post('/api/v1/work', { headers, data: { title: '核对预览样本' } })).json()
+  const otherQuestion = await (await request.post('/api/v1/attentions', { headers, data: {
+    target_type: 'work', target_id: other.id, question: '要保留哪些预览样本？',
+  } })).json()
   const work = await (await request.post('/api/v1/work', { headers, data: { title: '核对跨日导出' } })).json()
   const question = await (await request.post('/api/v1/attentions', { headers, data: {
-    target_type: 'work', target_id: work.id, question: '是否加测跨日边界？',
+    target_type: 'work', target_id: work.id, question: '是否加测跨日边界？' + '📄'.repeat(245),
   } })).json()
   await page.setViewportSize({ width: 390, height: 800 })
   await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
   await page.goto('/#/overview')
+  const workRow = page.getByRole('region', { name: '当前工作列表' }).getByRole('button', { name: new RegExp(work.title) })
+  const otherRow = page.getByRole('region', { name: '当前工作列表' }).getByRole('button', { name: new RegExp(other.title) })
+  await expect(workRow).toContainText('待你决定')
+  await expect(page.getByRole('region', { name: '需要你处理' })).toContainText(question.question)
+  await expect(workRow).not.toContainText('是否加测跨日边界？')
+  await expect(otherRow).toContainText(otherQuestion.question)
+  await page.getByRole('button', { name: '展开待回答问题及操作' }).click()
+  await expect(page.getByRole('button', { name: otherQuestion.question + '，查看详情' })).toBeVisible()
+  await expect(otherRow).not.toContainText(otherQuestion.question)
+  await page.getByRole('button', { name: '收起待回答问题及操作' }).click()
+  await expect(otherRow).toContainText(otherQuestion.question)
   await page.getByRole('button', { name: question.question + '，查看详情' }).press('Enter')
   const dialog = page.getByRole('dialog')
   await expect(page).toHaveURL(new RegExp('/overview/attention/' + question.id))
@@ -274,6 +289,30 @@ for (const running of [false, true]) {
   })
 }
 
+test('the waiting preview shows the recorded review time and external condition', async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
+  const running = Array.from({ length: 24 }, (_, i) => ({
+    id: 'W_run' + i, title: '正在核对样本 ' + i, state: 'running', reason: 'run', band: 'running',
+  }))
+  const schedule = { id: 'W_review', title: '复查已约定的样本', state: 'waiting', reason: 'schedule', band: 'scheduled', next_due_at: '2026-12-11T17:30:00Z' }
+  const external = {
+    id: 'W_external', title: '跟进原评审', state: 'waiting', reason: 'external', band: 'scheduled',
+    execution_report: { kind: 'execution_waiting', actor: '原执行方', summary: '等维护组核对新修订后回执。' },
+  }
+  const counts = { current: 26, running: 24, waiting: 2 }
+  await page.route('**/api/v1/overview/desk*', route => {
+    const params = new URL(route.request().url()).searchParams
+    const items = params.get('state') === 'waiting' || params.get('offset') === '24' ? [schedule, external] : running
+    return route.fulfill({ json: { items, next_offset: items === running ? 24 : undefined, counts,
+      order_version: '1', resume: [], focus: [], focus_count: 0, attention_count: 0, operations: {} } })
+  })
+  await page.goto('/#/overview')
+  const preview = page.getByRole('region', { name: '等待中的工作' })
+  await expect(preview.getByRole('button', { name: /复查已约定的样本/ })).toContainText(/\d+.*计划接续/)
+  await expect(preview.getByRole('button', { name: /跟进原评审/ })).toContainText(external.execution_report.summary)
+  await expect(preview).not.toContainText('需要你')
+})
+
 test('assigned reviews and recorded artifact conclusions have distinct places on the overview', async ({ page, request }) => {
   const headers = { Authorization: 'Bearer browser-test-token' }
   async function post(path: string, data: object) {
@@ -417,6 +456,7 @@ test('waiting Work explains its condition without inventing an owner or an arran
   await page.getByRole('button', { name: '关闭详情' }).click()
   const managedRow = list.getByRole('button', { name: new RegExp(external.title) })
   await expect(managedRow).toContainText('有纳管产物')
+  await expect(managedRow).toContainText('具体等待条件未记录')
   await expect(managedRow).not.toContainText(/外部事件|事件接续/)
   await managedRow.click()
   await expect(detail.getByRole('heading', { name: '有纳管产物' })).toBeInViewport()

@@ -120,6 +120,43 @@ const workLink = (id: string) => `[${id}](#/manager/work/${id})`
 const artifactLink = (id: string) => `[${id}](#/manager/artifact/${id})`
 const runLink = (id: string) => `[${id}](#/manager/run/${id})`
 
+test('overview shows the exact registered merge wait and substantive finding on its original Work', async ({ page, request }) => {
+  const fixture = await mergeFixture(request, 'gitlab', { disableDispatch: true })
+  const { base, mrURL, crURL, post, get, login } = fixture
+  try {
+    const work = await post('/work', { title: '核对新版交付' })
+    const artifact = await post('/artifacts', { uri: mrURL, title: '合并新版校验', work_id: work.id, relation: 'produces' })
+    await post('/artifacts', { uri: crURL, title: '未登记等待的相关评审', work_id: work.id, relation: 'related' })
+    await post(`/artifacts/${artifact.id}/refresh`, {})
+    await expect.poll(async () => (await get(`/artifacts/${artifact.id}`)).delivery.merge).toBe('open')
+    const schedule = await post('/schedules', { target_kind: 'work', target: work.id, when_gitlab_merged: artifact.id })
+    expect(schedule).toMatchObject({ state: 'active', timing_spec: artifact.id })
+    expect(schedule.next_due_at).toBeFalsy()
+    expect(work.continuation_md).toBe('')
+    const finding = '已核对新版样本，三处字段全部对齐。'
+    await post('/updates', { target_type: 'work', target_id: work.id, kind: 'progress', summary: '又整理了一次记录。' })
+    await post('/updates', { target_type: 'work', target_id: work.id, kind: 'finding', summary: finding })
+    await login(page, '/#/overview')
+    const row = page.getByRole('region', { name: '当前工作列表' }).getByRole('button', { name: new RegExp(work.title) })
+    await expect(row).toContainText('等 GitLab MR「合并新版校验」合入回执')
+    await expect(row).toContainText(finding)
+    await expect(row).not.toContainText('未登记等待的相关评审')
+    await expect(row).not.toContainText('又整理了一次记录')
+    const decision = '下一轮扩大到历史样本，现有合入等待照常保留。'
+    await post('/updates', { target_type: 'work', target_id: work.id, kind: 'decision', summary: decision })
+    await page.reload()
+    await expect(row).toContainText(decision)
+    await expect(row).not.toContainText(finding)
+    await expect(row).toContainText('等 GitLab MR「合并新版校验」合入回执')
+    await row.click()
+    await expect(page).toHaveURL(base + '/#/overview/work/' + work.id)
+    await expect(page.getByRole('dialog', { name: '工作详情' }).getByRole('link', { name: /合并新版校验/ })).toHaveAttribute('href', mrURL)
+    expect((await get('/runs')).items).toEqual([])
+  } finally {
+    await fixture.close()
+  }
+})
+
 test('the real proactive review endpoint shows a merged MR on its Work until a human records the next arrangement', async ({ page, request }) => {
   test.setTimeout(45_000)
   // Keep the existing merge-receipt dispatcher idle while testing the independent read path.

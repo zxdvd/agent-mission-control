@@ -31,6 +31,7 @@ type deskWork struct {
 	BlockedReason     string          `json:"blocked_reason,omitempty"`
 	AttentionQuestion string          `json:"attention_question,omitempty"`
 	NextStep          *WorkNextStep   `json:"next_step,omitempty"`
+	MergeWait         json.RawMessage `json:"merge_wait,omitempty"`
 }
 
 type deskFocus struct {
@@ -302,12 +303,18 @@ func readDeskRowFacts(ctx context.Context, tx *sql.Tx, pages ...[]deskWork) erro
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT k.value,`+ExecutionReportSQL("k.value")+`,coalesce((SELECT substr(u.summary,1,240) FROM updates u
-	  WHERE u.target_type='work' AND u.target_id=k.value AND u.kind IN ('fact','progress','result','decision','highlight')
+	  WHERE u.target_type='work' AND u.target_id=k.value AND (`+WorkConclusionSQL+` OR u.kind IN ('fact','progress','decision','highlight'))
 	  ORDER BY u.created_at DESC,u.id DESC LIMIT 1),''),coalesce(r.status,''),
 	  coalesce((SELECT substr(a.question,1,240) FROM attentions a
 	  WHERE a.target_type='work' AND a.target_id=k.value AND a.state='open'
 	  ORDER BY a.created_at DESC,a.id DESC LIMIT 1),''),
-	  r.id IS NOT NULL AND `+RunLocationSQL("r")+`<>'', CASE WHEN w.health='blocked' THEN substr(w.health_reason,1,240) ELSE '' END
+	  r.id IS NOT NULL AND `+RunLocationSQL("r")+`<>'', CASE WHEN w.health='blocked' THEN substr(w.health_reason,1,240) ELSE '' END,
+	  (SELECT json_object('kind',a.kind,'title',substr(a.title,1,240),'count',count(*) OVER ())
+	   FROM schedules s JOIN artifacts a ON a.id=s.timing_spec
+	   WHERE s.target_kind='work' AND s.target=k.value AND s.state='active' AND NOT a.hidden AND a.management_mode='tracked'
+	     AND ((s.timing_kind='gitlab_merged' AND a.kind='gitlab_mr') OR (s.timing_kind='gerrit_merged' AND a.kind='gerrit_change'))
+	     AND EXISTS(SELECT 1 FROM artifact_links l WHERE l.work_id=k.value AND l.artifact_id=a.id)
+	   ORDER BY s.created_at,s.id LIMIT 1)
 	  FROM json_each(?) k JOIN work_items w ON w.id=k.value LEFT JOIN runs r ON r.id=(SELECT q.id FROM runs q WHERE q.scope='work:'||k.value
 	  AND q.target_kind='work' AND q.target=k.value ORDER BY q.created_at DESC,q.id DESC LIMIT 1)`, string(keys))
 	if err != nil {
@@ -316,9 +323,9 @@ func readDeskRowFacts(ctx context.Context, tx *sql.Tx, pages ...[]deskWork) erro
 	defer rows.Close()
 	for rows.Next() {
 		var id, progress, status, question, blockedReason string
-		var report []byte
+		var report, mergeWait []byte
 		var foreign bool
-		if err := rows.Scan(&id, &report, &progress, &status, &question, &foreign, &blockedReason); err != nil {
+		if err := rows.Scan(&id, &report, &progress, &status, &question, &foreign, &blockedReason, &mergeWait); err != nil {
 			return err
 		}
 		for _, row := range byID[id] {
@@ -327,6 +334,9 @@ func readDeskRowFacts(ctx context.Context, tx *sql.Tx, pages ...[]deskWork) erro
 			row.AttentionQuestion = question
 			if row.Reason == "parked" {
 				row.BlockedReason = blockedReason
+			}
+			if row.Reason == "schedule" {
+				row.MergeWait = mergeWait
 			}
 		}
 	}

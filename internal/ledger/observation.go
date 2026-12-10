@@ -223,7 +223,19 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 				return Artifact{}, err
 			}
 		}
-		if err := recordChanges(ctx, tx, current.ID, o.ObservedAt, before, after, o.SuppressContinuation); err != nil {
+		suppressContinuation := o.SuppressContinuation
+		provider := snapshotString(incoming, "provider")
+		if !suppressContinuation && o.ExternalUpdatedAt != "" && o.CanonicalKey != "" && changedAfter(o.ObservedAt, current.ObservedAt) && !changedAfter(current.observationStartedAt, o.ObservedAt) &&
+			(current.Kind == "gitlab_mr" && provider == "gitlab" || current.Kind == "gerrit_change" && provider == "gerrit" && o.GerritWatchScope != "") {
+			changes, changed := projectSCMChanges(before, after)
+			if changed {
+				suppressContinuation, err = execution.QueueProjectSCMObservation(ctx, tx, current.ID, snapshotString(after, "revision"), snapshotString(after, "base_revision"), o.ObservedAt, snapshotString(after, "merge") == "open", changes)
+				if err != nil {
+					return Artifact{}, err
+				}
+			}
+		}
+		if err := recordChanges(ctx, tx, current.ID, o.ObservedAt, before, after, suppressContinuation); err != nil {
 			return Artifact{}, err
 		}
 	}
@@ -486,6 +498,64 @@ func ciFact(value any) any {
 		return map[string]any{"status": ci["status"], "revision": ci["revision"], "id": ci["id"]}
 	}
 	return value
+}
+
+// A first detail establishes the baseline. One later read can change several
+// related facts. Return only their names and let the owner read the saved proof.
+func projectSCMChanges(before, after map[string]any) ([]string, bool) {
+	previousHead, head := snapshotString(before, "revision"), snapshotString(after, "revision")
+	if previousHead == "" {
+		return nil, false
+	}
+	if head == "" || snapshotString(after, "merge") != "open" {
+		return nil, previousHead != head || snapshotString(before, "merge") == "open"
+	}
+	var changes []string
+	previousBase, base := snapshotString(before, "base_revision"), snapshotString(after, "base_revision")
+	if head != previousHead || previousBase != "" && base != "" && previousBase != base {
+		changes = append(changes, "revision")
+	}
+	ci := ciFact(after["ci"])
+	ciChanged := !reflect.DeepEqual(ciFact(before["ci"]), ci)
+	if current, ok := ci.(map[string]any); ciChanged && ok && snapshotString(current, "revision") == head &&
+		isOneOf(snapshotString(current, "status"), "success", "passed", "failed", "failure", "error", "canceled", "cancelled", "skipped") {
+		changes = append(changes, "ci")
+	}
+	previousVotes, votes := projectSCMReviewVotes(before), projectSCMReviewVotes(after)
+	votesChanged := previousVotes != nil && votes != nil && !reflect.DeepEqual(previousVotes, votes)
+	_, previousFeedback := before["feedback"].([]any)
+	_, currentFeedback := after["feedback"].([]any)
+	feedbackChanged := previousFeedback && currentFeedback && !reflect.DeepEqual(scopedSCMFeedback(before), scopedSCMFeedback(after))
+	previousAssignment, assignment := snapshotString(before, "review_assignment"), snapshotString(after, "review_assignment")
+	assignmentChanged := isOneOf(previousAssignment, "assigned", "not_assigned") && isOneOf(assignment, "assigned", "not_assigned") && previousAssignment != assignment
+	if votesChanged || feedbackChanged || assignmentChanged {
+		changes = append(changes, "review")
+	}
+	return changes, len(changes) != 0
+}
+
+func projectSCMReviewVotes(snapshot map[string]any) any {
+	if snapshotString(snapshot, "provider") == "gitlab" {
+		approvals, _ := snapshot["approvals"].(map[string]any)
+		_, approvedKnown := approvals["approved"].(bool)
+		_, votersKnown := approvals["approved_by"].([]any)
+		if approvedKnown || votersKnown {
+			return stableLabelFact(approvals)
+		}
+		return nil
+	}
+	labels, _ := snapshot["external_labels"].(map[string]any)
+	return stableLabelFact(labels["Code-Review"])
+}
+
+func scopedSCMFeedback(snapshot map[string]any) map[string]any {
+	items := feedbackItems(snapshot)
+	for key, item := range items {
+		if feedbackStep(json.RawMessage(jsonValue(item)), snapshotString(snapshot, "revision"), int(snapshotInteger(snapshot, "patchset"))) == "" {
+			delete(items, key)
+		}
+	}
+	return items
 }
 
 func stableLabelFact(value any) any {
