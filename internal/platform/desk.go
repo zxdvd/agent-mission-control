@@ -28,6 +28,7 @@ type deskWork struct {
 	Reason            string          `json:"reason"`
 	NextDueAt         string          `json:"next_due_at"`
 	RunError          string          `json:"run_error,omitempty"`
+	BlockedReason     string          `json:"blocked_reason,omitempty"`
 	AttentionQuestion string          `json:"attention_question,omitempty"`
 	NextStep          *WorkNextStep   `json:"next_step,omitempty"`
 }
@@ -306,24 +307,27 @@ func readDeskRowFacts(ctx context.Context, tx *sql.Tx, pages ...[]deskWork) erro
 	  coalesce((SELECT substr(a.question,1,240) FROM attentions a
 	  WHERE a.target_type='work' AND a.target_id=k.value AND a.state='open'
 	  ORDER BY a.created_at DESC,a.id DESC LIMIT 1),''),
-	  r.id IS NOT NULL AND `+RunLocationSQL("r")+`<>''
-	  FROM json_each(?) k LEFT JOIN runs r ON r.id=(SELECT q.id FROM runs q WHERE q.scope='work:'||k.value
+	  r.id IS NOT NULL AND `+RunLocationSQL("r")+`<>'', CASE WHEN w.health='blocked' THEN substr(w.health_reason,1,240) ELSE '' END
+	  FROM json_each(?) k JOIN work_items w ON w.id=k.value LEFT JOIN runs r ON r.id=(SELECT q.id FROM runs q WHERE q.scope='work:'||k.value
 	  AND q.target_kind='work' AND q.target=k.value ORDER BY q.created_at DESC,q.id DESC LIMIT 1)`, string(keys))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, progress, status, question string
+		var id, progress, status, question, blockedReason string
 		var report []byte
 		var foreign bool
-		if err := rows.Scan(&id, &report, &progress, &status, &question, &foreign); err != nil {
+		if err := rows.Scan(&id, &report, &progress, &status, &question, &foreign, &blockedReason); err != nil {
 			return err
 		}
 		for _, row := range byID[id] {
 			row.ExecutionReport = report
 			row.Progress, row.LastRun, row.ForeignRun = progress, status, foreign
 			row.AttentionQuestion = question
+			if row.Reason == "parked" {
+				row.BlockedReason = blockedReason
+			}
 		}
 	}
 	return rows.Err()

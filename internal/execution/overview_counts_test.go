@@ -94,7 +94,7 @@ func TestReconciledRetainedInputDoesNotLeaveOpenWorkQueued(t *testing.T) {
 	mission.Register(router, db)
 	execution.Register(router, db)
 
-	work := request(t, router, http.MethodPost, "/work", `{"title":"Continue tracking what shipped"}`, "", http.StatusCreated)["id"].(string)
+	work := request(t, router, http.MethodPost, "/work", `{"title":"Continue tracking what shipped","health":"blocked","health_reason":"Await the independent environment measurement","continuation_md":"Old handoff"}`, "", http.StatusCreated)["id"].(string)
 	run := request(t, router, http.MethodPost, "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"prompt":"Verify what shipped"}`, work), "", http.StatusAccepted)["id"].(string)
 	fixture(t, db, `UPDATE runs SET status='failed', needs_review=1 WHERE id=?`, run)
 	fixture(t, db, `INSERT INTO run_inputs(run_id,pending_id) SELECT ?,id FROM pending_events WHERE preferred_run=?`, run, run)
@@ -123,6 +123,10 @@ func TestReconciledRetainedInputDoesNotLeaveOpenWorkQueued(t *testing.T) {
 	checkWork("reconcile", "reconcile")
 	reconcile(false)
 	checkWork("waiting", "parked")
+	parked := get("/overview/desk?state=waiting")["items"].([]any)[0].(map[string]any)
+	if parked["blocked_reason"] != "Await the independent environment measurement" || parked["continuation"] != "Old handoff" || parked["attention_question"] != nil {
+		t.Errorf("parked Work lost its explicit blocker or gained an operator question: %v", parked)
+	}
 	if wait := get("/pending?state=queued")["total_count"]; wait != float64(0) {
 		t.Errorf("parked input appears in queue: %v", wait)
 	}

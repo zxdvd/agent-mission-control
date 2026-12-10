@@ -5,7 +5,7 @@ import type { Row } from './shared'
 import { applicabilityLabel, observedApplicability, artifactRef, platformName, DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
 import type { Artifact, Verification } from './delivery-ui'
 import { isMergeWait, mergeFollowupPending, Pagination, queueLabels, requestID, RunTag, runDuration, runRole, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
-import { executionReportLabel, managedWorkLabel, retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
+import { executionReportLabel, managedWorkLabel, noPendingQuestion, recordedWaitCondition, retainedInputLabel, unknownWaitCondition, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
 import { workBackgroundPreview, workPreviewLine, workPreviewText } from './overview-results'
 import { RichText, safeExternal } from './RichText'
@@ -1001,13 +1001,12 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
   const waitReason = waiting && !attentionID ? work.operational_reason || 'unknown' : ''
   const report = work.progress?.execution_report
   const healthReason = workPreviewText(work.health_reason)
-  const waitNote = waitReason && (
-    (work.health === 'blocked' && healthReason) || workPreviewText(work.continuation_md) ||
-    (['execution_waiting', 'execution_blocked'].includes(report?.kind) && workPreviewText(report.summary)) || ''
-  )
+  const blockedReason = work.health === 'blocked' ? healthReason : ''
+  const previousHandoff = waitReason && waitReason !== 'parked' && !blockedReason && workPreviewText(work.continuation_md)
+  const waitNote = waitReason && (previousHandoff || recordedWaitCondition(blockedReason, report))
   const waitTitle = waitReason === 'parked' ? '暂搁' : waitReason === 'external' ? managedWorkLabel :
     waitReason === 'schedule' ? '等待已安排的接续' : '等待'
-  const waitStatus = waitReason === 'parked' ? retainedInputLabel :
+  const waitStatus = waitReason === 'parked' ? `${noPendingQuestion} · ${retainedInputLabel}` :
     waitReason === 'schedule' && !work.next_due_at ? '已有接续安排' : ''
   const nextSection = <section className="drawer-section work-next">
     <h3>{attentionID ? nextOwner : waiting ? waitTitle : '下一步'}</h3>
@@ -1016,7 +1015,7 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
       <WorkOverviewText key={work.id} value={waitNote} label="等待说明" compact />
     </div>}
     {waitReason && waitReason !== 'schedule' && !waitNote && !nextAction &&
-      <div className="small muted">接续条件未记录</div>}
+      <div className="small muted">{waitReason === 'parked' ? unknownWaitCondition : '接续条件未记录'}</div>}
     {nextAction && <div className="continuation-box">
       {!attentionID && <strong>{nextOwner}</strong>}
       {attentionID ? <TargetLink kind="attention" id={attentionID}>{nextAction}</TargetLink>

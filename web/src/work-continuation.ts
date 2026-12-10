@@ -1,3 +1,5 @@
+import { workPreviewText } from './overview-results'
+
 export type WorkNextStep = {
   kind: 'merged' | 'closed' | 'abandoned'
   artifact_id: string
@@ -14,6 +16,14 @@ export type WorkNextStep = {
 export const workLifecycleLabels = { merged: '已合并', closed: '变更已关闭', abandoned: '变更已放弃' }
 export const workLifecycleSources = { discovery: '来源列表', detail: '产物详情' }
 export const retainedInputLabel = '保留的输入未排队，不会自动执行'
+export const noPendingQuestion = '暂无待你答复的问题'
+export const unknownWaitCondition = '具体等待条件未记录'
+
+export function recordedWaitCondition(blockedReason?: string, report?: ExecutionReport) {
+  return workPreviewText(blockedReason) || ((report?.kind === 'execution_waiting' || report?.kind === 'execution_blocked')
+    ? workPreviewText(report.summary) : '')
+}
+
 export const managedWorkLabel = '有纳管产物'
 
 export function workNextStepText(step: WorkNextStep) {

@@ -7,7 +7,7 @@ import { artifactRef, coverageFor, ReviewNext, DeliveryLabel, deliveryViewOption
 import { useDiscoveryStatus } from './delivery-sources'
 import { safeExternal } from './RichText'
 import type { Artifact, Coverage, DeliveryScope, Option } from './delivery-ui'
-import { executionReportLabel, managedWorkLabel, retainedInputLabel, workDisplayName, workNextStepText } from './work-continuation'
+import { executionReportLabel, managedWorkLabel, noPendingQuestion, recordedWaitCondition, unknownWaitCondition, workDisplayName, workNextStepText } from './work-continuation'
 import { useDeskStream } from './overview-work'
 import { recordLine, workPreviewLine, workPreviewText } from './overview-results'
 import { ResultRow } from './Operations'
@@ -74,7 +74,7 @@ const workLabels: Record<string, [string, string, string]> = {
   schedule: ['已安排巡检', '', 'clock'],
   attention: ['待你决定', 'amber', 'chat'],
   external: [managedWorkLabel, '', 'clock'],
-  parked: [retainedInputLabel, '', 'clock'],
+  parked: [`暂搁 · ${noPendingQuestion}`, '', 'clock'],
   no_followup: ['已记录无需后续', '', 'circle'],
   unarranged: ['待安排', '', 'circle'],
 }
@@ -304,6 +304,10 @@ function ReportLine({ report }: { report?: WorkRow['execution_report'] }) {
   </span>
 }
 
+function parkedCondition(item: WorkRow) {
+  return workPreviewLine(recordedWaitCondition(item.blocked_reason, item.execution_report)) || unknownWaitCondition
+}
+
 function WorkFact({ item }: { item: WorkRow }) {
   const [baseLabel, color, icon] = workLabels[item.reason] ?? workLabels.unarranged
   const label = item.reason === 'unarranged' ? unarrangedStatus(item) : baseLabel
@@ -318,18 +322,22 @@ function WorkFact({ item }: { item: WorkRow }) {
     schedule: item.next_due_at ? timeText(item.next_due_at) + ' · 计划接续' : '已记录接续安排',
     unarranged: '',
   }
+  const parked = item.reason === 'parked'
   const progress = workPreviewLine(item.progress)
-  const action = workPreviewLine(item.attention_question) || (item.next_step ? workNextStepText(item.next_step) : '')
+  const action = workPreviewLine(item.attention_question) || (!parked && item.next_step ? workNextStepText(item.next_step) : '')
   const background = workPreviewLine(item.continuation)
   const statusDetail = statusDetails[item.reason]
+  const waitCondition = parked ? parkedCondition(item) : ''
+  const reportSummary = workPreviewLine(item.execution_report?.summary)
   return <>
     <span className={'home-work-status ' + color}><Icon name={icon} size="sm" />{label}</span>
     <span className="home-work-next">
+      {waitCondition && waitCondition !== reportSummary && <span className="desk-next">{waitCondition}</span>}
       <ReportLine report={item.execution_report} />
-      {progress && <span className="desk-progress">{progress}</span>}
+      {progress && (!parked || (![background, reportSummary, waitCondition].includes(progress))) && <span className="desk-progress">{progress}</span>}
       {action && action !== progress && <span className="desk-next">下一步 · {action}</span>}
       {!action && statusDetail && statusDetail !== progress && <span className="desk-next">{statusDetail}</span>}
-      {background && background !== progress && background !== action && background !== statusDetail && <span className="desk-next">{background}</span>}
+      {!parked && background && background !== progress && background !== action && background !== statusDetail && <span className="desk-next">{background}</span>}
     </span>
   </>
 }
@@ -392,7 +400,7 @@ function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; 
           <button type="button" className="home-work-row" data-work-id={row.id} aria-current={overviewWorkID === row.id || undefined} onClick={() => open('work', row.id)}>
             <span className="home-work-title"><span className="home-primary">{workDisplayName(recordLine(row.title), '工作事项')}</span>
               {row.mission_title && <span className="home-sub">{row.mission_title}</span>}</span>
-            <WorkFact item={{ ...row, ...desk?.resume?.find(item => item.id === row.id), reason: row.reason }} /><Icon name="chevron" size="sm" />
+            <WorkFact item={row.reason === 'parked' ? row : { ...row, ...desk?.resume?.find(item => item.id === row.id), reason: row.reason }} /><Icon name="chevron" size="sm" />
           </button>
         </Fragment>)}
       </> : page && <div className="home-quiet">{current === 'all' ? '暂无当前工作' : '没有匹配的开放工作'}</div>}
@@ -402,7 +410,9 @@ function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; 
     {showWaiting && !waiting.error && Boolean(waiting.data?.items.length) && <HomeSection title="等待中的工作"
       action={<button type="button" className="link" onClick={() => filter('waiting')}>全部等待 <Icon name="chevron" size="sm" /></button>}>
       {waiting.data?.items.map(row => <button type="button" className="home-preview-row" key={row.id} onClick={() => open('work', row.id)}>
-        <span>{recordLine(row.title) || '工作事项'}</span><span className="small muted">{workLabels[row.reason]?.[0]}</span><Icon name="chevron" size="sm" />
+        <span><span>{recordLine(row.title) || '工作事项'}</span>
+          {row.reason === 'parked' && <span className="home-sub">{parkedCondition(row)}</span>}
+        </span><span className="small muted">{workLabels[row.reason]?.[0]}</span><Icon name="chevron" size="sm" />
       </button>)}
     </HomeSection>}
   </div>

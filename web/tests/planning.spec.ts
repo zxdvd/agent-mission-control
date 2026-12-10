@@ -723,7 +723,7 @@ test('Work opens on its latest recorded conclusion even without an artifact', as
   const condition = '等独立环境提供本批验证记录。'
   const work = await create(request, '/work', {
     title: '样本查询核对', outcome: '定位耗时操作', context_md: '按指定版本核对日志和测试环境。'.repeat(14),
-    continuation_md: condition,
+    health: 'blocked', health_reason: condition, continuation_md: '保留早先的采样步骤。',
   })
   const update = (kind: string, summary: string, evidence_refs: string[] = []) => create(request, '/updates', {
     target_type: 'work', target_id: work.id, kind, summary, evidence_refs,

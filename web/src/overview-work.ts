@@ -18,6 +18,7 @@ export type WorkRow = {
   last_run?: string
   foreign_run?: boolean
   run_error?: string
+  blocked_reason?: string
   attention_question?: string
   next_step?: WorkNextStep
 }

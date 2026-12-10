@@ -257,6 +257,7 @@ for (const running of [false, true]) {
     await expect(main.getByText('跨日样本全部通过。', { exact: true })).toBeInViewport({ ratio: 1 })
     if (!running) {
       await expect(main.getByText('等待样表回签', { exact: true })).toBeInViewport({ ratio: 1 })
+      await expect(main.getByRole('button', { name: /等待样表回签/ })).toContainText('具体等待条件未记录')
       await expect(main.getByText('等待下次校对', { exact: true })).toHaveCount(0)
       await expect(work.getByRole('button')).toHaveCount(0)
     }
@@ -343,12 +344,14 @@ test('waiting Work explains its condition without inventing an owner or an arran
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.json()
   }
-  const condition = '取得独立计数后再核对这一批。'
+  const condition = '等待有读取权限的执行方核对环境记录。'
   const background = '上一轮只比较了缓存样本。'.repeat(20)
-  const continuation = condition + '\n\n' + background + ' Run R_0123456789abcdef'
-  const parked = await create('work', { title: '暂搁的样单核对', continuation_md: continuation })
+  const continuation = background + ' Run R_0123456789abcdef'
+  const parked = await create('work', { title: '暂搁的环境核对', continuation_md: continuation })
   await create('updates', { target_type: 'work', target_id: parked.id, kind: 'progress', summary: continuation })
-  const unknown = await create('work', { title: '未记条件的样单核对' })
+  await create('updates', { target_type: 'work', target_id: parked.id, kind: 'execution_waiting', actor: '独立核对组', summary: condition })
+  const unknown = await create('work', { title: '等待代表样本的核对', continuation_md: '旧交接：先前样本不足。'.repeat(20) })
+  const environment = await create('work', { title: '历史环境核对', continuation_md: '原交接提到有权限的同事可核对样本。'.repeat(15) })
   const decision = await create('work', { title: '需要确认的样单核对' })
   const question = await create('attentions', { target_type: 'work', target_id: decision.id, question: '要核对哪个样单？' })
   const external = await create('work', { title: '等待产物回执的样单核对' })
@@ -358,11 +361,14 @@ test('waiting Work explains its condition without inventing an owner or an arran
   })
 
   // Use real Work records and Attention, with the desk and detail classifiers set
-  // to the parked shape for these two cards. The browser fixture has no runtime.
-  const samples = [parked, unknown]
+  // to the parked shape for these cards. The browser fixture has no runtime.
+  const samples = [parked, environment, unknown]
+  const rows: Record<string, unknown>[] = []
   for (const work of samples) {
     const response = await request.get('/api/v1/work/' + work.id, { headers })
     const detail = await response.json()
+    rows.push({ id: work.id, title: work.title, state: 'waiting', reason: 'parked', continuation: work.continuation_md,
+      execution_report: detail.progress.execution_report })
     await page.route('**/api/v1/work/' + work.id, route => route.fulfill({
       json: { ...detail, operational: 'waiting', operational_reason: 'parked' },
     }))
@@ -371,9 +377,7 @@ test('waiting Work explains its condition without inventing an owner or an arran
   const waiting = await response.json()
   await page.route('**/api/v1/overview/desk?*', route => {
     if (new URL(route.request().url()).searchParams.get('state') !== 'waiting') return route.continue()
-    return route.fulfill({ json: { ...waiting, items: [...waiting.items, ...samples.map(work => ({
-      id: work.id, title: work.title, state: 'waiting', reason: 'parked', continuation: work.continuation_md,
-    }))] } })
+    return route.fulfill({ json: { ...waiting, items: [...waiting.items, ...rows] } })
   })
   await page.setViewportSize({ width: 390, height: 800 })
   await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
@@ -381,18 +385,31 @@ test('waiting Work explains its condition without inventing an owner or an arran
   await page.getByRole('button', { name: /^等待 / }).click()
   const list = page.getByRole('region', { name: '当前工作列表' })
   const row = list.getByRole('button', { name: new RegExp(parked.title) })
-  await expect(row).toContainText('保留的输入未排队，不会自动执行')
+  await expect(row).toContainText('暂无待你答复的问题')
+  await expect(row).toContainText(condition)
+  await expect(row).not.toContainText('上一轮只比较了缓存样本')
   await row.click()
   const detail = page.getByRole('dialog', { name: '工作详情' })
   await expect(detail.getByRole('heading', { name: '暂搁', exact: true })).toBeInViewport()
-  await expect(detail.getByText(condition + '…', { exact: true })).toBeInViewport()
-  await expect(detail.locator('.planning-markdown:visible').filter({ hasText: condition })).toHaveCount(1)
+  await expect(detail.getByText(condition, { exact: true })).toBeInViewport()
+  await expect(detail.getByText(condition, { exact: true })).toHaveCount(1)
+  await expect(detail).toContainText('暂无待你答复的问题')
   await expect(detail).not.toContainText(/需要我处理|计划接续|R_0123456789abcdef/)
-  await detail.getByText('查看完整等待说明', { exact: true }).click()
-  await expect(detail.getByText(background, { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '关闭详情' }).click()
-  await list.getByRole('button', { name: new RegExp(unknown.title) }).click()
-  await expect(detail.getByText('接续条件未记录', { exact: true })).toBeInViewport()
+  const environmentRow = list.getByRole('button', { name: new RegExp(environment.title) })
+  await expect(environmentRow).toContainText('具体等待条件未记录')
+  await expect(environmentRow).not.toContainText('有权限的同事')
+  await environmentRow.click()
+  await expect(detail.getByText('具体等待条件未记录', { exact: true })).toBeInViewport()
+  await page.getByRole('button', { name: '关闭详情' }).click()
+  const sampleRow = list.getByRole('button', { name: new RegExp(unknown.title) })
+  await expect(sampleRow).toContainText('具体等待条件未记录')
+  await expect(sampleRow).not.toContainText('旧交接')
+  await sampleRow.click()
+  await expect(detail.getByText('具体等待条件未记录', { exact: true })).toBeInViewport()
+  await expect(detail).not.toContainText('旧交接')
+  await detail.getByRole('button', { name: '动态与运行' }).click()
+  await expect(detail.getByText(unknown.continuation_md, { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '关闭详情' }).click()
   const managedRow = list.getByRole('button', { name: new RegExp(external.title) })
   await expect(managedRow).toContainText('有纳管产物')
