@@ -204,20 +204,24 @@ test('a recorded external finish and a historical external running record have d
 })
 
 for (const running of [false, true]) {
-  test('overview previews at desktop width with ' + (running ? 'one current Work' : 'zero current Work'), async ({ page }, testInfo) => {
+  test('overview previews at desktop width with ' + (running ? 'one running Work' : 'zero current Work'), async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1996, height: 960 })
     await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
-    const counts = { current: Number(running), running: Number(running), waiting: 3, reconcile: 1, other: 35, no_followup: 2 }
+    const counts = { current: running ? 2 : 0, running: Number(running), waiting: running ? 4 : 3, reconcile: 1, other: 35, no_followup: 2 }
     const saved = ['整理导出示例', '记录下月归档需求', '保存字段命名讨论'].map((title, i) => ({
       title, id: 'W_saved' + i, reason: 'unarranged', state: 'other',
     }))
     const waiting = ['等待样表回签', '等待译文复核', '等待下次校对'].map((title, i) => ({
       title, id: 'W_wait' + i, reason: 'parked', state: 'waiting',
+      blocked_reason: i === 1 ? '等独立复核组回签译文。' : '',
     }))
-    const current = running ? [{ title: '核对新版导出格式', id: 'W_current', reason: 'run', state: 'running', band: 'running' }] : []
+    const scheduled = { title: '已安排的回看', id: 'W_scheduled', reason: 'schedule', state: 'waiting', band: 'scheduled' }
+    const current = running ? [{ title: '核对新版导出格式', id: 'W_current', reason: 'run', state: 'running', band: 'running' }, scheduled] : []
     await page.route('**/api/v1/overview/desk*', route => {
       const q = new URL(route.request().url()).searchParams
-      return route.fulfill({ json: { items: q.get('state') === 'waiting' ? waiting.slice(0, Number(q.get('limit'))) : current,
+      const offset = Number(q.get('offset'))
+      const waits = running ? [scheduled, ...waiting] : waiting
+      return route.fulfill({ json: { items: q.get('state') === 'waiting' ? waits.slice(offset, offset + Number(q.get('limit'))) : current,
         counts, order_version: '1', saved, resume: [], focus: [], focus_count: 0, attention_count: 0, operations: {} } })
     })
     await page.route('**/api/v1/attentions?*', route => route.fulfill({ json: { items: [] } }))
@@ -249,18 +253,18 @@ for (const running of [false, true]) {
       const active = work.getByRole('button', { name: /核对新版导出格式/ })
       await expect(active).toBeInViewport({ ratio: 1 })
       expect((await active.boundingBox())!.y).toBeLessThan(480)
+      await expect(main.getByText('已安排的回看', { exact: true })).toHaveCount(1)
     } else {
       await expect(work.getByText('暂无当前工作')).toBeVisible()
     }
     await expect(main.getByText('核对导出字段顺序', { exact: true })).toBeInViewport({ ratio: 1 })
     await expect(main.getByText('修复跨月汇总', { exact: true })).toBeInViewport({ ratio: 1 })
     await expect(main.getByText('跨日样本全部通过。', { exact: true })).toBeInViewport({ ratio: 1 })
-    if (!running) {
-      await expect(main.getByText('等待样表回签', { exact: true })).toBeInViewport({ ratio: 1 })
-      await expect(main.getByRole('button', { name: /等待样表回签/ })).toContainText('具体等待条件未记录')
-      await expect(main.getByText('等待下次校对', { exact: true })).toHaveCount(0)
-      await expect(work.getByRole('button')).toHaveCount(0)
-    }
+    await expect(main.getByText('等待样表回签', { exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(main.getByRole('button', { name: /等待样表回签/ })).toContainText('具体等待条件未记录')
+    await expect(main.getByRole('button', { name: /等待译文复核/ })).toContainText('等独立复核组回签译文。')
+    await expect(main.getByText('等待下次校对', { exact: true })).toHaveCount(0)
+    if (!running) await expect(work.getByRole('button')).toHaveCount(0)
     await expect(main).not.toContainText('R_0123456789abcdef')
     const screenshot = testInfo.outputPath('overview.png')
     await page.screenshot({ path: screenshot })

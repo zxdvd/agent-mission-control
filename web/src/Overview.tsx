@@ -382,9 +382,12 @@ function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; 
   const { open, overviewWorkID } = useApp()
   const { page, error, retry, viewport, sentinel } = useDeskStream(current)
   const counts = page?.counts
-  const showWaiting = current === 'all' && counts?.current === 0 && counts.waiting > 0
-  const waitingPath = '/overview/desk?state=waiting&limit=2'
+  // Current and waiting use the same order with current bands first.
+  const shownWaiting = page?.items.filter(row => row.state === 'waiting').length ?? 0
+  const showWaiting = current === 'all' && (counts?.waiting ?? 0) > shownWaiting
+  const waitingPath = '/overview/desk?state=waiting&limit=2&offset=' + shownWaiting
   const waiting = useData(waitingPath, signal => api<Page<WorkRow>>(waitingPath, { signal }), showWaiting)
+  const waitingRows = waiting.data?.items.filter(row => !page?.items.some(shown => shown.id === row.id)) ?? []
   return <div className="home-data-panel" aria-labelledby="overview-work-tab">
     <h2 className="overview-continue" id="overview-work-tab">当前工作</h2>
     <div className="home-list-controls" aria-label="开放工作事项">
@@ -407,9 +410,9 @@ function WorkDesk({ current, filter, desk }: { desk?: Desk; current: WorkState; 
       {error ? <LoadNote loading={false} error={error} reload={retry} /> : !page && <LoadNote loading error="" reload={retry} />}
       {page?.next_offset && !error ? <div ref={sentinel} className="home-work-sentinel" aria-hidden="true" /> : null}
     </div>
-    {showWaiting && !waiting.error && Boolean(waiting.data?.items.length) && <HomeSection title="等待中的工作"
+    {showWaiting && !waiting.error && waitingRows.length > 0 && <HomeSection title="等待中的工作"
       action={<button type="button" className="link" onClick={() => filter('waiting')}>全部等待 <Icon name="chevron" size="sm" /></button>}>
-      {waiting.data?.items.map(row => <button type="button" className="home-preview-row" key={row.id} onClick={() => open('work', row.id)}>
+      {waitingRows.map(row => <button type="button" className="home-preview-row" key={row.id} onClick={() => open('work', row.id)}>
         <span><span>{recordLine(row.title) || '工作事项'}</span>
           {row.reason === 'parked' && <span className="home-sub">{parkedCondition(row)}</span>}
         </span><span className="small muted">{workLabels[row.reason]?.[0]}</span><Icon name="chevron" size="sm" />
