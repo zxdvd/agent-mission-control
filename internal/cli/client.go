@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -90,6 +92,31 @@ func (c client) request(ctx context.Context, method, path string, query url.Valu
 	httpClient := http.Client{
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	// Keep execution receipts in the calling process across a short service restart.
+	// Retry only the TCP dial: once connected, the server may have committed the write.
+	if c.execution != "" && method == http.MethodPost && (path == "/updates" || path == "/checkpoint") {
+		if base, ok := http.DefaultTransport.(*http.Transport); ok && base.DialContext != nil {
+			transport := base.Clone()
+			deadline := time.Now().Add(httpClient.Timeout)
+			transport.DialContext = func(dialCtx context.Context, network, address string) (net.Conn, error) {
+				for {
+					conn, err := base.DialContext(dialCtx, network, address)
+					if !errors.Is(err, syscall.ECONNREFUSED) || time.Until(deadline) <= time.Second {
+						return conn, err
+					}
+					select {
+					case <-dialCtx.Done():
+						return nil, dialCtx.Err()
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(time.Second):
+					}
+				}
+			}
+			httpClient.Transport = transport
+			defer transport.CloseIdleConnections()
+		}
 	}
 	res, err := httpClient.Do(req)
 	if err != nil {

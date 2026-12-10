@@ -1,11 +1,15 @@
 package cli_test
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 )
@@ -41,5 +45,40 @@ func TestExecutionCLIReportsScopedSocketDenial(t *testing.T) {
 		if code != 1 || !strings.Contains(stdout, `"code":"connection_failed"`) || stderr != "" {
 			t.Fatalf("unrelated request %v received an execution diagnostic, exit=%d stdout=%q stderr=%q", args, code, stdout, stderr)
 		}
+	}
+}
+
+func TestExecutionReceiptOnlyRetriesARefusedDial(t *testing.T) {
+	// First dial cannot have sent bytes. After accepting the POST the server
+	// closes the connection without replying, so its outcome is unknown.
+	var received atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close()
+	}))
+	defer server.Close()
+	previous := http.DefaultTransport
+	transport := previous.(*http.Transport).Clone()
+	dial := transport.DialContext
+	var dials atomic.Int32
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+		}
+		return dial(ctx, network, address)
+	}
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	t.Setenv("PMC_EXECUTION_CONTEXT", strings.Repeat("f", 64))
+	t.Setenv("PMC_SERVER", server.URL)
+	code, _, _ := invoke(t, "", "update", "add", "--target-type", "work", "--target-id", "W_sample", "--kind", "progress", "--summary", "Measured", "--json")
+	if code != 1 || dials.Load() != 2 || received.Load() != 1 {
+		t.Fatalf("exit=%d, dials=%d, delivered=%d; expected one attempted write with unknown outcome", code, dials.Load(), received.Load())
 	}
 }
