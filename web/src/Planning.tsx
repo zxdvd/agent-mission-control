@@ -5,7 +5,7 @@ import type { Row } from './shared'
 import { applicabilityLabel, observedApplicability, artifactRef, platformName, DeliveryLabel, Freshness, ReviewNext, deploymentVerdicts, verificationVerdicts, optionLabel } from './delivery-ui'
 import type { Artifact, Verification } from './delivery-ui'
 import { isMergeWait, mergeFollowupPending, Pagination, queueLabels, requestID, RunTag, runDuration, runRole, runTitle, scheduleTitle, useList, whenDue } from './operations-ui'
-import { executionReportLabel, retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
+import { executionReportLabel, managedWorkLabel, retainedInputLabel, workDisplayName, workLifecycleLabels, workLifecycleSources, workNextStepText } from './work-continuation'
 import type { WorkNextStep } from './work-continuation'
 import { workBackgroundPreview, workPreviewLine, workPreviewText } from './overview-results'
 import { RichText, safeExternal } from './RichText'
@@ -899,7 +899,7 @@ function WorkContinuationLinks({ work, evidenceArtifactID }: { work: Row; eviden
           return [workDisplayName(scheduleTitle(schedule), '查看安排'), link && workDisplayName(link.title, '')].filter(Boolean).join(' · ')
         }} />
       <ContinuationLinks path={endpoint('/artifacts', { primary_followup_work_id: work.id, management_mode: 'managed', limit: '4' })}
-        kind="artifact" label="事件接续" icon="git" exclude={evidenceArtifactID} title={artifact => `${workDisplayName(artifact.title, '查看产物')} · 事件接续`} />
+        kind="artifact" label="纳管产物" icon="git" exclude={evidenceArtifactID} title={artifact => `${workDisplayName(artifact.title, '查看产物')} · 纳管产物`} />
     </>}
     <ContinuationLinks path={endpoint('/attentions', { target_type: 'work', target_id: work.id, state: 'open', limit: '4' })}
       kind="attention" label="待决定事项" icon="alert" exclude={work.progress?.attention_id} title={attention => `待决定 · ${workPreviewText(attention.question) || '查看事项'}`} />
@@ -1005,17 +1005,17 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
     (work.health === 'blocked' && healthReason) || workPreviewText(work.continuation_md) ||
     (['execution_waiting', 'execution_blocked'].includes(report?.kind) && workPreviewText(report.summary)) || ''
   )
-  const waitTitle = waitReason === 'parked' ? '暂搁' : waitReason === 'external' ? '等待外部事件' :
+  const waitTitle = waitReason === 'parked' ? '暂搁' : waitReason === 'external' ? managedWorkLabel :
     waitReason === 'schedule' ? '等待已安排的接续' : '等待'
   const waitStatus = waitReason === 'parked' ? retainedInputLabel :
-    waitReason === 'external' ? '已绑定产物事件接续' : waitReason === 'schedule' && !work.next_due_at ? '已有接续安排' : ''
+    waitReason === 'schedule' && !work.next_due_at ? '已有接续安排' : ''
   const nextSection = <section className="drawer-section work-next">
     <h3>{attentionID ? nextOwner : waiting ? waitTitle : '下一步'}</h3>
     {waitStatus && <div className="small muted">{waitStatus}</div>}
     {waitNote && waitNote !== nextAction && waitNote !== conclusionText && <div className="continuation-box">
       <WorkOverviewText key={work.id} value={waitNote} label="等待说明" compact />
     </div>}
-    {waitReason && waitReason !== 'schedule' && waitReason !== 'external' && !waitNote && !nextAction &&
+    {waitReason && waitReason !== 'schedule' && !waitNote && !nextAction &&
       <div className="small muted">接续条件未记录</div>}
     {nextAction && <div className="continuation-box">
       {!attentionID && <strong>{nextOwner}</strong>}

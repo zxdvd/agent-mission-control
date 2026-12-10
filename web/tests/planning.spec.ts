@@ -172,7 +172,7 @@ test('Work continuation links open only active records from the top of the drawe
   await create(request, `/schedules/${paused.id}/pause`, {})
   const binding = { management_mode: 'managed', primary_followup_kind: 'work', primary_followup_ref: work.id }
   const artifact = await create(request, '/artifacts', {
-    ...binding, title: '绑定事件接续的产物', uri: 'https://fixture.invalid/work-continuation/managed',
+    ...binding, title: '持续跟进的样本产物', uri: 'https://fixture.invalid/work-continuation/managed',
   })
   await create(request, '/artifacts', {
     ...binding, hidden: true, title: '已隐藏的跟进产物', uri: 'https://fixture.invalid/work-continuation/hidden',
@@ -190,7 +190,7 @@ test('Work continuation links open only active records from the top of the drawe
 
   await connect(page, '#/work/work/' + work.id)
   const drawer = page.getByRole('dialog', { name: '工作详情' })
-  const continuation = drawer.locator('section').filter({ has: page.getByRole('heading', { name: '下一步' }) })
+  const continuation = drawer.locator('section').filter({ has: page.getByRole('heading', { name: '需要我处理', exact: true }) })
   const records = [
     { title: run.prompt, kind: 'run', id: run.id, dialog: '执行详情' },
     { title: schedule.prompt, kind: 'schedule', id: schedule.id, dialog: '定时安排详情' },

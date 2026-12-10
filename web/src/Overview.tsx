@@ -7,7 +7,7 @@ import { artifactRef, coverageFor, ReviewNext, DeliveryLabel, deliveryViewOption
 import { useDiscoveryStatus } from './delivery-sources'
 import { safeExternal } from './RichText'
 import type { Artifact, Coverage, DeliveryScope, Option } from './delivery-ui'
-import { executionReportLabel, retainedInputLabel, workDisplayName, workNextStepText } from './work-continuation'
+import { executionReportLabel, managedWorkLabel, retainedInputLabel, workDisplayName, workNextStepText } from './work-continuation'
 import { useDeskStream } from './overview-work'
 import { recordLine, workPreviewLine, workPreviewText } from './overview-results'
 import { ResultRow } from './Operations'
@@ -73,7 +73,7 @@ const workLabels: Record<string, [string, string, string]> = {
   pending: ['待执行', 'amber', 'clock'],
   schedule: ['已安排巡检', '', 'clock'],
   attention: ['待你决定', 'amber', 'chat'],
-  external: ['等待外部事件', '', 'clock'],
+  external: [managedWorkLabel, '', 'clock'],
   parked: [retainedInputLabel, '', 'clock'],
   no_followup: ['已记录无需后续', '', 'circle'],
   unarranged: ['待安排', '', 'circle'],
@@ -316,7 +316,6 @@ function WorkFact({ item }: { item: WorkRow }) {
       ? '待执行环境 · 请求已保留' : '执行请求已保留',
     pending: '已保留待处理输入',
     schedule: item.next_due_at ? timeText(item.next_due_at) + ' · 计划接续' : '已记录接续安排',
-    external: '已绑定产物事件接续',
     unarranged: '',
   }
   const progress = workPreviewLine(item.progress)

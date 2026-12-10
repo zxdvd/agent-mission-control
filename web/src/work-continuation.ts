@@ -14,6 +14,7 @@ export type WorkNextStep = {
 export const workLifecycleLabels = { merged: '已合并', closed: '变更已关闭', abandoned: '变更已放弃' }
 export const workLifecycleSources = { discovery: '来源列表', detail: '产物详情' }
 export const retainedInputLabel = '保留的输入未排队，不会自动执行'
+export const managedWorkLabel = '有纳管产物'
 
 export function workNextStepText(step: WorkNextStep) {
   if (step.merged && !(step.open || step.closed || step.unknown)) return '关联代码已合并 · 核对后续安排'
