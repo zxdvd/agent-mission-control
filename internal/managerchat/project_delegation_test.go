@@ -629,6 +629,24 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			if origin["work_id"] != work || origin["run_id"] != resumed || origin["summary"] != result || origin["update_id"] != finding["id"] || len(runs()) != wantRuns {
 				t.Fatalf("origin receipt %v, runs %v", origin, runs())
 			}
+			if scenario == "new delivery" {
+				for _, run := range runs() {
+					r := run.(map[string]any)
+					if r["role"] != "manager" {
+						t.Fatalf("the project owner started a separate Worker: %v", r)
+					}
+					prompt, err := os.ReadFile(filepath.Join(root, "prompt-"+strings.ToLower(r["id"].(string))))
+					if err != nil {
+						t.Fatal(err)
+					}
+					instructions := string(prompt)
+					direct := strings.Index(instructions, "Carry out the next useful authorized action directly")
+					explicitWorker := strings.Index(instructions, "When the user explicitly requests a separate PMC Worker")
+					if direct < 0 || explicitWorker <= direct || strings.Contains(instructions, "Delegate within this project with --return-to-manager") {
+						t.Fatalf("native owner prompt does not prioritize direct action over explicit Worker dispatch: %s", instructions)
+					}
+				}
+			}
 		})
 	}
 }

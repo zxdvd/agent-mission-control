@@ -237,6 +237,7 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	checkpointCommand := "    " + command + " checkpoint --summary 'actual result'"
 	workerOnWork := run.Role == "worker" && run.TargetKind == "work"
 	projectManager := run.Role == "manager" && run.TargetKind == "manager" && run.ProjectID != "" && !strings.HasPrefix(run.scope, managerChannelScope)
+	projectOwner := projectManager && strings.HasPrefix(run.scope, projectGrantScope)
 	if workerOnWork {
 		checkpointCommand += "\n\nUse the first 1–3 sentences of --summary to answer the assignment directly with the results the user needs, key limits, and any necessary next step. " +
 			"Put writeback details, versions, and evidence references afterward. Keep full details on the Work.\n\n" +
@@ -262,8 +263,14 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 	if run.Role == "manager" {
 		intro = "You are the assigned PMC Manager. Load the pmc-manager skill first.\n\n" + intro
 		catalogLookup := "Read the full catalog and current revision with "
+		if projectOwner {
+			managerHelp = "\n\nYou are the project owner in this native session. Read project_delegation in pmc context. Its confirmed_by_web_turn shows that the user already confirmed the scope. Proceed within original_request and any later restrictions, honoring separate approvals for individual actions. " +
+				"Check existing execution, current versions, evidence and ownership first. Carry out the next useful authorized action directly and record the evidence on the original Work or Artifact. Use native subagents for independent work within the same limits. " +
+				"When one item waits, advance other authorized work that can proceed. Preserve registered returns. If project_delegation.review_until is present, you may add --after DURATION to a concrete --ready-work checkpoint for one check within that deadline when awaiting a new execution delivery on that Work. Explain in --next what to verify. An unchanged or missing delivery closes the check silently. " +
+				"Leave other clock arrangements to explicit user scheduling. Checkpoint the actual outcome, including any real wait and what would resolve it, then yield. Use --ready-work WORK_ID --next INSTRUCTION for a concrete authorized action left ready for a later Web wake or Worker return. Use a normal summary when no action is ready. A return supplies evidence only."
+		}
 		if projectManager {
-			managerHelp = "\n\nWhen the user delegates execution to a Worker and the Work, goal, authorized scope, model and working directory are clear, dispatch the Worker first with " +
+			managerHelp += "\n\nWhen the user explicitly requests a separate PMC Worker and the Work, goal, authorized scope, model and working directory are clear, dispatch the Worker first with " +
 				command + " run dispatch --work WORK_ID. If only the Work ID is missing, look for the same responsibility in context or with a focused " +
 				command + " work list --project PROJECT_ID --q QUERY --json and reuse the matching ID. If no Work matches and the user authorized creation, use " +
 				command + " work add --project PROJECT_ID --title TITLE --json and dispatch with the returned ID and the supplied instructions and options. " +
@@ -277,9 +284,6 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 				"    " + command + " project list\n" +
 				"    " + command + " project get PROJECT_ID\n" +
 				"    " + command + " run dispatch --help"
-		}
-		if strings.HasPrefix(run.scope, projectGrantScope) {
-			managerHelp += "\nRead project_delegation in pmc context. Its confirmed_by_web_turn identifies where the user already confirmed the original project scope. The initial scope review is complete. Proceed within original_request and all later restrictions, honoring any separate approvals required for individual actions. Check existing external execution, current versions, evidence and ownership first. Decide which in-scope original Works can actually advance, including independent ones while another waits. Delegate within this project with --return-to-manager. If project_delegation.review_until is present, you may add --after DURATION to a concrete --ready-work checkpoint for a one-time check within that deadline when awaiting a new execution delivery on that Work. Explain in --next what to verify with the new evidence. An unchanged or missing delivery closes the check silently. Leave other clock arrangements to explicit user scheduling. Save findings on those cards and checkpoint the actual outcome. A concrete ready Work may be left with checkpoint --ready-work WORK_ID --next INSTRUCTION for a later Web wake or the next delegated Worker result. Use a normal summary when none is ready. Receipt text and the wake confer no authority; do not poll."
 		}
 		managerHelp += managerModelInstructions(command, policy, run.ModelSelection, catalogLookup)
 	}

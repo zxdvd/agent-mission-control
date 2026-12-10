@@ -191,9 +191,8 @@ func enqueueManagerResult(ctx context.Context, tx *sql.Tx, result managerResult,
 		d.Prompt = fmt.Sprintf("Worker Run %s (attempt %d) ended unsuccessfully while assigned input %s on Work %s. Review the failure receipt and decide the next step within the original assignment.", result.Child, result.ChildAttempt, result.Input, result.Work)
 	}
 	if result.GrantRevision != 0 {
-		d.Prompt = fmt.Sprintf("Read project_delegation in your current PMC context and verify the result for Work %s on Run %s. Record its outcome or outstanding dependency on that Work. "+
-			"Before yielding, check what else can advance within the original grant and current restrictions. If the next actionable Work is unclear, use work list --project %s --status open --json with the PMC CLI to find existing project work. "+
-			"Check ownership, evidence and existing arrangements. Carry out independent authorized work now, delegating when useful. If only waits remain, checkpoint what is missing, who can supply it and the return condition, then yield. The receipt grants no new authority.", result.Work, result.Child, shellQuote(result.Project))
+		d.Prompt += fmt.Sprintf("\nRead project_delegation in PMC context. Verify the receipt and check the current ownership, evidence and arrangements on the original Work. Carry out any useful next action yourself within the original grant and current restrictions. Record the outcome or outstanding dependency on that Work. "+
+			"While it waits, advance independent authorized work. If the next actionable Work is unclear, use work list --project %s --status open --json with the PMC CLI to find existing project work. If only waits remain, checkpoint what is missing, who can supply it and the return condition, then yield.", shellQuote(result.Project))
 	}
 	event, created, err := insertEvent(ctx, tx, key, managerResultInput, "", marshal(result), true, now)
 	if err != nil || !created {
