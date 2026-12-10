@@ -335,3 +335,72 @@ test('assigned reviews and recorded artifact conclusions have distinct places on
   await expect(page.getByRole('button', { name: /0 指派给我评审/ })).toBeVisible()
   await expect(needsYou).toHaveCount(0)
 })
+
+test('waiting Work explains its condition without inventing an owner or an arrangement', async ({ page, request }) => {
+  const headers = { Authorization: 'Bearer browser-test-token' }
+  async function create(path: string, data: object) {
+    const response = await request.post('/api/v1/' + path, { headers, data })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    return response.json()
+  }
+  const condition = '取得独立计数后再核对这一批。'
+  const background = '上一轮只比较了缓存样本。'.repeat(20)
+  const continuation = condition + '\n\n' + background + ' Run R_0123456789abcdef'
+  const parked = await create('work', { title: '暂搁的样单核对', continuation_md: continuation })
+  await create('updates', { target_type: 'work', target_id: parked.id, kind: 'progress', summary: continuation })
+  const unknown = await create('work', { title: '未记条件的样单核对' })
+  const decision = await create('work', { title: '需要确认的样单核对' })
+  const question = await create('attentions', { target_type: 'work', target_id: decision.id, question: '要核对哪个样单？' })
+  const external = await create('work', { title: '等待产物回执的样单核对' })
+  const artifact = await create('artifacts', {
+    title: '样单审核回执', uri: 'https://example.invalid/sample-review',
+    management_mode: 'managed', primary_followup_kind: 'work', primary_followup_ref: external.id,
+  })
+
+  // Use real Work records and Attention, with the desk and detail classifiers set
+  // to the parked shape for these two cards. The browser fixture has no runtime.
+  const samples = [parked, unknown]
+  for (const work of samples) {
+    const response = await request.get('/api/v1/work/' + work.id, { headers })
+    const detail = await response.json()
+    await page.route('**/api/v1/work/' + work.id, route => route.fulfill({
+      json: { ...detail, operational: 'waiting', operational_reason: 'parked' },
+    }))
+  }
+  const response = await request.get('/api/v1/overview/desk?state=waiting', { headers })
+  const waiting = await response.json()
+  await page.route('**/api/v1/overview/desk?*', route => {
+    if (new URL(route.request().url()).searchParams.get('state') !== 'waiting') return route.continue()
+    return route.fulfill({ json: { ...waiting, items: [...waiting.items, ...samples.map(work => ({
+      id: work.id, title: work.title, state: 'waiting', reason: 'parked', continuation: work.continuation_md,
+    }))] } })
+  })
+  await page.setViewportSize({ width: 390, height: 800 })
+  await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
+  await page.goto('/#/overview')
+  await page.getByRole('button', { name: /^等待 / }).click()
+  const list = page.getByRole('region', { name: '当前工作列表' })
+  const row = list.getByRole('button', { name: new RegExp(parked.title) })
+  await expect(row).toContainText('保留的输入未排队，不会自动执行')
+  await row.click()
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  await expect(detail.getByRole('heading', { name: '暂搁', exact: true })).toBeInViewport()
+  await expect(detail.getByText(condition + '…', { exact: true })).toBeInViewport()
+  await expect(detail.locator('.planning-markdown:visible').filter({ hasText: condition })).toHaveCount(1)
+  await expect(detail).not.toContainText(/需要我处理|计划接续|R_0123456789abcdef/)
+  await detail.getByText('查看完整等待说明', { exact: true }).click()
+  await expect(detail.getByText(background, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '关闭详情' }).click()
+  await list.getByRole('button', { name: new RegExp(unknown.title) }).click()
+  await expect(detail.getByText('接续条件未记录', { exact: true })).toBeInViewport()
+  await page.getByRole('button', { name: '关闭详情' }).click()
+  await list.getByRole('button', { name: new RegExp(external.title) }).click()
+  await expect(detail.getByRole('heading', { name: '等待外部事件' })).toBeInViewport()
+  await expect(detail.getByRole('button', { name: artifact.title + ' · 事件接续' })).toBeVisible()
+  await expect(detail.getByText('需要我处理', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '关闭详情' }).click()
+  await list.getByRole('button', { name: new RegExp(decision.title) }).click()
+  await expect(detail.getByRole('heading', { name: '需要我处理' })).toBeInViewport()
+  await detail.getByRole('button', { name: question.question }).click()
+  await expect(page.getByLabel('你的回复')).toBeVisible()
+})

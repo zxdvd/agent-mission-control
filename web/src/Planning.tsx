@@ -918,7 +918,7 @@ function StageRecord({ fact: f, nextID, showTarget = true, preview = false }: { 
   </div>
 }
 
-function WorkProgressFacts({ work, history = false }: { work: Row; history?: boolean }) {
+function WorkProgressFacts({ work, history = false, shownSummary }: { work: Row; history?: boolean; shownSummary?: string }) {
   const latest: Row[] = work.progress?.latest ?? []
   const sources: Record<string, string> = { attention: '已答复', run: 'Agent 交接', update: '进展记录' }
   const report = history ? undefined : work.progress?.execution_report
@@ -927,11 +927,11 @@ function WorkProgressFacts({ work, history = false }: { work: Row; history?: boo
   const progressTitle = facts[0]?.kind === 'run' ? '已记录的进展' : '当前进展'
   return <Section title={history ? '最近答复' : progressTitle}>
     {report && <div className="panel-row work-latest-result">
-      <RichText value={workPreviewText(report.summary)} linkURLs />
+      {workPreviewText(report.summary) !== shownSummary && <RichText value={workPreviewText(report.summary)} linkURLs />}
       <TargetLink kind="update" id={report.id}>{executionReportLabel(report)} · {displayDate(report.recorded_at, true)}</TargetLink>
     </div>}
     {facts.map(f => <div className={history ? 'panel-row' : 'panel-row work-latest-result'} key={f.id}>
-      <RichText value={history ? f.summary : workPreviewText(f.summary)} linkURLs />
+      {workPreviewText(f.summary) !== shownSummary && <RichText value={history ? f.summary : workPreviewText(f.summary)} linkURLs />}
       <TargetLink kind={f.kind} id={f.id}>{f.source === 'pmc-readonly' ? 'PMC 只读核对' : sources[f.kind]} · {displayDate(f.recorded_at, true)}</TargetLink>
     </div>)}
   </Section>
@@ -983,10 +983,41 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
   const stages: Row[] = work.progress?.stages ?? []
   const stagePreview = stages.filter(f => f.kind !== 'deployment' || f.verdict !== 'unconfirmed').slice(0, 2)
   const otherStages = stages.filter((f: Row) => f.target !== work.id && !linkedIDs.has(f.target))
+  const attentionID = work.progress?.attention_id
   const owner = work.progress?.next_owner
   const nextOwner = owner === 'human' ? '需要我处理' : owner === 'agent' ? 'Agent 下一步' : workDisplayName(owner === 'unknown' ? '' : owner, '已记录的安排')
   const nextAction = workPreviewText(work.progress?.next_action) ||
-    (work.progress?.attention_id || work.progress?.next_evidence_id ? '查看待处理事项' : '')
+    (attentionID || work.progress?.next_evidence_id ? '查看待处理事项' : '')
+  const waiting = work.status === 'open' && work.operational === 'waiting'
+  const waitReason = waiting && !attentionID ? work.operational_reason || 'unknown' : ''
+  const report = work.progress?.execution_report
+  const healthReason = workPreviewText(work.health_reason)
+  const waitNote = waitReason && (
+    (work.health === 'blocked' && healthReason) || workPreviewText(work.continuation_md) ||
+    (['execution_waiting', 'execution_blocked'].includes(report?.kind) && workPreviewText(report.summary)) || ''
+  )
+  const waitTitle = waitReason === 'parked' ? '暂搁' : waitReason === 'external' ? '等待外部事件' :
+    waitReason === 'schedule' ? '等待已安排的接续' : '等待'
+  const waitStatus = waitReason === 'parked' ? retainedInputLabel :
+    waitReason === 'external' ? '已绑定产物事件接续' : waitReason === 'schedule' && !work.next_due_at ? '已有接续安排' : ''
+  const nextSection = <section className="drawer-section work-next">
+    <h3>{attentionID ? nextOwner : waiting ? waitTitle : '下一步'}</h3>
+    {waitStatus && <div className="small muted">{waitStatus}</div>}
+    {waitNote && waitNote !== nextAction && <div className="continuation-box">
+      <WorkOverviewText key={work.id} value={waitNote} label="等待说明" compact />
+    </div>}
+    {waitReason && waitReason !== 'schedule' && waitReason !== 'external' && !waitNote && !nextAction &&
+      <div className="small muted">接续条件未记录</div>}
+    {nextAction && <div className="continuation-box">
+      {!attentionID && <strong>{nextOwner}</strong>}
+      {attentionID ? <TargetLink kind="attention" id={attentionID}>{nextAction}</TargetLink>
+        : work.progress.next_evidence_id ? <TargetLink kind="verification" id={work.progress.next_evidence_id}>{nextAction}</TargetLink>
+        : <span>{nextAction}</span>}
+    </div>}
+    {work.next_due_at && <div className="small">下次安排 · {displayDate(work.next_due_at, true)}</div>}
+    <WorkContinuationLinks work={work} evidenceArtifactID={step?.artifact_id} />
+  </section>
+  const earlyNext = waiting || Boolean(attentionID)
   const handoff = work.continuation_md && <Section title="上次记录的交接">
     <RichText value={work.continuation_md} />
     {step?.handoff_at && <time className="tiny muted">{displayDate(step.handoff_at, true)}</time>}
@@ -1003,7 +1034,7 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
       {work.manual_started_at ? <span className="tag">我已开工</span> : work.status === 'open' && work.operational !== 'running' &&
         <button type="button" className="btn" disabled={mutation.busy} onClick={() =>
           void mutation.mutate(() => write('PATCH', path, { start_work: true, expected_revision: work.revision }), '已在原工作上开工')}>开始工作</button>}
-      {(work.operational === 'reconcile' || work.operational_reason === 'parked') && <WorkOperationalTag work={work} />}
+      {(work.operational === 'reconcile' || ((edit || tab === 'history' || !waiting) && work.operational_reason === 'parked')) && <WorkOperationalTag work={work} />}
       {work.phase && <span className="tag">{work.phase}</span>}{work.priority && <span className="tag">优先级 · {work.priority}</span>}
       {work.updated_at && <time className="tiny muted" title={displayDate(work.updated_at, true)}>{relative(work.updated_at)}更新</time>}
     </div>
@@ -1015,21 +1046,12 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
       <div className="section-tab"><TabBar label="工作详情" tabs={[[ 'overview', '概况' ], ['history', '动态与运行']]} selected={tab === 'history' ? tab : 'overview'}
         choose={value => setDetailTab(value === 'history' ? 'history' : 'overview')} /></div>
       {tab === 'history' ? <><WorkProgressFacts work={work} history />{handoff}<WorkHistory work={work} /></> : <>
-        <WorkProgressFacts work={work} />
+        {earlyNext && nextSection}
+        <WorkProgressFacts work={work} shownSummary={waitNote || (attentionID ? nextAction : undefined)} />
         <CurrentRuns key={work.id} workID={work.id} visible={visible} />
-        <section className="drawer-section work-next">
-          <h3>下一步</h3>
-          {nextAction && <div className="continuation-box">
-            <strong>{nextOwner}</strong>
-            {work.progress.attention_id ? <TargetLink kind="attention" id={work.progress.attention_id}>{nextAction}</TargetLink>
-              : work.progress.next_evidence_id ? <TargetLink kind="verification" id={work.progress.next_evidence_id}>{nextAction}</TargetLink>
-              : <span>{nextAction}</span>}
-          </div>}
-          {work.next_due_at && <div className="small">下次安排 · {displayDate(work.next_due_at, true)}</div>}
-          <WorkContinuationLinks work={work} evidenceArtifactID={step?.artifact_id} />
-        </section>
+        {!earlyNext && nextSection}
         {work.cancel_reason && <Section title="取消原因"><RichText value={work.cancel_reason} /></Section>}
-        {work.health && <div className="small">{[work.health, workPreviewText(work.health_reason)].filter(Boolean).join(' · ')} <time className="muted">{work.health_updated_at && displayDate(work.health_updated_at, true)}</time></div>}
+        {work.health && <div className="small">{[work.health, healthReason !== waitNote && healthReason].filter(Boolean).join(' · ')} <time className="muted">{work.health_updated_at && displayDate(work.health_updated_at, true)}</time></div>}
         {!expanded && <>
           {stagePreview.filter(f => !linkedIDs.has(f.target)).map(f => <StageRecord key={f.id + f.target} fact={f} nextID={work.progress?.next_evidence_id} preview />)}
           <WorkArtifacts work={work} stagePreview={stagePreview} overview />
