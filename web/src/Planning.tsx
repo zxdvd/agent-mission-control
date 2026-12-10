@@ -920,14 +920,20 @@ function StageRecord({ fact: f, nextID, showTarget = true, preview = false }: { 
 
 function WorkProgressFacts({ work, history = false, shownSummary }: { work: Row; history?: boolean; shownSummary?: string }) {
   const latest: Row[] = work.progress?.latest ?? []
-  const sources: Record<string, string> = { attention: '已答复', run: 'Agent 交接', update: '进展记录' }
+  const sources: Record<string, string> = { attention: '已答复', update: '进展记录' }
   const report = history ? undefined : work.progress?.execution_report
-  const facts = history ? latest.filter(f => f.kind === 'attention') : latest.slice(0, 1).filter(f => f.id !== report?.id)
+  const reportText = workPreviewText(report?.summary)
+  const conclusion = work.progress?.conclusion
+  const conclusionText = workPreviewText(conclusion?.summary)
+  const facts = history ? latest.filter(f => f.kind === 'attention') : latest.filter(f =>
+    f.id !== report?.id && f.id !== conclusion?.id && workPreviewText(f.summary) !== conclusionText &&
+    (f.kind !== 'run' || f.source === 'pmc-readonly'),
+  ).slice(0, 1)
   if (!report && !facts.length) return null
   const progressTitle = facts[0]?.kind === 'run' ? '已记录的进展' : '当前进展'
   return <Section title={history ? '最近答复' : progressTitle}>
     {report && <div className="panel-row work-latest-result">
-      {workPreviewText(report.summary) !== shownSummary && <RichText value={workPreviewText(report.summary)} linkURLs />}
+      {reportText !== shownSummary && reportText !== conclusionText && <RichText value={reportText} linkURLs />}
       <TargetLink kind="update" id={report.id}>{executionReportLabel(report)} · {displayDate(report.recorded_at, true)}</TargetLink>
     </div>}
     {facts.map(f => <div className={history ? 'panel-row' : 'panel-row work-latest-result'} key={f.id}>
@@ -978,6 +984,9 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
   if (!work) return <div className="drawer-main"><State loading={data.loading} error={data.error} retry={data.reload} /></div>
   const background: string = work.context_md ?? ''
   const latestFact: Row | undefined = work.progress?.latest?.[0]
+  const conclusion = work.progress?.conclusion
+  const conclusionText = workPreviewText(conclusion?.summary)
+  const compactContext = Boolean(conclusionText || latestFact?.kind === 'run')
   const step: WorkNextStep | undefined = work.next_step
   const linkedIDs = new Set((work.artifacts ?? []).map((link: Row) => link.artifact_id))
   const stages: Row[] = work.progress?.stages ?? []
@@ -1003,7 +1012,7 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
   const nextSection = <section className="drawer-section work-next">
     <h3>{attentionID ? nextOwner : waiting ? waitTitle : '下一步'}</h3>
     {waitStatus && <div className="small muted">{waitStatus}</div>}
-    {waitNote && waitNote !== nextAction && <div className="continuation-box">
+    {waitNote && waitNote !== nextAction && waitNote !== conclusionText && <div className="continuation-box">
       <WorkOverviewText key={work.id} value={waitNote} label="等待说明" compact />
     </div>}
     {waitReason && waitReason !== 'schedule' && waitReason !== 'external' && !waitNote && !nextAction &&
@@ -1017,7 +1026,6 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
     {work.next_due_at && <div className="small">下次安排 · {displayDate(work.next_due_at, true)}</div>}
     <WorkContinuationLinks work={work} evidenceArtifactID={step?.artifact_id} />
   </section>
-  const earlyNext = waiting || Boolean(attentionID)
   const handoff = work.continuation_md && <Section title="上次记录的交接">
     <RichText value={work.continuation_md} />
     {step?.handoff_at && <time className="tiny muted">{displayDate(step.handoff_at, true)}</time>}
@@ -1046,10 +1054,12 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
       <div className="section-tab"><TabBar label="工作详情" tabs={[[ 'overview', '概况' ], ['history', '动态与运行']]} selected={tab === 'history' ? tab : 'overview'}
         choose={value => setDetailTab(value === 'history' ? 'history' : 'overview')} /></div>
       {tab === 'history' ? <><WorkProgressFacts work={work} history />{handoff}<WorkHistory work={work} /></> : <>
-        {earlyNext && nextSection}
-        <WorkProgressFacts work={work} shownSummary={waitNote || (attentionID ? nextAction : undefined)} />
+        {conclusionText ? <Section title="已记录的结论">
+          <WorkOverviewText key={conclusion.id} value={conclusion.summary} label="结论" />
+          <TargetLink kind="update" id={conclusion.id}>查看结论记录 · {displayDate(conclusion.recorded_at, true)}</TargetLink>
+        </Section> : <div className="small muted">尚无已记录的工作结论</div>}
+        {nextSection}
         <CurrentRuns key={work.id} workID={work.id} visible={visible} />
-        {!earlyNext && nextSection}
         {work.cancel_reason && <Section title="取消原因"><RichText value={work.cancel_reason} /></Section>}
         {work.health && <div className="small">{[work.health, healthReason !== waitNote && healthReason].filter(Boolean).join(' · ')} <time className="muted">{work.health_updated_at && displayDate(work.health_updated_at, true)}</time></div>}
         {!expanded && <>
@@ -1071,9 +1081,9 @@ export function WorkDetail({ id, foreground }: DetailProps & { foreground: boole
             <WorkDependencies work={work} />
           </>}
         </div>
-        {work.outcome && <Section title="预期成果"><WorkOverviewText value={work.outcome} label="预期成果" /></Section>}
-        {background && <Section title="背景"><WorkOverviewText key={work.id} value={background} label="背景"
-          compact={latestFact?.kind === 'run' && Boolean(latestFact.summary?.trim())} /></Section>}
+        <WorkProgressFacts work={work} shownSummary={waitNote || (attentionID ? nextAction : undefined)} />
+        {work.outcome && <Section title="预期成果"><WorkOverviewText value={work.outcome} label="预期成果" compact={compactContext} /></Section>}
+        {background && <Section title="背景"><WorkOverviewText key={work.id} value={background} label="背景" compact={compactContext} /></Section>}
         {work.acceptance_md && <Section title="验收说明"><WorkOverviewText value={work.acceptance_md} label="验收说明" /></Section>}
         {work.parent_id && <TargetLink kind="work" id={work.parent_id}>查看上级工作</TargetLink>}
       </>}

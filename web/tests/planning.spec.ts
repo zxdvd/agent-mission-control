@@ -320,7 +320,7 @@ test('Work distinguishes the saved handoff, answered question, release and outst
   await expect(page).toHaveURL(new RegExp('/verification/' + acceptance.id + '$'))
 })
 
-test('Work overview only collapses long backgrounds when it shows a Run result', async ({ page, request }) => {
+test('Work overview gives the recorded result priority over a long background', async ({ page, request }) => {
   const opening = '本次只核对演练版本的发布说明。'
   const tail = '背景后半段的原始核对范围'
   const url = 'https://evidence.example.test/background/42'
@@ -331,12 +331,7 @@ test('Work overview only collapses long backgrounds when it shows a Run result',
   const pending = await create(request, '/work', { title: '待执行的长背景', context_md: long })
   const summary = '演练版的三项检查全部通过。'
   for (const card of [settled, concise]) {
-    const response = await request.get('/api/v1/work/' + card.id, { headers })
-    expect(response.ok(), await response.text()).toBeTruthy()
-    const work = await response.json()
-    await page.route('**/api/v1/work/' + card.id, route => route.fulfill({ json: {
-      ...work, progress: { ...work.progress, latest: [{ kind: 'run', id: 'R_background_fixture', summary, recorded_at: '2026-06-01T12:00:00Z' }] },
-    } }))
+    await create(request, '/updates', { target_type: 'work', target_id: card.id, kind: 'result', summary })
   }
 
   await connect(page, '#/work/work/' + settled.id)
@@ -722,4 +717,66 @@ test('stale SCM details and superseded evidence retain their qualifiers', async 
   const historical = row.getByRole('button', { name: new RegExp(earlier.summary) })
   await expect(historical).toContainText('记录结论 · 通过')
   await expect(historical).toContainText('已被替代')
+})
+
+test('Work opens on its latest recorded conclusion even without an artifact', async ({ page, request }) => {
+  const condition = '等独立环境提供本批验证记录。'
+  const work = await create(request, '/work', {
+    title: '样本查询核对', outcome: '定位耗时操作', context_md: '按指定版本核对日志和测试环境。'.repeat(14),
+    continuation_md: condition,
+  })
+  const update = (kind: string, summary: string, evidence_refs: string[] = []) => create(request, '/updates', {
+    target_type: 'work', target_id: work.id, kind, summary, evidence_refs,
+  })
+  await update('result', '前一批样本初步归因到缓存。')
+  const summary = '样本对应同一版本，耗时集中在目录查询。代码里有匹配的索引定义，测试环境是否命中仍未验证。'
+  const evidence = await update('evidence', '采样日志与版本对照')
+  const conclusion = await update('finding', summary, [evidence.id])
+  await update('progress', summary) // The execution also copied its conclusion into an ordinary progress note.
+  const response = await request.get('/api/v1/work/' + work.id, { headers })
+  const card = await response.json()
+  const handoff = '已运行工具并阅读 src/private/query.go。'
+  await page.route('**/api/v1/work/' + work.id, route => route.fulfill({ json: {
+    ...card, operational: 'waiting', operational_reason: 'parked',
+    progress: { ...card.progress, latest: [
+      { kind: 'run', id: 'R_fixture', summary: handoff, recorded_at: new Date(Date.parse(card.progress.latest[0].recorded_at) + 60_000).toISOString() },
+      ...card.progress.latest,
+    ] },
+  } }))
+
+  await page.setViewportSize({ width: 390, height: 740 })
+  await connect(page, '#/work/work/' + work.id)
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  const result = detail.getByRole('heading', { name: '已记录的结论' })
+  await expect(result).toBeInViewport()
+  await expect(detail.getByText(summary, { exact: true })).toBeInViewport()
+  await expect(detail.getByText(summary, { exact: true })).toHaveCount(1)
+  await expect(detail.getByText(condition, { exact: true })).toBeVisible()
+  await expect(detail).not.toContainText(/前一批样本初步归因|src\/private|需要我处理/)
+  const headings = await detail.getByRole('heading', { level: 3 }).allTextContents()
+  expect(headings.slice(0, 2)).toEqual(['已记录的结论', '暂搁'])
+  await detail.getByRole('button', { name: /查看结论记录/ }).click()
+  await expect(page).toHaveURL(new RegExp('/update/' + conclusion.id + '$'))
+  await page.getByRole('button', { name: '查看更新' }).click()
+  await expect(page).toHaveURL(new RegExp('/update/' + evidence.id + '$'))
+})
+
+test('Work with activity alone leaves its conclusion unrecorded', async ({ page, request }) => {
+  const work = await create(request, '/work', { title: '只有执行流水的核对', outcome: '确认查询范围' })
+  await create(request, '/updates', { target_type: 'work', target_id: work.id, kind: 'progress', summary: '已发起样本采集。' })
+  const response = await request.get('/api/v1/work/' + work.id, { headers })
+  const card = await response.json()
+  await page.route('**/api/v1/work/' + work.id, route => route.fulfill({ json: {
+    ...card, progress: { ...card.progress, latest: [
+      { kind: 'run', id: 'R_fixture', summary: 'Runner checked src/private/adapter.go', recorded_at: new Date(Date.parse(card.progress.latest[0].recorded_at) + 60_000).toISOString() },
+      ...card.progress.latest,
+    ] },
+  } }))
+  await connect(page, '#/work/work/' + work.id)
+  const detail = page.getByRole('dialog', { name: '工作详情' })
+  await expect(detail.getByText('尚无已记录的工作结论', { exact: true })).toBeInViewport()
+  await expect(detail.getByText('已发起样本采集。', { exact: true })).toBeVisible()
+  await expect(detail).not.toContainText('src/private/adapter.go')
+  await detail.getByRole('button', { name: '动态与运行' }).click()
+  await expect(detail.getByRole('button', { name: '已发起样本采集。' })).toBeVisible()
 })

@@ -44,6 +44,7 @@ type WorkStageEvidence struct {
 type workProgress struct {
 	ExecutionReport json.RawMessage `json:"execution_report,omitempty"`
 	Latest          []workFact      `json:"latest"`
+	Conclusion      *workFact       `json:"conclusion,omitempty"`
 	Stages          []WorkStageFact `json:"stages"`
 	NextOwner       string          `json:"next_owner"`
 	NextAction      string          `json:"next_action,omitempty"`
@@ -60,6 +61,17 @@ func readWorkProgress(ctx context.Context, db queryer, w Work) (*workProgress, e
 		return nil, err
 	}
 	p.ExecutionReport = report
+	// Project drafts share the finding kind but do not report observed results.
+	conclusion := workFact{Kind: "update"}
+	err := db.QueryRowContext(ctx, `SELECT id,summary,created_at FROM updates
+		WHERE target_type='work' AND target_id=? AND kind IN ('finding','result')
+		  AND NOT (actor='manager-followup' AND kind='finding') AND trim(summary)<>''
+		ORDER BY created_at DESC,id DESC LIMIT 1`, w.ID).Scan(&conclusion.ID, &conclusion.Summary, &conclusion.RecordedAt)
+	if err == nil {
+		p.Conclusion = &conclusion
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	rows, err := db.QueryContext(ctx, `WITH facts(kind,id,summary,recorded_at,next,source,advances) AS (`+platform.WorkProgressFactsSQL("?1")+`), ranked AS (SELECT *, row_number() OVER(PARTITION BY kind,source ORDER BY recorded_at DESC,id DESC) n FROM facts)
 	SELECT kind,id,summary,recorded_at,next,source FROM ranked WHERE n=1 ORDER BY recorded_at DESC,id DESC`, w.ID)
 	if err != nil {
