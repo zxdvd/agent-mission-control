@@ -112,7 +112,7 @@ func (s *Service) claim(ctx context.Context) (job, error) {
 }
 
 func (s *Service) reasoningInput(ctx context.Context, current job) (ReasoningInput, error) {
-	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request, attempt: current.Attempt, projectDrafts: s.config.ProjectDrafts, privateReplies: s.config.PrivateReplies}
+	input := ReasoningInput{TurnID: current.TurnID, Message: current.Request, attempt: current.Attempt, privateReplies: s.config.PrivateReplies}
 	if s.config.GlobalACP && current.Request.DetailWorkID == "" && current.Request.ConfirmTurnID == "" && (current.Request.origin == "web" || current.Request.origin == "private" || strings.HasPrefix(current.Request.RequestID, "global-work-result/")) {
 		input.deferred = &deferredOffers{}
 	}

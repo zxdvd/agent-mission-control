@@ -164,10 +164,8 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 		return err
 	}
 	bridge := feishu.New(db, transport)
-	projectDrafts := !restorePending && os.Getenv("PMC_RUNTIME_DISABLED") != "1"
 	chat := managerchat.New(db, managerchat.Config{
 		GlobalACP:             true,
-		ProjectDrafts:         projectDrafts,
 		PrivateReplies:        bridge,
 		ExpressionPreferences: replyPreferences(prefDir, path),
 		Reasoner:              managerchat.NewNativeReasoner(db), ResolveFocus: managerchat.ResolveFocus,
@@ -181,7 +179,7 @@ func serve(ctx context.Context, listen, database string, resume bool, site *webU
 	defer stopWorkers()
 	backend := router(db, restorePending, bridge, preferences, chat)
 	workers := []<-chan struct{}{execution.Start(workerCtx, db, observer.WatchesGerritChange), observer.Start(workerCtx, db), bridge.Start(workerCtx), chat.Start(workerCtx)}
-	if projectDrafts {
+	if !restorePending && os.Getenv("PMC_RUNTIME_DISABLED") != "1" {
 		workers = append(workers, managerchat.StartProjectFollowup(workerCtx, db))
 	}
 	server := &http.Server{

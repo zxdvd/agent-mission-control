@@ -58,12 +58,12 @@ func TestDSHSummaryCheckpointReturnsAuthorizedStage(t *testing.T) {
 			return
 		}
 		if strings.Contains(string(request.Messages[len(request.Messages)-1].Content), "tool_result") {
-			streamDraftStep(w, request.Model, 2, "", "", summary)
+			streamStageCompletionResponse(w, request.Model, 2, "", "", summary)
 			return
 		}
 		command := fmt.Sprintf("%q update add --kind result --summary %q --json && %q checkpoint --summary %q", pmc, summary, pmc, summary)
 		args, _ := json.Marshal(map[string]string{"command": command, "description": "Save the scoped sample result and checkpoint"})
-		streamDraftStep(w, request.Model, 1, "bash", string(args), "")
+		streamStageCompletionResponse(w, request.Model, 1, "bash", string(args), "")
 	}))
 	defer provider.Close()
 	peer, err := filepath.Abs("testdata/acp.py")
@@ -114,4 +114,27 @@ func TestDSHSummaryCheckpointReturnsAuthorizedStage(t *testing.T) {
 		(SELECT count(*) FROM runs WHERE target=?)`, turn.ID, turn.WorkID, wake, turn.WorkID, turn.RunID, summary, turn.WorkID).Scan(&retained, &updates, &runs); err != nil || retained != 1 || updates != 1 || runs != 1 {
 		t.Fatalf("retained=%d result=%d runs=%d err=%v", retained, updates, runs, err)
 	}
+}
+
+func streamStageCompletionResponse(w http.ResponseWriter, model string, step int, tool, arg, answer string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	event := func(kind string, fields map[string]any) {
+		fields["type"] = kind
+		b, _ := json.Marshal(fields)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, b)
+	}
+	start := map[string]any{"type": "text", "text": ""}
+	delta := map[string]any{"type": "text_delta", "text": answer}
+	stop := "end_turn"
+	if tool != "" {
+		start = map[string]any{"type": "tool_use", "name": tool, "id": fmt.Sprintf("t%d", step), "input": map[string]any{}}
+		delta = map[string]any{"type": "input_json_delta", "partial_json": arg}
+		stop = "tool_use"
+	}
+	event("message_start", map[string]any{"message": map[string]any{"id": "m", "type": "message", "role": "assistant", "model": model, "content": []any{}, "usage": map[string]int{"input_tokens": 1, "output_tokens": 0}}})
+	event("content_block_start", map[string]any{"index": 0, "content_block": start})
+	event("content_block_delta", map[string]any{"index": 0, "delta": delta})
+	event("content_block_stop", map[string]any{"index": 0})
+	event("message_delta", map[string]any{"delta": map[string]string{"stop_reason": stop}, "usage": map[string]int{"output_tokens": 1}})
+	event("message_stop", map[string]any{})
 }

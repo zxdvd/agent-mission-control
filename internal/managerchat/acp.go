@@ -274,9 +274,6 @@ func startACP(ctx context.Context, cwd, system string, db *sql.DB, input Reasoni
 			if input.deferred != nil && hasDeferredStages(ctx, db, input, cwd) {
 				config["deferredDue"] = "true"
 			}
-			if input.projectDrafts && input.Message.DetailWorkID == "" && input.Message.ConfirmTurnID == "" && hasDueDraft(ctx, db) {
-				config["draftDue"] = "true"
-			}
 			config["instructions"] = strings.Replace(system, toolFreeInstructions, "Only the tools offered for this origin turn are available. PMC executes business decisions after the final response.", 1)
 		}
 	}

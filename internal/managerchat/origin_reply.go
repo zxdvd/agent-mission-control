@@ -29,7 +29,6 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 	default:
 		return nil, nil
 	}
-	var drafts turnDrafts
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 		decoder.DisallowUnknownFields()
@@ -80,29 +79,6 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 			_ = json.NewEncoder(w).Encode(matches)
 			return
 		}
-		if r.URL.Path == "/draft" {
-			var args struct {
-				Candidate string `json:"candidate"`
-			}
-			if !in.projectDrafts || decoder.Decode(&args) != nil || decoder.Decode(&struct{}{}) != io.EOF {
-				http.Error(w, "invalid draft request", 400)
-				return
-			}
-			prior, err := boundOriginReply(r.Context(), db, in, r.Header.Get("X-PMC-Session"))
-			if err != nil || prior == "" {
-				http.Error(w, "unavailable", 409)
-				return
-			}
-			if origin == "private" {
-				allowed, err := in.privateReplies.AllowsReply(r.Context(), db, in.TurnID)
-				if err != nil || !allowed {
-					http.Error(w, "unavailable", 409)
-					return
-				}
-			}
-			_, _ = io.WriteString(w, drafts.prepare(r.Context(), db, args.Candidate))
-			return
-		}
 		var args struct {
 			Text         string   `json:"text"`
 			ReplyWorkIDs []string `json:"reply_work_ids,omitempty"`
@@ -151,23 +127,12 @@ func originReplyHandler(ctx context.Context, db *sql.DB, in ReasoningInput) (htt
 				status = "unconfirmed"
 			}
 		}
-		if status == "sent" || status == "visible" {
-			offers := map[string][]string{}
-			if in.projectDrafts {
-				if ids, err := drafts.offer(ctx, db); err == nil && len(ids) > 0 {
-					offers["draft_candidates"] = ids
-				}
-			}
-			if in.deferred != nil {
-				ids, err := transaction(ctx, db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) ([]string, error) {
-					return in.deferred.offer(ctx, tx, in, "")
-				})
-				if err == nil && len(ids) > 0 {
-					offers["deferred_stages"] = ids
-				}
-			}
-			if len(offers) > 0 {
-				encoded, _ := json.Marshal(offers)
+		if (status == "sent" || status == "visible") && in.deferred != nil {
+			ids, err := transaction(ctx, db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) ([]string, error) {
+				return in.deferred.offer(ctx, tx, in, "")
+			})
+			if err == nil && len(ids) > 0 {
+				encoded, _ := json.Marshal(map[string][]string{"deferred_stages": ids})
 				status += "\n" + string(encoded)
 			}
 		}

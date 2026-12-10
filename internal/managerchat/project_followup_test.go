@@ -141,8 +141,6 @@ func TestFollowupAcrossImportedProjects(t *testing.T) {
 			draftWork(t, db, project, fmt.Sprintf("W_%d%d", p, w))
 		}
 	}
-	draftExec(t, db, `UPDATE missions SET followup_mode='draft' WHERE id<>'M_2'`)
-	draftExec(t, db, `UPDATE missions SET status='paused' WHERE id='M_3'`)
 	draftExec(t, db, `UPDATE work_items SET continuation_md='human handoff' WHERE id='W_00'`)
 	draftExec(t, db, `UPDATE work_items SET status='paused' WHERE id='W_01'`)
 	draftExec(t, db, `UPDATE work_items SET health='blocked' WHERE id='W_02'`)
@@ -172,6 +170,11 @@ func TestFollowupAcrossImportedProjects(t *testing.T) {
 		seen[id] = true
 		return Decision{Kind: ReplyDecision, Reply: "Draft for " + id, Instruction: "Next step for " + id}, nil
 	}
+	if err := followupOnce(t.Context(), db, generate); err != nil || len(seen) != 0 {
+		t.Fatalf("default projects must not call the model: called for %v, error %v", seen, err)
+	}
+	draftExec(t, db, `UPDATE missions SET followup_mode='draft' WHERE id<>'M_2'`)
+	draftExec(t, db, `UPDATE missions SET status='paused' WHERE id='M_3'`)
 	for range 25 {
 		if err := followupOnce(t.Context(), db, generate); err != nil {
 			t.Fatal(err)

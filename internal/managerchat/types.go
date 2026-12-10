@@ -125,7 +125,6 @@ type ReasoningInput struct {
 	failureGrant    *execution.ProjectFailureGrant
 	workResult      *workResult
 	deferred        *deferredOffers
-	projectDrafts   bool
 	privateReplies  PrivateReplies
 	historyBefore   int64  // Upper bound for an on-demand Work scope check, including quoted turns.
 	workerInput     string // Per-assignment event identity within an originating user turn.
@@ -220,7 +219,6 @@ type PrivateReplies interface {
 }
 
 type Config struct {
-	ProjectDrafts         bool // Enable only while authorized project follow-up is running.
 	PrivateReplies        PrivateReplies
 	GlobalACP             bool // Use the persistent DSH conversation for interactive global turns.
 	ExpressionPreferences func() string
