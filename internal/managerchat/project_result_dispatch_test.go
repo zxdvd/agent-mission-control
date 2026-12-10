@@ -14,6 +14,11 @@ import (
 // ACP and the native processes stand in for the models. Their choices are
 // scripted, but HTTP admission, result settlement, and native resumption are real.
 func TestConfirmedProjectManagerContinuesAfterWorkerResultWithoutAnotherMessage(t *testing.T) {
+	t.Run("saved ready work", func(t *testing.T) { checkProjectResultDispatch(t, true) })
+	t.Run("return with no ready handoff", func(t *testing.T) { checkProjectResultDispatch(t, false) })
+}
+
+func checkProjectResultDispatch(t *testing.T, savedReady bool) {
 	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "project.db"), managerchat.Config{
 		GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts,
 	})
@@ -74,8 +79,16 @@ func TestConfirmedProjectManagerContinuesAfterWorkerResultWithoutAnotherMessage(
 	workerA := call("POST", "/runs", dispatchBody(a, "measure-a", "Count the primary sample without changing it"), parentToken, 202)["id"].(string)
 	workerAToken := waitChatToken(t, root, router, workerA)
 	const actionB = "Compare the independent control's saved checksum with the baseline."
-	call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"Primary count in flight; independent control can be checked next","ready_work":%q,"next":%q}`, b, actionB), parentToken, 200)
+	if savedReady {
+		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"Primary count in flight; independent control can be checked next","ready_work":%q,"next":%q}`, b, actionB), parentToken, 200)
+	} else {
+		checkpoint("Awaiting the primary count", parentToken)
+	}
 	settle(parent)
+	// B's baseline arrives after the Manager has yielded. No Manager input names B.
+	if !savedReady {
+		update(b, "fact", "The independent baseline is now available.", "")
+	}
 
 	results := func() []map[string]any {
 		var receipts []map[string]any
@@ -133,11 +146,35 @@ func TestConfirmedProjectManagerContinuesAfterWorkerResultWithoutAnotherMessage(
 		t.Fatalf("the returned Manager could not read the first Work's settled result: %v", got)
 	}
 	prompt, err := os.ReadFile(filepath.Join(root, "prompt-"+strings.ToLower(resumed)))
-	if err != nil || !strings.Contains(string(prompt), b) || !strings.Contains(string(prompt), actionB) {
+	if err != nil {
+		t.Fatal(err)
+	}
+	const waitA = "Await the collector's signed count for this batch."
+	target := b
+	if savedReady && (!strings.Contains(string(prompt), b) || !strings.Contains(string(prompt), actionB)) {
 		t.Fatalf("the actual native prompt lost the independent ready Work handoff: %s (%v)", prompt, err)
 	}
+	if !savedReady {
+		listCommand := "work list --project '" + project + "' --status open"
+		if !strings.Contains(string(prompt), listCommand) || strings.Contains(string(prompt), b) {
+			t.Fatal("expected project-scoped discovery on actual result wake without a preselected B")
+		}
+		revision := call("GET", "/work/"+a, "", managerToken, 200)["revision"]
+		call("PATCH", "/work/"+a, fmt.Sprintf(`{"expected_revision":%v,"continuation_md":%q}`, revision, waitA), managerToken, 200)
+		target = ""
+		for _, item := range call("GET", "/work?mission_id="+project+"&status=open", "", managerToken, 200)["items"].([]any) {
+			card := item.(map[string]any)
+			if card["latest_update"] == "The independent baseline is now available." {
+				target = card["id"].(string)
+				break
+			}
+		}
+		if target != b {
+			t.Fatal("the other card and its new evidence were not discoverable in the authorized project")
+		}
+	}
 	call("POST", "/runs", dispatchBody(elsewhere, "try-takeover", "Measure the collector's active sample"), managerToken, 409)
-	bBody := dispatchBody(b, "verify-b", actionB)
+	bBody := dispatchBody(target, "verify-b", actionB)
 	workerB := call("POST", "/runs", bBody, managerToken, 202)["id"].(string)
 	if got := call("POST", "/runs", bBody, managerToken, 202)["id"]; got != workerB {
 		t.Fatalf("repeating the accepted dispatch created another Run: %v", got)
@@ -167,7 +204,11 @@ func TestConfirmedProjectManagerContinuesAfterWorkerResultWithoutAnotherMessage(
 	if r := getRun(queued); r["attempt"] != float64(0) {
 		t.Fatalf("the withdrawn input launched a Worker: %v", r)
 	}
-	checkpoint("Both checks have evidence on their original cards. No further work is ready.", returnedToken)
+	outcome := "Both checks have evidence on their original cards. No further work is ready."
+	if !savedReady {
+		outcome += " " + waitA
+	}
+	checkpoint(outcome, returnedToken)
 	settle(returned)
 
 	for _, expected := range []struct {
@@ -177,6 +218,14 @@ func TestConfirmedProjectManagerContinuesAfterWorkerResultWithoutAnotherMessage(
 		got := call("GET", "/updates?kind=result&target_type=work&target_id="+expected.work, "", "", 200)["items"].([]any)
 		if len(got) != 1 || got[0].(map[string]any)["id"] != expected.update["id"] || expected.update["run_id"] != expected.run {
 			t.Fatalf("original card did not retain its one attributable Worker result: %v", got)
+		}
+	}
+	if !savedReady {
+		if next := call("GET", "/work/"+a, "", "", 200)["continuation_md"]; next != waitA {
+			t.Fatalf("B changed A's wait: %v", next)
+		}
+		if pending := call("GET", "/pending?target=default&state=queued", "", "", 200)["items"].([]any); len(pending) != 0 {
+			t.Fatalf("plain checkpoint woke the idle project: %v", pending)
 		}
 	}
 	origin := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)
