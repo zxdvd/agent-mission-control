@@ -17,15 +17,16 @@ import (
 )
 
 type queuedInput struct {
-	id, event, artifact, schedule, preferredRun, scope, kind, requiredNativeID string
-	revision, size                                                             int
-	grantChild                                                                 bool
+	id, event, artifact, schedule, preferredRun, scope, kind, requiredNativeID, failureHandoff string
+	revision, size                                                                             int
+	grantChild                                                                                 bool
 	Dispatch
 }
 
 const queueColumns = `p.id,p.event_id,e.artifact_id,p.schedule_id,p.schedule_revision,p.preferred_run,p.scope,p.target_kind,p.target,p.role,p.profile,p.session_id,p.prompt,p.cwd,p.urgent,length(e.payload),e.kind,p.project_id,p.model_selection,
 	CASE WHEN e.kind IN ` + chatInputKindsSQL + ` THEN COALESCE(json_extract(e.payload,'$.required_native_id'),'') ELSE '' END,
-	CASE WHEN e.kind='manual' THEN coalesce(json_extract(e.payload,'$.manager_return.grant_revision'),0)>0 ELSE 0 END`
+	CASE WHEN e.kind='manual' THEN coalesce(json_extract(e.payload,'$.manager_return.grant_revision'),0)>0 ELSE 0 END,
+	CASE WHEN e.kind='manager_chat.work' THEN coalesce(json_extract(e.payload,'$.failure_handoff'),'') ELSE '' END`
 
 // A direct Artifact run may have started under the former placement of an
 // Artifact. Its process still owns that input until it settles or is reviewed.
@@ -65,7 +66,7 @@ var pendingScopeFree = `NOT EXISTS (SELECT 1 FROM runs r WHERE ` + blocksScopeOn
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput
 	var model string
-	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind, &p.ProjectID, &model, &p.requiredNativeID, &p.grantChild)
+	err := s.Scan(&p.id, &p.event, &p.artifact, &p.schedule, &p.revision, &p.preferredRun, &p.scope, &p.TargetKind, &p.Target, &p.Role, &p.Profile, &p.SessionID, &p.Prompt, &p.CWD, &p.Urgent, &p.size, &p.kind, &p.ProjectID, &model, &p.requiredNativeID, &p.grantChild, &p.failureHandoff)
 	if err == nil {
 		p.model, err = parseModelSelection(model)
 	}
@@ -209,6 +210,11 @@ func retireInactiveWorkSchedules(ctx context.Context, db *sql.DB) error {
 
 // Called inside claim, both for the initiating input and for inputs sharing its Run.
 func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
+	if p.failureHandoff != "" {
+		if ok, err := validFailureHandoff(ctx, tx, p); err != nil || !ok {
+			return false, err
+		}
+	}
 	if p.grantChild {
 		owned, err := hasExternalExecutor(ctx, tx, p.Target)
 		if err != nil {

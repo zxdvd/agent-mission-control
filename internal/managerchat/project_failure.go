@@ -126,10 +126,21 @@ func (s *Service) finishGrantFailure(ctx context.Context, current job, in Reason
 			action.Status = "completed"
 			return struct{}{}, finishDomainTx(ctx, tx, current, action, d.Reply, nil, "")
 		}
-		if d.Kind != UpdateWorkDecision || d.WorkID != g.Work || !validResultInstruction(d.Instruction) {
-			return struct{}{}, finishDomainTx(ctx, tx, current, action, "此失败交接只允许在原工作记录核对结果。", nil, "")
-		}
 		ctx = platform.WithActor(ctx, "manager-chat:"+current.TurnID)
+		if d.Kind == ContinueWorkDecision && d.WorkID == g.Work && validResultInstruction(d.Instruction) {
+			run, err := g.QueueRemainingWork(ctx, tx, in.Message.RequestID, current.TurnID, d.Instruction, *in.failureGrant)
+			if errors.Is(err, sql.ErrNoRows) {
+				return struct{}{}, finishDomainTx(ctx, tx, current, action, "未派出续办。请核对原卡最新证据、执行归属和已有安排。", nil, "")
+			}
+			if err != nil {
+				return struct{}{}, err
+			}
+			action = ActionReceipt{Name: "continue_work", Status: "completed", Refs: []ActionReference{{Kind: "work", ID: g.Work}, {Kind: "run", ID: run.ID}}}
+			return struct{}{}, finishDomainTx(ctx, tx, current, action, "已受理原卡剩余工作。", nil, "")
+		}
+		if d.Kind != UpdateWorkDecision || d.WorkID != g.Work || !validResultInstruction(d.Instruction) {
+			return struct{}{}, finishDomainTx(ctx, tx, current, action, "此操作不适用于原工作的失败交接。", nil, "")
+		}
 		if err = mission.RecordWorkProgress(ctx, tx, g.Work, d.Instruction); err != nil {
 			return struct{}{}, err
 		}

@@ -85,12 +85,16 @@ func queueChatWork(ctx context.Context, tx *sql.Tx, turnID string, request Dispa
 			}
 		}
 	}
-	now := nowStamp()
 	kind := chatWorkInput
 	if revised {
 		kind = chatRevisionInput
 	}
-	payload := marshal(chatWorkInputPayload{d, requiredNativeID})
+	return queuePreparedChatWork(ctx, tx, turnID, kind, chatWorkInputPayload{Dispatch: d, RequiredNativeID: requiredNativeID})
+}
+
+func queuePreparedChatWork(ctx context.Context, tx *sql.Tx, turnID, kind string, input chatWorkInputPayload) (Run, error) {
+	d, now := input.Dispatch, nowStamp()
+	payload := marshal(input)
 	event, created, err := insertEvent(ctx, tx, "manager-chat:"+turnID, kind, "", payload, true, now)
 	if err != nil {
 		return Run{}, err
@@ -109,7 +113,8 @@ func queueChatWork(ctx context.Context, tx *sql.Tx, turnID string, request Dispa
 
 type chatWorkInputPayload struct {
 	Dispatch
-	RequiredNativeID string `json:"required_native_id,omitempty"`
+	RequiredNativeID string          `json:"required_native_id,omitempty"`
+	FailureHandoff   *failureHandoff `json:"failure_handoff,omitempty"`
 }
 
 // ChatRunSessionWait reports why an accepted strict continuation cannot currently launch.

@@ -24,7 +24,7 @@ func TestProjectFailureInboxSchemaAvoidsJSONOperators(t *testing.T) {
 }
 
 func TestGlobalManagerReceivesEndedProjectFailure(t *testing.T) {
-	for _, mode := range []string{"ordinary", "active", "stop during decision", "narrow before consumption"} {
+	for _, mode := range []string{"ordinary", "active", "unfinished", "external takeover", "stop before launch", "stop during decision", "narrow before consumption"} {
 		t.Run(mode, func(t *testing.T) { projectFailure(t, mode) })
 	}
 }
@@ -58,6 +58,10 @@ fi
 	}
 	project := call("POST", "/missions", `{"kind":"project","title":"Receipts"}`, "", 201)["id"].(string)
 	text := "Record the two results on their original cards"
+	unfinished := mode == "unfinished" || mode == "external takeover" || mode == "stop before launch"
+	if unfinished {
+		text += ". Complete the local sample checks, reusing any measurements already recorded."
+	}
 	ongoing := mode != "ordinary"
 	if ongoing {
 		text += ". Continue within this project across turns, without publishing. Confirm this scope first."
@@ -92,7 +96,7 @@ fi
 	}
 	stopChat()
 	t.Setenv("ACP_TEST_DECISIONS", "{}")
-	start()
+	stopWorkers := start()
 	token := waitChatToken(t, root, router, parent)
 	type sample struct{ work, run, value string }
 	finish := func(run string) {
@@ -103,6 +107,9 @@ fi
 		w := call("POST", "/work", fmt.Sprintf(`{"title":%q,"mission_id":%q}`, title, project), "", 201)["id"].(string)
 		id := call("POST", "/runs", fmt.Sprintf(`{"target_kind":"work","target":%q,"profile":"codex","prompt":"Measure one sample","return_to_manager":true}`, w), token, 202)["id"].(string)
 		value := platform.ID("sample")
+		if unfinished && title == "Second" {
+			value += ": located the sample; the local measurement is still missing."
+		}
 		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q}`, value), waitChatToken(t, root, router, id), 200)
 		finish(id)
 		return sample{w, id, value}
@@ -130,7 +137,11 @@ fi
 	failed := next()
 	ft := waitChatToken(t, root, router, failed)
 	// The write committed, but the project Manager never checkpointed it.
-	call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"run_id":%q,"kind":"evidence","summary":"Sample already published once"}`, b.work, failed), ft, 201)
+	evidenceText := "Sample already published once"
+	if unfinished {
+		evidenceText = "Checked the local ledger: no measurement was submitted; the worktree is clean."
+	}
+	call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"run_id":%q,"kind":"evidence","summary":%q}`, b.work, failed, evidenceText), ft, 201)
 	fixtureMarker(t, root, "unknown-t-"+strings.ToLower(failed))
 	waitAction(t, func() bool { return call("GET", "/runs/"+failed, "", "", 200)["status"] == "unknown" })
 	history := func() []managerchat.Turn {
@@ -145,7 +156,7 @@ fi
 		chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"confirm-narrow","text":"Confirm","confirm_turn_id":%q}`, proposal.ID), 202, &confirmation)
 		lastSequence = confirmation.Sequence
 	}
-	start() // independent observers can both report the terminal exit
+	stopObserver := start() // independent observers can both report the terminal exit
 	fixtureMarker(t, root, "fail-t-"+strings.ToLower(failed))
 	waitAction(t, func() bool { return call("GET", "/runs/"+failed, "", "", 200)["status"] == "failed" })
 	h := history()
@@ -153,7 +164,11 @@ fi
 		t.Fatalf("expected one durable pending handoff: %+v", h)
 	}
 	failureTurn := h[len(h)-1]
-	if mode == "stop during decision" {
+	if mode == "stop before launch" {
+		stopWorkers()
+		stopObserver()
+	}
+	if mode == "stop during decision" || mode == "external takeover" {
 		t.Setenv("ACP_TEST_HOLD_FAILURE", root)
 	}
 	// Resume the existing conversation service after delivery, before processing.
@@ -169,7 +184,71 @@ fi
 		}
 		fixtureMarker(t, root, "release-decision")
 	}
+	if mode == "external takeover" {
+		waitAction(t, func() bool { _, err := os.Stat(filepath.Join(root, "decided")); return err == nil })
+		call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"execution_started","actor":"original analyst","summary":"Measuring in the original checkout"}`, b.work), "", 201)
+		fixtureMarker(t, root, "release-decision")
+	}
 	result := waitTurn(t, router, failureTurn.ID, "answered")
+	if unfinished {
+		if result.Action == nil {
+			t.Fatal(result)
+		}
+		if mode != "external takeover" {
+			if result.Action.Name != "continue_work" || result.Action.Status == "rejected" {
+				t.Fatalf("no actionable recovery: %+v", result.Action)
+			}
+			var nextRun string
+			for _, ref := range result.Action.Refs {
+				if ref.Kind == "run" {
+					nextRun = ref.ID
+				}
+			}
+			if nextRun == "" || nextRun == b.run {
+				t.Fatal("missing a distinct continuation")
+			}
+			if mode == "stop before launch" {
+				var stopped managerchat.Turn
+				chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"withdraw","confirm_turn_id":%q,"project_id":%q,"stop_delegation_revision":1,"text":"Stop"}`, accepted.ID, project), 202, &stopped)
+				if stopped.Action == nil || stopped.Action.Status != "completed" {
+					t.Fatal(stopped)
+				}
+				start()
+				waitAction(t, func() bool { return call("GET", "/runs/"+nextRun, "", "", 200)["status"] == "cancelled" })
+				if r := call("GET", "/runs/"+nextRun, "", "", 200); r["attempt"] != float64(0) {
+					t.Fatalf("withdrawn recovery launched: %v", r)
+				}
+				return
+			}
+			nextToken := waitChatToken(t, root, router, nextRun)
+			input := call("GET", "/runs/"+nextRun, "", "", 200)
+			if strings.Contains(input["prompt"].(string), text) {
+				t.Fatal("whole private grant forwarded to the Worker")
+			}
+			if input["target"] != b.work || input["profile"] != "codex" || !strings.Contains(input["prompt"].(string), b.run) ||
+				!strings.Contains(input["prompt"].(string), "Measure one sample") {
+				t.Fatal(input)
+			}
+			const done = "The outstanding local measurement is 29."
+			call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"result","summary":%q}`, b.work, done), nextToken, 201)
+			call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q}`, done), nextToken, 200)
+			finish(nextRun)
+			if notes := call("GET", "/updates?target_type=work&kind=result&target_id="+b.work, "", "", 200)["items"].([]any); len(notes) != 1 || notes[0].(map[string]any)["summary"] != done {
+				t.Fatal(notes)
+			}
+		} else if result.Action.Status != "rejected" {
+			t.Fatal(result.Action)
+		}
+		want := 1
+		if mode == "unfinished" {
+			want = 2
+		}
+		if len(call("GET", "/runs?target="+b.work, "", "", 200)["items"].([]any)) != want || len(call("GET", "/runs?target="+a.work, "", "", 200)["items"].([]any)) != 1 ||
+			call("GET", "/runs/"+failed, "", "", 200)["needs_review"] != true || len(history()) != int(lastSequence)+1 {
+			t.Fatal("unexpected replay, review clearance or recursive wake")
+		}
+		return
+	}
 	for _, w := range []sample{a, b} {
 		var inputs int
 		if err := db.QueryRow("SELECT count(*) FROM pending_events WHERE target_kind='work' AND target=?", w.work).Scan(&inputs); err != nil {

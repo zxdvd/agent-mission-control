@@ -303,6 +303,10 @@ for line in sys.stdin:
                 grant = facts["project_delegation"]
                 assert "without publishing" in grant["original_request"] and grant["revision"] == 1
                 decision = {"kind": "update_work", "work_id": work["id"], "reply": "Verified", "instruction": body["summary"]}
+                if "local measurement is still missing" in child["checkpoint_summary"]:
+                    assert grant["can_continue_worker"] and "no measurement was submitted" in saved["summary"]
+                    decision = {"kind":"continue_work", "work_id":work["id"], "reply":"Complete the remaining local measurement",
+                                "instruction":"Use the located sample and measure it locally, without publishing."}
                 gate = os.environ.get("ACP_TEST_HOLD_FAILURE")
                 if gate:
                     open(os.path.join(gate, "decided"), "w").close()

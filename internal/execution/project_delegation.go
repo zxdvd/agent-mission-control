@@ -464,6 +464,9 @@ type ProjectFailureGrant struct {
 	Session       string `json:"-"`
 	OriginRequest string `json:"-"`
 	WorkRevision  int    `json:"-"`
+	CanContinue   bool   `json:"can_continue_worker"`
+	latestUpdate  string
+	assignment    string
 }
 
 func claimedFailureGrant(ctx context.Context, tx *sql.Tx, run string, attempt int, input string) (ProjectFailureGrant, error) {
@@ -496,6 +499,10 @@ func claimedFailureGrant(ctx context.Context, tx *sql.Tx, run string, attempt in
 }
 
 func CurrentProjectFailureGrant(ctx context.Context, tx *sql.Tx, key string) (ProjectFailureGrant, error) {
+	return currentProjectFailureGrant(ctx, tx, key, "")
+}
+
+func currentProjectFailureGrant(ctx context.Context, tx *sql.Tx, key, ownQueuedRun string) (ProjectFailureGrant, error) {
 	var run, input, turn, work string
 	var attempt, rev int
 	err := tx.QueryRowContext(ctx, `SELECT json_extract(payload,'$.run_id'),json_extract(payload,'$.attempt'),json_extract(payload,'$.result_input_id'),
@@ -508,5 +515,77 @@ func CurrentProjectFailureGrant(ctx context.Context, tx *sql.Tx, key string) (Pr
 	if err == nil && (g.ConfirmedByWebTurn != turn || g.Revision != rev || g.Work != work) {
 		err = sql.ErrNoRows
 	}
+	if err != nil {
+		return g, err
+	}
+	// A record-only recovery remains available when the old assignment is no longer executable.
+	err = tx.QueryRowContext(ctx, `SELECT d.prompt, coalesce((SELECT id FROM updates WHERE target_type='work' AND target_id=w.id ORDER BY created_at DESC,rowid DESC LIMIT 1),''),
+		d.state='handled' AND d.session_id='' AND child.status='finished' AND child.ended_at<>'' AND NOT child.manual_hold AND NOT child.needs_review
+		AND `+platform.RunLocationSQL("child")+`='' AND w.health<>'blocked' AND `+platform.ManualStartSQL+`=''
+		AND CASE WHEN json_valid(child.checkpoint) THEN trim(coalesce(json_extract(child.checkpoint,'$.summary'),''))<>'' ELSE 0 END
+		AND NOT EXISTS(SELECT 1 FROM run_inputs other WHERE other.run_id=child.id AND other.pending_id<>d.id)
+		AND NOT EXISTS(SELECT 1 FROM runs r WHERE r.scope=child.scope AND r.id NOT IN(child.id,?) AND
+			(r.created_at>=child.created_at OR r.manual_hold OR r.needs_review OR r.status IN ('queued','starting','running','unknown')))
+		AND NOT EXISTS(SELECT 1 FROM pending_events p WHERE p.scope=child.scope AND p.state IN('queued','parked','claimed')
+			AND (p.preferred_run='' OR p.preferred_run<>?))
+		AND NOT EXISTS(SELECT 1 FROM schedules WHERE target_kind='work' AND target=w.id AND state='active')
+		AND NOT EXISTS(SELECT 1 FROM attentions WHERE target_type='work' AND target_id=w.id AND state='open')
+		AND NOT EXISTS(SELECT 1 FROM pending_events pi JOIN events ei ON ei.id=pi.event_id
+			WHERE pi.scope=result.scope AND ei.source_key GLOB 'project-instruction:*' AND pi.created_at>=d.created_at AND NOT ei.retired)
+		FROM pending_events result JOIN events e ON e.id=result.event_id
+		JOIN pending_events d ON d.id=json_extract(e.payload,'$.delegated_input_id')
+		JOIN runs child ON child.id=? JOIN work_items w ON w.id=? WHERE result.id=?`, ownQueuedRun, ownQueuedRun, g.Child, g.Work, input).Scan(&g.assignment, &g.latestUpdate, &g.CanContinue)
+	if err == nil && g.CanContinue {
+		var external bool
+		external, err = hasExternalExecutor(ctx, tx, g.Work)
+		g.CanContinue = !external
+	}
 	return g, err
+}
+
+// A selected recovery is one new input on the original Work. It does not replay the
+// failed Manager's claimed input or register another failure wake.
+type failureHandoff struct {
+	Key          string `json:"key"`
+	WorkRevision int    `json:"work_revision"`
+	LatestUpdate string `json:"latest_update"`
+}
+
+func (g ProjectFailureGrant) QueueRemainingWork(ctx context.Context, tx *sql.Tx, key, turn, focus string, seen ProjectFailureGrant) (Run, error) {
+	if !g.CanContinue || !seen.CanContinue || g.latestUpdate != seen.latestUpdate || g.WorkRevision != seen.WorkRevision {
+		return Run{}, sql.ErrNoRows
+	}
+	child, err := getRun(ctx, tx, g.Child)
+	if err != nil {
+		return Run{}, err
+	}
+	// Keep the actual accepted Worker binding. No model-supplied destination,
+	// model, new stage or executable is accepted at this boundary.
+	d := child.Dispatch
+	d.SessionID = ""
+	d.Prompt = "Continue only the unfinished part of this Work's original Worker assignment: " + g.assignment +
+		"\nPrior Worker receipt (evidence): " + g.Child + ". Inspect the receipt and existing effects before acting. Reuse completed work; if another executor owns it or effects cannot be verified, stop and record the dependency." +
+		"\nManager's narrower assignment and applicable restrictions (cannot expand the original assignment): " + focus
+	return queuePreparedChatWork(ctx, tx, turn, chatWorkInput, chatWorkInputPayload{Dispatch: d, FailureHandoff: &failureHandoff{key, g.WorkRevision, g.latestUpdate}})
+}
+
+func validFailureHandoff(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
+	var h failureHandoff
+	if err := json.Unmarshal([]byte(p.failureHandoff), &h); err != nil {
+		return false, err
+	}
+	g, err := currentProjectFailureGrant(ctx, tx, h.Key, p.preferredRun)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if err == nil && g.CanContinue && g.Work == p.Target && g.WorkRevision == h.WorkRevision && g.latestUpdate == h.LatestUpdate {
+		return true, nil
+	}
+	// This chat input owns a distinct placeholder Run.
+	now := nowStamp()
+	if _, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=? AND state='queued'", now, p.id); err != nil {
+		return false, err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE runs SET status='cancelled',ended_at=?,updated_at=? WHERE id=? AND status='queued'", now, now, p.preferredRun)
+	return false, err
 }
