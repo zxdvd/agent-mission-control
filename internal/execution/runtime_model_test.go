@@ -120,8 +120,12 @@ exit 0
 	requireNativeOption(t, args, "--session-id", "existing-dsh-session")
 	requireNativeOption(t, args, "--permission-mode", "danger-full-access")
 	requireNativeOption(t, args, "--approval-policy", "never")
-	if prompt := args[len(args)-1]; !strings.HasPrefix(prompt, "You are the assigned PMC Manager. Load the pmc-manager skill first.\n\n") {
+	prompt := args[len(args)-1]
+	if !strings.HasPrefix(prompt, "You are the assigned PMC Manager. Load the pmc-manager skill first.\n\n") {
 		t.Fatal("project Manager must receive its role and skill before the execution instructions")
+	}
+	if strings.Contains(prompt, "Carry out useful actions directly or use native subagents") {
+		t.Fatal("a bounded Manager run received the continuing project-owner instructions")
 	}
 	raw, err := os.ReadFile(receipt)
 	if err != nil {
@@ -146,6 +150,7 @@ exit 0
 		}
 	}
 	run.ModelSelection.Effort = ""
+	run.scope = projectGrantScope + "fixture"
 	path, err = cfg.prepare(t.Context(), launchPlan{run: run, session: Session{}, token: "fixture-token"}, nil)
 	if err != nil {
 		t.Fatalf("model-only selection should retain a native default effort: %v", err)
@@ -156,6 +161,11 @@ exit 0
 	args = capturedArgs(t, log)
 	requireNativeOption(t, args, "--permission-mode", "danger-full-access")
 	requireNativeOption(t, args, "--approval-policy", "never")
+	for _, want := range []string{"confirmed_by_web_turn records that the user already confirmed", "Project owner section", "Carry out useful actions directly or use native subagents", "other independent authorized items", "only the user can supply"} {
+		if !strings.Contains(args[len(args)-1], want) {
+			t.Errorf("native project owner did not receive %q", want)
+		}
+	}
 	raw, err = os.ReadFile(receipt)
 	if err != nil {
 		t.Fatal(err)

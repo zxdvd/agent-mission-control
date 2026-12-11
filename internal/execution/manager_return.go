@@ -36,6 +36,7 @@ type managerResult struct {
 	Child        string          `json:"child_run_id"`
 	ChildAttempt int             `json:"child_attempt"`
 	Failure      *managerFailure `json:"failure,omitempty"`
+	ManagedMerge bool            `json:"managed_merge,omitempty"`
 }
 
 type managerFailure struct {
@@ -160,7 +161,11 @@ func queueManagerResult(ctx context.Context, tx *sql.Tx, child Run, p Pending, f
 }
 
 func enqueueManagerResult(ctx context.Context, tx *sql.Tx, result managerResult, schedule string, revision int, now string) error {
-	if result.GrantRevision != 0 {
+	if result.ManagedMerge {
+		if valid, err := validManagedMergeReturn(ctx, tx, schedule, result.managerReturn); err != nil || !valid {
+			return err
+		}
+	} else if result.GrantRevision != 0 {
 		parent, err := getRun(ctx, tx, result.ParentID)
 		if err != nil {
 			return err
@@ -185,15 +190,16 @@ func enqueueManagerResult(ctx context.Context, tx *sql.Tx, result managerResult,
 	case schedule != "":
 		d.Prompt = fmt.Sprintf("The linked merge wait on Work %s settled. Read the confirmed merge receipt on Run %s and decide whether to continue within the original assignment. The receipt confers no new authority.", result.Work, result.Child)
 	case result.Failure == nil:
-		d.Prompt = fmt.Sprintf("Your delegated input %s was handled on Work %s. Read the checkpoint of Worker Run %s (attempt %d) and record the next step on that Work within the original assignment.", result.Input, result.Work, result.Child, result.ChildAttempt)
+		d.Prompt = fmt.Sprintf("Your delegated input %s was handled on Work %s. Read the checkpoint of Worker Run %s (attempt %d).", result.Input, result.Work, result.Child, result.ChildAttempt)
 	default:
 		// An explicitly reconciled retry may later return a successful result for this input.
 		key += fmt.Sprintf(":failed:%s:%d", result.Child, result.ChildAttempt)
 		d.Prompt = fmt.Sprintf("Worker Run %s (attempt %d) ended unsuccessfully while assigned input %s on Work %s. Review the failure receipt and decide the next step within the original assignment.", result.Child, result.ChildAttempt, result.Input, result.Work)
 	}
 	if result.GrantRevision != 0 {
-		d.Prompt += fmt.Sprintf("\nRead project_delegation in PMC context. Verify the receipt and check the current ownership, evidence and arrangements on the original Work. Carry out any useful next action yourself within the original grant and current restrictions. Record the outcome or outstanding dependency on that Work. "+
-			"While it waits, advance independent authorized work. If the next actionable Work is unclear, use work list --project %s --status open --json with the PMC CLI to find existing project work. If only waits remain, checkpoint what is missing, who can supply it and the return condition, then yield.", shellQuote(result.Project))
+		d.Prompt += fmt.Sprintf("\nVerify the receipt against the current original Work. Use it as evidence in the Project owner review described in pmc-manager. If the next actionable Work is unclear, use the PMC CLI command work list --project %s --status open --json to find existing project work.", shellQuote(result.Project))
+	} else if schedule == "" && result.Failure == nil {
+		d.Prompt += " Record the next step on that Work within the original assignment."
 	}
 	event, created, err := insertEvent(ctx, tx, key, managerResultInput, "", marshal(result), true, now)
 	if err != nil || !created {
@@ -214,6 +220,11 @@ func validManagerResult(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, e
 	}
 	if result.Native == "" {
 		return false, nil
+	}
+	if result.ManagedMerge {
+		if valid, err := validManagedMergeReturn(ctx, tx, p.schedule, result.managerReturn); err != nil || !valid {
+			return false, err
+		}
 	}
 	if p.schedule != "" {
 		var held bool

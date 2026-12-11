@@ -214,6 +214,9 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 	if strings.HasPrefix(sourceKey, projectOperatorWakePrefix) {
 		return validProjectOperatorWake(ctx, tx, p, g, sourceKey)
 	}
+	if strings.HasPrefix(sourceKey, projectHandoffPrefix) {
+		return validProjectHandoffCorrection(ctx, tx, p, g, sourceKey)
+	}
 	if instructionRoot != "" {
 		r, err := getRun(ctx, tx, instructionRoot)
 		if err != nil {
@@ -419,6 +422,9 @@ func ConfirmProjectDelegation(ctx context.Context, tx *sql.Tx, g ProjectDelegati
  JOIN manager_chat_acp_session s ON s.singleton=1 AND s.session_id=g.acp_session
  WHERE g.accepted_turn=? AND g.project=? AND g.revision=? AND g.active`, g.AcceptedTurn, g.Project, g.Revision).Scan(&scope)
 	if err != nil {
+		return err
+	}
+	if err = cancelProjectManagedMergeWaits(ctx, tx, scope, g.Revision); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE schedules SET state='cancelled',next_due_at='',revision=revision+1,updated_at=?

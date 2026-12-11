@@ -35,6 +35,7 @@ func readProactiveReview(ctx context.Context, db *sql.DB) ([]mergeSuggestion, er
 		JOIN events e ON e.id=p.event_id AND e.source_key='schedule:'||s.id||':gitlab_merged' AND json_valid(e.payload)
 		JOIN events arm ON arm.source_key='schedule:'||s.id||':'||(s.revision-1)||':gitlab_merge_armed'
 			AND arm.kind='schedule.gitlab_merge_armed' AND NOT arm.retired AND json_valid(arm.payload)
+			AND coalesce(json_extract(arm.payload,'$.managed_review'),0)=0
 			AND json_extract(arm.payload,'$.schedule_id')=s.id AND json_extract(arm.payload,'$.work_id')=s.target
 			AND json_extract(arm.payload,'$.artifact_id')=s.timing_spec
 		JOIN work_items w ON w.id=s.target

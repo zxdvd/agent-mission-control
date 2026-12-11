@@ -35,7 +35,8 @@ export type ManagerTurn = {
   deferred_results?: {work_id: string; run_id: string; summary: string}[]
   project_delegation?: { accepted_turn: string; project_id: string; revision: number; active: boolean }
   project_handoff?: { phase: 'running' | 'queued' | 'waiting' | 'recorded' | 'unverified'; summary?: string; source_run_id?: string; next?: string; recorded_at?: string;
-    waiting_on?: 'review' | 'worker' | 'merge' | 'wake'; next_review_at?: string; review?: string; review_condition?: string; question?: { id: string; text: string } }
+    waiting_on?: 'review' | 'worker' | 'merge' | 'wake' | 'condition'; next_review_at?: string; review?: string; review_condition?: string;
+    disposition?: 'waiting' | 'no_action'; question?: { id: string; text: string } }
   manager_followup?: { work_id: string; work_title: string; run_id: string; update_id?: string; summary: string }
   run_summary?: string
   run_error?: string
@@ -403,11 +404,12 @@ function ProjectHandoff({ handoff, resultSummary, onOpenDetail }: {
   handoff: NonNullable<ManagerTurn['project_handoff']>; resultSummary?: string; onOpenDetail(kind: ManagerDetailKind, id: string): void
 }) {
   const question = handoff.question
-  const wait = handoff.waiting_on && { review: '已登记复查', worker: '等待已受理的执行回执', merge: '等待已登记的合入回执', wake: '已登记后续，等待接续' }[handoff.waiting_on]
+  const wait = handoff.waiting_on && { review: '已登记复查', worker: '等待已受理的执行回执', merge: '等待已登记的合入回执', wake: '已登记后续，等待接续',
+    condition: '已记录等待条件' }[handoff.waiting_on]
   const status = {
     running: '原负责人正在处理', queued: '已有输入待原负责人领取',
     waiting: wait,
-    recorded: handoff.next ? '已记录本轮交接' : '本轮已结束，未登记后续安排',
+    recorded: handoff.disposition === 'no_action' ? '已记录暂无可推进事项' : handoff.next ? '已记录本轮交接' : '本轮已结束，未登记后续安排',
     unverified: '本轮交接未核实',
   }[handoff.phase]
   return <section className="operations-preserve" aria-label="原负责人交接">
@@ -415,10 +417,11 @@ function ProjectHandoff({ handoff, resultSummary, onOpenDetail }: {
       {handoff.recorded_at && <time className="tiny muted" dateTime={handoff.recorded_at}>{stamp(handoff.recorded_at)}</time>}
     </div>
     {handoff.summary && handoff.summary !== resultSummary && <RichText value={handoff.summary} linkURLs />}
-    {handoff.next && <p className="source-note">交接事项 · {handoff.next}</p>}
+    {handoff.next && handoff.next !== handoff.review_condition && <p className="source-note">交接事项 · {handoff.next}</p>}
     {wait && handoff.phase !== 'waiting' && <p className="source-note">{wait}</p>}
     {handoff.next_review_at && <p className="source-note">登记复查时间 · {stamp(handoff.next_review_at)}{handoff.review && ` · ${handoff.review}`}</p>}
-    {handoff.review_condition && <p className="source-note">复查条件 · {handoff.review_condition}</p>}
+    {handoff.review_condition && handoff.review_condition !== handoff.review &&
+      <p className="source-note">{handoff.waiting_on === 'condition' ? '等待条件' : '复查条件'} · {handoff.review_condition}</p>}
     {question && <div>
       {question.text && <p className="source-note">{question.text}</p>}
       <button className="btn small" type="button" onClick={() => onOpenDetail('attention', question.id)}>需要你决定</button>

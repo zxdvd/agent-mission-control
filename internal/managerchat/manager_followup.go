@@ -135,6 +135,16 @@ const settledManagerReturns = `WITH RECURSIVE returns(run_id,work_id,project_id)
             OR (e.kind='manual' AND e.source_key GLOB 'project-scm:*' AND json_extract(e.payload,'$.scm_observation')=1
              AND json_extract(e.payload,'$.parent_run_id')=parent.id AND json_extract(e.payload,'$.parent_attempt')=parent.attempt
              AND p.session_id=parent.session_id AND p.project_id=parent.project_id)
+            OR (e.kind='manual' AND json_extract(e.payload,'$.project_handoff')=1
+             AND e.source_key='project-handoff:'||json_extract(e.payload,'$.settled_input_id')
+             AND json_extract(e.payload,'$.parent_run_id')=parent.id AND json_extract(e.payload,'$.parent_attempt')=parent.attempt
+             AND p.session_id=parent.session_id AND p.project_id=parent.project_id
+             AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=p.session_id AND s.native_id<>''
+               AND s.native_id=json_extract(e.payload,'$.parent_native_id'))
+             AND EXISTS (SELECT 1 FROM run_inputs i JOIN pending_events cause ON cause.id=i.pending_id
+               WHERE i.run_id=parent.id AND cause.id=json_extract(e.payload,'$.settled_input_id')
+               AND cause.scope=parent.scope AND cause.project_id=parent.project_id
+               AND cause.state='handled' AND cause.updated_at=parent.ended_at))
             OR (e.kind='manual' AND e.source_key GLOB 'project-ready:*' AND p.id=parent.handoff_pending
              AND json_extract(e.payload,'$.project_ready.parent_run_id')=parent.id
              AND json_extract(e.payload,'$.project_ready.parent_attempt')=parent.attempt)

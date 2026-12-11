@@ -53,6 +53,17 @@ type deskOps struct {
 	NextDueAt     string `json:"next_due_at"`
 }
 
+type DeskProjectOwner struct {
+	ProjectID    string `json:"project_id"`
+	ProjectTitle string `json:"project_title"`
+	Phase        string `json:"phase"`
+	WaitingOn    string `json:"waiting_on,omitempty"`
+	NextReviewAt string `json:"next_review_at,omitempty"`
+	Condition    string `json:"condition,omitempty"`
+}
+
+type DeskProjectOwnerReader func(*http.Request, *sql.Tx, int) ([]DeskProjectOwner, error)
+
 // The overview rollup and execution lists use these same populations.
 const (
 	RunInProgressSQL         = `status IN ('starting','running')`
@@ -66,20 +77,21 @@ const PlanWindowSQL = `CASE WHEN scope IN ('week','month','half') THEN scope
 	WHEN julianday(period_end)-julianday(period_start)<31 THEN 'month' ELSE 'half' END`
 
 type deskPage struct {
-	OrderVersion   string         `json:"order_version"`
-	Items          []deskWork     `json:"items"`
-	Saved          []deskWork     `json:"saved,omitempty"`
-	Resume         []deskResume   `json:"resume"`
-	Counts         map[string]int `json:"counts"`
-	Focus          []deskFocus    `json:"focus"`
-	FocusCount     int            `json:"focus_count"`
-	FocusOffset    int            `json:"focus_offset"`
-	AttentionCount int            `json:"attention_count"`
-	Operations     deskOps        `json:"operations"`
-	NextOffset     int            `json:"next_offset,omitempty"`
+	OrderVersion   string             `json:"order_version"`
+	Items          []deskWork         `json:"items"`
+	Saved          []deskWork         `json:"saved,omitempty"`
+	Resume         []deskResume       `json:"resume"`
+	Counts         map[string]int     `json:"counts"`
+	Focus          []deskFocus        `json:"focus"`
+	FocusCount     int                `json:"focus_count"`
+	FocusOffset    int                `json:"focus_offset"`
+	AttentionCount int                `json:"attention_count"`
+	Operations     deskOps            `json:"operations"`
+	ProjectOwners  []DeskProjectOwner `json:"project_owners,omitempty"`
+	NextOffset     int                `json:"next_offset,omitempty"`
 }
 
-func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB) {
+func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB, readOwners DeskProjectOwnerReader) {
 	q := r.URL.Query()
 	limit, err := pageLimit(q.Get("limit"), 8)
 	if err != nil {
@@ -105,7 +117,7 @@ func overviewDesk(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		Error(w, http.StatusBadRequest, "invalid_state", "invalid work desk state")
 		return
 	}
-	result, err := readDesk(r.Context(), db, state, limit, offset, focusOffset, q.Get("state") == "" && offset == 0)
+	result, err := readDesk(r, db, state, limit, offset, focusOffset, q.Get("state") == "" && offset == 0, readOwners)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "read work desk", "error", err)
 		Error(w, http.StatusInternalServerError, "overview_unavailable", "could not read work desk")
@@ -122,7 +134,8 @@ func deskOffset(raw string) (int, bool) {
 	return offset, err == nil && offset >= 0
 }
 
-func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focusOffset int, includeResume bool) (deskPage, error) {
+func readDesk(r *http.Request, db *sql.DB, state string, limit, offset, focusOffset int, includeResume bool, readOwners DeskProjectOwnerReader) (deskPage, error) {
+	ctx := r.Context()
 	result := deskPage{
 		Items: []deskWork{}, Focus: []deskFocus{}, Resume: []deskResume{},
 		Counts: map[string]int{"current": 0, "all": 0, "running": 0, "waiting": 0, "queued": 0, "reconcile": 0, "other": 0, "no_followup": 0},
@@ -208,6 +221,12 @@ func readDesk(ctx context.Context, db *sql.DB, state string, limit, offset, focu
 		result.Resume, err = readDeskResume(ctx, tx)
 		if err != nil {
 			return result, err
+		}
+		if readOwners != nil {
+			result.ProjectOwners, err = readOwners(r, tx, limit)
+			if err != nil {
+				return result, err
+			}
 		}
 	}
 	return result, tx.Commit()

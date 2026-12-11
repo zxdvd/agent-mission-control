@@ -49,6 +49,12 @@ func parkProjectReview(ctx context.Context, tx *sql.Tx, r Run, purpose, work, co
 		return "", err
 	}
 	if cause == "" {
+		cause, err = inheritedProjectReviewCause(ctx, tx, r, g.Revision, "claimed")
+		if err != nil {
+			return "", err
+		}
+	}
+	if cause == "" {
 		return "", conflict("a one-time project review needs a new operator instruction or actual result")
 	}
 	deadline := g.ReviewUntil
@@ -118,7 +124,8 @@ func parkProjectReview(ctx context.Context, tx *sql.Tx, r Run, purpose, work, co
 	d := r.Dispatch
 	d.Prompt = "A one-time review is due under the original project delegation. Read the purpose and condition from pmc context. " +
 		"Check current facts and existing ownership first, then decide what can proceed within the original scope. " +
-		"If nothing changed, record that quietly and finish. This timed input cannot start another clock."
+		"If this condition is unchanged, preserve its wait. Check whether other authorized work can usefully proceed before yielding. " +
+		"Record the outcome quietly. This timed input cannot start another clock."
 	id, err := enqueue(ctx, tx, d, r.scope, event, schedule.ID, schedule.Revision, "", now)
 	if err != nil {
 		return "", err
@@ -127,16 +134,62 @@ func parkProjectReview(ctx context.Context, tx *sql.Tx, r Run, purpose, work, co
 	return id, err
 }
 
+// A bounded handoff can use its authentic original trigger, including its
+// deadline and duplicate key. The correction itself never authorizes a clock.
+func inheritedProjectReviewCause(ctx context.Context, tx *sql.Tx, r Run, revision int, state string) (string, error) {
+	var parentID, cause string
+	var attempt int
+	err := tx.QueryRowContext(ctx, `SELECT json_extract(e.payload,'$.parent_run_id'),
+		json_extract(e.payload,'$.settled_input_id'),json_extract(e.payload,'$.parent_attempt')
+		FROM run_inputs i JOIN pending_events p ON p.id=i.pending_id JOIN events e ON e.id=p.event_id
+		WHERE i.run_id=? AND p.scope=? AND p.session_id=? AND p.state=? AND e.kind='manual' AND NOT e.retired
+		AND json_extract(e.payload,'$.project_handoff')=1 AND json_extract(e.payload,'$.grant_revision')=?
+		AND e.source_key='`+projectHandoffPrefix+`'||json_extract(e.payload,'$.settled_input_id')`, r.ID, r.scope, r.SessionID, state, revision).
+		Scan(&parentID, &cause, &attempt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	parent, err := getRun(ctx, tx, parentID)
+	if err != nil {
+		return "", err
+	}
+	if parent.Status != "finished" || parent.scope != r.scope || parent.SessionID != r.SessionID || parent.Attempt != attempt {
+		return "", nil
+	}
+	input, err := projectHandoffInput(ctx, tx, parent, revision)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && input != cause {
+		return "", nil
+	}
+	return input, err
+}
+
 func reviewWorkRevision(ctx context.Context, tx *sql.Tx, project, work string) (int, error) {
+	return reviewWorkRevisionWithChild(ctx, tx, project, work, "", 0)
+}
+
+func reviewWorkRevisionWithChild(ctx context.Context, tx *sql.Tx, project, work, ownerScope string, grantRevision int) (int, error) {
 	owner, _, err := workProject(ctx, tx, work)
 	if err != nil || owner != project {
 		return 0, err
 	}
 	var revision int
 	err = tx.QueryRowContext(ctx, `SELECT w.revision FROM work_items w
-		WHERE w.id=? AND w.status='open' AND (`+platform.ManualStartSQL+`)=''
+		WHERE w.id=?1 AND w.status='open' AND (`+platform.ManualStartSQL+`)=''
 		AND NOT EXISTS(SELECT 1 FROM runs busy WHERE busy.scope='work:'||w.id
-			AND (busy.status IN ('queued','starting','running','unknown') OR busy.manual_hold OR busy.needs_review))`, work).Scan(&revision)
+			AND (busy.status IN ('queued','starting','running','unknown') OR busy.manual_hold OR busy.needs_review)
+			AND NOT (busy.status IN ('starting','running') AND NOT busy.manual_hold AND NOT busy.needs_review AND ?2<>''
+				AND (SELECT count(*)>0 AND count(*)=count(parent.id) FROM run_inputs i
+					JOIN pending_events p ON p.id=i.pending_id JOIN events e ON e.id=p.event_id
+					LEFT JOIN runs parent ON parent.scope=?2 AND parent.id=json_extract(e.payload,'$.manager_return.parent_run_id')
+						AND parent.attempt=json_extract(e.payload,'$.manager_return.parent_attempt')
+						AND parent.session_id=json_extract(e.payload,'$.manager_return.parent_session_id')
+						AND parent.project_id=json_extract(e.payload,'$.manager_return.project_id')
+						AND json_extract(e.payload,'$.manager_return.grant_revision')=?3 AND json_extract(e.payload,'$.manager_return.work_id')=w.id
+						AND p.state='claimed' AND p.target_kind='work' AND p.target=w.id AND e.kind='manual' AND NOT e.retired
+					WHERE i.run_id=busy.id)))`, work, ownerScope, grantRevision).Scan(&revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -190,8 +243,14 @@ func validProjectReview(ctx context.Context, tx *sql.Tx, p queuedInput, g Projec
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM run_inputs i
 			JOIN pending_events p ON p.id=i.pending_id AND p.state='handled' WHERE i.run_id=? AND p.id=?)`,
 			parent.ID, data.WakeInput).Scan(&handled)
-		if err != nil || !handled {
+		if err != nil {
 			return false, err
+		}
+		if !handled {
+			inherited, err := inheritedProjectReviewCause(ctx, tx, parent, g.Revision, "handled")
+			if err != nil || inherited != data.WakeInput {
+				return false, err
+			}
 		}
 		turn, cutoff, err := loadWakeReviewConsent(ctx, tx, data.WakeInput, p.scope)
 		if err != nil || turn == "" || turn != data.WakeTurn {

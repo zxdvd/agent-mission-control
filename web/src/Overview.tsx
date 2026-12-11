@@ -38,6 +38,14 @@ type VerificationSuggestion = {
   merged_at: string
   reason: string
 }
+type ProjectOwner = {
+  project_id: string
+  project_title: string
+  phase: 'running' | 'queued' | 'waiting' | 'recorded' | 'unverified' | 'no_action' | 'multiple'
+  waiting_on?: 'review' | 'worker' | 'merge' | 'wake' | 'condition'
+  next_review_at?: string
+  condition?: string
+}
 type Desk = {
   items: WorkRow[]
   resume: (Pick<WorkRow, 'id'> & Partial<WorkRow>)[]
@@ -46,6 +54,7 @@ type Desk = {
   focus_count: number
   focus_offset: number
   attention_count: number
+  project_owners?: ProjectOwner[]
   next_offset?: number
   operations: { active: number; waiting_inputs: number; reconcile: number; last_dispatch_at: string; next_due_at: string }
 }
@@ -399,6 +408,27 @@ function unarrangedStatus(row: WorkRow) {
 
 const bandLabels = { reported: '外部执行方已上报', human: '需要我处理', running: '进行中', scheduled: '已有安排或纳管产物' }
 
+function ProjectOwners({ owners }: { owners: ProjectOwner[] }) {
+  const { open } = useApp()
+  const waitLabels = { review: '原负责人已登记复查', worker: '原负责人在等执行回执', merge: '原负责人在等已登记的合入回执',
+    wake: '已登记后续，待原负责人接续', condition: '原负责人已记录等待条件' }
+  return <section aria-label="项目负责人">
+    <h3 className="home-work-band">项目负责人</h3>
+    {owners.map(owner => {
+      const wait = owner.waiting_on ? waitLabels[owner.waiting_on] : ''
+      const status = { running: '原负责人正在处理', queued: '待原负责人领取', waiting: wait,
+        recorded: '本轮已结束，后续未核实', unverified: '负责人交接未核实', no_action: '原负责人已记录暂无可推进事项',
+        multiple: '有多个持续委托' }[owner.phase]
+      const details = [owner.phase !== 'waiting' && wait, workPreviewLine(owner.condition), timeText(owner.next_review_at)].filter(Boolean).join(' · ')
+      return <button type="button" className="home-preview-row" key={owner.project_id} onClick={() => open('mission', owner.project_id)}>
+        <span><span>{recordLine(owner.project_title) || '查看项目'}</span>
+          <span className="home-sub">{[status, details].filter(Boolean).join(' · ')}</span></span>
+        <Icon name="chevron" size="sm" />
+      </button>
+    })}
+  </section>
+}
+
 function WorkDesk({ current, filter, desk, visibleQuestions }: {
   desk?: Desk; current: WorkState; filter(value: WorkState): void; visibleQuestions: Row[]
 }) {
@@ -411,6 +441,7 @@ function WorkDesk({ current, filter, desk, visibleQuestions }: {
   const waitingPath = '/overview/desk?state=waiting&limit=2&offset=' + shownWaiting
   const waiting = useData(waitingPath, signal => api<Page<WorkRow>>(waitingPath, { signal }), showWaiting)
   const waitingRows = waiting.data?.items.filter(row => !page?.items.some(shown => shown.id === row.id)) ?? []
+  const owners = current === 'all' ? desk?.project_owners ?? [] : []
   return <div className="home-data-panel" aria-labelledby="overview-work-tab">
     <h2 className="overview-continue" id="overview-work-tab">当前工作</h2>
     <div className="home-list-controls" aria-label="开放工作事项">
@@ -430,10 +461,11 @@ function WorkDesk({ current, filter, desk, visibleQuestions }: {
               visibleQuestions={visibleQuestions} /><Icon name="chevron" size="sm" />
           </button>
         </Fragment>)}
-      </> : page && <div className="home-quiet">{current === 'all' ? '暂无当前工作' : '没有匹配的开放工作'}</div>}
+      </> : page && !owners.length && <div className="home-quiet">{current === 'all' ? '暂无当前工作' : '没有匹配的开放工作'}</div>}
       {error ? <LoadNote loading={false} error={error} reload={retry} /> : !page && <LoadNote loading error="" reload={retry} />}
       {page?.next_offset && !error ? <div ref={sentinel} className="home-work-sentinel" aria-hidden="true" /> : null}
     </div>
+    {owners.length > 0 && <ProjectOwners owners={owners} />}
     {showWaiting && !waiting.error && waitingRows.length > 0 && <HomeSection title="等待中的工作"
       action={<button type="button" className="link" onClick={() => filter('waiting')}>全部等待 <Icon name="chevron" size="sm" /></button>}>
       {waitingRows.map(row => {

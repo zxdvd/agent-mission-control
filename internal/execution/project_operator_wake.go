@@ -190,6 +190,10 @@ func ProjectOwnerWaits(ctx context.Context, tx *sql.Tx, receipt ProjectDelegatio
 }
 
 func projectOwnerWaits(ctx context.Context, tx *sql.Tx, scope string, revision int) (worker, merge bool, err error) {
+	return projectOwnerWaitsByRun(ctx, tx, scope, revision, "")
+}
+
+func projectOwnerWaitsByRun(ctx context.Context, tx *sql.Tx, scope string, revision int, run string) (worker, merge bool, err error) {
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM pending_events p JOIN events e ON e.id=p.event_id
  JOIN work_items w ON w.id=p.target AND w.status='open'
@@ -198,6 +202,7 @@ func projectOwnerWaits(ctx context.Context, tx *sql.Tx, scope string, revision i
  AND parent.session_id=json_extract(e.payload,'$.manager_return.parent_session_id')
  AND parent.project_id=json_extract(e.payload,'$.manager_return.project_id')
  WHERE e.kind='manual' AND NOT e.retired AND p.state IN ('queued','claimed')
+ AND (?3='' OR parent.id=?3)
  AND json_extract(e.payload,'$.manager_return.grant_revision')=?2 AND p.target_kind='work'
  AND p.target=json_extract(e.payload,'$.manager_return.work_id')
  AND (p.state<>'claimed' OR EXISTS (SELECT 1 FROM run_inputs i JOIN runs child ON child.id=i.run_id
@@ -212,11 +217,12 @@ func projectOwnerWaits(ctx context.Context, tx *sql.Tx, scope string, revision i
  AND parent.session_id=json_extract(e.payload,'$.manager_return.parent_session_id')
  AND parent.project_id=json_extract(e.payload,'$.manager_return.project_id')
  WHERE s.timing_kind IN ('`+gitlabMergeTiming+`','`+gerritMergeTiming+`') AND NOT e.retired
+ AND (?3='' OR parent.id=?3)
  AND json_extract(e.payload,'$.manager_return.grant_revision')=?2
  AND s.target=json_extract(e.payload,'$.manager_return.work_id')
  AND (s.state='active' OR (s.state='completed' AND EXISTS(SELECT 1 FROM pending_events p
    WHERE p.schedule_id=s.id AND p.schedule_revision=s.revision AND p.state IN ('queued','claimed'))))
- )`, scope, revision).Scan(&worker, &merge)
+ )`, scope, revision, run).Scan(&worker, &merge)
 	return worker, merge, err
 }
 

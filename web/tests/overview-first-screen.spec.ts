@@ -313,6 +313,30 @@ test('the waiting preview shows the recorded review time and external condition'
   await expect(preview).not.toContainText('需要你')
 })
 
+test('the overview shows the original project owner and only recorded wait conditions', async ({ page, request }) => {
+  const headers = { Authorization: 'Bearer browser-test-token' }
+  const project = await (await request.post('/api/v1/missions', { headers, data: { kind: 'project', title: '独立样表核验项目' } })).json()
+  const owner = { project_id: project.id, project_title: project.title, phase: 'waiting', waiting_on: 'review',
+    next_review_at: '2026-12-11T17:30:00Z', condition: '收到当前批次的独立核验记录。' }
+  await page.route('**/api/v1/overview/desk*', route => route.fulfill({ json: {
+    items: [], counts: { current: 0 }, resume: [], focus: [], focus_count: 0, attention_count: 0, operations: {},
+    project_owners: [owner, { ...owner, project_id: 'M_other', project_title: '其他样本项目', phase: 'recorded',
+      waiting_on: undefined, next_review_at: undefined, condition: undefined }],
+  } }))
+  await page.route('**/api/v1/attentions?*', route => route.fulfill({ json: { items: [] } }))
+  await page.addInitScript(() => sessionStorage.setItem('pmc.apiToken', 'browser-test-token'))
+  await page.goto('/#/overview')
+  const owners = page.getByRole('region', { name: '项目负责人' })
+  const waiting = owners.getByRole('button', { name: new RegExp(project.title) })
+  await expect(waiting).toContainText('原负责人已登记复查')
+  await expect(waiting).toContainText(owner.condition)
+  await expect(owners.getByRole('button', { name: /其他样本项目/ })).toContainText('本轮已结束，后续未核实')
+  await expect(page.getByRole('region', { name: '需要你处理' })).toBeHidden()
+  await waiting.click()
+  await expect(page.getByRole('dialog')).toContainText(project.title)
+  await expect(page).toHaveURL(new RegExp('/overview/mission/' + project.id + '$'))
+})
+
 test('assigned reviews and recorded artifact conclusions have distinct places on the overview', async ({ page, request }) => {
   const headers = { Authorization: 'Bearer browser-test-token' }
   async function post(path: string, data: object) {

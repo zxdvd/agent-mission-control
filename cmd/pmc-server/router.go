@@ -65,7 +65,7 @@ func router(db *sql.DB, restorePending bool, bridge *feishu.Bridge, preferences 
 		api.Use(attributeExecution(db))
 		api.Get("/healthz", health)
 		api.Get("/doctor", func(w http.ResponseWriter, r *http.Request) { doctor(w, r, db, restorePending) })
-		platform.Register(api, db)
+		platform.Register(api, db, managerchat.ReadDeskProjectOwners)
 		ledger.Register(api, db, ledger.WithSCMCoverage(func(ctx context.Context, provider string) (string, error) {
 			return observer.Coverage(ctx, db, provider)
 		}))

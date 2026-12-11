@@ -21,6 +21,7 @@ func isMergeInput(kind string) bool {
 
 type mergeReceipt struct {
 	manager                                     *managerReturn
+	managed                                     bool
 	artifact, uri, observed, merged, providerAt string
 	next, acceptance                            string
 	source                                      string
@@ -58,16 +59,18 @@ func readMergeReceipt(ctx context.Context, q queryer, pending, kind string, gerr
 	if err != nil {
 		return proof, false, nil
 	}
-	detail, err := currentMergeDetail(ctx, q, timing, work, proof.artifact)
+	arm, err := readMergeWaitArm(ctx, q, timing, schedule, armRevision)
+	if err != nil || arm.armedAt == "" || arm.BaselineAt != capturedBaseline ||
+		arm.Managed && (arm.Return == nil || arm.Return.GrantRevision == 0 || arm.Return.Work != work) {
+		return proof, false, err
+	}
+	proof.manager, proof.managed = arm.Return, arm.Managed
+	detail, err := currentMergeDetail(ctx, q, timing, work, proof.artifact, arm.Managed)
 	if err != nil {
 		return proof, false, err
 	}
-	if detail.merge != "merged" || detail.mergedAt != mergedAt || detail.providerAt < stamp(at) {
+	if detail.merge != "merged" || detail.mergedAt != mergedAt || detail.providerAt < stamp(at) || detail.mergedAt <= arm.armedAt {
 		return proof, false, nil
-	}
-	arm, err := readMergeWaitArm(ctx, q, timing, schedule, armRevision)
-	if err != nil || arm.armedAt == "" || detail.mergedAt <= arm.armedAt || arm.BaselineAt != capturedBaseline {
-		return proof, false, err
 	}
 	if timing == gerritMergeTiming {
 		var queued struct {
@@ -80,7 +83,6 @@ func readMergeReceipt(ctx context.Context, q queryer, pending, kind string, gerr
 		}
 		proof.source, proof.patchset = detail.mergeSource, detail.gerrit.Patchset
 	}
-	proof.manager = arm.Return
 	proof.merged, proof.providerAt, proof.observed = detail.mergedAt, detail.providerAt, detail.observedAt
 	return proof, true, nil
 }
@@ -90,6 +92,16 @@ func runMergeFollowup(ctx context.Context, tx *sql.Tx, input queuedInput, gerrit
 	receipt, confirmed, err := readMergeReceipt(ctx, tx, input.id, input.kind, gerritWatch)
 	if err != nil {
 		return err
+	}
+	if receipt.managed {
+		valid, err := validManagedMergeOwner(ctx, tx, receipt.artifact, *receipt.manager, false)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			_, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=? AND state='queued'", started, input.id)
+			return err
+		}
 	}
 	if !confirmed {
 		// Keep the same input and give ready Work a turn while Watch refreshes the evidence.
@@ -130,10 +142,36 @@ func runMergeFollowup(ctx context.Context, tx *sql.Tx, input queuedInput, gerrit
 		return err
 	}
 	if receipt.manager != nil && receipt.manager.Work == input.Target {
-		result := managerResult{managerReturn: *receipt.manager, Input: input.id, Child: id, ChildAttempt: 1}
+		result := managerResult{managerReturn: *receipt.manager, Input: input.id, Child: id, ChildAttempt: 1, ManagedMerge: receipt.managed}
 		if err := enqueueManagerResult(ctx, tx, result, input.schedule, input.revision, ended); err != nil {
 			return err
 		}
 	}
 	return platform.Activity(platform.WithActor(ctx, id), tx, "run.finished", id, summary)
+}
+
+func validManagedMergeReturn(ctx context.Context, tx *sql.Tx, schedule string, ref managerReturn) (bool, error) {
+	artifact, err := optionalString(tx.QueryRowContext(ctx, `SELECT timing_spec FROM schedules WHERE id=? AND target=? AND state='completed'`, schedule, ref.Work))
+	if err != nil || artifact == "" {
+		return false, err
+	}
+	return validManagedMergeOwner(ctx, tx, artifact, ref, true)
+}
+
+func validManagedMergeOwner(ctx context.Context, tx *sql.Tx, artifact string, ref managerReturn, allowOwnChild bool) (bool, error) {
+	if valid, err := matchesMergeWaitTarget(ctx, tx, ref.Work, artifact, true); err != nil || !valid {
+		return false, err
+	}
+	parent, native, err := ref.destination(ctx, tx)
+	if err != nil || native == "" {
+		return false, err
+	}
+	// Observation and delivery to the same owner tolerate that grant's verified
+	// child. Writing the original Work receipt requires a free Work scope.
+	ownerScope := ""
+	if allowOwnChild {
+		ownerScope = parent.scope
+	}
+	revision, err := reviewWorkRevisionWithChild(ctx, tx, ref.Project, ref.Work, ownerScope, ref.GrantRevision)
+	return revision > 0, err
 }

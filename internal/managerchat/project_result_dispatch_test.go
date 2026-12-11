@@ -204,11 +204,12 @@ func checkProjectResultDispatch(t *testing.T, savedReady bool) {
 	if r := getRun(queued); r["attempt"] != float64(0) {
 		t.Fatalf("the withdrawn input launched a Worker: %v", r)
 	}
-	outcome := "Both checks have evidence on their original cards. No further work is ready."
+	const outcome = "Both checks have evidence on their original cards. No further work is ready."
 	if !savedReady {
-		outcome += " " + waitA
+		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q,"project_disposition":"waiting","next":%q}`, outcome, waitA), returnedToken, 200)
+	} else {
+		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q,"project_disposition":"no_action"}`, outcome), returnedToken, 200)
 	}
-	checkpoint(outcome, returnedToken)
 	settle(returned)
 
 	for _, expected := range []struct {
@@ -225,7 +226,7 @@ func checkProjectResultDispatch(t *testing.T, savedReady bool) {
 			t.Fatalf("B changed A's wait: %v", next)
 		}
 		if pending := call("GET", "/pending?target=default&state=queued", "", "", 200)["items"].([]any); len(pending) != 0 {
-			t.Fatalf("plain checkpoint woke the idle project: %v", pending)
+			t.Fatalf("a recorded wait woke the idle project: %v", pending)
 		}
 	}
 	origin := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)

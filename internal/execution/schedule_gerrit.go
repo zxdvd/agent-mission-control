@@ -75,7 +75,7 @@ func gerritMergeDetail(ctx context.Context, q queryer, work, artifact string) (m
 		COALESCE(json_extract(a.snapshot_json,'$.change_number'),0),COALESCE(json_extract(a.snapshot_json,'$.patchset'),0),
 		COALESCE(json_extract(a.snapshot_json,'$.revision'),''),COALESCE(json_extract(a.snapshot_json,'$.transport'),''),
 		COALESCE(json_extract(a.snapshot_json,'$.gerrit_watch_scope'),'')
-		FROM artifacts a WHERE a.id=? AND a.kind='gerrit_change' AND a.management_mode='tracked'
+		FROM artifacts a WHERE a.id=? AND a.kind='gerrit_change'
 		AND NOT a.hidden AND a.observation_supported AND a.sync_status='synced' AND a.observation_started_at=a.observed_at
 		AND json_extract(a.snapshot_json,'$.provider')='gerrit'
 		AND json_extract(a.snapshot_json,'$.gerrit_watch_key')=a.canonical_key

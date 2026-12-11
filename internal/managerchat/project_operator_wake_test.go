@@ -133,7 +133,7 @@ func TestOperatorWakesOnlyAnIdleConfirmedProjectOnce(t *testing.T) {
 		input["operator_turn"] != wake.ID || input["project_operator_wake"] != true || input["operator_message"] != nil {
 		t.Fatalf("wrong owner, grant, or changed authority: %q %+v %+v (%v)", native, scope, input, err)
 	}
-	call("POST", "/checkpoint", `{"summary":"Verified within the scope"}`, token, 200)
+	call("POST", "/checkpoint", `{"summary":"Verified within the scope. No further authorized action is due now.","project_disposition":"no_action"}`, token, 200)
 	finish(resumed)
 	again := message("another-click", receipt.AcceptedTurn, receipt.Project, receipt.Revision, false)
 	if again.Action.Status != "rejected" || !strings.Contains(again.Reply, "already requested") {
@@ -174,8 +174,10 @@ func TestOperatorWakesOnlyAnIdleConfirmedProjectOnce(t *testing.T) {
 }
 
 func TestLegacyProjectWakeRequiresExplicitOneUseReviewConsent(t *testing.T) {
-	for _, consent := range []bool{false, true} {
-		t.Run(fmt.Sprintf("consent=%v", consent), func(t *testing.T) {
+	for _, mode := range []string{"no review permission", "direct review", "review after handoff correction"} {
+		t.Run(mode, func(t *testing.T) {
+			consent := mode != "no review permission"
+			recoverHandoff := mode == "review after handoff correction"
 			db, chat, router := openChat(t, filepath.Join(t.TempDir(), "project.db"), managerchat.Config{
 				GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts,
 			})
@@ -218,7 +220,7 @@ func TestLegacyProjectWakeRequiresExplicitOneUseReviewConsent(t *testing.T) {
 				fixtureMarker(t, root, "natural-t-"+strings.ToLower(id))
 				waitAction(t, func() bool { return call("GET", "/runs/"+id, "", "", 200)["status"] == "finished" })
 			}
-			call("POST", "/checkpoint", `{"summary":"Verified the existing source facts."}`, rootToken, 200)
+			call("POST", "/checkpoint", `{"summary":"Verified the existing source facts. No action is due now.","project_disposition":"no_action"}`, rootToken, 200)
 			finish(accepted.RunID)
 
 			deadline := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
@@ -258,12 +260,25 @@ func TestLegacyProjectWakeRequiresExplicitOneUseReviewConsent(t *testing.T) {
 			const review = `{"summary":"The external sample has not yet arrived.","review_purpose":"sample arrival","next":"Check only whether the expected sample is now available.","after":"10m"}`
 			if !consent {
 				call("POST", "/checkpoint", review, token, 409)
-				call("POST", "/checkpoint", `{"summary":"No new evidence; waiting for the sample."}`, token, 200)
+				call("POST", "/checkpoint", `{"summary":"No new evidence.","project_disposition":"waiting","next":"Wait for the sample supplier to provide the file."}`, token, 200)
 				finish(run)
 				if found := call("GET", "/schedules", "", "", 200)["items"].([]any); len(found) != 0 {
 					t.Fatalf("no opt-in still created a review: %+v", found)
 				}
 				return
+			}
+			expectedRuns := 3
+			if recoverHandoff {
+				work := call("POST", "/work", fmt.Sprintf(`{"title":"Verify the external sample","mission_id":%q}`, project), "", 201)["id"].(string)
+				call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":"Verified the source still has no sample."}`, work), token, 201)
+				call("POST", "/checkpoint", `{"summary":"Verified the source still has no sample."}`, token, 200)
+				finish(run)
+				run, token = latest(run)
+				ctx := call("GET", "/context", "", token, 200)
+				if inputs := ctx["inputs"].([]any); len(inputs) != 1 || inputs[0].(map[string]any)["payload"].(map[string]any)["project_handoff"] != true {
+					t.Fatalf("one-use permission must follow the exact handoff correction: %+v", inputs)
+				}
+				expectedRuns++
 			}
 			call("POST", "/checkpoint", review, token, 200)
 			call("POST", "/checkpoint", strings.Replace(review, "sample arrival", "another purpose", 1), token, 409)
@@ -281,8 +296,8 @@ func TestLegacyProjectWakeRequiresExplicitOneUseReviewConsent(t *testing.T) {
 			call("POST", "/checkpoint", review, timedToken, 409)
 			call("POST", "/checkpoint", `{"summary":"No new evidence; check complete."}`, timedToken, 200)
 			finish(timed)
-			if runs := call("GET", "/runs?target=default", "", "", 200)["items"].([]any); len(runs) != 3 {
-				t.Fatalf("expected a root run, explicit wake and one due occurrence: %+v", runs)
+			if runs := call("GET", "/runs?target=default", "", "", 200)["items"].([]any); len(runs) != expectedRuns {
+				t.Fatalf("expected %d runs and one due occurrence: %+v", expectedRuns, runs)
 			}
 		})
 	}

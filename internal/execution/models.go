@@ -148,10 +148,11 @@ type checkpoint struct {
 	Unprocessed  []string `json:"unprocessed,omitempty"`
 	Replace      bool     `json:"replace,omitempty"`
 
-	ReadyWork        string `json:"ready_work,omitempty"`
-	ReviewPurpose    string `json:"review_purpose,omitempty"`
-	ReviewWork       string `json:"review_work,omitempty"`
-	CheckDelegations bool   `json:"check_delegations,omitempty"`
+	ReadyWork          string `json:"ready_work,omitempty"`
+	ReviewPurpose      string `json:"review_purpose,omitempty"`
+	ReviewWork         string `json:"review_work,omitempty"`
+	ProjectDisposition string `json:"project_disposition,omitempty"`
+	CheckDelegations   bool   `json:"check_delegations,omitempty"`
 }
 
 const timestamp = "2006-01-02T15:04:05.000000000Z"

@@ -22,6 +22,15 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 	if cp.Summary == "" {
 		return Run{}, invalid("summary is required")
 	}
+	switch cp.ProjectDisposition {
+	case "", "no_action":
+	case "waiting":
+		if next == "" {
+			return Run{}, invalid("project_disposition waiting requires the condition and who or what can resolve it in next")
+		}
+	default:
+		return Run{}, invalid("project_disposition must be waiting, no_action or omitted")
+	}
 	if cp.WorkFollowup != "" && cp.WorkFollowup != "none" {
 		return Run{}, invalid("work_followup must be none or omitted")
 	}
@@ -73,6 +82,9 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 			return Run{}, conflict("checkpoint already exists; use replace to amend it")
 		}
 		grantRun := strings.HasPrefix(r.scope, projectGrantScope)
+		if cp.ProjectDisposition != "" && !grantRun {
+			return Run{}, conflict("project_disposition requires an ongoing project delegation")
+		}
 		if cp.ReviewPurpose != "" && !grantRun {
 			return Run{}, conflict("review_purpose requires an ongoing project delegation")
 		}

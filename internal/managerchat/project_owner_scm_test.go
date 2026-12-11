@@ -130,13 +130,13 @@ func TestSCMChangesResumeTheConfirmedProjectOwner(t *testing.T) {
 	stop := start()
 	token := waitChatToken(t, root, router, owner)
 	call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":"Verified the baseline revision; waiting for its CI result","evidence_refs":[%q]}`, work, artifact), token, 201)
-	finish := func(run, summary, token string) {
+	finish := func(run, summary, condition, token string) {
 		t.Helper()
-		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q}`, summary), token, 200)
+		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q,"project_disposition":"waiting","next":%q}`, summary, condition), token, 200)
 		fixtureMarker(t, root, "natural-t-"+strings.ToLower(run))
 		waitAction(t, func() bool { return call("GET", "/runs/"+run, "", "", 200)["status"] == "finished" })
 	}
-	finish(owner, "Wait for CI on the existing sample delivery", token)
+	finish(owner, "Verified the original revision.", "CI needs to finish for the original revision.", token)
 	stop()
 	assertQuiet := func(wantRuns int) {
 		t.Helper()
@@ -204,7 +204,9 @@ func TestSCMChangesResumeTheConfirmedProjectOwner(t *testing.T) {
 		}
 		update := call("POST", "/updates", fmt.Sprintf(`{"kind":"result","target_type":"work","target_id":%q,"summary":%q,"evidence_refs":[%q]}`, work, finding, artifact), token, 201)
 		var independentResult string
+		condition := "CI needs to finish for the replacement revision."
 		if ci == "success" {
+			condition = "The reviewer needs to confirm sample coverage."
 			// The fixture chooses a different original card while the observed review is still open.
 			sample := call("GET", "/updates/"+originalSample, "", token, 200)
 			var first, second int
@@ -215,7 +217,7 @@ func TestSCMChangesResumeTheConfirmedProjectOwner(t *testing.T) {
 			proof := call("POST", "/verifications", fmt.Sprintf(`{"target":%q,"kind":"test","verdict":"passed","summary":%q,"evidence_refs":[%q]}`, independent, summary, originalSample), token, 201)["id"].(string)
 			independentResult = call("POST", "/updates", fmt.Sprintf(`{"kind":"result","target_type":"work","target_id":%q,"summary":%q,"evidence_refs":[%q]}`, independent, summary, proof), token, 201)["id"].(string)
 		}
-		finish(returned, finding, token)
+		finish(returned, finding, condition, token)
 		stop()
 		results := call("GET", "/updates?target_type=work&kind=result&target_id="+work, "", "", 200)["items"].([]any)
 		if len(results) != priorRuns || update["run_id"] != returned {

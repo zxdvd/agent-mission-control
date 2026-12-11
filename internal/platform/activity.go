@@ -50,10 +50,14 @@ type activityEntry struct {
 	PlanID    string       `json:"plan_id,omitempty"`
 }
 
-func Register(r chi.Router, db *sql.DB) {
+func Register(r chi.Router, db *sql.DB, ownerRead ...DeskProjectOwnerReader) {
+	var readOwners DeskProjectOwnerReader
+	if len(ownerRead) > 0 {
+		readOwners = ownerRead[0]
+	}
 	r.Get("/activity", func(w http.ResponseWriter, r *http.Request) { listActivity(w, r, db) })
 	r.Get("/overview", func(w http.ResponseWriter, r *http.Request) { Overview(w, r, db) })
-	r.Get("/overview/desk", func(w http.ResponseWriter, r *http.Request) { overviewDesk(w, r, db) })
+	r.Get("/overview/desk", func(w http.ResponseWriter, r *http.Request) { overviewDesk(w, r, db, readOwners) })
 	r.Get("/search", func(w http.ResponseWriter, r *http.Request) { search(w, r, db) })
 }
 

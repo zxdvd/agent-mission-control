@@ -72,7 +72,7 @@ func checkWebProjectInstructionReceipt(t *testing.T, changeSession bool) {
 	start()
 	settle := func(id, token string) {
 		t.Helper()
-		call("POST", "/checkpoint", `{"summary":"Finished the authorized sample check"}`, token, 200)
+		call("POST", "/checkpoint", `{"summary":"Finished the available authorized sample checks. No other sample is ready to check.","project_disposition":"no_action"}`, token, 200)
 		fixtureMarker(t, root, "natural-t-"+strings.ToLower(id))
 		waitAction(t, func() bool { return call("GET", "/runs/"+id, "", "", 200)["status"] == "finished" })
 	}

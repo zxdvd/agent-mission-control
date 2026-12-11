@@ -568,7 +568,7 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 				returned, live := nextManager(resumed)
 				summary := call("GET", "/runs/"+child, "", live, 200)["checkpoint"].(map[string]any)["summary"]
 				finding := call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"finding","summary":%q}`, c, summary), live, 201)
-				call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q}`, summary), live, 200)
+				call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q,"project_disposition":"waiting","next":"Only the first sample remains. The collector must deliver the new sample count for the registered check."}`, summary), live, 200)
 				settle(returned)
 				source := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)
 				if f, ok := source["manager_followup"].(map[string]any); !ok || f["update_id"] != finding["id"] || f["work_id"] != c {
@@ -691,7 +691,7 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			}
 			result := "Verified: " + delivery.(string)
 			finding := call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"finding","summary":%q}`, work, result), live, 201)
-			call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q}`, result), live, 200)
+			call("POST", "/checkpoint", fmt.Sprintf(`{"summary":%q,"project_disposition":"no_action"}`, result+". All available sample count checks are complete."), live, 200)
 			fixtureMarker(t, root, "natural-t-"+strings.ToLower(resumed))
 			waitAction(t, func() bool { return call("GET", "/runs/"+resumed, "", "", 200)["status"] == "finished" })
 			origin := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)["manager_followup"].(map[string]any)

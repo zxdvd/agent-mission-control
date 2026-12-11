@@ -39,6 +39,11 @@ type page struct {
 
 func openChat(t *testing.T, path string, config managerchat.Config, extraMigrations ...string) (*sql.DB, *managerchat.Service, http.Handler) {
 	t.Helper()
+	return openChatWithWatches(t, path, config, execution.WatchMatchers{}, extraMigrations...)
+}
+
+func openChatWithWatches(t *testing.T, path string, config managerchat.Config, watches execution.WatchMatchers, extraMigrations ...string) (*sql.DB, *managerchat.Service, http.Handler) {
+	t.Helper()
 	migrations := []string{ledger.Migration, mission.Migration, execution.Migration,
 		execution.ScheduleReceiptsMigration, execution.ConcurrencyMigration, mission.ProjectDefaultCWDMigration,
 		execution.ProjectDispatchMigration, execution.ModelPolicyMigration, managerchat.Migration, managerchat.UnreadMigration,
@@ -53,7 +58,7 @@ func openChat(t *testing.T, path string, config managerchat.Config, extraMigrati
 	router := chi.NewRouter()
 	ledger.Register(router, db)
 	mission.Register(router, db)
-	execution.Register(router, db)
+	execution.Register(router, db, watches)
 	chat.Register(router)
 	return db, chat, router
 }

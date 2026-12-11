@@ -247,6 +247,9 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 			"Keep the opening short and include any material limit or action needed from the user. Put supporting evidence after the conclusion and leave internal IDs and execution bookkeeping in the underlying records."
 	}
 	if run.Attempt > 1 {
+		if projectOwner {
+			checkpointCommand += "\n\nFor the continuing project, preserve verified existing arrangements. If no independent authorized work can proceed, use --project-disposition waiting with --next describing the actual condition and how it will be resolved, or --project-disposition no_action with the reason in --summary. If you cannot verify the current responsibility, record what is unknown."
+		}
 		return "Only record the outcome of the original PMC execution task. Do not perform it again. Read the current context:\n\n" +
 			contextCommand + "\n\nVerify known results, then record what actually happened or identify unprocessed work:\n\n" + checkpointCommand
 	}
@@ -264,10 +267,8 @@ func agentInstructions(cli string, run Run, policy *ModelPolicy) string {
 		intro = "You are the assigned PMC Manager. Load the pmc-manager skill first.\n\n" + intro
 		catalogLookup := "Read the full catalog and current revision with "
 		if projectOwner {
-			managerHelp = "\n\nYou are the project owner in this native session. Read project_delegation in pmc context. Its confirmed_by_web_turn shows that the user already confirmed the scope. Proceed within original_request and any later restrictions, honoring separate approvals for individual actions. " +
-				"Check existing execution, current evidence and ownership. On a substantive delivery, blocker, or before setting the project aside, reconsider what can advance on the original item and other independent authorized items. Carry out useful actions directly or use native subagents for independent work, and record the evidence on its original Work or Artifact. Ask through Attention only for a decision, permission, or action that only the user can supply. " +
-				"Preserve registered returns. For a useful one-time review without a reliable event, use --review-purpose PURPOSE --next CONDITION --after DURATION within the authorized deadline: project_delegation.review_until when purposeful_review is true or wake_review_until on the current operator wake input. Add --review-work WORK_ID if the check has a specific Work. Use --ready-work WORK_ID --next INSTRUCTION for a concrete authorized action left ready for a later Web wake or Worker return. " +
-				"When yielding the project, checkpoint what was actually achieved, what continues, and any outstanding condition, who or what resolves it, and how it will return. If nothing can proceed, record that assessment and the reason. A return supplies evidence only."
+			managerHelp = "\n\nYou are the project owner in this native session. Follow the Project owner section of pmc-manager. In pmc context, confirmed_by_web_turn records that the user already confirmed project_delegation. Use original_request and any later restrictions as the scope, and honor approvals required for individual actions. " +
+				"At a substantive delivery, a blocker, or before yielding, check current ownership and evidence on the original Work and other independent authorized items. Carry out useful actions directly or use native subagents for independent work. Keep registered returns and use the skill's Project handoff to record what actually advanced and what still depends on a person, evidence, or a future event. Ask through Attention only for a decision, permission, or action that only the user can supply."
 		}
 		if projectManager {
 			managerHelp += "\n\nWhen the user explicitly requests a separate PMC Worker and the Work, goal, authorized scope, model and working directory are clear, dispatch the Worker first with " +

@@ -138,21 +138,22 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	// A stale merge requires individual revalidation in its claim transaction.
 	// Bound those checks per cycle independently of the normal dispatch budget.
 	candidates, err := scanList(ctx, db, `WITH eligible AS MATERIALIZED (
-        SELECT p.id,p.urgent,p.created_at,p.updated_at,e.kind IN `+mergeInputKindsSQL+` AS merge_check`+pendingJoin+`
+        SELECT p.id,p.urgent,p.created_at,p.updated_at,e.kind IN `+mergeInputKindsSQL+` AS merge_check,
+        `+projectHandoffEventSQL+` AS handoff_check`+pendingJoin+`
         WHERE `+platform.LocalPendingSQL+` AND p.state='queued' AND NOT e.retired AND p.updated_at<=?
         AND NOT (p.schedule_id<>'' AND p.target_kind='artifact' AND `+blockedSCMArtifactSQL("p.target")+`)
         AND NOT `+blockedSCMObservationSQL()+`
         AND (p.target_kind<>'work' OR e.artifact_id<>'' OR NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=p.target AND w.status IN ('paused','done','cancelled')))
         AND `+pendingScopeFree+`
     ), native AS (
-        SELECT id,urgent,created_at AS due FROM eligible WHERE NOT merge_check ORDER BY urgent DESC,due,id LIMIT 500
+        SELECT id,urgent,created_at AS due,handoff_check FROM eligible WHERE NOT merge_check ORDER BY handoff_check,urgent DESC,due,id LIMIT 500
     ), merge_checks AS (
-        SELECT id,urgent,updated_at AS due FROM eligible WHERE merge_check ORDER BY urgent DESC,due,id LIMIT 8
+        SELECT id,urgent,updated_at AS due,handoff_check FROM eligible WHERE merge_check ORDER BY urgent DESC,due,id LIMIT 8
     ), batch AS (
         SELECT * FROM native UNION ALL SELECT * FROM merge_checks
     )
     SELECT `+queueColumns+pendingJoin+` JOIN batch b ON b.id=p.id
-    ORDER BY b.urgent DESC,b.due,b.id`, scanQueued, nowStamp(), cutoff, cutoff, cutoff)
+    ORDER BY b.handoff_check,b.urgent DESC,b.due,b.id`, scanQueued, nowStamp(), cutoff, cutoff, cutoff)
 	if err != nil {
 		return err
 	}
@@ -857,6 +858,14 @@ func observeAttempt(ctx context.Context, db *sql.DB, cfg runtimeConfig, stale Ru
 			errReason = closedWithoutCheckpoint
 			return empty, nil
 		}
+		correction, err := hasProjectHandoffCorrection(ctx, tx, r)
+		if err != nil {
+			return empty, err
+		}
+		if correction {
+			errReason = closedWithoutCheckpoint + "; the one-time project handoff review already ran"
+			return empty, nil
+		}
 		if _, why := cfg.availableFor(r.Dispatch); why != "" {
 			errReason = closedWithoutCheckpoint + "; reminder unavailable: " + why
 			return empty, nil
@@ -929,6 +938,14 @@ func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, start
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='finished',needs_review=0,error='',slot='',execution_ref=?,submitted_at=?,started_at=?,ended_at=?,updated_at=? WHERE id=?`, address, submitted, started, now, now, r.ID); err != nil {
 		return err
+	}
+	// An existing checkpoint reminder has already used this execution's one
+	// recovery attempt. A new handoff input must never extend that recovery.
+	if r.Attempt == 1 && strings.HasPrefix(r.scope, projectGrantScope) && cp.ProjectDisposition == "" {
+		r.EndedAt = now
+		if err := queueProjectHandoffCorrection(ctx, tx, r); err != nil {
+			return err
+		}
 	}
 	// Only an input actually handled in this settlement can return a chat handoff.
 	if r.Role == "worker" && r.TargetKind == "work" && cp.Next != nil && *cp.Next != "" && cp.After == "" && !cp.Immediate && len(cp.Unprocessed) == 0 {
