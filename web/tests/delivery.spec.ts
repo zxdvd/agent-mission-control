@@ -21,6 +21,69 @@ test('distinguishes absent SCM coverage from a confirmed empty list', async ({ p
   await expect(page).toHaveURL(/#\/settings$/)
 })
 
+test('Gerrit review details show a partial snapshot without guessing discussion state or conflicts', async ({ page }) => {
+  const review = {
+    id: 'A_gerrit-partial', title: '检查批量查询边界', uri: 'https://reviews.example.invalid/c/sandbox/+/42',
+    kind: 'gerrit_change', project: 'sandbox', observation_supported: true, labels: [], discovery_reasons: ['manual'],
+    management_mode: 'tracked', observed_at: '2026-12-06T06:30:00Z',
+    snapshot: {
+      revision: 'test-head', transport: 'ssh', feedback_coverage: 'partial',
+      comments: {
+        '': [{ id: 'note-1', author: { name: 'Reviewer One' }, message: 'Please attach the scope of the load test.', updated: '2026-12-06T06:12:36Z' }, { id: 'sparse' }, null],
+        'empty.go': null,
+        'query.go': [
+          { author: { name: 'Reviewer Two' }, message: 'Can this read race with a refresh?', line: 24, patch_set: 2 },
+          { id: 'stable-comment', message: 'Check the previous read consistency report.', line: 30, patch_set: 2, last_known_unresolved: true },
+          { id: 'seen-before', message: 'Previously observed inline note.', line: 36, patch_set: 2, last_known: true, unresolved: true },
+        ],
+      },
+      feedback: [{ key: 'old-feedback', body: 'A prior review observation' }],
+    },
+    delivery: {
+      merge: 'open', mergeability: 'blocked', freshness: 'fresh', review: 'pending',
+      review_steps: ['waiting_review', 'waiting_checks', 'merge_conflict_unknown'],
+      verification: 'unknown', deployment: 'unconfirmed', environment: 'production',
+    },
+  }
+  const conflicted = {
+    ...review, id: 'A_gerrit-conflict', title: '已确认冲突的另一条评审', uri: 'https://reviews.example.invalid/c/sandbox/+/43',
+    delivery: { ...review.delivery, review_steps: ['merge_conflict'] },
+  }
+  await page.route(/\/api\/v1\/delivery\?/, route => route.fulfill({ json: {
+    items: [review, conflicted], next_cursor: '', coverage: { state: 'confirmed' },
+  } }))
+  await page.route('**/api/v1/artifacts/' + review.id, route => route.fulfill({ json: review }))
+
+  await connect(page)
+  const row = page.getByRole('row', { name: new RegExp(review.title) })
+  await expect(row).toContainText('冲突状态未确认')
+  await expect(row).toContainText('Code-Review')
+  await expect(row).toContainText('Verified')
+  await expect(row).not.toContainText('合并冲突')
+  await expect(row.getByRole('link', { name: '打开 CR 42 外部链接' })).toHaveAttribute('href', review.uri)
+  await expect(page.getByRole('row', { name: new RegExp(conflicted.title) })).toContainText('合并冲突')
+  await row.getByText(review.title, { exact: true }).click()
+
+  const drawer = page.getByRole('dialog', { name: '产物详情' })
+  const comments = drawer.locator('section').filter({ has: page.getByRole('heading', { name: 'Gerrit 评审记录' }) })
+  await expect(comments).toContainText('评审覆盖不全')
+  await comments.getByText('查看评审原文', { exact: true }).click()
+  const message = comments.getByRole('listitem').filter({ hasText: 'Please attach the scope of the load test.' })
+  await expect(message).toContainText('Reviewer One')
+  await expect(message.locator('time')).toHaveAttribute('datetime', '2026-12-06T06:12:36Z')
+  const inline = comments.getByRole('listitem').filter({ hasText: 'Can this read race with a refresh?' })
+  await expect(inline).toContainText('query.go:24')
+  await expect(inline).toContainText('Reviewer Two')
+  await expect(inline).toContainText('解决状态未知')
+  await expect(inline).not.toContainText('已解决')
+  const prior = comments.getByRole('listitem').filter({ hasText: 'Check the previous read consistency report.' })
+  await expect(prior).toContainText('当前解决状态未知')
+  await expect(prior).toContainText('上次明确记录为未解决')
+  const retained = comments.getByRole('listitem').filter({ hasText: 'Previously observed inline note.' })
+  await expect(retained).toContainText('上次记录 · 记录时未解决')
+  await expect(comments).not.toContainText('A prior review observation')
+})
+
 test('Delivery keeps the deployment evidence environment across the list, drawer, and evidence form', async ({ page, request }) => {
   const title = '部署证据环境验收产物'
   const created = await request.post('/api/v1/artifacts', { headers, data: {

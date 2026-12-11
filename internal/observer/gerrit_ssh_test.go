@@ -3,10 +3,14 @@ package observer
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,7 +60,7 @@ case "$last" in
       removed) participants=',"allReviewers":[{"username":"alice"}],"url":"https://review.example.test/review/c/999"' ;;
       *) participants=',"allReviewers":[{"username":"alice"}],"url":"https://unexpected.invalid/c/17"' ;;
     esac
-    printf '%s\n' "{\"number\":17,\"project\":\"tools/review\",\"branch\":\"main\",\"status\":\"NEW\",\"lastUpdated\":@UPDATED@,\"createdOn\":@CREATED@,\"wip\":false,\"subject\":\"SSH fixture\",\"owner\":{\"username\":\"alice\"},\"currentPatchSet\":{\"number\":3,\"revision\":\"head\",\"parents\":[\"parent\"],\"approvals\":[{\"type\":\"Code-Review\",\"value\":\"-1\",\"by\":{\"username\":\"bob\"}}]},\"comments\":[{\"timestamp\":1800000000,\"reviewer\":{\"username\":\"bob\"},\"message\":\"Please fix\"}],\"submitRecords\":[{\"status\":\"NOT_READY\"}]$participants}"
+    printf '%s\n' "{\"number\":17,\"project\":\"tools/review\",\"branch\":\"main\",\"status\":\"NEW\",\"lastUpdated\":@UPDATED@,\"createdOn\":@CREATED@,\"wip\":false,\"subject\":\"SSH fixture\",\"owner\":{\"username\":\"alice\"},\"currentPatchSet\":{\"number\":3,\"revision\":\"head\",\"parents\":[\"parent\"],\"approvals\":[{\"type\":\"Code-Review\",\"value\":\"-1\",\"by\":{\"username\":\"bob\"}}]},\"comments\":[{\"timestamp\":1800000000,\"reviewer\":{\"username\":\"bob\"},\"message\":\"Please fix\"}],\"submitRecords\":[{\"status\":\"NOT_READY\",\"labels\":[{\"label\":\"Code-Review\",\"status\":\"NEED\"},{\"label\":\"Verified\",\"status\":\"NEED\"}]}]$participants}"
     stats 1 false ;;
   *'change:18 limit:2'*)
     printf '%s\n' '{"number":18,"lastUpdated":@UPDATED@,"project":"tools/review","owner":{"username":"alice"},"status":"NEW","mergeable":true,"currentPatchSet":{"number":1,"revision":"fresh-eligible"},"submitRecords":[{"status":"OK"}]}'
@@ -114,8 +118,10 @@ esac
 		t.Fatalf("owned and reviewer roles or local links differ: %v", byKey)
 	}
 	fresh := awaitSSHAssignment(t, h, item.ID, "assigned")
+	comments, _ := fresh["comments"].(map[string]any)
+	messages, _ := comments[""].([]any)
 	if fresh["reviewers"] != nil || fresh["revision"] != "head" || fresh["base_revision"] != "parent" ||
-		fresh["mergeability"] != "blocked" || len(fresh["feedback"].([]any)) != 2 ||
+		fresh["mergeability"] != "blocked" || len(fresh["feedback"].([]any)) != 1 || len(messages) != 1 ||
 		fresh["discovered_merge"] != "open" || fresh["external_created_at"] != timestamp(created) {
 		t.Fatalf("SSH snapshot did not preserve actual version and feedback: %+v", fresh)
 	}
@@ -131,6 +137,12 @@ esac
 	}
 	var stored ledger.Artifact
 	request(t, h, http.MethodGet, "/artifacts/"+item.ID, "", http.StatusOK, &stored)
+	steps := stored.Delivery.ReviewSteps
+	if fresh["gerrit_mergeable"] != nil || fresh["gerrit_conflict"] != nil ||
+		!slices.Contains(steps, "waiting_review") || !slices.Contains(steps, "waiting_checks") ||
+		!slices.Contains(steps, "merge_conflict_unknown") || slices.Contains(steps, "merge_conflict") {
+		t.Fatalf("missing SSH mergeability was not kept separate from submit requirements: %v, %v", fresh, steps)
+	}
 	if stored.URI != "https://review.example.test/review/#/c/17/" {
 		t.Fatalf("legacy browser link was not preserved safely: %q", stored.URI)
 	}
@@ -205,6 +217,134 @@ func TestGerritSSHTransportAndAliasRequireTheirOwnDiscoveryCoverage(t *testing.T
 	need("initial")
 	t.Setenv("PMC_GERRIT_SSH_ALIAS", "-unsafe-alias")
 	need("error")
+}
+
+func TestGerritSSHWatchKeepsVisibleCommentsWithoutInventingFeedback(t *testing.T) {
+	const uri = "https://review.example.test/review/c/tools/review/+/17"
+	dir := t.TempDir()
+	program := filepath.Join(dir, "ssh")
+	detail := filepath.Join(dir, "detail.json")
+	script := "#!/bin/sh\ncat " + sshQuote(detail) + "\nprintf '\\n%s\\n' '{\"type\":\"stats\",\"rowCount\":1,\"moreChanges\":false}'\n"
+	if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	configureGerritSSHFixture(t, program)
+	t.Setenv("PMC_GERRIT_USER", "")
+	t.Setenv("PMC_GERRIT_DISCOVERY", "false")
+	h, db, _ := testObserverService(t)
+	var artifact ledger.Artifact
+	request(t, h, http.MethodPost, "/artifacts", fmt.Sprintf(`{"uri":%q}`, uri), http.StatusCreated, &artifact)
+	path := "/artifacts/" + artifact.ID
+	svc := loadService(db)
+	observed := time.Now().UTC().Add(-time.Minute).Unix()
+	patchset := 3
+	var reviewSteps []string
+	readDetail := func(step int64, messages, inline []map[string]any) map[string]any {
+		t.Helper()
+		wire, err := json.Marshal(map[string]any{
+			"url": uri, "number": 17, "project": "tools/review", "branch": "main", "id": "I123", "status": "NEW", "lastUpdated": observed + step,
+			"owner": map[string]any{"username": "owner"}, "comments": messages,
+			"currentPatchSet": map[string]any{"number": patchset, "revision": "fixture-head", "comments": inline, "approvals": []map[string]any{
+				{"type": "Code-Review", "value": "1", "by": map[string]any{"username": "reviewer"}},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(detail, wire, 0600); err != nil {
+			t.Fatal(err)
+		}
+		request(t, h, http.MethodPost, path+"/refresh", "", http.StatusAccepted, nil)
+		if err := svc.runWatch(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var got ledger.Artifact
+		request(t, h, http.MethodGet, path, "", http.StatusOK, &got)
+		if got.SyncStatus != "synced" {
+			t.Fatalf("SSH detail did not sync: %+v", got)
+		}
+		reviewSteps = got.Delivery.ReviewSteps
+		var snapshot map[string]any
+		if err := json.Unmarshal(got.Snapshot, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	reviewer := map[string]any{"username": "reviewer"}
+	known := map[string]any{"id": "upstream-thread", "file": "review.go", "line": 7, "timestamp": observed - 1,
+		"message": "Prior verified comment", "reviewer": reviewer, "unresolved": true}
+	baseline := readDetail(0, []map[string]any{}, []map[string]any{known})
+	knownFeedback, ok := baseline["feedback"].([]any)
+	if !ok || len(knownFeedback) != 1 || !slices.Contains(reviewSteps, "unresolved_discussion") {
+		t.Fatalf("baseline should contain the known open thread: %v", baseline)
+	}
+
+	messages := make([]map[string]any, 22)
+	for i := range messages {
+		messages[i] = map[string]any{"message": fmt.Sprintf("Change message %d", i+1), "reviewer": reviewer, "timestamp": observed - int64(i+1)}
+	}
+	unknown := map[string]any{"file": "review.go", "line": 12, "message": "Visible inline observation", "reviewer": reviewer}
+	partial := readDetail(1, messages, []map[string]any{unknown})
+	comments, ok := partial["comments"].(map[string]any)
+	changeMessages, _ := comments[""].([]any)
+	inlineComments, _ := comments["review.go"].([]any)
+	if !ok || partial["feedback_coverage"] != "partial" || len(changeMessages) != 22 || len(inlineComments) != 2 {
+		t.Fatalf("wanted all visible comments from the partial read: %v", partial)
+	}
+	inline := inlineComments[0].(map[string]any)
+	history := inlineComments[1].(map[string]any)
+	newestMessage := changeMessages[0].(map[string]any)
+	if inline["message"] != "Visible inline observation" || inline["line"] != float64(12) ||
+		inline["id"] != nil || inline["updated"] != nil || inline["in_reply_to"] != nil || inline["unresolved"] != nil ||
+		history["id"] != "upstream-thread" || history["last_known"] != true || history["unresolved"] != true ||
+		newestMessage["message"] != "Change message 1" || newestMessage["updated"] != timestamp(time.Unix(observed-1, 0)) {
+		t.Fatalf("missing or invented comment facts: message=%v inline=%v", newestMessage, inline)
+	}
+	confirmed, ok := partial["feedback"].([]any)
+	if !ok || len(confirmed) != 1 || confirmed[0].(map[string]any)["last_known"] != true || slices.Contains(reviewSteps, "unresolved_discussion") {
+		t.Fatalf("partial read replaced prior authoritative feedback or made display-only rows actionable: %v", partial)
+	}
+	var list struct{ Items []ledger.Artifact }
+	request(t, h, http.MethodGet, "/artifacts", "", http.StatusOK, &list)
+	var summary map[string]any
+	if len(list.Items) != 1 || json.Unmarshal(list.Items[0].Snapshot, &summary) != nil ||
+		summary["feedback_coverage"] != "partial" || summary["feedback_count"] != nil {
+		t.Fatalf("artifact list derived a definitive count from partial comments: %v", summary)
+	}
+	repeated := readDetail(1, messages, []map[string]any{unknown})
+	if !reflect.DeepEqual(repeated["comments"], comments) || !reflect.DeepEqual(repeated["feedback"], confirmed) {
+		t.Fatalf("repeat appended duplicate facts: %v", repeated)
+	}
+
+	resolution := map[string]any{"uuid": "upstream-reply", "file": "review.go", "line": 7, "timestamp": observed + 1,
+		"inReplyTo": "upstream-thread", "message": "Verified resolution", "reviewer": reviewer, "unresolved": false}
+	closedPartial := readDetail(2, messages, []map[string]any{known, resolution, unknown})
+	closedComments := closedPartial["comments"].(map[string]any)["review.go"].([]any)
+	if closedPartial["feedback_coverage"] != "partial" || closedComments[1].(map[string]any)["unresolved"] != false ||
+		slices.Contains(reviewSteps, "unresolved_discussion") {
+		t.Fatalf("an unrelated anonymous row obscured a positively observed resolution: %v", closedPartial)
+	}
+
+	withoutState := maps.Clone(resolution)
+	delete(withoutState, "unresolved")
+	withoutStateDetail := readDetail(3, nil, []map[string]any{withoutState})
+	current := withoutStateDetail["comments"].(map[string]any)["review.go"].([]any)[0].(map[string]any)
+	if current["unresolved"] != nil || current["last_known_unresolved"] != false || slices.Contains(reviewSteps, "unresolved_discussion") {
+		t.Fatalf("a missing state erased or replaced the last verified resolution: %v", withoutStateDetail)
+	}
+
+	complete := readDetail(4, []map[string]any{known}, []map[string]any{known, resolution})
+	completeFeedback, ok := complete["feedback"].([]any)
+	finalComments := complete["comments"].(map[string]any)["review.go"].([]any)
+	if !ok || complete["feedback_coverage"] != "complete" || len(completeFeedback) != 0 || len(finalComments) != 2 {
+		t.Fatalf("complete read should accept genuine thread resolution: %v", complete)
+	}
+
+	patchset++
+	replacement := readDetail(5, messages, []map[string]any{unknown})
+	if len(replacement["feedback"].([]any)) != 0 || len(replacement["comments"].(map[string]any)["review.go"].([]any)) != 1 {
+		t.Fatalf("another patch set inherited earlier review evidence despite identical SHA: %v", replacement)
+	}
 }
 
 func TestGerritSSHMergeEvidenceRequiresOneDatedCurrentSubmitApproval(t *testing.T) {

@@ -2,6 +2,7 @@ package observer
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -67,8 +68,15 @@ type gerritLabel struct {
 	Values map[string]string `json:"values,omitempty"`
 }
 
+type gerritMergeableInfo struct {
+	Mergeable  *bool    `json:"mergeable"`
+	Conflicts  []string `json:"conflicts"`
+	SubmitType string   `json:"submit_type"`
+	Strategy   string   `json:"strategy"`
+}
+
 type gerritComment struct {
-	ID             string        `json:"id"`
+	ID             string        `json:"id,omitempty"`
 	Author         gerritAccount `json:"author"`
 	Message        string        `json:"message"`
 	Tag            string        `json:"tag,omitempty"`
@@ -85,6 +93,7 @@ type gerritComment struct {
 		EndCharacter   int `json:"end_character"`
 	} `json:"range,omitempty"`
 	Updated string `json:"updated,omitempty"`
+	Date    string `json:"date,omitempty"`
 }
 
 func (a *adapter) gerritRef(change gerritChange) (reviewRef, error) {
@@ -382,20 +391,18 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 	// Gerrit omits work_in_progress when false.
 	draft := change.Status == "DRAFT" || change.WorkInProgress != nil && *change.WorkInProgress
 	fields["draft"] = draft
-	mergeable, err := a.gerritMergeable(ctx, endpoint, change, draft)
-	if err != nil {
+	mergeable := a.gerritMergeable(ctx, endpoint, change, draft, identityConfirmed)
+	setGerritSubmission(fields, change, draft, mergeable.Mergeable)
+	if identityConfirmed && change.Status == "NEW" && !draft &&
+		(mergeable.hasConflict() || a.gerritBranchHasConflict(ctx, change, mergeable)) {
+		fields["gerrit_conflict"] = true
+	}
+	if err := ctx.Err(); err != nil {
 		return externalSnapshot{}, err
-	}
-	if change.Submittable != nil {
-		fields["gerrit_submittable"] = *change.Submittable
-	}
-	if mergeable != nil {
-		fields["gerrit_mergeable"] = *mergeable
 	}
 	if change.SubmitRequirements != nil {
 		fields["submit_requirements"] = change.SubmitRequirements
 	}
-	fields["mergeability"] = gerritMergeability(change, draft, mergeable)
 	head := change.CurrentRevision
 	if patchset > 0 {
 		fields["patchset"] = patchset
@@ -453,6 +460,10 @@ func (a *adapter) fetchGerrit(ctx context.Context, ref reviewRef) (externalSnaps
 		}
 	}
 	if change.Messages != nil {
+		for i := range *change.Messages {
+			message := &(*change.Messages)[i]
+			message.Date = timeValue(gerritTime(message.Date))
+		}
 		fields["messages"] = *change.Messages
 	}
 	if len(feedback) > 0 && fields["review"] != "approved" {
@@ -537,12 +548,20 @@ func (a *adapter) gerritFeedback(change gerritChange, comments map[string][]gerr
 		if patchset == 0 {
 			patchset = comment.RevisionNumber
 		}
-		feedback = append(feedback, map[string]any{
+		item := map[string]any{
 			"key": "gerrit:" + kind + ":" + comment.ID, "kind": kind, "actor": gerritActorID(comment.Author),
 			"body": comment.Message, "path": path, "patchset": patchset,
 			"line": comment.Line, "side": comment.Side, "range": comment.Range,
 			"in_reply_to": comment.InReplyTo, "unresolved": comment.Unresolved,
-		})
+		}
+		observed := gerritTime(comment.Updated)
+		if observed.IsZero() {
+			observed = gerritTime(comment.Date)
+		}
+		if !observed.IsZero() {
+			item["observed_comment_at"] = timestamp(observed)
+		}
+		feedback = append(feedback, item)
 	}
 	closed := closedGerritThreads(comments)
 	for path, thread := range comments {
@@ -608,19 +627,68 @@ func closedGerritThreads(paths map[string][]gerritComment) map[string]bool {
 	return closed
 }
 
-func (a *adapter) gerritMergeable(ctx context.Context, endpoint string, change gerritChange, draft bool) (*bool, error) {
-	if change.Mergeable != nil || change.Status != "NEW" || draft || change.CurrentRevision == "" ||
-		change.Submittable == nil || !*change.Submittable {
-		return change.Mergeable, nil
+func (a *adapter) gerritMergeable(ctx context.Context, endpoint string, change gerritChange, draft, identityConfirmed bool) gerritMergeableInfo {
+	reported := gerritMergeableInfo{Mergeable: change.Mergeable}
+	if change.Mergeable != nil && *change.Mergeable || change.Status != "NEW" || draft || change.CurrentRevision == "" {
+		return reported
 	}
-	var response struct {
-		Mergeable *bool `json:"mergeable"`
+	if !identityConfirmed && (change.Mergeable != nil || change.Submittable == nil || !*change.Submittable) {
+		return reported
 	}
+	var response gerritMergeableInfo
 	path := endpoint + "/revisions/" + url.PathEscape(change.CurrentRevision) + "/mergeable"
-	if _, err := a.get(ctx, path, nil, &response); err != nil && !optionalEndpoint(err) {
-		return nil, fmt.Errorf("Gerrit revision mergeability: %w", err)
+	if _, err := a.get(ctx, path, nil, &response); err != nil || response.Mergeable == nil {
+		// This optional endpoint cannot invalidate an otherwise current review or its submit rules.
+		return reported
 	}
-	return response.Mergeable, nil
+	return response
+}
+
+func (info gerritMergeableInfo) hasConflict() bool {
+	if info.Mergeable == nil || *info.Mergeable {
+		return false
+	}
+	for _, path := range info.Conflicts {
+		if strings.TrimSpace(path) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *adapter) gerritBranchHasConflict(ctx context.Context, change gerritChange, revision gerritMergeableInfo) bool {
+	// A negative revision check can have several causes. The branch check can
+	// name conflict paths for the same merge-style strategy and submit type.
+	if revision.Mergeable == nil || *revision.Mergeable || revision.Strategy == "" ||
+		(revision.SubmitType != "MERGE_ALWAYS" && revision.SubmitType != "MERGE_IF_NECESSARY") {
+		return false
+	}
+	path := a.gerritProjectPrefix() + url.PathEscape(change.Project) + "/branches/" + url.PathEscape(change.Branch) + "/mergeable"
+	query := url.Values{"source": {change.CurrentRevision}}
+	var result gerritMergeableInfo
+	_, err := a.get(ctx, path, query, &result)
+	return err == nil && result.SubmitType == revision.SubmitType && result.Strategy == revision.Strategy && result.hasConflict()
+}
+
+func isGerritCommitID(value string) bool {
+	if len(value) != 40 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func setGerritSubmission(fields map[string]any, change gerritChange, draft bool, mergeable *bool) {
+	if change.Submittable != nil {
+		fields["gerrit_submittable"] = *change.Submittable
+	}
+	if mergeable != nil {
+		fields["gerrit_mergeable"] = *mergeable
+		if *mergeable && change.Status == "NEW" && strings.TrimSpace(change.CurrentRevision) != "" {
+			fields["gerrit_conflict"] = false
+		}
+	}
+	fields["mergeability"] = gerritMergeability(change, draft, mergeable)
 }
 
 func gerritMergeability(change gerritChange, draft bool, mergeable *bool) string {

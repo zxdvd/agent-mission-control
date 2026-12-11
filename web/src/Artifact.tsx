@@ -251,6 +251,7 @@ export function ArtifactDetail({ id }: { id: string }) {
             </div> : environmentChecks.data && <Tag>暂无观察记录</Tag>}
           </div>
         </div></Section>
+        {a.kind === 'gerrit_change' && <GerritReviewRecords artifact={a} />}
         <Section title="当前跟进"><div className="drawer-note">{continuation}</div></Section>
         <ArtifactRuns artifactID={a.id} />
         <Section title="验证摘要">
@@ -271,6 +272,43 @@ export function ArtifactDetail({ id }: { id: string }) {
       {uri && <a className="btn primary" href={uri} target="_blank" rel="noopener noreferrer"><Icon name="external" size="sm" />打开外部引用</a>}
     </div>
   </>
+}
+
+function GerritReviewRecords({ artifact }: { artifact: Artifact }) {
+  const { comments, messages, feedback_coverage, transport } = artifact.snapshot
+  const partial = feedback_coverage === 'partial'
+  const notes = {
+    ...comments,
+    '': transport === 'http' ? messages ?? [] : comments?.[''] ?? [],
+  }
+  const records = Object.entries(notes).flatMap(([path, entries]) =>
+    (entries ?? []).flatMap(comment => comment?.message?.trim() ? [{ path, comment }] : []))
+  if (!partial && !records.length) return null
+  const source = { ssh: 'Gerrit SSH', http: 'Gerrit REST' }[transport ?? ''] ?? 'Gerrit'
+  return <Section title="Gerrit 评审记录">
+    <div className="small muted">{[source, artifact.delivery.freshness === 'stale' && '缓存记录', partial && '评审覆盖不全'].filter(Boolean).join(' · ')}</div>
+    {records.length > 0 ? <details className="artifact-review-records">
+      <summary>查看评审原文</summary>
+      <ul className="panel" role="list">{records.map(({ path, comment }, index) => {
+        const author = comment.author?.name || comment.author?.username || comment.author?.email || '作者未上报'
+        const patchset = comment.patch_set || comment._revision_number
+        const location = path ? (comment.line ? `${path}:${comment.line}` : path) : '变更消息'
+        const recordedAt = comment.date || comment.updated
+        const lastKnown = comment.last_known && '上次记录'
+        const stateKnown = comment.id && typeof comment.unresolved === 'boolean'
+        const state = path && (stateKnown ? (comment.unresolved ? '记录时未解决' : '记录时已解决')
+          : comment.last_known ? '记录时解决状态未知' : '当前解决状态未知')
+        const previousState = path && comment.id && !stateKnown && typeof comment.last_known_unresolved === 'boolean' &&
+          (comment.last_known_unresolved ? '上次明确记录为未解决' : '上次明确记录为已解决')
+        return <li className="panel-row" key={index}>
+          <div className="small muted">{[location, patchset && `PS ${patchset}`, author, lastKnown, state, previousState].filter(Boolean).join(' · ')}
+            {recordedAt && <> · <time dateTime={recordedAt}>{formatDate(recordedAt)}</time></>}
+          </div>
+          <div className="artifact-review-body">{comment.message}</div>
+        </li>
+      })}</ul>
+    </details> : <div className="small muted">未取得可显示的评审原文</div>}
+  </Section>
 }
 
 function ArtifactHistory({ artifactID }: { artifactID: string }) {

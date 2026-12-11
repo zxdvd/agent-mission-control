@@ -118,7 +118,8 @@ func newAdapter(cfg sourceConfig) (*adapter, error) {
 	a.client = &http.Client{
 		Timeout: 25 * time.Second,
 		CheckRedirect: func(req *http.Request, previous []*http.Request) error {
-			if len(previous) >= 4 || !a.apiURL(req.URL) {
+			if len(previous) >= 4 || !a.apiURL(req.URL) ||
+				a.gerritMergeabilityURL(previous[0].URL) || a.gerritMergeabilityURL(req.URL) {
 				return http.ErrUseLastResponse
 			}
 			return nil
@@ -161,7 +162,50 @@ func (a *adapter) apiURL(u *url.URL) bool {
 			prefix = "/a/changes/"
 		}
 	}
-	return a.sameOrigin(u) && strings.HasPrefix(u.EscapedPath(), a.base.EscapedPath()+prefix)
+	return a.sameOrigin(u) && (strings.HasPrefix(u.EscapedPath(), a.base.EscapedPath()+prefix) || a.gerritBranchMergeableURL(u))
+}
+
+func (a *adapter) gerritProjectPrefix() string {
+	if a.token != "" {
+		return "/a/projects/"
+	}
+	return "/projects/"
+}
+
+func (a *adapter) gerritMergeabilityURL(u *url.URL) bool {
+	if a.provider != "gerrit" {
+		return false
+	}
+	if a.gerritBranchMergeableURL(u) {
+		return true
+	}
+	path, ok := strings.CutPrefix(u.EscapedPath(), a.base.EscapedPath()+a.changesEndpoint())
+	parts := strings.Split(path, "/")
+	return ok && len(parts) == 4 && parts[1] == "revisions" && parts[3] == "mergeable"
+}
+
+func (a *adapter) gerritBranchMergeableURL(u *url.URL) bool {
+	if a.provider != "gerrit" {
+		return false
+	}
+	path, ok := strings.CutPrefix(u.EscapedPath(), a.base.EscapedPath()+a.gerritProjectPrefix())
+	parts := strings.Split(path, "/")
+	if !ok || len(parts) != 4 || parts[1] != "branches" || parts[3] != "mergeable" {
+		return false
+	}
+	for _, segment := range []string{parts[0], parts[2]} {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil || strings.ContainsAny(decoded, "\\%\r\n\x00") {
+			return false
+		}
+		for _, part := range strings.Split(decoded, "/") {
+			if part == "" || part == "." || part == ".." {
+				return false
+			}
+		}
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	return err == nil && len(query) == 1 && len(query["source"]) == 1 && isGerritCommitID(query.Get("source"))
 }
 
 func (a *adapter) node(path string) string {

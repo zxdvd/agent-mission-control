@@ -189,7 +189,7 @@ func parkProjectReady(ctx context.Context, tx *sql.Tx, r Run, work, next, now st
 	return id, err
 }
 
-func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.Time) (bool, error) {
+func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.Time, watches GerritWatchMatcher) (bool, error) {
 	g, err := loadProjectGrant(ctx, tx, p.scope)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -226,7 +226,7 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 		return native != "" && actual == native, err
 	}
 	if p.artifact != "" && strings.HasPrefix(sourceKey, projectSCMPrefix) {
-		return validProjectSCMInput(ctx, tx, p)
+		return validProjectSCMInput(ctx, tx, p, watches)
 	}
 	if p.kind == managerResultInput {
 		// The normal result claim also checks the delegating version and native session.
@@ -315,7 +315,7 @@ func fireProjectReview(ctx context.Context, tx *sql.Tx, s Schedule, now time.Tim
 		return err
 	}
 	if err == nil {
-		valid, err := validProjectInput(ctx, tx, p, now)
+		valid, err := validProjectInput(ctx, tx, p, now, nil)
 		if err != nil {
 			return err
 		}

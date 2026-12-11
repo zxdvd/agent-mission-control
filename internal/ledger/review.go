@@ -34,9 +34,11 @@ var personalReviewSQL = `CASE WHEN ` + personalVoteSQL + ` THEN 'reviewed'
  ELSE 'unknown' END`
 
 type reviewSnapshot struct {
+	Provider string                            `json:"provider"`
 	Revision string                            `json:"revision"`
 	Patchset int                               `json:"patchset"`
 	Status   string                            `json:"gitlab_detailed_merge_status"`
+	Conflict *bool                             `json:"gerrit_conflict"`
 	CI       struct{ Status, Revision string } `json:"ci"`
 	Submit   []struct {
 		Labels []struct{ Label, Status string }
@@ -51,11 +53,12 @@ func feedbackStep(raw json.RawMessage, head string, patch int) string {
 		Value                  int
 		Patchset               int
 		Unresolved, Resolvable bool
+		LastKnown              bool `json:"last_known"`
 		Position               struct {
 			Head string `json:"head_sha"`
 		}
 	}
-	if json.Unmarshal(raw, &f) != nil || head == "" {
+	if json.Unmarshal(raw, &f) != nil || head == "" || f.LastKnown {
 		return ""
 	}
 	if f.Kind == "vote" && f.Label == "Code-Review" && f.Value < 0 {
@@ -81,6 +84,9 @@ func reviewSteps(d artifactDelivery, raw json.RawMessage) []string {
 	}
 	var steps []string
 	discussion := false
+	if s.Provider == "gerrit" && s.Conflict != nil && *s.Conflict {
+		steps = append(steps, "merge_conflict")
+	}
 	switch s.Status {
 	case "conflict":
 		steps = append(steps, "merge_conflict")
@@ -148,6 +154,9 @@ func reviewSteps(d artifactDelivery, raw json.RawMessage) []string {
 				steps = append(steps, "ci_in_progress")
 			}
 		}
+	}
+	if s.Provider == "gerrit" && s.Conflict == nil && d.Mergeability != "eligible" {
+		steps = append(steps, "merge_conflict_unknown")
 	}
 	if len(steps) == 0 {
 		return []string{"unknown"}

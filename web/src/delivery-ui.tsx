@@ -15,12 +15,21 @@ export function deliveryEnvironment(query: URLSearchParams) {
 }
 
 export type WorkLink = { work_id: string; artifact_id: string; relation: string; title?: string; note?: string }
+type GerritReviewComment = {
+  id?: string; author?: { name?: string; username?: string; email?: string }; message?: string
+  date?: string; updated?: string; line?: number; patch_set?: number; _revision_number?: number; unresolved?: boolean
+  last_known?: boolean; last_known_unresolved?: boolean
+}
 export type Artifact = {
   id: string; title: string; uri: string; project: string; kind: string; revision: number
   hidden: boolean; labels: string[]; discovery_reasons: string[]; management_mode: string
   primary_followup_kind: string; primary_followup_ref: string; runtime_binding: string
   observation_supported: boolean; observed_at: string; checked_at: string; last_error: string
-  snapshot: { revision?: string; base_revision?: string; external_created_at?: string; external_labels?: string[] | Record<string, unknown> }
+  snapshot: {
+    revision?: string; base_revision?: string; external_created_at?: string; external_labels?: string[] | Record<string, unknown>
+    transport?: string; feedback_coverage?: string
+    comments?: Record<string, (GerritReviewComment | null)[] | null>; messages?: (GerritReviewComment | null)[]
+  }
   delivery: {
     review_steps?: string[]; personal_review?: string; review: string; review_assignment?: string; mine?: boolean; merge: string; merge_source?: string; mergeability: string; freshness: string; verification: string
     deployment: string; environment: string; ever_deployed: boolean; deployment_observed_at: string; gerrit_watch_baseline?: boolean
@@ -79,6 +88,7 @@ export function ReviewNext({ artifact, compact = false }: { artifact: Artifact; 
   if (d.merge !== 'open') return null
   const steps: Record<string, string> = {
     merge_conflict: '合并冲突', rebase_required: '需要 rebase', changes_requested: '评审要求修改', unresolved_discussion: '行内讨论待处理',
+    merge_conflict_unknown: '冲突状态未确认',
     waiting_review: !compact && artifact.kind === 'gerrit_change' ? '等人评审（Code-Review）' : '等人评审',
     waiting_checks: !compact && artifact.kind === 'gerrit_change' ? '等必需检查（Verified）' : '等必需检查',
     ci_in_progress: 'CI 运行中', ci_failed: 'CI 未通过', ready: '已满足合并条件', unknown: '提交条件待同步',

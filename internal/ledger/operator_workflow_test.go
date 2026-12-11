@@ -48,7 +48,7 @@ func TestPersonalReviewUsesCurrentHeadAndRequiredExternalGates(t *testing.T) {
 			t.Fatalf("steps %v want %v", got, want)
 		}
 	}
-	requireSteps("waiting_checks")
+	requireSteps("waiting_checks", "merge_conflict_unknown")
 	done := request(t, app, "GET", "/delivery?audience=review&personal_review=reviewed", "", 200)["items"].([]any)
 	if len(done) != 2 {
 		t.Fatalf("reviewed filter = %v", done)
@@ -61,7 +61,7 @@ func TestPersonalReviewUsesCurrentHeadAndRequiredExternalGates(t *testing.T) {
 	if got := delivery(t, app, cr, "production")["verification"]; got != "passed" {
 		t.Fatal(got)
 	}
-	requireSteps("waiting_review", "waiting_checks")
+	requireSteps("waiting_review", "waiting_checks", "merge_conflict_unknown")
 	record(mr, "gitlab", "two", `"review":"pending","approvals":{"approved_by":[{"user":{"username":"someone_else"}}]}`)
 	items := request(t, app, "GET", "/delivery?audience=review", "", 200)["items"].([]any)
 	if len(items) != 2 {

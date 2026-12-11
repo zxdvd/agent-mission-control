@@ -210,7 +210,7 @@ func retireInactiveWorkSchedules(ctx context.Context, db *sql.DB) error {
 }
 
 // Called inside claim, both for the initiating input and for inputs sharing its Run.
-func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
+func validInput(ctx context.Context, tx *sql.Tx, p queuedInput, watches GerritWatchMatcher) (bool, error) {
 	if p.failureHandoff != "" {
 		if ok, err := validFailureHandoff(ctx, tx, p); err != nil || !ok {
 			return false, err
@@ -226,7 +226,7 @@ func validInput(ctx context.Context, tx *sql.Tx, p queuedInput) (bool, error) {
 		}
 	}
 	if strings.HasPrefix(p.scope, projectGrantScope) {
-		if ok, err := validProjectInput(ctx, tx, p, time.Now()); err != nil || !ok {
+		if ok, err := validProjectInput(ctx, tx, p, time.Now(), watches); err != nil || !ok {
 			return false, err
 		}
 	}
@@ -307,7 +307,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 		if err != nil {
 			return empty, err
 		}
-		valid, err := validInput(ctx, tx, live)
+		valid, err := validInput(ctx, tx, live, cfg.gerritWatch)
 		if err == nil && !valid && (live.kind == managerResultInput || live.kind == delegationCheckInput || strings.HasPrefix(live.scope, projectGrantScope)) {
 			_, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='cancelled',updated_at=? WHERE id=? AND state='queued'", nowStamp(), live.id)
 		}
@@ -450,7 +450,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			if aggregateBytes+p.size > 8<<20 && len(selected) != 0 {
 				break
 			}
-			valid, err := validInput(ctx, tx, p)
+			valid, err := validInput(ctx, tx, p, cfg.gerritWatch)
 			if err != nil {
 				return empty, err
 			}

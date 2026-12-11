@@ -225,11 +225,21 @@ func Observe(ctx context.Context, tx *sql.Tx, id string, o Observation) (Artifac
 		}
 		suppressContinuation := o.SuppressContinuation
 		provider := snapshotString(incoming, "provider")
-		if !suppressContinuation && o.ExternalUpdatedAt != "" && o.CanonicalKey != "" && changedAfter(o.ObservedAt, current.ObservedAt) && !changedAfter(current.observationStartedAt, o.ObservedAt) &&
-			(current.Kind == "gitlab_mr" && provider == "gitlab" || current.Kind == "gerrit_change" && provider == "gerrit" && o.GerritWatchScope != "") {
-			changes, changed := projectSCMChanges(before, after)
+		if !suppressContinuation && o.ExternalUpdatedAt != "" && o.CanonicalKey != "" && changedAfter(o.ObservedAt, current.ObservedAt) && !changedAfter(current.observationStartedAt, o.ObservedAt) {
+			var changes []string
+			var changed bool
+			var gerrit *execution.GerritSCMObservation
+			switch {
+			case current.Kind == "gitlab_mr" && provider == "gitlab":
+				changes, changed = projectSCMChanges(before, after)
+			case current.Kind == "gerrit_change" && provider == "gerrit" && snapshotString(after, "gerrit_watch_key") == o.CanonicalKey:
+				changes, changed = projectGerritSCMChanges(before, incoming, after, current.ObservedAt, o.CheckedAt)
+				gerrit = &execution.GerritSCMObservation{
+					Scope: o.GerritWatchScope, Branch: snapshotString(incoming, "branch"), Patchset: snapshotInteger(incoming, "patchset"),
+				}
+			}
 			if changed {
-				suppressContinuation, err = execution.QueueProjectSCMObservation(ctx, tx, current.ID, snapshotString(after, "revision"), snapshotString(after, "base_revision"), o.ObservedAt, snapshotString(after, "merge") == "open", changes)
+				suppressContinuation, err = execution.QueueProjectSCMObservation(ctx, tx, current.ID, snapshotString(after, "revision"), snapshotString(after, "base_revision"), o.ObservedAt, snapshotString(after, "merge") == "open", changes, gerrit)
 				if err != nil {
 					return Artifact{}, err
 				}
@@ -369,8 +379,8 @@ func mergeSnapshot(before, incoming map[string]any) map[string]any {
 	// These are per-fetch provider gates and votes. Missing coverage cannot confirm
 	// that an older vote or submit requirement is still in effect on the same head.
 	if snapshotString(incoming, "provider") == "gerrit" {
-		for _, key := range []string{"external_labels", "submit_records", "submit_requirements"} {
-			if _, ok := incoming[key]; !ok {
+		for _, key := range []string{"external_labels", "submit_records", "submit_requirements", "mergeability", "gerrit_mergeable", "gerrit_submittable", "gerrit_conflict"} {
+			if incoming[key] == nil {
 				delete(after, key)
 			}
 		}
@@ -380,6 +390,18 @@ func mergeSnapshot(before, incoming map[string]any) map[string]any {
 			after[field] = value
 		}
 	}
+	if snapshotString(incoming, "provider") == "gerrit" && snapshotString(incoming, "transport") == "http" {
+		for _, field := range []string{"feedback_coverage", "gerrit_vote_coverage", "messages"} {
+			if incoming[field] == nil {
+				delete(after, field)
+			}
+		}
+	}
+	if snapshotString(incoming, "provider") == "gerrit" && snapshotString(incoming, "transport") == "ssh" &&
+		snapshotString(incoming, "feedback_coverage") == "partial" && sameGerritReviewScope(before, incoming) {
+		after["feedback"] = mergePartialGerritFeedback(before, incoming)
+		after["comments"] = mergePartialGerritComments(before, incoming)
+	}
 	created, _ := time.Parse(time.RFC3339Nano, snapshotString(incoming, "external_created_at"))
 	retainProviderCreation(after, created)
 	if ci, ok := incoming["ci"].(map[string]any); ok {
@@ -388,6 +410,94 @@ func mergeSnapshot(before, incoming map[string]any) map[string]any {
 		}
 	}
 	return after
+}
+
+func sameGerritReviewScope(before, incoming map[string]any) bool {
+	head, branch, patch := snapshotString(incoming, "revision"), snapshotString(incoming, "branch"), snapshotInteger(incoming, "patchset")
+	return head != "" && head == snapshotString(before, "revision") && branch != "" &&
+		branch == snapshotString(before, "branch") && patch > 0 && patch == snapshotInteger(before, "patchset")
+}
+
+func knownGerritCommentID(id string) bool {
+	// Older SSH snapshots fabricated an ID from the date, author and body.
+	return id != "" && !(len(id) == len("ssh-")+sha256.Size*2 && strings.HasPrefix(id, "ssh-"))
+}
+
+func mergePartialGerritFeedback(before, incoming map[string]any) []any {
+	// A missing row in an incomplete read cannot confirm its current state.
+	feedback := feedbackItems(incoming)
+	votesComplete := snapshotString(incoming, "gerrit_vote_coverage") == "complete"
+	for key, item := range feedbackItems(before) {
+		fact, _ := item.(map[string]any)
+		kind := snapshotString(fact, "kind")
+		if _, observed := feedback[key]; observed ||
+			kind == "vote" && votesComplete ||
+			kind != "vote" && !knownGerritCommentID(strings.TrimPrefix(key, "gerrit:"+kind+":")) {
+			continue
+		}
+		fact = maps.Clone(fact)
+		fact["last_known"] = true
+		feedback[key] = fact
+	}
+	ordered := make([]any, 0, len(feedback))
+	for _, key := range slices.Sorted(maps.Keys(feedback)) {
+		ordered = append(ordered, feedback[key])
+	}
+	return ordered
+}
+
+func mergePartialGerritComments(before, incoming map[string]any) map[string]any {
+	// Keep previously identified rows available as history, and distinguish an
+	// earlier explicit state from the state supplied by the current read.
+	previousStates := make(map[string]bool)
+	previousComments, _ := before["comments"].(map[string]any)
+	for _, path := range previousComments {
+		notes, _ := path.([]any)
+		for _, item := range notes {
+			note, _ := item.(map[string]any)
+			if id := snapshotString(note, "id"); knownGerritCommentID(id) {
+				if state, ok := note["unresolved"].(bool); ok {
+					previousStates[id] = state
+				} else if state, ok := note["last_known_unresolved"].(bool); ok {
+					previousStates[id] = state
+				}
+			}
+		}
+	}
+	currentComments, _ := incoming["comments"].(map[string]any)
+	display := make(map[string]any, len(currentComments))
+	seen := make(map[string]bool)
+	for path, raw := range currentComments {
+		notes, _ := raw.([]any)
+		withHistory := slices.Clone(notes)
+		for i, item := range notes {
+			note, _ := item.(map[string]any)
+			id := snapshotString(note, "id")
+			seen[id] = true
+			if state, known := previousStates[id]; known && note["unresolved"] == nil {
+				note = maps.Clone(note)
+				note["last_known_unresolved"] = state
+				withHistory[i] = note
+			}
+		}
+		display[path] = withHistory
+	}
+	for path, raw := range previousComments {
+		notes, _ := raw.([]any)
+		for _, item := range notes {
+			note, _ := item.(map[string]any)
+			id := snapshotString(note, "id")
+			if !knownGerritCommentID(id) || seen[id] {
+				continue
+			}
+			note = maps.Clone(note)
+			note["last_known"] = true
+			current, _ := display[path].([]any)
+			display[path] = append(current, note)
+			seen[id] = true
+		}
+	}
+	return display
 }
 
 func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, before, after map[string]any, suppressContinuation bool) error {
@@ -424,6 +534,14 @@ func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, befor
 	slices.Sort(keys)
 	for _, key := range keys {
 		previous, current := oldFeedback[key], newFeedback[key]
+		if fact, ok := current.(map[string]any); ok && fact["last_known"] == true {
+			continue // A partial read has not observed a change to this fact.
+		}
+		if fact, ok := previous.(map[string]any); ok && fact["last_known"] == true {
+			confirmed := maps.Clone(fact)
+			delete(confirmed, "last_known")
+			previous = confirmed
+		}
 		if reflect.DeepEqual(previous, current) {
 			continue
 		}
@@ -440,7 +558,11 @@ func recordChanges(ctx context.Context, tx *sql.Tx, id, observedAt string, befor
 			patch, _ := after["patchset"].(json.Number)
 			n, _ := patch.Int64()
 			// Legacy facts without a provider are still accepted at the generic observation interface.
-			if snapshotString(after, "provider") != "" {
+			if snapshotString(after, "provider") == "gerrit" {
+				// Gerrit review facts only wake a verified original owner. Partial
+				// provider detail must not start a generic Artifact Worker.
+				actionable = false
+			} else if snapshotString(after, "provider") != "" {
 				actionable = feedbackStep(json.RawMessage(jsonValue(data)), snapshotString(after, "revision"), int(n)) != ""
 			}
 		}
@@ -521,31 +643,33 @@ func projectSCMChanges(before, after map[string]any) ([]string, bool) {
 		isOneOf(snapshotString(current, "status"), "success", "passed", "failed", "failure", "error", "canceled", "cancelled", "skipped") {
 		changes = append(changes, "ci")
 	}
+	if snapshotString(after, "provider") == "gerrit" {
+		return changes, len(changes) != 0
+	}
 	previousVotes, votes := projectSCMReviewVotes(before), projectSCMReviewVotes(after)
 	votesChanged := previousVotes != nil && votes != nil && !reflect.DeepEqual(previousVotes, votes)
 	_, previousFeedback := before["feedback"].([]any)
 	_, currentFeedback := after["feedback"].([]any)
 	feedbackChanged := previousFeedback && currentFeedback && !reflect.DeepEqual(scopedSCMFeedback(before), scopedSCMFeedback(after))
-	previousAssignment, assignment := snapshotString(before, "review_assignment"), snapshotString(after, "review_assignment")
-	assignmentChanged := isOneOf(previousAssignment, "assigned", "not_assigned") && isOneOf(assignment, "assigned", "not_assigned") && previousAssignment != assignment
-	if votesChanged || feedbackChanged || assignmentChanged {
+	if votesChanged || feedbackChanged || projectReviewAssignmentChanged(before, after) {
 		changes = append(changes, "review")
 	}
 	return changes, len(changes) != 0
 }
 
+func projectReviewAssignmentChanged(before, after map[string]any) bool {
+	previous, current := snapshotString(before, "review_assignment"), snapshotString(after, "review_assignment")
+	return isOneOf(previous, "assigned", "not_assigned") && isOneOf(current, "assigned", "not_assigned") && previous != current
+}
+
 func projectSCMReviewVotes(snapshot map[string]any) any {
-	if snapshotString(snapshot, "provider") == "gitlab" {
-		approvals, _ := snapshot["approvals"].(map[string]any)
-		_, approvedKnown := approvals["approved"].(bool)
-		_, votersKnown := approvals["approved_by"].([]any)
-		if approvedKnown || votersKnown {
-			return stableLabelFact(approvals)
-		}
-		return nil
+	approvals, _ := snapshot["approvals"].(map[string]any)
+	_, approvedKnown := approvals["approved"].(bool)
+	_, votersKnown := approvals["approved_by"].([]any)
+	if approvedKnown || votersKnown {
+		return stableLabelFact(approvals)
 	}
-	labels, _ := snapshot["external_labels"].(map[string]any)
-	return stableLabelFact(labels["Code-Review"])
+	return nil
 }
 
 func scopedSCMFeedback(snapshot map[string]any) map[string]any {

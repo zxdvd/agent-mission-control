@@ -139,7 +139,7 @@ func TestPauseOfUnconfirmedWorkerWithdrawsReplacementAndStartsNothing(t *testing
 	}
 }
 
-func chatWorkerFixture(t *testing.T, db *sql.DB) (string, func() func()) {
+func chatWorkerFixture(t *testing.T, db *sql.DB, watches ...execution.GerritWatchMatcher) (string, func() func()) {
 	t.Helper()
 	root := t.TempDir()
 	hc, codex := filepath.Join(root, "hc"), filepath.Join(root, "codex")
@@ -211,7 +211,7 @@ printf '%s\n' '{"type":"turn.completed"}'
 	}
 	return root, func() func() {
 		ctx, cancel := context.WithCancel(context.Background())
-		done := execution.Start(ctx, db)
+		done := execution.Start(ctx, db, watches...)
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
 		return stop

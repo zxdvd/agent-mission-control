@@ -32,6 +32,7 @@ async function mergeFixture(request: APIRequestContext, provider: 'gitlab' | 'ge
         res.end(JSON.stringify({ _number: 8, project: 'team/release', branch: 'main', subject: 'Release review',
           change_id: 'I6f1a035da42bd70a948a5471c2b486d80b234567', status: mergedAt ? 'MERGED' : 'NEW',
           created: openedAt, updated: updatedAt || openedAt, submitted: mergedAt || undefined,
+          messages: [{ id: 'rest-message', author: { name: 'REST Reviewer' }, message: 'Record the verified scope.', date: '2026-01-20 06:12:36.123456789' }],
           current_revision: 'abcd', revisions: includePatchset ? { abcd: { _number: 1, ref: 'refs/changes/08/8/1' } } : undefined }))
         return
       }
@@ -429,6 +430,13 @@ test('a linked Gerrit CR exposes versioned controls and a built-in merge receipt
     await workDetail.getByRole('button', { name: /产物与证据/ }).click()
     await expect(row.getByText('登记合入等待需要 Gerrit Watch 确认当前开放的补丁集。')).toBeVisible()
     await expect(waitButton).toHaveCount(0)
+    await row.getByRole('button', { name: 'PMC 记录', exact: true }).click()
+    const artifactDetail = page.getByRole('dialog', { name: '产物详情' })
+    await artifactDetail.getByText('查看评审原文', { exact: true }).click()
+    const message = artifactDetail.getByRole('listitem').filter({ hasText: 'Record the verified scope.' })
+    await expect(message).toContainText('REST Reviewer')
+    await expect(message.locator('time')).toHaveAttribute('datetime', '2026-01-20T06:12:36.123456789Z')
+    await page.goBack()
     fixture.setPatchset(true)
     await post(refreshPath, {})
     await expect.poll(async () => (await get(`/artifacts?work_id=${work.id}`)).items[0]?.delivery.gerrit_watch_baseline).toBe(true)
