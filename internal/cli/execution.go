@@ -80,7 +80,7 @@ var executionCommands = []command{
 		example: "pmc feishu unbind BINDING_ID --revision REVISION"},
 	{name: "checkpoint", description: "Record this execution's handoff and optionally schedule a continuation.", method: "POST", path: "/checkpoint", input: true,
 		options: []option{field("summary", "This execution's observed results"), field("next", "Continuation instructions. Use --after or --immediate to schedule them"),
-			field("ready-work", "In a continuing project delegation, leave an open Work and --next for the next Web wake, or add --after for one authorized check for a new delivery"), field("work-followup", "Use none only when the assigned Work has no remaining follow-up"),
+			field("ready-work", "In a continuing project delegation, identify an open Work and give --next. Use --immediate for a ready action after successful settlement, no time flag to wait for a later Web wake or Worker return, or --after for one authorized check for a new delivery"), field("work-followup", "Use none only when the assigned Work has no remaining follow-up"),
 			field("review-purpose", "Stable name for one authorized project review. Use with --after and describe what to verify in --next"),
 			field("review-work", "Optionally bind --review-purpose to this open Work in the continuing project"),
 			field("project-disposition", "For a continuing project when no independent authorized work can advance: waiting (explain the condition in --next) or no_action (explain in --summary)"),

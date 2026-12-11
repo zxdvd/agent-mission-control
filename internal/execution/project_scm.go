@@ -184,6 +184,7 @@ func projectSCMWorkOwner(ctx context.Context, tx *sql.Tx, work string) (managerR
 		JOIN pending_events p ON p.id=manager.handoff_pending
 		JOIN events e ON e.id=p.event_id AND e.kind='manual' AND NOT e.retired AND e.source_key GLOB 'project-ready:*'
 		WHERE json_extract(e.payload,'$.project_ready.work_id')=?1
+		 AND (`+projectReadyNowEventSQL+` IS NOT TRUE OR p.state='handled')
 		UNION
 		SELECT manager.scope, 1 FROM activity a JOIN runs manager ON manager.id=a.actor AND manager.role='manager'
 		WHERE a.object_id=?1 AND a.created_at>=manager.created_at AND (manager.ended_at='' OR a.created_at<=manager.ended_at)

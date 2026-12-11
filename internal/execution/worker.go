@@ -139,7 +139,7 @@ func workCycle(ctx context.Context, db *sql.DB, cfg runtimeConfig) error {
 	// Bound those checks per cycle independently of the normal dispatch budget.
 	candidates, err := scanList(ctx, db, `WITH eligible AS MATERIALIZED (
         SELECT p.id,p.urgent,p.created_at,p.updated_at,e.kind IN `+mergeInputKindsSQL+` AS merge_check,
-        `+projectHandoffEventSQL+` AS handoff_check`+pendingJoin+`
+        (`+projectHandoffEventSQL+` OR `+projectReadyNowEventSQL+`) AS handoff_check`+pendingJoin+`
         WHERE `+platform.LocalPendingSQL+` AND p.state='queued' AND NOT e.retired AND p.updated_at<=?
         AND NOT (p.schedule_id<>'' AND p.target_kind='artifact' AND `+blockedSCMArtifactSQL("p.target")+`)
         AND NOT `+blockedSCMObservationSQL()+`
@@ -479,7 +479,7 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 				return empty, err
 			}
 			if handoff != "" {
-				d.Prompt += "\nAnother Work was left ready by this Manager. Check its current ownership and prerequisites before acting under the original grant.\n" + handoff
+				d.Prompt += "\nThis Manager left independent work ready. Check current ownership and prerequisites before acting under the original grant.\n" + handoff
 			}
 		}
 		if r.ID == "" {
@@ -501,9 +501,10 @@ func claim(ctx context.Context, db *sql.DB, cfg runtimeConfig, candidate queuedI
 			// the open project work there. A timed check on another Work still owns its wait.
 			if _, err = tx.ExecContext(ctx, `UPDATE pending_events SET state='cancelled',updated_at=?
          WHERE scope=? AND state IN('queued','parked') AND (id=(SELECT ready_input FROM project_delegations WHERE scope=?) OR
+         (state='queued' AND session_id=? AND EXISTS (SELECT 1 FROM events e WHERE e.id=pending_events.event_id AND `+projectReadyNowEventSQL+`)) OR
          (schedule_id<>'' AND EXISTS (SELECT 1 FROM events ready JOIN events receipt ON receipt.id=?
            WHERE ready.id=pending_events.event_id AND ready.kind='manual' AND ready.source_key GLOB 'project-ready:*'
-             AND json_extract(ready.payload,'$.project_ready.work_id')=json_extract(receipt.payload,'$.work_id'))))`, now, live.scope, live.scope, live.event); err != nil {
+             AND json_extract(ready.payload,'$.project_ready.work_id')=json_extract(receipt.payload,'$.work_id'))))`, now, live.scope, live.scope, live.SessionID, live.event); err != nil {
 				return empty, err
 			}
 		}
@@ -666,6 +667,11 @@ func recordRunFailure(ctx context.Context, tx *sql.Tx, r Run, reason string, evi
 	needsReview := !neverLaunched
 	if _, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,error=?,needs_review=?,slot=?,ended_at=?,updated_at=? WHERE id=?", status, reason, needsReview, slot, ended, now, r.ID); err != nil {
 		return err
+	}
+	if status == "failed" && strings.HasPrefix(r.scope, projectGrantScope) && r.HandoffPending != "" {
+		if err := settleProjectReadyNow(ctx, tx, r, nil, now); err != nil {
+			return err
+		}
 	}
 	if evidence == processEnded && r.Role == "worker" && r.TargetKind == "work" {
 		failure := managerFailure{EndedAt: ended, NeedsReview: needsReview, Reason: WorkerFailureReason(reason)}
@@ -902,6 +908,8 @@ func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, start
 	if err := json.Unmarshal(r.Checkpoint, &cp); err != nil {
 		return err
 	}
+	readyNow := cp.ReadyWork != "" && cp.Immediate
+	var settledInputs []string
 	unprocessed := map[string]bool{}
 	for _, id := range cp.Unprocessed {
 		unprocessed[id] = true
@@ -926,6 +934,9 @@ func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, start
 			return err
 		}
 		if state == "handled" && p.State == "claimed" && !p.retired {
+			if readyNow {
+				settledInputs = append(settledInputs, p.ID)
+			}
 			if err := queueManagerResult(ctx, tx, r, p, nil, now); err != nil {
 				return err
 			}
@@ -941,7 +952,11 @@ func finishRun(ctx context.Context, tx *sql.Tx, r Run, address, submitted, start
 	}
 	// An existing checkpoint reminder has already used this execution's one
 	// recovery attempt. A new handoff input must never extend that recovery.
-	if r.Attempt == 1 && strings.HasPrefix(r.scope, projectGrantScope) && cp.ProjectDisposition == "" {
+	if readyNow {
+		if err := settleProjectReadyNow(ctx, tx, r, settledInputs, now); err != nil {
+			return err
+		}
+	} else if r.Attempt == 1 && strings.HasPrefix(r.scope, projectGrantScope) && cp.ProjectDisposition == "" {
 		r.EndedAt = now
 		if err := queueProjectHandoffCorrection(ctx, tx, r); err != nil {
 			return err

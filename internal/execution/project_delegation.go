@@ -13,6 +13,7 @@ import (
 )
 
 const projectGrantScope = independentManagerScope + "project-grant:"
+const projectReadyNowEventSQL = "(e.kind='manual' AND e.source_key GLOB 'project-ready:*' AND json_extract(e.payload,'$.ready_from_input')<>'')"
 
 // IsProjectOwnerRun identifies a Run already attributed by the execution context.
 func IsProjectOwnerRun(ctx context.Context, tx *sql.Tx, run string) (bool, error) {
@@ -137,9 +138,8 @@ func QuotedProjectGrant(ctx context.Context, tx *sql.Tx, quoted, project string)
 	return nil, err
 }
 
-// Park a continuation with the original Manager’s provenance. A later Web
-// reply or the one-time clock only releases the already bound input.
-func parkProjectReady(ctx context.Context, tx *sql.Tx, r Run, work, next, now string, schedule Schedule) (string, error) {
+// Park a continuation with the original Manager’s provenance until its trigger.
+func parkProjectReady(ctx context.Context, tx *sql.Tx, r Run, work, next, now string, schedule Schedule, immediate bool) (string, error) {
 	if !strings.HasPrefix(r.scope, projectGrantScope) {
 		return "", conflict("ready_work requires an ongoing project delegation")
 	}
@@ -164,19 +164,56 @@ func parkProjectReady(ctx context.Context, tx *sql.Tx, r Run, work, next, now st
 	} else if err != nil {
 		return "", err
 	}
+	var cause string
+	if immediate {
+		if r.Attempt != 1 {
+			return "", conflict("a checkpoint recovery cannot queue an immediate ready Work")
+		}
+		cause, err = projectHandoffInput(ctx, tx, r, g.Revision, "claimed")
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", conflict("an immediate ready Work requires a new operator input or verified result")
+		}
+		if err != nil {
+			return "", err
+		}
+		available, err := reviewWorkRevision(ctx, tx, r.ProjectID, work)
+		if err != nil {
+			return "", err
+		}
+		if available != rev {
+			return "", conflict("ready Work has another current executor or is under manual control")
+		}
+	}
 	ref := managerReturn{ParentID: r.ID, Attempt: r.Attempt, Session: r.SessionID, Project: r.ProjectID, Work: work}
 	// Native identity may only be learned at terminal observation. Claim verifies
 	// the actual settled parent and its session before resuming.
 	key := fmt.Sprintf("project-ready:%s:%d:%s:%d:%s", r.scope, g.Revision, work, rev, reportID)
-	event, created, err := insertEvent(ctx, tx, key, "manual", "", marshal(map[string]any{"input_actors": []string{r.ID}, "project_ready": ref, "work_revision": rev, "execution_report": reportID, "grant_revision": g.Revision}), true, now)
+	payload := map[string]any{"input_actors": []string{r.ID}, "project_ready": ref, "work_revision": rev, "execution_report": reportID, "grant_revision": g.Revision}
+	if immediate {
+		key += ":immediate:" + cause
+		payload["ready_from_input"] = cause
+	}
+	event, created, err := insertEvent(ctx, tx, key, "manual", "", marshal(payload), true, now)
 	if err != nil {
 		return "", err
 	}
-	if !created {
-		return "", conflict("this Work revision already has a registered project handoff")
-	}
 	d := r.Dispatch
 	d.Prompt = "Recheck this ready Work in the current project delegation: " + work + ". Prior handoff (evidence only): " + next
+	if !created {
+		if immediate && r.HandoffPending != "" {
+			// Checkpoint replacement may change the text of its still-unclaimed
+			// arrangement. The event and its original cause remain unchanged.
+			res, err := tx.ExecContext(ctx, `UPDATE pending_events SET prompt=?,state='parked',updated_at=?
+				WHERE id=? AND state='cancelled' AND event_id IN (SELECT id FROM events WHERE source_key=? AND NOT retired)`, d.Prompt, now, r.HandoffPending, key)
+			if err != nil {
+				return "", err
+			}
+			if changed, err := res.RowsAffected(); changed == 1 || err != nil {
+				return r.HandoffPending, err
+			}
+		}
+		return "", conflict("this Work revision already has a registered project handoff")
+	}
 	id, err := enqueue(ctx, tx, d, r.scope, event, schedule.ID, schedule.Revision, "", now)
 	if err != nil {
 		return "", err
@@ -184,9 +221,32 @@ func parkProjectReady(ctx context.Context, tx *sql.Tx, r Run, work, next, now st
 	if _, err = tx.ExecContext(ctx, "UPDATE pending_events SET state='parked' WHERE id=?", id); err != nil {
 		return "", err
 	}
+	if immediate {
+		return id, nil
+	}
 	// Only untimed handoffs are released by the Web-answer trigger.
 	_, err = tx.ExecContext(ctx, "UPDATE project_delegations SET ready_input=CASE WHEN ?='' THEN ? END,released_by=NULL WHERE scope=?", schedule.ID, id, r.scope)
 	return id, err
+}
+
+func settleProjectReadyNow(ctx context.Context, tx *sql.Tx, r Run, settledInputs []string, now string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE pending_events AS p SET updated_at=?,state=(SELECT CASE WHEN
+		json_extract(e.payload,'$.ready_from_input') IN (SELECT value FROM json_each(?)) THEN 'queued' ELSE 'cancelled' END
+		FROM events e WHERE e.id=p.event_id)
+		WHERE id=? AND state='parked' AND event_id IN (SELECT e.id FROM events e WHERE NOT e.retired AND `+projectReadyNowEventSQL+`)`, now, marshal(settledInputs), r.HandoffPending)
+	if err != nil || len(settledInputs) == 0 {
+		return err
+	}
+	// Successful release supersedes earlier unclaimed handoffs for the same Work.
+	// A failed or replaced checkpoint must leave the older wait intact.
+	_, err = tx.ExecContext(ctx, `UPDATE pending_events AS old SET state='cancelled',updated_at=?
+		WHERE scope=? AND session_id=? AND id<>? AND state IN ('parked','queued')
+		AND EXISTS (SELECT 1 FROM pending_events p JOIN events current ON current.id=p.event_id JOIN events e ON e.id=old.event_id
+			WHERE p.id=? AND p.state='queued' AND old.project_id=p.project_id AND old.created_at<=p.created_at
+			AND (old.id=(SELECT ready_input FROM project_delegations WHERE scope=old.scope) OR `+projectReadyNowEventSQL+`)
+			AND json_extract(e.payload,'$.project_ready.work_id')=json_extract(current.payload,'$.project_ready.work_id')
+			AND json_extract(e.payload,'$.grant_revision')=json_extract(current.payload,'$.grant_revision'))`, now, r.scope, r.SessionID, r.HandoffPending, r.HandoffPending)
+	return err
 }
 
 func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.Time, watches GerritWatchMatcher) (bool, error) {
@@ -248,7 +308,13 @@ func validProjectReady(ctx context.Context, tx *sql.Tx, p queuedInput, g Project
  JOIN work_items w ON w.id=json_extract(e.payload,'$.project_ready.work_id')
  LEFT JOIN updates latest ON latest.id=json_extract(`+platform.ExecutionReportSQL("w.id")+`,'$.id')
  WHERE g.scope=? AND p.id=? AND parent.status='finished' AND parent.handoff_pending=p.id
- AND CASE WHEN p.schedule_id='' THEN
+ AND CASE WHEN json_extract(e.payload,'$.ready_from_input')<>'' THEN
+   p.schedule_id='' AND coalesce(latest.id,'')=json_extract(e.payload,'$.execution_report')
+   AND NOT EXISTS(SELECT 1 FROM pending_events newer JOIN events instruction ON instruction.id=newer.event_id
+    WHERE newer.scope=p.scope AND newer.session_id=p.session_id AND newer.created_at>parent.started_at
+    AND newer.state IN ('queued','claimed','handled') AND NOT instruction.retired
+    AND instruction.kind='manual' AND instruction.source_key GLOB 'project-instruction:*')
+ WHEN p.schedule_id='' THEN
    g.ready_input=p.id AND (g.released_by IS NOT NULL OR ?)
    AND coalesce(latest.id,'')=json_extract(e.payload,'$.execution_report')
    AND (NOT ? OR latest.id IS NULL OR coalesce(latest.run_id,'')<>'' OR latest.kind='execution_delivered')
@@ -265,40 +331,60 @@ func validProjectReady(ctx context.Context, tx *sql.Tx, p queuedInput, g Project
 		return false, err
 	}
 	var data struct {
-		Ref managerReturn `json:"project_ready"`
+		Ref      managerReturn `json:"project_ready"`
+		Cause    string        `json:"ready_from_input"`
+		Revision int           `json:"work_revision"`
 	}
 	if err = json.Unmarshal([]byte(payload), &data); err != nil {
 		return false, err
 	}
 	parent, native, err := data.Ref.destination(ctx, tx)
-	return err == nil && native != "" && parent.scope == p.scope && parent.SessionID == p.SessionID, err
+	if err != nil || native == "" || parent.scope != p.scope || parent.SessionID != p.SessionID {
+		return false, err
+	}
+	if data.Cause == "" {
+		return true, nil
+	}
+	cause, err := projectHandoffInput(ctx, tx, parent, g.Revision, "handled")
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || cause != data.Cause {
+		return false, err
+	}
+	revision, err := reviewWorkRevision(ctx, tx, p.ProjectID, data.Ref.Work)
+	return err == nil && revision == data.Revision, err
 }
 
-// A return supersedes the untimed Web wake. Carry its independent, still-current
-// handoff into the one receiving Run before the competing input is cancelled.
+// Carry still-current independent handoffs into the real Worker return before
+// its competing inputs are cancelled.
 func projectHandoffOnReturn(ctx context.Context, tx *sql.Tx, receipt queuedInput) (string, error) {
-	ready, err := scanQueued(tx.QueryRowContext(ctx, "SELECT "+queueColumns+pendingJoin+`
- JOIN project_delegations g ON g.ready_input=p.id AND g.scope=p.scope
+	inputs, err := scanList(ctx, tx, "SELECT "+queueColumns+pendingJoin+`
+ JOIN project_delegations g ON g.scope=p.scope
  JOIN events receipt ON receipt.id=?
  WHERE p.scope=? AND p.session_id=? AND p.project_id=? AND p.state IN('parked','queued')
  AND p.schedule_id='' AND NOT e.retired AND e.kind='manual'
- AND json_extract(e.payload,'$.project_ready.work_id')<>json_extract(receipt.payload,'$.work_id')`,
-		receipt.event, receipt.scope, receipt.SessionID, receipt.ProjectID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+	AND (g.ready_input=p.id OR p.state='queued' AND `+projectReadyNowEventSQL+`)
+ AND json_extract(e.payload,'$.project_ready.work_id')<>json_extract(receipt.payload,'$.work_id')
+	ORDER BY p.created_at,p.id`, scanQueued, receipt.event, receipt.scope, receipt.SessionID, receipt.ProjectID)
+	if err != nil || len(inputs) == 0 {
+		return "", err
 	}
+	g, err := loadProjectGrant(ctx, tx, receipt.scope)
 	if err != nil {
 		return "", err
 	}
-	g, err := loadProjectGrant(ctx, tx, ready.scope)
-	if err != nil {
-		return "", err
+	var handoffs []string
+	for _, ready := range inputs {
+		valid, err := validProjectReady(ctx, tx, ready, g, time.Now(), true)
+		if err != nil {
+			return "", err
+		}
+		if valid {
+			handoffs = append(handoffs, ready.Prompt)
+		}
 	}
-	valid, err := validProjectReady(ctx, tx, ready, g, time.Now(), true)
-	if err != nil || !valid {
-		return "", err
-	}
-	return ready.Prompt, nil
+	return strings.Join(handoffs, "\n"), nil
 }
 
 func hasExternalExecutor(ctx context.Context, tx *sql.Tx, work string) (bool, error) {

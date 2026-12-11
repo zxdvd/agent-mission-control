@@ -23,17 +23,17 @@ type projectHandoffCorrection struct {
 
 // Only a genuine input that this owner actually settled can need another look.
 // A clock, a previous correction and a deferred candidate cannot start a loop.
-func projectHandoffInput(ctx context.Context, tx *sql.Tx, r Run, revision int) (string, error) {
+func projectHandoffInput(ctx context.Context, tx *sql.Tx, r Run, revision int, state string) (string, error) {
 	return scanString(tx.QueryRowContext(ctx, "SELECT p.id"+pendingJoin+`
 		JOIN run_inputs i ON i.pending_id=p.id JOIN project_delegations g ON g.scope=p.scope
 		WHERE i.run_id=? AND p.scope=? AND p.project_id=? AND p.role='manager'
-		AND p.state='handled' AND p.updated_at=? AND NOT e.retired AND g.revision=?
+		AND p.state=? AND (p.state='claimed' OR p.updated_at=?) AND NOT e.retired AND g.revision=?
 		AND ((p.id=g.root_input AND g.revision=1 AND e.kind='manual')
 		 OR (p.session_id=? AND json_extract(e.payload,'$.grant_revision')=g.revision AND (
 		  e.kind='`+managerResultInput+`' OR (e.kind='manual' AND (
 		   e.source_key GLOB 'project-instruction:*' OR e.source_key GLOB '`+projectOperatorWakePrefix+`*'
 		   OR (e.artifact_id<>'' AND e.source_key GLOB '`+projectSCMPrefix+`*'))))))
-		ORDER BY p.id LIMIT 1`, r.ID, r.scope, r.ProjectID, r.EndedAt, revision, r.SessionID))
+		ORDER BY p.id LIMIT 1`, r.ID, r.scope, r.ProjectID, state, r.EndedAt, revision, r.SessionID))
 }
 
 func queueProjectHandoffCorrection(ctx context.Context, tx *sql.Tx, r Run) error {
@@ -44,7 +44,7 @@ func queueProjectHandoffCorrection(ctx context.Context, tx *sql.Tx, r Run) error
 	if err != nil {
 		return err
 	}
-	input, err := projectHandoffInput(ctx, tx, r, g.Revision)
+	input, err := projectHandoffInput(ctx, tx, r, g.Revision, "handled")
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -104,7 +104,7 @@ func validProjectHandoffCorrection(ctx context.Context, tx *sql.Tx, p queuedInpu
 	if err != nil || native != data.NativeID {
 		return false, err
 	}
-	input, err := projectHandoffInput(ctx, tx, r, g.Revision)
+	input, err := projectHandoffInput(ctx, tx, r, g.Revision, "handled")
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

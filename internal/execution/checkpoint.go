@@ -38,7 +38,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 	if noWorkFollowup && (next != "" || cp.Immediate || cp.After != "" || len(cp.Unprocessed) != 0) {
 		return Run{}, invalid("work_followup none conflicts with continuation instructions or unprocessed inputs")
 	}
-	if cp.ReadyWork != "" && (next == "" || cp.Immediate || cp.CheckDelegations || len(cp.Unprocessed) > 0 || cp.WorkFollowup != "") {
+	if cp.ReadyWork != "" && (next == "" || cp.CheckDelegations || len(cp.Unprocessed) > 0 || cp.WorkFollowup != "" || cp.Immediate && cp.ProjectDisposition != "") {
 		return Run{}, invalid("ready_work requires one concrete Work and next instructions without another arrangement")
 	}
 	cp.ReviewPurpose = strings.Join(strings.Fields(cp.ReviewPurpose), " ")
@@ -88,7 +88,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		if cp.ReviewPurpose != "" && !grantRun {
 			return Run{}, conflict("review_purpose requires an ongoing project delegation")
 		}
-		if grantRun && (cp.Immediate || (cp.After != "" && cp.ReadyWork == "" && cp.ReviewPurpose == "") || len(cp.Unprocessed) > 0) {
+		if grantRun && ((cp.Immediate || cp.After != "") && cp.ReadyWork == "" && cp.ReviewPurpose == "" || len(cp.Unprocessed) > 0) {
 			return Run{}, invalid("use the original result return, a ready Work, or a purposeful one-time review for this continuing project delegation")
 		}
 		if cp.Immediate || cp.After != "" || len(cp.Unprocessed) > 0 {
@@ -184,7 +184,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 			if !eligible {
 				return Run{}, conflict("this execution's inputs were revoked")
 			}
-			if cp.Immediate {
+			if cp.Immediate && cp.ReadyWork == "" {
 				var newInputs int
 				err := tx.QueryRowContext(ctx, "SELECT count(*)"+pendingJoin+`
 					JOIN run_inputs i ON p.id=i.pending_id WHERE i.run_id=? AND p.state='claimed' AND NOT e.retired AND e.kind<>'run.continuation'`, r.ID).Scan(&newInputs)
@@ -215,7 +215,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 			}
 		}
 		if cp.ReadyWork != "" {
-			pendingID, err = parkProjectReady(ctx, tx, r, cp.ReadyWork, next, nowText, timed)
+			pendingID, err = parkProjectReady(ctx, tx, r, cp.ReadyWork, next, nowText, timed, cp.Immediate)
 			if err != nil {
 				return Run{}, err
 			}
@@ -226,7 +226,7 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 				return Run{}, err
 			}
 		}
-		if cp.Immediate {
+		if cp.Immediate && cp.ReadyWork == "" {
 			d := r.Dispatch
 			d.Prompt = next
 			event, _, err := insertEvent(ctx, tx, platform.ID("checkpoint:"+r.ID), "run.continuation", "", marshal(map[string]string{"run_id": r.ID, "instruction": next}), true, nowText)

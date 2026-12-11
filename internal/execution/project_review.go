@@ -159,7 +159,7 @@ func inheritedProjectReviewCause(ctx context.Context, tx *sql.Tx, r Run, revisio
 	if parent.Status != "finished" || parent.scope != r.scope || parent.SessionID != r.SessionID || parent.Attempt != attempt {
 		return "", nil
 	}
-	input, err := projectHandoffInput(ctx, tx, parent, revision)
+	input, err := projectHandoffInput(ctx, tx, parent, revision, "handled")
 	if errors.Is(err, sql.ErrNoRows) || err == nil && input != cause {
 		return "", nil
 	}

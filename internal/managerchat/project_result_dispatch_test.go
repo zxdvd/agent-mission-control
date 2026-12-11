@@ -14,11 +14,13 @@ import (
 // ACP and the native processes stand in for the models. Their choices are
 // scripted, but HTTP admission, result settlement, and native resumption are real.
 func TestConfirmedProjectManagerContinuesAfterWorkerResultWithoutAnotherMessage(t *testing.T) {
-	t.Run("saved ready work", func(t *testing.T) { checkProjectResultDispatch(t, true) })
-	t.Run("return with no ready handoff", func(t *testing.T) { checkProjectResultDispatch(t, false) })
+	t.Run("saved ready work", func(t *testing.T) { checkProjectResultDispatch(t, "deferred") })
+	t.Run("return with no ready handoff", func(t *testing.T) { checkProjectResultDispatch(t, "") })
+	t.Run("return races independent ready work", func(t *testing.T) { checkProjectResultDispatch(t, "immediate") })
 }
 
-func checkProjectResultDispatch(t *testing.T, savedReady bool) {
+func checkProjectResultDispatch(t *testing.T, readyMode string) {
+	savedReady := readyMode != ""
 	db, chat, router := openChat(t, filepath.Join(t.TempDir(), "project.db"), managerchat.Config{
 		GlobalACP: true, ResolveFocus: managerchat.ResolveFocus, LoadFacts: managerchat.LoadFacts,
 	})
@@ -80,11 +82,13 @@ func checkProjectResultDispatch(t *testing.T, savedReady bool) {
 	workerAToken := waitChatToken(t, root, router, workerA)
 	const actionB = "Compare the independent control's saved checksum with the baseline."
 	if savedReady {
-		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"Primary count in flight; independent control can be checked next","ready_work":%q,"next":%q}`, b, actionB), parentToken, 200)
+		call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"Primary count in flight; independent control can be checked next","ready_work":%q,"next":%q,"immediate":%t}`, b, actionB, readyMode == "immediate"), parentToken, 200)
 	} else {
 		checkpoint("Awaiting the primary count", parentToken)
 	}
-	settle(parent)
+	if readyMode != "immediate" {
+		settle(parent)
+	}
 	// B's baseline arrives after the Manager has yielded. No Manager input names B.
 	if !savedReady {
 		update(b, "fact", "The independent baseline is now available.", "")
@@ -106,7 +110,17 @@ func checkProjectResultDispatch(t *testing.T, savedReady bool) {
 	if got := results(); len(got) != 0 {
 		t.Fatalf("a checkpoint alone woke the Manager before settlement: %v", got)
 	}
-	settle(workerA)
+	if readyMode == "immediate" {
+		// Observe both terminal receipts before the next queue claim, so the
+		// actual Worker return competes with B's ready continuation.
+		stopRuntime()
+		fixtureMarker(t, root, "natural-t-"+strings.ToLower(parent))
+		fixtureMarker(t, root, "natural-t-"+strings.ToLower(workerA))
+		stopRuntime = start()
+		waitAction(t, func() bool { return getRun(workerA)["status"] == "finished" })
+	} else {
+		settle(workerA)
+	}
 	if got := results(); len(got) != 1 || got[0]["payload"].(map[string]any)["child_run_id"] != workerA {
 		t.Fatalf("the first settled result did not reach the project queue: %v", got)
 	}

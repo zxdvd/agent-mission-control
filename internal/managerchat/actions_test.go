@@ -168,7 +168,9 @@ ls)
   ;;
 get)
   address=$2
-  if [ -e "$CHAT_FIXTURE_DIR/natural-$address" ]; then
+  if [ -e "$CHAT_FIXTURE_DIR/fail-$address" ]; then
+    printf '{"address":"%s","state":"finished","exit_code":1}\n' "$address"
+  elif [ -e "$CHAT_FIXTURE_DIR/natural-$address" ]; then
     printf '{"address":"%s","state":"finished","exit_code":0}\n' "$address"
   elif [ -e "$CHAT_FIXTURE_DIR/unknown-$address" ]; then
     exit 1
