@@ -24,8 +24,9 @@ type managerReturn struct {
 
 type manualDispatch struct {
 	Dispatch
-	Return      *managerReturn `json:"manager_return,omitempty"`
-	InputActors []string       `json:"input_actors,omitempty"`
+	Return              *managerReturn `json:"manager_return,omitempty"`
+	InputActors         []string       `json:"input_actors,omitempty"`
+	ProjectReviewPolicy string         `json:"project_review_policy,omitempty"`
 }
 
 type managerResult struct {

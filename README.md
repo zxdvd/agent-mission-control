@@ -225,11 +225,50 @@ For SCM follow-up, use an open Work that produced a watched, open GitLab MR or G
 
 To wait for a confirmed merge, the active project Manager can run `pmc schedule add --work WORK_ID --when-gitlab-merged ARTIFACT_ID --return-to-manager` or use `--when-gerrit-merged`. Use the open Work and its directly linked review with a fresh observation from the configured SCM Watch. The merge receipt returns to this Manager and the original Work.
 
-An explicitly delegated PMC Worker result returns through its existing route. When there is a specific ready Work for another occasion, the project Manager can checkpoint with `--ready-work WORK_ID --next 'concrete next step'`. After its Run settles, an ordinary answered Web message in the original global session can release that handoff once. The project Manager resumes its own native session and reads the current grant before acting. A summary alone leaves it idle.
+An explicitly delegated PMC Worker result returns through its existing route. After a meaningful delivery or blocker, the original Manager checks current local and external evidence, including who is already executing, then decides what can still move within the grant. An independent Work can proceed while the first waits. Save actual results on their original Works. Before ending the turn, checkpoint what moved, what is waiting, what would unblock it, and whether a user decision is really needed. Record genuine decisions as Attention. When there is a specific ready Work for a later turn, `pmc checkpoint --summary 'what changed' --ready-work WORK_ID --next 'concrete next step'` can leave it for one release after an ordinary answered Web message in the original global session.
 
-For an offline review, include a deadline with its timezone and permission to check for a new delivery in the original Web delegation. Verify the deadline in the confirmation. The Manager can use `pmc checkpoint --summary 'what was checked' --ready-work WORK_ID --next 'what to verify on delivery' --after 2h` within that window. The server checks once for a new `execution_delivered` report on that open Work. With no new delivery the arrangement ends quietly. A valid delivery returns to the same native Manager and original Web receipt. A missing deadline, an expired window or a narrowed delegation gives no authority for offline reviews.
+Prefer the Worker and SCM events above. When a specific fact needs checking later and no reliable event will report it, the owner can register a one-time review. This needs a confirmed Web grant that explicitly permits reviews without a new delivery and gives a deadline with its timezone, or one-time operator permission as described below. Old grants and old confirmation previews that only cover a new delivery retain that narrower permission after upgrade.
+
+```sh
+pmc checkpoint --summary 'what changed and why a review is due' \
+  --review-purpose 'stable name for this business check' \
+  --next 'the fact to verify and what it would unlock' --after 20m
+```
+
+Run this from the active project owner's PMC execution context. Add `--review-work WORK_ID` when the review concerns one open Work. The timer can resume the original native Manager without a new execution delivery or a new Work. At that time, check for real change within the current grant and finish quietly if there is none. The timer alone cannot renew itself. The older `--ready-work WORK_ID --next 'what to verify on delivery' --after 2h` path still checks once for a new `execution_delivered` report on that Work.
 
 To stop the delegation, open the receipt beneath the original Web request and select **停止持续委托**. The receipt shows its saved status after refresh. To request a stop or a narrower scope in chat, select the project, describe the change and confirm the resulting proposal. If several grants share the project, identify the original Manager Run. A later restriction invalidates earlier arrangements. A Worker already executing can finish and keep its receipt. After withdrawal its receipt cannot restart the assignment. The original Run and Work records remain available for inspection.
+
+### DEV check on an existing delegation
+
+1. Build the server, CLI and web assets from the approved v3 commit and [install its skills](#install-or-update-agent-skills) for the runtime account. Use the existing DEV release procedure and database. The source build reports `dev` by default. For an exact server check, stamp its build with `-ldflags "-X main.version=FULL_SHA"` and compare `pmc doctor --json`'s `version` against the approved commit after switching. Check `status` is `ok` and `restore_pending` is false.
+2. Select the original active Web receipt for the specific delegation. If a Run, input or valid wait can still resume the owner, let that path act. Otherwise, use the [configured DEV origin and operator token](#connecting-clients) in `PMC_SERVER` and `PMC_API_TOKEN`. From the original receipt in `GET /api/v1/manager/chat`, set `ORIGINAL_TURN_ID` and its current `GRANT_REVISION`. Choose a stable `REQUEST_ID`. Leave `WAKE_REVIEW_UNTIL` unset for a plain wake. Set it only if the operator explicitly allows this wake to arrange one offline review. Give a future RFC3339 deadline with a timezone, no later than any original finite cutoff. The saved grant is unchanged.
+
+   ```sh
+   (
+     set +x
+     set -eu
+     : "${PMC_API_TOKEN:?Load the DEV operator credential}"
+     origin=${PMC_SERVER:?Set the DEV PMC origin}
+     chat="${origin%/}/api/v1/manager/chat/messages"
+     pmc_api() {
+       printf 'Authorization: Bearer %s\n' "$PMC_API_TOKEN" |
+         curl -q -fsS --proto '=http,https' --header @- "$@"
+     }
+     grant=$(pmc_api "$chat/${ORIGINAL_TURN_ID:?}" |
+       jq -ce --argjson rev "${GRANT_REVISION:?}" '.project_delegation | select(.active and .revision == $rev)')
+     body=$(jq -cn --argjson g "$grant" --arg id "${REQUEST_ID:?}" --arg until "${WAKE_REVIEW_UNTIL:-}" '
+       {request_id: $id, text: "Wake the original project owner once.", confirm_turn_id: $g.accepted_turn,
+        project_id: $g.project_id, wake_delegation_revision: $g.revision}
+       + (if $until == "" then {} else {wake_review_until: $until} end)')
+     pmc_api --header 'Content-Type: application/json' --data-binary "$body" "$chat" |
+       jq '{id, action: .action.status, reply}'
+   )
+   ```
+
+   `wake_project_manager` with action status `completed` means the wake was queued. A rejected action explains why. Use the same request ID on transport retry. The server checks the active grant, original session and existing execution or waits, and admits at most one manual wake for that revision.
+3. Observe the owner without sending another “continue.” For natural event return, follow a Worker or SCM result on Work A into the same native session and check the evidence saved on A. For cross-Work progress, look for a concrete result on a different existing Work B that the same owner selected while A waited. For an offline review, follow the registering Run’s `handoff_schedule_id` with `pmc schedule get SCHEDULE_ID --json` and verify a single due occurrence resumes the same session in the absence of a new execution delivery or user message. Use the original receipt and links for user-visible results. To compare sessions, read `session_id` from `pmc run get RUN_ID --json` and `native_id` from `pmc session get SESSION_ID --json`.
+4. Check Overview for business results. Read **原负责人交接** in the original receipt for the recorded handoff and any review time. A genuine **需要你决定** opens the original Attention. An unverified handoff or an unrecorded next step stays visible as such. Record each observed outcome and any operator intervention separately. Leave outcomes that did not occur on the real delegation unverified.
 
 ## Optional project follow-up drafts
 

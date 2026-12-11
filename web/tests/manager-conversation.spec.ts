@@ -77,7 +77,12 @@ test('the original project receipt addresses a follow-up and stops its delegatio
   await connect(page, '/#/overview')
   const grant = { accepted_turn: 'MC_confirmation', project_id: 'M_sample', active: true, revision: 1 }
   const source = { id: 'MC_original', request_id: 'original', text: '持续核对样本，只在原卡记录。', reply: '请确认范围。',
-    state: 'answered', sequence: 1, project_delegation: grant, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
+    state: 'answered', sequence: 1, project_delegation: grant, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    run_id: 'R_original', run_status: 'finished', run_summary: '独立样本的数值已核对。',
+    project_handoff: { phase: 'waiting', waiting_on: 'review', summary: '独立样本的数值已核对。',
+      source_run_id: 'R_original',
+      next_review_at: '2026-01-02T00:00:00Z', review: '核对新样本回执', review_condition: '样本服务返回当前批次的测量记录',
+      question: { id: 'AT_sample', text: '可以公开第一份样本吗？' } } }
   const instruction = "保留原等待，在原范围内核对另一份样本。"
   let replies = 0
   let stops = 0
@@ -101,6 +106,15 @@ test('the original project receipt addresses a follow-up and stops its delegatio
   })
   await page.goto('/#/manager')
   const card = page.getByRole('article', { name: source.text })
+  await expect(card.getByText('独立样本的数值已核对。')).toBeVisible()
+  await expect(card.getByText('独立样本的数值已核对。')).toHaveCount(1)
+  await expect(card.getByText('已登记复查', { exact: true })).toBeVisible()
+  await expect(card.getByText(/核对新样本回执/)).toBeVisible()
+  await expect(card.getByText(/样本服务返回当前批次的测量记录/)).toBeVisible()
+  await expect(card.getByText('可以公开第一份样本吗？')).toBeVisible()
+  await card.getByRole('button', { name: '需要你决定', exact: true }).click()
+  await expect(page).toHaveURL(/\/attention\/AT_sample$/)
+  await page.goto('/#/manager')
   await card.getByRole('button', { name: '回复此委托' }).click()
   await page.getByRole('textbox', { name: 'Manager 消息' }).fill(instruction)
   await page.getByRole('button', { name: '发送消息' }).click()

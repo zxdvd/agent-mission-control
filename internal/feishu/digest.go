@@ -240,7 +240,9 @@ func currentDigestItems(ctx context.Context, tx *sql.Tx, binding string, items [
 			}
 			// Display title edits and unrelated Work revisions leave the reply target intact.
 			current.Title = item.Title
-			if item.Kind == "work" {
+			// Negative Work revisions identify an attributed activity occurrence.
+			// Only legacy Work facts compare without a revision check.
+			if item.Kind == "work" && item.Revision > 0 && current.Revision > 0 {
 				current.Revision = item.Revision
 			}
 			if current != item {

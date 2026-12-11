@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -30,6 +31,14 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 	}
 	if cp.ReadyWork != "" && (next == "" || cp.Immediate || cp.CheckDelegations || len(cp.Unprocessed) > 0 || cp.WorkFollowup != "") {
 		return Run{}, invalid("ready_work requires one concrete Work and next instructions without another arrangement")
+	}
+	cp.ReviewPurpose = strings.Join(strings.Fields(cp.ReviewPurpose), " ")
+	cp.ReviewWork = strings.TrimSpace(cp.ReviewWork)
+	if cp.ReviewWork != "" && cp.ReviewPurpose == "" {
+		return Run{}, invalid("review_work requires review_purpose")
+	}
+	if cp.ReviewPurpose != "" && (next == "" || cp.After == "" || cp.ReadyWork != "" || cp.Immediate || cp.CheckDelegations || len(cp.Unprocessed) > 0 || cp.WorkFollowup != "") {
+		return Run{}, invalid("review_purpose requires after and a condition to check in next, without another arrangement")
 	}
 	if cp.CheckDelegations {
 		if cp.After == "" || next != "" {
@@ -63,8 +72,12 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		if len(r.Checkpoint) != 0 && !replace {
 			return Run{}, conflict("checkpoint already exists; use replace to amend it")
 		}
-		if strings.HasPrefix(r.scope, projectGrantScope) && (cp.Immediate || (cp.After != "" && cp.ReadyWork == "") || len(cp.Unprocessed) > 0) {
-			return Run{}, invalid("use the original result return or a ready Work for this continuing project delegation")
+		grantRun := strings.HasPrefix(r.scope, projectGrantScope)
+		if cp.ReviewPurpose != "" && !grantRun {
+			return Run{}, conflict("review_purpose requires an ongoing project delegation")
+		}
+		if grantRun && (cp.Immediate || (cp.After != "" && cp.ReadyWork == "" && cp.ReviewPurpose == "") || len(cp.Unprocessed) > 0) {
+			return Run{}, invalid("use the original result return, a ready Work, or a purposeful one-time review for this continuing project delegation")
 		}
 		if cp.Immediate || cp.After != "" || len(cp.Unprocessed) > 0 {
 			if err := preventDelegationCheckFollowup(ctx, tx, r.ID); err != nil {
@@ -104,7 +117,24 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		now := time.Now()
 		nowText := stamp(now)
 		var scheduleID, pendingID string
-		if r.HandoffSchedule != "" {
+		scheduleToReplace := r.HandoffSchedule
+		if scheduleToReplace != "" {
+			var previous checkpoint
+			if err := json.Unmarshal(r.Checkpoint, &previous); err != nil {
+				return Run{}, err
+			}
+			if previous.ReviewPurpose != "" {
+				saved, err := getSchedule(ctx, tx, scheduleToReplace)
+				if err != nil {
+					return Run{}, err
+				}
+				if saved.State != "cancelled" {
+					return Run{}, conflict("this checkpoint already owns a purposeful review; cancel its schedule explicitly before replacing it")
+				}
+				scheduleToReplace = ""
+			}
+		}
+		if scheduleToReplace != "" {
 			// Checkpoint schedules are created at revision 1. A subsequent edit
 			// belongs to its author and survives an attempted withdrawal.
 			res, err := tx.ExecContext(ctx, "UPDATE schedules SET state='cancelled',revision=revision+1,updated_at=? WHERE id=? AND revision=1", nowText, r.HandoffSchedule)
@@ -174,6 +204,12 @@ func saveCheckpoint(ctx context.Context, db *sql.DB, token string, cp checkpoint
 		}
 		if cp.ReadyWork != "" {
 			pendingID, err = parkProjectReady(ctx, tx, r, cp.ReadyWork, next, nowText, timed)
+			if err != nil {
+				return Run{}, err
+			}
+		}
+		if cp.ReviewPurpose != "" {
+			pendingID, err = parkProjectReview(ctx, tx, r, cp.ReviewPurpose, cp.ReviewWork, next, nowText, timed)
 			if err != nil {
 				return Run{}, err
 			}

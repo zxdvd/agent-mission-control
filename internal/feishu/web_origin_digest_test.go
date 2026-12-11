@@ -114,6 +114,11 @@ func TestWebDelegationStaysAtOriginWhenWorkerIsReused(t *testing.T) {
 			t.Fatalf("update lacks the actual Worker: %v", saved)
 		}
 	}
+	question := call(t, write, "POST", "/attentions", map[string]string{"question": "Private decision marker", "target_type": "work", "target_id": work}, 201)
+	if got := call(t, router, "GET", "/attentions/"+question["id"].(string), nil, 200); got["question"] != "Private decision marker" || got["state"] != "open" {
+		t.Fatalf("private decision was not kept on the original ledger: %v", got)
+	}
+	digestQuestion(t, router, work, "Shared decision marker")
 	other := call(t, router, "POST", "/work", map[string]string{"title": "Second component"}, 201)["id"].(string)
 	grandchild := call(t, write, "POST", "/runs", map[string]string{"target_kind": "work", "target": other, "profile": "codex", "prompt": "Check the second component"}, 202)["id"].(string)
 	settle(t, db, grandchild, "Private nested result", true)
@@ -123,7 +128,7 @@ func TestWebDelegationStaysAtOriginWhenWorkerIsReused(t *testing.T) {
 	tickDigest(t, bridge, at)
 	tickDigest(t, bridge, at.Add(time.Minute))
 	got := wire.recorded("group")
-	if len(got) != 2 || got[0] != got[1] || !strings.Contains(got[0].text, "Shared operator marker") || !strings.Contains(got[0].text, "Independent terminal marker") || strings.Contains(got[0].text, "Private") || strings.Contains(got[0].text, "Manager 回复") {
+	if len(got) != 2 || got[0] != got[1] || !strings.Contains(got[0].text, "Shared decision marker") || !strings.Contains(got[0].text, "Shared operator marker") || !strings.Contains(got[0].text, "Independent terminal marker") || strings.Contains(got[0].text, "Private") || strings.Contains(got[0].text, "Manager 回复") {
 		t.Fatalf("unexpected initial card or retry: %v", got)
 	}
 	turn := call(t, web, "GET", "/manager/chat/messages/"+origin, nil, 200)

@@ -11,8 +11,16 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/zxdvd/agent-mission-control/internal/execution"
 	"github.com/zxdvd/agent-mission-control/internal/platform"
 )
+
+// The user-facing actor label can be supplied by a caller. Keep a separate
+// server attribution only for questions actually opened by a project owner.
+const ProjectAttentionOriginMigration = `-- +goose Up
+ALTER TABLE attentions ADD COLUMN opened_by_run TEXT REFERENCES runs(id) ON DELETE SET NULL;
+CREATE INDEX project_attention_opened_by_run ON attentions(opened_by_run) WHERE opened_by_run IS NOT NULL;
+`
 
 type attentionEdit struct {
 	TargetType       *string   `json:"target_type"`
@@ -54,6 +62,15 @@ func (s store) createAttention(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := validateAttention(ctx, tx, item); err != nil {
 			return nil, err
+		}
+		if identity.role == "manager" {
+			owns, err := execution.IsProjectOwnerRun(ctx, tx, identity.runID)
+			if err != nil {
+				return nil, err
+			}
+			if owns {
+				item["opened_by_run"] = identity.runID
+			}
 		}
 		return add(platform.WithActor(ctx, identity.actor), tx, "attentions", "attention.opened", item["question"].(string), item)
 	})

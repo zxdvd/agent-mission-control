@@ -13,6 +13,14 @@ import (
 )
 
 const projectGrantScope = independentManagerScope + "project-grant:"
+
+// IsProjectOwnerRun identifies a Run already attributed by the execution context.
+func IsProjectOwnerRun(ctx context.Context, tx *sql.Tx, run string) (bool, error) {
+	var owns bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE id=? AND role='manager' AND scope GLOB ?)`, run, projectGrantScope+"*").Scan(&owns)
+	return owns, err
+}
+
 const ProjectDelegationMigration = `-- +goose Up
 CREATE TABLE project_delegations (
  scope TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES missions(id),
@@ -43,17 +51,18 @@ CREATE INDEX project_delegation_release ON project_delegations(released_by) WHER
 
 type ProjectGrant struct {
 	ReviewUntil        string   `json:"review_until,omitempty"`
+	PurposefulReview   bool     `json:"purposeful_review,omitempty"`
 	ConfirmedByWebTurn string   `json:"confirmed_by_web_turn"`
 	Original           string   `json:"original_request"`
 	Limits             []string `json:"additional_restrictions,omitempty"`
 	Revision           int      `json:"revision"`
 }
 
-func projectGrantOrigin(ctx context.Context, tx *sql.Tx, d *Dispatch) (original, session string, err error) {
+func projectGrantOrigin(ctx context.Context, tx *sql.Tx, d *Dispatch) (original, session, reviewPolicy string, err error) {
 	if d.TargetKind != "manager" || d.ProjectID == "" || d.SessionID != "" || platform.Actor(ctx) != "manager-chat:"+d.RequestID {
-		return "", "", conflict("ongoing project work requires a confirmed Web project delegation")
+		return "", "", "", conflict("ongoing project work requires a confirmed Web project delegation")
 	}
-	err = tx.QueryRowContext(ctx, `SELECT origin.id,p.session_id,origin.text FROM manager_chat_turns t
+	err = tx.QueryRowContext(ctx, `SELECT origin.id,p.session_id,origin.text,coalesce(json_extract(receipt.action_json,'$.project_review_policy'),'') FROM manager_chat_turns t
  JOIN manager_chat_domain_receipts receipt ON receipt.consumed_by=t.id
  JOIN manager_chat_turns origin ON origin.id=receipt.turn_id
  JOIN manager_chat_acp_prompts p ON p.turn_id=origin.id
@@ -65,7 +74,7 @@ func projectGrantOrigin(ctx context.Context, tx *sql.Tx, d *Dispatch) (original,
    WHERE m.id=? AND json_extract(ref.value,'$.kind') IN('project','mission'))
  AND json_extract(t.request_json,'$.confirm_turn_id')=origin.id
  AND json_extract(t.request_json,'$.origin')='web' AND json_extract(origin.request_json,'$.origin')='web'
- AND coalesce(json_extract(origin.request_json,'$.detail_work_id'),'')=''`, d.RequestID, d.ProjectID).Scan(&original, &session, &d.Prompt)
+ AND coalesce(json_extract(origin.request_json,'$.detail_work_id'),'')=''`, d.RequestID, d.ProjectID).Scan(&original, &session, &d.Prompt, &reviewPolicy)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = conflict("confirm the project's continuing scope on the original Web proposal")
 	}
@@ -75,7 +84,8 @@ func projectGrantOrigin(ctx context.Context, tx *sql.Tx, d *Dispatch) (original,
 func loadProjectGrant(ctx context.Context, q queryer, scope string) (ProjectGrant, error) {
 	var g ProjectGrant
 	var limits string
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN g.revision=1 THEN coalesce(json_extract(e.payload,'$.review_until'),'') ELSE '' END,g.accepted_turn,t.text,(SELECT json_group_array(text) FROM (
+	err := q.QueryRowContext(ctx, `SELECT CASE WHEN g.revision=1 THEN coalesce(json_extract(e.payload,'$.review_until'),'') ELSE '' END,
+ g.revision=1 AND coalesce(json_extract(e.payload,'$.project_review_policy')=?,0),g.accepted_turn,t.text,(SELECT json_group_array(text) FROM (
  SELECT amendment.text FROM json_each(g.limits) item JOIN manager_chat_turns amendment ON amendment.id=item.value ORDER BY item.key)),g.revision FROM project_delegations g
  JOIN manager_chat_turns t ON t.id=g.original_turn JOIN manager_chat_acp_session s ON s.session_id=g.acp_session
  JOIN missions m ON m.id=g.project AND m.kind='project' AND m.status IN('open','active')
@@ -85,7 +95,7 @@ func loadProjectGrant(ctx context.Context, q queryer, scope string) (ProjectGran
  AND NOT root.manual_hold AND NOT root.needs_review AND root.status NOT IN('failed','unknown','cancelled')
  AND NOT EXISTS(SELECT 1 FROM runs other WHERE root.session_id<>'' AND other.session_id=root.session_id AND other.scope<>root.scope)
  AND NOT EXISTS(SELECT 1 FROM runs prior JOIN activity a ON a.object_id=prior.id AND a.kind='run.taken_over' WHERE prior.scope=g.scope)
- WHERE g.scope=? AND g.active AND s.singleton=1`, scope).Scan(&g.ReviewUntil, &g.ConfirmedByWebTurn, &g.Original, &limits, &g.Revision)
+ WHERE g.scope=? AND g.active AND s.singleton=1`, ProjectPurposeReviewPolicy, scope).Scan(&g.ReviewUntil, &g.PurposefulReview, &g.ConfirmedByWebTurn, &g.Original, &limits, &g.Revision)
 	if err == nil {
 		err = json.Unmarshal([]byte(limits), &g.Limits)
 	}
@@ -201,6 +211,9 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 	if p.id == root {
 		return g.Revision == 1, nil
 	}
+	if strings.HasPrefix(sourceKey, projectOperatorWakePrefix) {
+		return validProjectOperatorWake(ctx, tx, p, g, sourceKey)
+	}
 	if instructionRoot != "" {
 		r, err := getRun(ctx, tx, instructionRoot)
 		if err != nil {
@@ -218,6 +231,9 @@ func validProjectInput(ctx context.Context, tx *sql.Tx, p queuedInput, now time.
 	if p.kind == managerResultInput {
 		// The normal result claim also checks the delegating version and native session.
 		return true, nil
+	}
+	if p.kind == projectReviewInput {
+		return validProjectReview(ctx, tx, p, g, now)
 	}
 	return validProjectReady(ctx, tx, p, g, now, false)
 }
@@ -294,7 +310,7 @@ const projectReviewBy = "project_manager"
 // The parked input is the occurrence identity. Releasing it and closing the
 // one-shot clock commit together; no separate schedule dispatch can run.
 func fireProjectReview(ctx context.Context, tx *sql.Tx, s Schedule, now time.Time) error {
-	p, err := scanQueued(tx.QueryRowContext(ctx, "SELECT "+queueColumns+pendingJoin+` WHERE p.schedule_id=? AND p.schedule_revision=? AND p.state='parked' AND e.kind='manual' AND e.source_key GLOB 'project-ready:*' AND NOT e.retired`, s.ID, s.Revision))
+	p, err := scanQueued(tx.QueryRowContext(ctx, "SELECT "+queueColumns+pendingJoin+` WHERE p.schedule_id=? AND p.schedule_revision=? AND p.state='parked' AND `+projectReviewEventSQL+` AND NOT e.retired`, s.ID, s.Revision))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}

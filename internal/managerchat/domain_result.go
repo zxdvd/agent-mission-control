@@ -138,9 +138,9 @@ func previewDomainReply(current job, action ActionReceipt, call managerops.Input
 		english = "Authorize this project Manager to keep working across turns under the following instruction? Results stay on the original Work and Web delegation.\n" + current.Request.Text
 		chinese = "允许此项目 Manager 按以下原指令跨回合持续推进？结果保存在原卡和原 Web 委托。\n" + current.Request.Text
 		var d execution.Dispatch
-		if json.Unmarshal(call.Body, &d) == nil && d.ReviewUntil != "" {
-			english += "\nAllow one-time offline checks for new Work deliveries until " + d.ReviewUntil + "?"
-			chinese += "\n允许 Manager 自行安排原卡新交付的一次性离线复查，截止 " + d.ReviewUntil + "？"
+		if action.ProjectReviewPolicy == execution.ProjectPurposeReviewPolicy && json.Unmarshal(call.Body, &d) == nil && d.ReviewUntil != "" {
+			english += "\nAllow the Manager to schedule purposeful one-time offline reviews of specific conditions within this approved scope, even without a new delivery, until " + d.ReviewUntil + "?"
+			chinese += "\n允许 Manager 在本次授权内为明确条件安排一次性离线复查，即使没有新交付，截止 " + d.ReviewUntil + "？"
 		}
 
 	case "cancel_run":

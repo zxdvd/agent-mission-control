@@ -59,9 +59,10 @@ var pendingScopeFree = `NOT EXISTS (SELECT 1 FROM runs r WHERE ` + blocksScopeOn
 	managerFamilyBlock("p.target_kind", "p.target", "p.scope") + `)
     AND (r.status IN ('starting','running','unknown') OR r.needs_review OR r.manual_hold))
     AND NOT ` + revokedInputBlock + `
-	AND (NOT (e.kind='` + delegationCheckInput + `' OR (e.kind='manual' AND e.source_key GLOB 'project-ready:*')) OR NOT EXISTS (SELECT 1 FROM pending_events received
+	AND (NOT (e.kind='` + delegationCheckInput + `' OR ` + projectReviewEventSQL + `) OR NOT EXISTS (SELECT 1 FROM pending_events received
 		JOIN events re ON re.id=received.event_id WHERE received.scope=p.scope AND received.session_id=p.session_id
-		AND received.state='queued' AND NOT re.retired AND re.kind='` + managerResultInput + `'))`
+		AND received.state='queued' AND NOT re.retired AND (re.kind='` + managerResultInput + `'
+			OR (e.kind='` + projectReviewInput + `' AND re.kind='manual' AND re.source_key GLOB '` + projectSCMPrefix + `*'))))`
 
 func scanQueued(s scanner) (queuedInput, error) {
 	var p queuedInput

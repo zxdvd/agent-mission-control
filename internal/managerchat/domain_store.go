@@ -37,6 +37,7 @@ type ActionReceipt struct {
 	Form                string              `json:"form,omitempty"`
 	Refs                []ActionReference   `json:"refs,omitempty"`
 	ConfirmationPending bool                `json:"confirmation_pending,omitempty"`
+	ProjectReviewPolicy string              `json:"project_review_policy,omitempty"`
 	UI                  *BrowserAction      `json:"ui,omitempty"`
 	Continuation        *managerops.Input   `json:"continuation,omitempty"`
 }

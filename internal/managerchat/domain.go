@@ -233,6 +233,9 @@ func (s *Service) handleDomain(ctx, reasonCtx context.Context, current job, inpu
 			(run.TargetKind != "manager" && !(run.TargetKind == "" && run.Role == "manager")) || run.SessionID != "" {
 			return s.rejectDomain(ctx, current, action, "Specify the project for this continuing Manager assignment.", "请指明这项持续委托所属的项目，并与已选项目保持一致。", "")
 		}
+		if run.ReviewUntil != "" {
+			action.ProjectReviewPolicy = execution.ProjectPurposeReviewPolicy
+		}
 	}
 	if operation.Confirm || domainNeedsConfirmation(operation, resolved) {
 		withdrawMergeFollowup := ""

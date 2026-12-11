@@ -71,7 +71,7 @@ type scheduleChange struct {
 
 const scheduleColumns = `id,target_kind,target,role,profile,session_id,prompt,skill,cwd,timing_kind,timing_spec,timezone,next_due_at,last_dispatch_at,state,revision,created_at,updated_at,project_id,model_request,model_selection,
 coalesce((SELECT 'origin_manager' FROM events arm WHERE arm.source_key='origin-review:'||s.id AND arm.kind='manager_chat.review_armed'),
- (SELECT 'project_manager' FROM pending_events p JOIN events e ON e.id=p.event_id WHERE p.schedule_id=s.id AND e.kind='manual' AND e.source_key GLOB 'project-ready:*' LIMIT 1),'')`
+ (SELECT 'project_manager' FROM pending_events p JOIN events e ON e.id=p.event_id WHERE p.schedule_id=s.id AND ` + projectReviewEventSQL + ` LIMIT 1),'')`
 
 func scanSchedule(s scanner) (Schedule, error) {
 	var x Schedule
@@ -240,11 +240,24 @@ func changeSchedule(ctx context.Context, tx *sql.Tx, id string, c scheduleChange
 	var changed bool
 	var err error
 	if s.ReviewBy == projectReviewBy {
-		if c.State == nil || *c.State != "cancelled" {
-			return s, conflict("this one-time project review can only be cancelled")
+		switch {
+		case c.State != nil && *c.State == "cancelled":
+			changed = s.State != "cancelled"
+			s.State, s.NextDueAt = "cancelled", ""
+		case c.State != nil && *c.State == "paused":
+			var pending bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pending_events p JOIN events e ON e.id=p.event_id
+				WHERE p.schedule_id=? AND e.kind=? AND p.state IN ('parked','queued') AND NOT e.retired)`, s.ID, projectReviewInput).Scan(&pending)
+			if err != nil {
+				return s, err
+			}
+			if !pending && s.State != "paused" {
+				return s, conflict("this one-time project review cannot be paused; cancel it if still needed")
+			}
+			changed, s.State = pending, "paused"
+		default:
+			return s, conflict("this one-time project review cannot be resumed or edited; use the original delegation to arrange a new review")
 		}
-		changed = s.State != "cancelled"
-		s.State, s.NextDueAt = "cancelled", ""
 	} else if c.ReviewBy != nil || s.ReviewBy != "" {
 		changed, err = prepareOriginReview(ctx, tx, &s, c, created, now)
 	} else if c.WhenGitLabMerged != nil || c.WhenGerritMerged != nil || isMergeWait(s.TimingKind) {

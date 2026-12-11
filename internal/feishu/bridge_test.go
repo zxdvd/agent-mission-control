@@ -66,7 +66,7 @@ var bridgeBaseMigrations = []string{ledger.Migration, mission.Migration, executi
 
 func openBridge(t *testing.T, path string, transport feishu.Transport) (*sql.DB, *feishu.Bridge, http.Handler) {
 	t.Helper()
-	db, err := platform.Open(path, append(bridgeBaseMigrations, feishu.PrivateChatMigration, feishu.PrivateWorkerProfileMigration, feishu.DigestSourcesMigration, feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration, managerchat.ACPMigration, feishu.OriginReplyMigration, managerchat.WorkResultMigration, managerchat.WorkResultStageMigration, managerchat.IndependentWorkMigration, managerchat.DeferredStagesMigration, feishu.DeferredDeliveryMigration, managerchat.StageCompletionMigration, managerchat.SummaryStageCompletionMigration, feishu.WebOriginDigestMigration, feishu.LegacyInputOriginMigration, managerchat.AssignmentReturnMigration)...)
+	db, err := platform.Open(path, append(bridgeBaseMigrations, feishu.PrivateChatMigration, feishu.PrivateWorkerProfileMigration, feishu.DigestSourcesMigration, feishu.WorkQuestionDigestMigration, feishu.WorkerDigestMigration, managerchat.ACPMigration, feishu.OriginReplyMigration, managerchat.WorkResultMigration, managerchat.WorkResultStageMigration, managerchat.IndependentWorkMigration, managerchat.DeferredStagesMigration, feishu.DeferredDeliveryMigration, managerchat.StageCompletionMigration, managerchat.SummaryStageCompletionMigration, feishu.WebOriginDigestMigration, feishu.LegacyInputOriginMigration, managerchat.AssignmentReturnMigration, feishu.WebAttentionDigestMigration, feishu.WebWorkDigestMigration)...)
 	if err != nil {
 		t.Fatal(err)
 	}

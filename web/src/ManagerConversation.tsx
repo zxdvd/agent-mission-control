@@ -34,6 +34,8 @@ export type ManagerTurn = {
   run_status?: string
   deferred_results?: {work_id: string; run_id: string; summary: string}[]
   project_delegation?: { accepted_turn: string; project_id: string; revision: number; active: boolean }
+  project_handoff?: { phase: 'running' | 'queued' | 'waiting' | 'recorded' | 'unverified'; summary?: string; source_run_id?: string; next?: string; recorded_at?: string;
+    waiting_on?: 'review' | 'worker' | 'merge' | 'wake'; next_review_at?: string; review?: string; review_condition?: string; question?: { id: string; text: string } }
   manager_followup?: { work_id: string; work_title: string; run_id: string; update_id?: string; summary: string }
   run_summary?: string
   run_error?: string
@@ -397,6 +399,33 @@ function WorkerResultText({ value }: { value: string }) {
   </>
 }
 
+function ProjectHandoff({ handoff, resultSummary, onOpenDetail }: {
+  handoff: NonNullable<ManagerTurn['project_handoff']>; resultSummary?: string; onOpenDetail(kind: ManagerDetailKind, id: string): void
+}) {
+  const question = handoff.question
+  const wait = handoff.waiting_on && { review: '已登记复查', worker: '等待已受理的执行回执', merge: '等待已登记的合入回执', wake: '已登记后续，等待接续' }[handoff.waiting_on]
+  const status = {
+    running: '原负责人正在处理', queued: '已有输入待原负责人领取',
+    waiting: wait,
+    recorded: handoff.next ? '已记录本轮交接' : '本轮已结束，未登记后续安排',
+    unverified: '本轮交接未核实',
+  }[handoff.phase]
+  return <section className="operations-preserve" aria-label="原负责人交接">
+    <div className="row operations-targets"><strong>{status}</strong>
+      {handoff.recorded_at && <time className="tiny muted" dateTime={handoff.recorded_at}>{stamp(handoff.recorded_at)}</time>}
+    </div>
+    {handoff.summary && handoff.summary !== resultSummary && <RichText value={handoff.summary} linkURLs />}
+    {handoff.next && <p className="source-note">交接事项 · {handoff.next}</p>}
+    {wait && handoff.phase !== 'waiting' && <p className="source-note">{wait}</p>}
+    {handoff.next_review_at && <p className="source-note">登记复查时间 · {stamp(handoff.next_review_at)}{handoff.review && ` · ${handoff.review}`}</p>}
+    {handoff.review_condition && <p className="source-note">复查条件 · {handoff.review_condition}</p>}
+    {question && <div>
+      {question.text && <p className="source-note">{question.text}</p>}
+      <button className="btn small" type="button" onClick={() => onOpenDetail('attention', question.id)}>需要你决定</button>
+    </div>}
+  </section>
+}
+
 export function ManagerHistory({ history, floating, submissionRevision, onOpenDetail, onReplyToDelegation, onConfirm, confirmation, confirmed, busy, applyBrowserAction }: {
   history: ReturnType<typeof useManagerConversation>; floating: boolean; submissionRevision: number
   onOpenDetail(kind: ManagerDetailKind, id: string): void
@@ -487,6 +516,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
       const projectAlreadyLinked = reference?.kind === 'project' && turn.action?.name === 'create_run' && turn.action.refs?.some(ref =>
         (ref.kind === 'project' || ref.kind === 'mission') && ref.id === reference.id)
       const followup = turn.manager_followup
+      const replacesRunSummary = turn.project_delegation?.active && turn.project_handoff?.summary && turn.project_handoff.source_run_id === card?.run_id
       const scheduledReview = turn.request_id?.startsWith('global-schedule/')
       const workerResultReply = turn.decision === 'reply' && turn.request_id?.startsWith('global-work-result/')
       const queryReceipt = turn.action?.status === 'completed' && ['list_artifacts', 'list_delivery', 'get_overview'].includes(turn.action.name)
@@ -533,14 +563,18 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
           </div>
         </section>}
         {queryReceipt ? <details><summary>查看查询回执</summary>{receipt}</details> : receipt}
-        {turn.project_delegation && <div className="row operations-targets">
-          <span>{turn.project_delegation.active ? '持续委托有效' : '持续委托已停止'}</span>
-          {turn.project_delegation.active && <button className="btn small" type="button" disabled={busy} onClick={() => onReplyToDelegation(turn)}>回复此委托</button>}
-          {turn.project_delegation.active && <button className="btn small" type="button" disabled={busy}
-            onClick={() => {
-              if (window.confirm('停止这项持续委托并撤回其排队安排？')) onConfirm(turn.id, turn.project_delegation)
-            }}>停止持续委托</button>}
-        </div>}
+        {turn.project_delegation && <section aria-label="持续委托">
+          <div className="row operations-targets">
+            <span>{turn.project_delegation.active ? '持续委托有效' : '持续委托已停止'}</span>
+            {turn.project_delegation.active && <button className="btn small" type="button" disabled={busy} onClick={() => onReplyToDelegation(turn)}>回复此委托</button>}
+            {turn.project_delegation.active && <button className="btn small" type="button" disabled={busy}
+              onClick={() => {
+                if (window.confirm('停止这项持续委托并撤回其排队安排？')) onConfirm(turn.id, turn.project_delegation)
+              }}>停止持续委托</button>}
+          </div>
+          {turn.project_delegation.active && turn.project_handoff && <ProjectHandoff handoff={turn.project_handoff}
+            resultSummary={followup?.summary} onOpenDetail={onOpenDetail} />}
+        </section>}
         {card && (!result || card.run_id !== result.id) && <section className="panel manager-task" aria-label={cardTitle}
           data-manager-unread-target={Boolean(focus?.object_id && focus.object_id === card.run_id) || undefined}
           tabIndex={focus?.object_id && focus.object_id === card.run_id ? -1 : undefined}
@@ -565,7 +599,7 @@ export function ManagerHistory({ history, floating, submissionRevision, onOpenDe
                 ? <button className="btn small" type="button" onClick={() => onOpenDetail('update', followup.update_id!)}>查看进展记录</button>
                 : <button className="btn small" type="button" onClick={() => onOpenDetail('run', followup.run_id)}>查看续办执行</button>}
             </div>
-          </div> : card.run_summary && (card.run_status === 'finished' ? <WorkerResultText value={card.run_summary} /> : <p className="operations-preserve">{card.run_summary}</p>)}
+          </div> : !replacesRunSummary && card.run_summary && (card.run_status === 'finished' ? <WorkerResultText value={card.run_summary} /> : <p className="operations-preserve">{card.run_summary}</p>)}
           {card.run_error && (card.run_status === 'failed' ? <ErrorNote>{card.run_error}</ErrorNote> :
             <p className="source-note operations-preserve">{card.run_error}</p>)}
           <div className="row operations-targets">

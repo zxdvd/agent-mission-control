@@ -37,6 +37,8 @@ type Request struct {
 	ModelLocked            bool       `json:"model_locked,omitempty"`
 	Independent            bool       `json:"independent,omitempty"`
 	StopDelegationRevision int        `json:"stop_delegation_revision,omitempty"`
+	WakeDelegationRevision int        `json:"wake_delegation_revision,omitempty"`
+	WakeReviewUntil        string     `json:"wake_review_until,omitempty"`
 	ConfirmTurnID          string     `json:"confirm_turn_id,omitempty"`
 
 	origin     string
@@ -95,6 +97,7 @@ type Turn struct {
 
 	DeferredResults   []deferredResult                    `json:"deferred_results,omitempty"`
 	ProjectDelegation *execution.ProjectDelegationReceipt `json:"project_delegation,omitempty"`
+	ProjectHandoff    *projectHandoff                     `json:"project_handoff,omitempty"`
 	ManagerFollowup   *managerFollowup                    `json:"manager_followup,omitempty"`
 
 	ReplyRefs []ActionReference `json:"reply_refs,omitempty"`

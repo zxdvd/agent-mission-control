@@ -368,7 +368,14 @@ func saveWorkInTx(ctx context.Context, tx *sql.Tx, id string, in workInput) (Wor
 		if before.Status != after.Status && !creating {
 			summary += " moved from " + before.Status + " to " + after.Status
 		}
-		if err := platform.Activity(ctx, tx, kind, after.ID, summary); err != nil {
+		activityAt := time
+		if before.HealthUpdatedAt != after.HealthUpdatedAt {
+			// The digest can identify the actor for this exact health change even
+			// after an unrelated edit updates the Work again.
+			activityAt = after.HealthUpdatedAt
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO activity(kind,object_id,summary,actor,created_at)
+			VALUES(?,?,?,?,?)`, kind, after.ID, summary, platform.Actor(ctx), activityAt); err != nil {
 			return Work{}, err
 		}
 	}

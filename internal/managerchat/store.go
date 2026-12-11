@@ -254,16 +254,21 @@ func receive(ctx context.Context, db *sql.DB, request Request) (Turn, error) {
 	request.origin = "web"
 	return transaction(ctx, db, nil, func(tx *sql.Tx) (Turn, error) {
 		t, err := Enqueue(ctx, tx, request)
-		if err != nil || request.StopDelegationRevision == 0 || t.State != "queued" {
+		if err != nil || (request.StopDelegationRevision == 0 && request.WakeDelegationRevision == 0) || t.State != "queued" {
 			return t, err
 		}
-		// An explicit receipt click can withdraw pending work even while ACP is busy.
+		// A receipt control is an authenticated operator action. It bypasses ACP.
 		if _, err = tx.ExecContext(ctx, "UPDATE manager_chat_turns SET state='thinking',attempt=1 WHERE id=?", t.ID); err != nil {
 			return Turn{}, err
 		}
 		click := job{TurnID: t.ID, Request: request, Attempt: 1}
-		g := execution.ProjectDelegationReceipt{AcceptedTurn: request.ConfirmTurnID, Project: request.ProjectID, Revision: request.StopDelegationRevision}
-		if err = confirmProjectChangeTx(ctx, tx, click, projectChange{Grant: g, Mode: "stop"}, ""); err != nil {
+		if request.WakeDelegationRevision != 0 {
+			err = wakeProjectOwnerTx(ctx, tx, click)
+		} else {
+			g := execution.ProjectDelegationReceipt{AcceptedTurn: request.ConfirmTurnID, Project: request.ProjectID, Revision: request.StopDelegationRevision}
+			err = confirmProjectChangeTx(ctx, tx, click, projectChange{Grant: g, Mode: "stop"}, "")
+		}
+		if err != nil {
 			return Turn{}, err
 		}
 		return turnByID(ctx, tx, t.ID)
@@ -290,9 +295,15 @@ func Enqueue(ctx context.Context, tx *sql.Tx, request Request) (Turn, error) {
 	if request.StopDelegationRevision != 0 && request.origin != "web" {
 		return Turn{}, errors.New("stopping a delegation requires its Web receipt")
 	}
+	if request.WakeDelegationRevision != 0 && request.origin != "web" {
+		return Turn{}, errors.New("waking a delegation requires its Web receipt")
+	}
 	if form := requestSecureForm(request); form != "" {
 		if request.StopDelegationRevision != 0 {
 			return Turn{}, errors.New("a secure form cannot also stop a delegation")
+		}
+		if request.WakeDelegationRevision != 0 {
+			return Turn{}, errors.New("a secure form cannot also wake a delegation")
 		}
 		safe := localizedDomain(job{Request: request}, "Credential entry moved to its secure Web form.", "凭据已转由网页专用表单处理。")
 		request = Request{origin: request.origin, RequestID: request.RequestID, DetailWorkID: request.DetailWorkID, Text: safe, secureForm: form}

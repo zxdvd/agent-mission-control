@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -123,6 +124,19 @@ func (s *Service) retry(w http.ResponseWriter, r *http.Request) {
 }
 
 func validateRequest(request Request) error {
+	if request.WakeReviewUntil != "" {
+		if request.WakeDelegationRevision == 0 {
+			return errors.New("One-time review consent requires an explicit Web delegation wake.")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, request.WakeReviewUntil); err != nil {
+			return errors.New("One-time review consent requires an RFC3339 deadline with a timezone.")
+		}
+	}
+	if request.WakeDelegationRevision != 0 && (request.WakeDelegationRevision < 1 || request.ConfirmTurnID == "" ||
+		request.ProjectID == "" || request.DetailWorkID != "" || request.ReplyToTurn != "" ||
+		request.StopDelegationRevision != 0 || request.Focus != nil || request.Independent) {
+		return errors.New("Waking a delegation requires only its Web acceptance, project and current revision.")
+	}
 	if request.StopDelegationRevision != 0 && (request.StopDelegationRevision < 1 || request.ConfirmTurnID == "" || request.ProjectID == "" || request.DetailWorkID != "" || request.ReplyToTurn != "") {
 		return errors.New("Stopping a delegation requires its Web acceptance, project and current revision.")
 	}

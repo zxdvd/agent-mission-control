@@ -149,6 +149,8 @@ type checkpoint struct {
 	Replace      bool     `json:"replace,omitempty"`
 
 	ReadyWork        string `json:"ready_work,omitempty"`
+	ReviewPurpose    string `json:"review_purpose,omitempty"`
+	ReviewWork       string `json:"review_work,omitempty"`
 	CheckDelegations bool   `json:"check_delegations,omitempty"`
 }
 

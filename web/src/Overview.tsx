@@ -548,10 +548,10 @@ function OpsFooter({ desk, summary }: { desk: ViewResult<Desk>; summary: ViewRes
   const diagnostics = params({ view: 'diagnostics' })
   return <div className="ops-strip">
     <div className="row ops-primary">
-      <Icon name="activity" size="sm" /><span className="bold">自动经营</span><span className="ops-sep" />
+      <Icon name="activity" size="sm" /><span className="bold">安排与执行</span><span className="ops-sep" />
       {!operations || desk.error ? <LoadNote {...desk} /> : <>
-        {operations.last_dispatch_at && <span>上次巡检派发 <b>{timeText(operations.last_dispatch_at)}</b></span>}
-        {operations.next_due_at && <span className="muted">下次 {timeText(operations.next_due_at)}</span>}
+        {operations.last_dispatch_at && <span>最近定时派发 <b>{timeText(operations.last_dispatch_at)}</b></span>}
+        {operations.next_due_at && <span className="muted">已登记的下一次安排 {timeText(operations.next_due_at)}</span>}
       </>}
     </div>
     <div className="row ops-secondary">

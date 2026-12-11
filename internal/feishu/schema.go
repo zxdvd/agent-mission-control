@@ -112,3 +112,9 @@ var WebOriginDigestMigration string
 
 //go:embed legacy_input_origin.sql
 var LegacyInputOriginMigration string
+
+//go:embed web_attention_digest.sql
+var WebAttentionDigestMigration string
+
+//go:embed web_work_digest.sql
+var WebWorkDigestMigration string

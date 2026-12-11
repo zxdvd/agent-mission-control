@@ -43,6 +43,12 @@ func attachManagerFollowup(ctx context.Context, tx *sql.Tx, turn *Turn) error {
 		grant, err := execution.WebProjectDelegation(ctx, tx, originID)
 		if err == nil {
 			turn.ProjectDelegation = &grant
+			if grant.Active {
+				turn.ProjectHandoff, err = readProjectHandoff(ctx, tx, grant)
+				if err != nil {
+					return err
+				}
+			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -113,7 +119,8 @@ const settledManagerReturns = `WITH RECURSIVE returns(run_id,work_id,project_id)
 		AND coalesce(json_extract(origin.request_json,'$.detail_work_id'),'')=''
 		AND NOT EXISTS (SELECT 1 FROM run_inputs other WHERE other.run_id=root.id AND other.pending_id<>p.id)
 		UNION
-		SELECT resumed.id,coalesce(json_extract(e.payload,'$.work_id'),json_extract(e.payload,'$.project_ready.work_id')),returns.project_id FROM returns
+		SELECT resumed.id,coalesce(json_extract(e.payload,'$.work_id'),json_extract(e.payload,'$.project_ready.work_id'),
+			json_extract(e.payload,'$.project_review.work_id'),''),returns.project_id FROM returns
 		JOIN runs parent ON parent.id=returns.run_id
 		JOIN pending_events p ON p.scope=parent.scope AND p.state='handled' AND p.created_at>=parent.created_at
 		JOIN events e ON e.id=p.event_id AND NOT e.retired AND (
@@ -121,14 +128,23 @@ const settledManagerReturns = `WITH RECURSIVE returns(run_id,work_id,project_id)
              AND json_extract(e.payload,'$.parent_attempt')=parent.attempt)
             OR (e.kind='manual' AND e.source_key='project-instruction:'||json_extract(e.payload,'$.operator_turn')
              AND json_extract(e.payload,'$.parent_run_id')=parent.id AND p.session_id=parent.session_id)
+            OR (e.kind='manual' AND json_extract(e.payload,'$.project_operator_wake')=1
+             AND json_extract(e.payload,'$.parent_run_id')=parent.id AND p.session_id=parent.session_id
+             AND EXISTS (SELECT 1 FROM project_delegations g WHERE g.root_run=parent.id AND g.scope=p.scope
+               AND e.source_key='project-operator-wake:'||g.accepted_turn||':'||json_extract(e.payload,'$.grant_revision')))
             OR (e.kind='manual' AND e.source_key GLOB 'project-scm:*' AND json_extract(e.payload,'$.scm_observation')=1
              AND json_extract(e.payload,'$.parent_run_id')=parent.id AND json_extract(e.payload,'$.parent_attempt')=parent.attempt
              AND p.session_id=parent.session_id AND p.project_id=parent.project_id)
             OR (e.kind='manual' AND e.source_key GLOB 'project-ready:*' AND p.id=parent.handoff_pending
              AND json_extract(e.payload,'$.project_ready.parent_run_id')=parent.id
-             AND json_extract(e.payload,'$.project_ready.parent_attempt')=parent.attempt))
+             AND json_extract(e.payload,'$.project_ready.parent_attempt')=parent.attempt)
+            OR (e.kind='manager.project_review' AND json_extract(e.payload,'$.project_review.parent_run_id')=parent.id
+             AND json_extract(e.payload,'$.project_review.parent_attempt')=parent.attempt
+             AND p.id=parent.handoff_pending AND p.schedule_id=parent.handoff_schedule
+             AND p.session_id=parent.session_id AND p.project_id=parent.project_id))
 		JOIN run_inputs owned ON owned.pending_id=p.id
 		JOIN runs resumed ON resumed.id=owned.run_id AND resumed.role='manager' AND resumed.status='finished'
+			AND resumed.scope=p.scope AND resumed.project_id=returns.project_id
 			AND resumed.ended_at=p.updated_at AND resumed.ended_at>parent.ended_at
 		WHERE NOT EXISTS (SELECT 1 FROM run_inputs other WHERE other.run_id=resumed.id AND other.pending_id<>p.id)
 		AND NOT EXISTS (SELECT 1 FROM json_each(resumed.checkpoint,'$.unprocessed') WHERE value=p.id)

@@ -100,6 +100,8 @@ func TestSCMChangesResumeTheConfirmedProjectOwner(t *testing.T) {
 	}
 	work, artifact := makeDelivery("Existing sample delivery", "41")
 	_, unrelated := makeDelivery("Delivery still with another owner", "42")
+	independent := call("POST", "/work", fmt.Sprintf(`{"title":"Independent saved sample","mission_id":%q}`, project), "", 201)["id"].(string)
+	originalSample := call("POST", "/updates", fmt.Sprintf(`{"kind":"fact","target_type":"work","target_id":%q,"summary":"4,9"}`, independent), "", 201)["id"].(string)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := observer.Start(ctx, db)
 	t.Cleanup(func() { cancel(); <-done })
@@ -201,6 +203,18 @@ func TestSCMChangesResumeTheConfirmedProjectOwner(t *testing.T) {
 			t.Fatalf("provider evidence did not match the exact revision: %v", snapshot)
 		}
 		update := call("POST", "/updates", fmt.Sprintf(`{"kind":"result","target_type":"work","target_id":%q,"summary":%q,"evidence_refs":[%q]}`, work, finding, artifact), token, 201)
+		var independentResult string
+		if ci == "success" {
+			// The fixture chooses a different original card while the observed review is still open.
+			sample := call("GET", "/updates/"+originalSample, "", token, 200)
+			var first, second int
+			if _, err := fmt.Sscanf(sample["summary"].(string), "%d,%d", &first, &second); err != nil {
+				t.Fatal(err)
+			}
+			summary := fmt.Sprintf("Verified independent sample total %d", first+second)
+			proof := call("POST", "/verifications", fmt.Sprintf(`{"target":%q,"kind":"test","verdict":"passed","summary":%q,"evidence_refs":[%q]}`, independent, summary, originalSample), token, 201)["id"].(string)
+			independentResult = call("POST", "/updates", fmt.Sprintf(`{"kind":"result","target_type":"work","target_id":%q,"summary":%q,"evidence_refs":[%q]}`, independent, summary, proof), token, 201)["id"].(string)
+		}
 		finish(returned, finding, token)
 		stop()
 		results := call("GET", "/updates?target_type=work&kind=result&target_id="+work, "", "", 200)["items"].([]any)
@@ -210,6 +224,17 @@ func TestSCMChangesResumeTheConfirmedProjectOwner(t *testing.T) {
 		source := call("GET", "/manager/chat/messages/"+proposal.ID, "", "", 200)
 		if followup, ok := source["manager_followup"].(map[string]any); !ok || followup["update_id"] != update["id"] || followup["work_id"] != work {
 			t.Fatalf("original Web delegation could not see its Work result: %v", source)
+		}
+		if independentResult != "" {
+			result := call("GET", "/updates/"+independentResult, "", "", 200)
+			refs := source["reply_refs"].([]any)
+			if result["run_id"] != returned || result["target_id"] != independent || result["summary"] != "Verified independent sample total 13" ||
+				!slices.ContainsFunc(refs, func(raw any) bool { return raw.(map[string]any)["id"] == independent }) {
+				t.Fatalf("the SCM wake did not verify and surface the other existing Work: %v %v", result, refs)
+			}
+			if got := read(artifact)["snapshot"].(map[string]any)["review"]; got != "feedback" {
+				t.Fatalf("the other Work's progress replaced the still-open review: %v", got)
+			}
 		}
 		var rootPrivate, resumedPrivate, inGroupDigest bool
 		if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM feishu_digest_private WHERE actor=?),

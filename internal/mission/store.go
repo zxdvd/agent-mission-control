@@ -131,6 +131,9 @@ func readRecords(ctx context.Context, q reader, statement string, args ...any) (
 		}
 		item := make(record, len(cols))
 		for i, column := range cols {
+			if column == "opened_by_run" {
+				continue
+			}
 			if column == "evidence_refs" {
 				var refs []string
 				if err := json.Unmarshal([]byte(values[i].(string)), &refs); err != nil {

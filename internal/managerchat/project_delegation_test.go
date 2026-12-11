@@ -131,6 +131,18 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 	call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"wait","next":"verify delivery","ready_work":%q,"after":"1m"}`, a), token, 400)
 	ready(token, a, "Found a concrete sample to verify")
 	settle(accepted.RunID)
+	projectStatus := func(want string) map[string]any {
+		t.Helper()
+		receipt := call("GET", "/manager/chat/messages/"+preview.ID, "", "", 200)
+		status, ok := receipt["project_handoff"].(map[string]any)
+		if !ok || status["phase"] != want {
+			t.Fatalf("original delegation should show %s: %v", want, status)
+		}
+		return status
+	}
+	if status := projectStatus("waiting"); status["summary"] != "Found a concrete sample to verify" || status["waiting_on"] != "wake" {
+		t.Fatalf("missing recorded handoff or pending wake: %v", status)
+	}
 	if len(runs()) != 1 {
 		t.Fatal("checkpoint immediately launched work")
 	}
@@ -147,6 +159,12 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 		return false
 	})
 	live := waitChatToken(t, root, router, next)
+	projectStatus("running")
+	question := call("POST", "/attentions", fmt.Sprintf(`{"target_type":"work","target_id":%q,"question":"May the first sample be published?"}`, a), live, 201)
+	call("POST", "/attentions", fmt.Sprintf(`{"target_type":"work","target_id":%q,"actor":%q,"question":"Another question from the operator"}`, a, next), "", 201)
+	if status := projectStatus("running"); !strings.Contains(fmt.Sprint(status["question"]), question["id"].(string)) {
+		t.Fatalf("the original receipt did not link the open decision: %v", status)
+	}
 	for _, id := range []string{accepted.RunID, next} {
 		native, err := os.ReadFile(filepath.Join(root, "session-"+strings.ToLower(id)))
 		if err != nil || string(native) != "native-"+strings.ToLower(accepted.RunID) {
@@ -184,6 +202,9 @@ func TestOngoingProjectOnNormalWebWake(t *testing.T) {
 	ordinary("duplicate")
 	ready(live, b, "Verified both samples; independent check remains")
 	settle(next)
+	if status := projectStatus("waiting"); status["waiting_on"] != "worker" || status["question"] == nil {
+		t.Fatalf("worker wait and already open user decision were not shown independently: %v", status)
+	}
 	source := call("GET", "/manager/chat/messages/"+preview.ID, "", "", 200)
 	if f, ok := source["manager_followup"].(map[string]any); !ok || f["run_id"] != next || f["work_id"] != a || !strings.Contains(fmt.Sprint(f["summary"]), "Verified total 10") {
 		t.Fatalf("missing original Web result: %v", source)
@@ -353,9 +374,10 @@ func withExecutionActor(db *sql.DB, router http.Handler) http.Handler {
 }
 
 func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
-	for _, scenario := range []string{"new delivery", "user changes order", "user continues within scope", "unchanged", "withdraw after due", "superseded before claim"} {
+	for _, scenario := range []string{"new delivery", "user changes order", "user continues within scope", "unchanged", "withdraw after due", "superseded before claim", "external takeover after purpose due"} {
 		t.Run(scenario, func(t *testing.T) {
 			operatorInput := scenario == "user changes order" || scenario == "user continues within scope"
+			purposeful := scenario == "external takeover after purpose due"
 			db, chat, router := openChat(t, filepath.Join(t.TempDir(), "review.db"), managerchat.Config{GlobalACP: true, LoadFacts: managerchat.LoadFacts})
 			chat.UseDomainHandler(http.StripPrefix("/api/v1", router))
 			root, start := chatWorkerFixture(t, db)
@@ -373,6 +395,9 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			work := call("POST", "/work", fmt.Sprintf(`{"title":"Sample count","mission_id":%q}`, project), "", 201)["id"].(string)
 			until := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 			grant := "Keep verifying sample counts across turns. You may schedule checks for new deliveries until " + until + ". Keep results on the original card."
+			if purposeful {
+				grant = "Keep verifying the sample counts. You may arrange one offline mailbox check before " + until + ", including when no new delivery is recorded. Keep results on the original card."
+			}
 			args := fmt.Sprintf(`{"body":{"target_kind":"manager","project_id":"Samples","profile":"dsh","prompt":%q,"ongoing_project":true,"review_until":%q}}`, grant, until)
 			adjustment := "Leave the second sample at its current conclusion. Check the third sample now. Keep waiting for the first as agreed, within the same read-only scope and deadline."
 			mode := "reorder"
@@ -385,24 +410,46 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			if proposal.Action == nil || !proposal.Action.ConfirmationPending || strings.Count(proposal.Reply, until) != 2 {
 				t.Fatalf("missing deadline on explicit preview: %+v", proposal)
 			}
+			if scenario == "new delivery" {
+				// An already-saved proposal from before the expanded preview can
+				// still be accepted, with its original delivery-only meaning.
+				if _, err := db.Exec(`UPDATE manager_chat_domain_receipts
+					SET action_json=json_remove(action_json,'$.project_review_policy') WHERE turn_id=?`, proposal.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var acceptance managerchat.Turn
 			chatRequest(t, router, "POST", "/manager/chat/messages", fmt.Sprintf(`{"request_id":"accept","confirm_turn_id":%q,"text":"Confirm"}`, proposal.ID), 202, &acceptance)
 			parent := waitTurn(t, router, acceptance.ID, "answered").RunID
 			stopRuntime := start()
 			token := waitChatToken(t, root, router, parent)
-			originalDeadline := call("GET", "/context", "", token, 200)["project_delegation"].(map[string]any)["review_until"]
+			originalGrantContext := call("GET", "/context", "", token, 200)["project_delegation"].(map[string]any)
+			originalDeadline := originalGrantContext["review_until"]
+			if scenario == "new delivery" {
+				if originalGrantContext["purposeful_review"] != nil {
+					t.Fatalf("old proposal silently acquired broader review permission: %v", originalGrantContext)
+				}
+				call("POST", "/checkpoint", `{"summary":"One review needed","review_purpose":"sample","next":"Read the sample mailbox","after":"1m"}`, token, 409)
+			}
 			postDelivery := func(summary string) {
 				call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"execution_delivered","actor":"sample collector","summary":%q}`, work, summary), "", 201)
 			}
-			postDelivery("Baseline 17")
+			if !purposeful {
+				postDelivery("Baseline 17")
+			}
 			cp := func(after string, status int) map[string]any {
+				if purposeful {
+					return call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"Waiting for the sample collector","review_purpose":"sample certificate","review_work":%q,"next":"Check the mailbox for the sample certificate","after":%q}`, work, after), token, status)
+				}
 				return call("POST", "/checkpoint", fmt.Sprintf(`{"summary":"Waiting for the sample collector","ready_work":%q,"next":"Verify the new sample count if delivered","after":%q}`, work, after), token, status)
 			}
 			cp("2h", 400)
 			after := "1ms"
+			if purposeful || operatorInput {
+				after = "30m"
+			}
 			var b, c, previousFinding string
 			if operatorInput {
-				after = "30m"
 				b = call("POST", "/work", fmt.Sprintf(`{"title":"Second sample","mission_id":%q}`, project), "", 201)["id"].(string)
 				c = call("POST", "/work", fmt.Sprintf(`{"title":"Third sample","mission_id":%q}`, project), "", 201)["id"].(string)
 				previousFinding = call("POST", "/updates", fmt.Sprintf(`{"kind":"finding","target_type":"work","target_id":%q,"summary":"Second sample already verified"}`, b), token, 201)["id"].(string)
@@ -541,13 +588,13 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 				}
 			}
 			stopRuntime()
-			if operatorInput {
-				// Advance only the fixture's due instant. The normal tick and claim below handle A.
+			if purposeful || operatorInput {
+				// Advance only the fixture clock. The normal tick and claim below handle A.
 				if _, err := db.Exec("UPDATE schedules SET next_due_at=? WHERE id=? AND state='active'", time.Now().UTC().Add(-time.Second).Format("2006-01-02T15:04:05.000000000Z"), sid); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if scenario != "unchanged" {
+			if scenario != "unchanged" && !purposeful {
 				postDelivery("Sample count 23")
 			}
 			fixtureMarker(t, root, "natural-t-"+strings.ToLower(parent))
@@ -562,7 +609,8 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			items := call("GET", "/pending?state="+state, "", "", 200)["items"].([]any)
 			found := false
 			for _, v := range items {
-				if v.(map[string]any)["id"] == pending {
+				item := v.(map[string]any)
+				if item["id"] == pending && (!purposeful || item["kind"] == "manager.project_review") {
 					found = true
 				}
 			}
@@ -579,8 +627,11 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 			if scenario == "superseded before claim" {
 				call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"execution_waiting","actor":"sample collector","summary":"Withdrawn pending a recount"}`, work), "", 201)
 			}
+			if purposeful {
+				call("POST", "/updates", fmt.Sprintf(`{"target_type":"work","target_id":%q,"kind":"execution_started","actor":"sample collector","summary":"Collector resumed the certificate check"}`, work), "", 201)
+			}
 			t.Setenv("PMC_RUNTIME_DISABLED", "0")
-			start()
+			stopClaim := start()
 			runs := func() []any { return call("GET", "/runs", "", "", 200)["items"].([]any) }
 			if scenario != "new delivery" && !operatorInput {
 				waitAction(t, func() bool {
@@ -593,6 +644,28 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 				})
 				if len(runs()) != 1 {
 					t.Fatal(runs())
+				}
+				if purposeful {
+					stopClaim()
+					// A second real tick reaches a separate harmless appointment while launch is disabled.
+					barrier := call("POST", "/schedules", `{"target_kind":"manager","target":"unused","after":"1ms","prompt":"Fixture clock barrier"}`, "", 201)["id"].(string)
+					t.Setenv("PMC_RUNTIME_DISABLED", "1")
+					stopRepeat := start()
+					waitAction(t, func() bool { return call("GET", "/schedules/"+barrier, "", "", 200)["state"] == "completed" })
+					stopRepeat()
+					count := 0
+					for _, v := range call("GET", "/pending?state=all", "", "", 200)["items"].([]any) {
+						item := v.(map[string]any)
+						if item["kind"] == "manager.project_review" {
+							count++
+							if item["state"] != "cancelled" || item["id"] != pending {
+								t.Fatalf("repeated tick resurrected the withdrawn check: %v", item)
+							}
+						}
+					}
+					if count != 1 || len(runs()) != 1 {
+						t.Fatalf("repeated tick duplicated the review or started its native owner: %d %v", count, runs())
+					}
 				}
 				return
 			}
@@ -640,9 +713,9 @@ func TestProjectReviewWithoutAnotherMessage(t *testing.T) {
 						t.Fatal(err)
 					}
 					instructions := string(prompt)
-					direct := strings.Index(instructions, "Carry out the next useful authorized action directly")
+					direct := strings.Index(instructions, "Carry out useful actions directly or use native subagents")
 					explicitWorker := strings.Index(instructions, "When the user explicitly requests a separate PMC Worker")
-					if direct < 0 || explicitWorker <= direct || strings.Contains(instructions, "Delegate within this project with --return-to-manager") {
+					if direct < 0 || explicitWorker <= direct || !strings.Contains(instructions, "other independent authorized items") || !strings.Contains(instructions, "only the user can supply") {
 						t.Fatalf("native owner prompt does not prioritize direct action over explicit Worker dispatch: %s", instructions)
 					}
 				}

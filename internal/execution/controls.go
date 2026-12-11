@@ -259,6 +259,17 @@ func validateHandoffToKeep(ctx context.Context, tx *sql.Tx, run Run, body reconc
 	if err != nil {
 		return err
 	}
+	if s.ReviewBy == projectReviewBy {
+		var purposeful bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pending_events p JOIN events e ON e.id=p.event_id
+			WHERE p.schedule_id=? AND e.kind=?)`, s.ID, projectReviewInput).Scan(&purposeful)
+		if err != nil {
+			return err
+		}
+		if purposeful {
+			return conflict("a purposeful project review requires a successfully settled checkpoint; this failed execution cannot keep it")
+		}
+	}
 	if s.Revision != revision || s.State != "active" || s.NextDueAt == "" {
 		return conflict("the checkpoint schedule changed or is no longer active; read it again")
 	}

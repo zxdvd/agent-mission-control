@@ -341,12 +341,12 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 			}
 			d.ReviewUntil = stamp(end)
 		}
-		var original, acp string
+		var original, acp, reviewPolicy string
 		if d.OngoingProject {
 			if token != "" {
 				return Run{}, invalid("a Run cannot grant ongoing project authority")
 			}
-			original, acp, err = projectGrantOrigin(ctx, tx, &d)
+			original, acp, reviewPolicy, err = projectGrantOrigin(ctx, tx, &d)
 			if err != nil {
 				return Run{}, err
 			}
@@ -418,7 +418,7 @@ func dispatchRun(ctx context.Context, db *sql.DB, request Dispatch, token string
 		}
 		// The server authenticates the caller. This attribution belongs to the input,
 		// even when the returned Run is already busy with someone else's work.
-		payload := marshal(manualDispatch{Dispatch: d, Return: ref, InputActors: []string{actor}})
+		payload := marshal(manualDispatch{Dispatch: d, Return: ref, InputActors: []string{actor}, ProjectReviewPolicy: reviewPolicy})
 		event, _, err := insertEvent(ctx, tx, "manual:"+id, "manual", "", payload, true, now)
 		if err != nil {
 			return Run{}, err
