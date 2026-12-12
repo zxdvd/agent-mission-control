@@ -25,7 +25,7 @@ async function snapshot(id: string) {
 
 async function list() {
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,reviews:p.reviews?.map(({id,title,uri,status,checked})=>({id,title,uri,status,checked}))})
+    const project = ()=>({id:p.id,name:p.name,reviews:p.reviews?.map(({id,title,uri,status,checked,afterMerge})=>({id,title,uri,status,checked,afterMerge}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
@@ -81,7 +81,7 @@ async function check(p:Project){
     await checkReviews(p,()=>snapshot(p.id),()=>{
       const run=runs.get(p.id)
       return !projects.includes(p)||starting.has(p.id)||!!run?.running||run?.info.status==='paused'
-    },save,session=>runs.set(p.id,runGoal(p.id,session,"跟进评审新评论",0,false,"queue")))
+    },save,session=>runs.set(p.id,runGoal(p.id,session,"跟进评审动态",0,false,"queue")))
     save()
   } catch (e) { console.error('评审跟进未完成', (e as Error).message) }
   finally { checking.delete(p.id) }
@@ -111,7 +111,7 @@ async function action(body: any) {
   if(body.action==='watch'){
     const ids=new Set<string>(body.reviews??[body.review])
     const rows=[]
-    for (const id of ids) rows.push(await watch(id))
+    for (const id of ids) rows.push(await watch(id,body.afterMerge))
     if(projects.some(p=>p.reviews?.some(w=>ids.has(w.id)))) throw Error('评审已有跟进会话，请重新选择。')
     project.reviews??=[]
     project.reviews.push(...rows)

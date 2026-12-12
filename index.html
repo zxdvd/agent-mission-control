@@ -116,7 +116,9 @@ footer{margin-top:19px;flex-wrap:wrap}
 <footer><button id="prev">上一页</button><button id="next">下一页</button></footer></dialog>
 <dialog id="reviews"><div class="row"><h2>把新评论交给原会话</h2><button id="dismiss">关闭</button></div>
 <small>从 V3 的「我发起的开放评审」中选择。勾选后自动跟进新评论，唤起 Codex 会使用模型额度。</small>
-<div id="options"></div><p id="reviewError" role="alert"></p>
+<div id="options"></div>
+<label for="afterMerge">合入后交给原会话做什么？</label>
+<input id="afterMerge" maxlength="240" placeholder="例如核对迁移结果，留空只跟进评论"><p id="reviewError" role="alert"></p>
 <footer><small>每分钟读取本机台账</small><button id="watch" class="primary">开始跟进</button></footer></dialog>
 <script>
 const $=id=>document.getElementById(id)
@@ -187,12 +189,13 @@ function reviewRows(p){
     const row=make('div','','row'),left=make('div'),a=make('a',w.title||w.uri)
     a.href=w.uri;a.target='_blank';a.rel='noreferrer'
     const b=make('button','停止跟进');b.onclick=()=>sync({action:'unwatch',review:w.id})
+    if(w.afterMerge)left.append(make('small','合入后 · '+w.afterMerge))
     left.append(a,make('small',w.status+' · '+when(w.checked)))
     row.append(left,b);return row
   }))
 }
 $('choose').onclick=async()=>{
-  $('reviews').showModal();text('options','正在读取 V3…');text('reviewError','');$('watch').disabled=true
+  $('afterMerge').value='';$('reviews').showModal();text('options','正在读取 V3…');text('reviewError','');$('watch').disabled=true
   try{
     const rows=await request('/reviews')
     const watched=all.flatMap(p=>p.reviews||[])
@@ -210,7 +213,7 @@ $('choose').onclick=async()=>{
 $('watch').onclick=()=>{
   const ids=Array.from($('options').querySelectorAll(':checked'),v=>v.value)
   if(!ids.length)return text('reviewError','请勾选要跟进的评审。')
-  sync({action:'watch',reviews:ids})
+  sync({action:'watch',reviews:ids,afterMerge:$('afterMerge').value})
 }
 $('dismiss').onclick=()=>$('reviews').close()
 $('check').onclick=()=>sync({action:'check'})

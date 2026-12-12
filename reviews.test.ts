@@ -20,9 +20,9 @@ test('两份评审合并唤起，旧评、投票、未结束回合和重复采�
   writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/$3"\n',{mode:0o700})
   writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$@" >> "'+sent+'"\necho "Warning: message was queued, but could not resume thread" >&2\n',{mode:0o700})
   const calls=()=>readFileSync(sent,'utf8')
-  const data=(id:string,body:string,merge='open')=>writeFileSync(join(dir,id),JSON.stringify({
+  const data=(id:string,body:string,merge='open',merge_source='detail')=>writeFileSync(join(dir,id),JSON.stringify({
     id,kind:id==='mr'?'gitlab_mr':'gerrit_change',uri:'https://example.org/'+id,title:id,
-    delivery:{freshness:'fresh',merge},snapshot:{feedback:[
+    delivery:{freshness:'fresh',merge,merge_source},snapshot:{feedback:[
       {kind:'vote',key:'v',body:'vote-'+body},{kind:'comment',key:'old',body:'旧建议'},
       {kind:id==='mr'?'comment':'message',key:'update',body}
     ]}
@@ -60,7 +60,14 @@ test('两份评审合并唤起，旧评、投票、未结束回合和重复采�
   data('mr','已关闭的反馈','merged')
   await check()
   assert.equal(calls(),initial)
+  project.reviews![0].afterMerge='核验迁移结果'
+  data('mr','旧反馈','merged','discovery')
+  await check()
+  assert.equal(calls(),initial)
+  data('mr','旧反馈','merged')
   data('cr','修订后的建议')
   await check()
   assert.match(calls().slice(initial.length),/修订后的建议/)
+  assert.match(calls().slice(initial.length),/核验迁移结果/)
+  assert.doesNotMatch(calls().slice(initial.length),/旧反馈/)
 })
