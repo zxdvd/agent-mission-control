@@ -109,7 +109,11 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   const blocked=threadId==='${waiting}'
   if(method==='thread/goal/get')return reply({goal:blocked?{threadId,status:fs.existsSync(root+'/paused')?'paused':'blocked'}:null})
   if(method==='thread/queue/list')return reply({data:[],nextCursor:null})
-  if(method==='thread/resume')return reply({thread:{id:threadId,status:{type:'idle'}}})
+  if(method==='thread/resume'){
+    if(fs.existsSync(root+'/active-writer'))
+      return console.log(JSON.stringify({id,error:{message:'thread already has an active writer'}}))
+    return reply({thread:{id:threadId,status:{type:'idle'}}})
+  }
   if(method!=='turn/start')process.exit(1)
   fs.writeFileSync(root+'/sent',JSON.stringify(params))
   reply({})
@@ -122,6 +126,14 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
 })`,
     { mode: 0o700 }
   )
+  await page.click('#long')
+  writeFileSync(join(root, 'active-writer'), '')
+  await page.click('#start')
+  await page.locator('#error', { hasText: '此次委托未发出' }).waitFor()
+  assert.equal(await page.inputValue('#task'), '周六上午可以交接。')
+  assert.equal(existsSync(join(root, 'sent')), false)
+  rmSync(join(root, 'active-writer'))
+  await page.click('#once')
   await page.click('#start')
   await page.locator('#output', { hasText: '已记录周六交接' }).waitFor()
   const sent = JSON.parse(readFileSync(join(root, 'sent'), 'utf8'))

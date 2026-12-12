@@ -434,12 +434,14 @@ async function action(body: any) {
       save()
     }
     track(project,run)
-    if (!message && !resume) run.ready.then(()=>{
+    if (!message && !resume) {
+      // 等原生服务确认接受目标后再让网页清空委托草稿。
+      await run.ready
       if (runs.get(project.id)!==run) return
       project.managedGoal=run.key
       delete project.recovery
       save()
-    }).catch(e=>console.error('未记录本次托管目标',e.message))
+    }
   } finally { starting.delete(id) }
 }
 

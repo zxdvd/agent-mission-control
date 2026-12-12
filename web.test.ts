@@ -377,3 +377,40 @@ test('工作区规则只跟随本机数据目录，新环境不继承其他机�
   assert.equal(read(root),'"使用本地日历。"')
   assert.equal(read(join(root,'other')),'""')
 })
+
+test('原入口仍持有会话时明确退回委托，保留原目标与用户输入', async t => {
+  const root=mkdtempSync(join(tmpdir(),'pmc-existing-writer-'))
+  const id='019f8888-5555-7711-b333-888899991111'
+  const {writeFileSync,readFileSync}=await import('node:fs')
+  mkdirSync(join(root,'sessions'))
+  const log=join(root,'sessions','rollout-test-'+id+'.jsonl')
+  const events=[{type:'task_started'}, {type:'task_complete',last_agent_message:'原有结果'}]
+  writeFileSync(log,events.map(payload=>JSON.stringify({type:'event_msg',payload:{...payload,turn_id:'previous'}})).join('\n')+'\n')
+  writeFileSync(join(root,'codex'),'#!'+process.execPath+`
+const fs=process.getBuiltinModule('node:fs')
+process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method}=JSON.parse(line)
+  if (!id) return
+  fs.appendFileSync(process.env.PMC_DIR+'/calls',method+'\\n')
+  if (method==='thread/resume') {
+    console.log(JSON.stringify({id,error:{message:'thread already has an active writer'}}))
+    return
+  }
+  console.log(JSON.stringify({id,result:method==='thread/goal/get'?{goal:null}:{}}))
+})`,{mode:0o700})
+  const server=spawn(process.execPath,['web.ts'],{env:{PATH:root,CODEX_HOME:root,PMC_DIR:root,PORT:'0'}})
+  t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
+  const [line]=await once(server.stdout,'data')
+  const url=line.toString().trim().split(' ').at(-1)+'/api'
+  const post=(data:object)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,...data})})
+  assert.equal((await post({action:'bind',name:'项目'})).status,200)
+  const start=await post({action:'start',task:'核对等价性并报告采用判断',turn:'previous'})
+  assert.equal(start.status,400)
+  assert.match((await start.json()).error,/原会话.*此次委托未发出/)
+  const listed=await (await fetch(url)).json() as ProjectView[]
+  assert.equal(listed[0].last?.result,'原有结果')
+  assert.equal(listed[0].state?.status,'error')
+  const calls=readFileSync(join(root,'calls'),'utf8')
+  assert.doesNotMatch(calls,/thread\/start|thread\/goal\/set|turn\/start|thread\/queue/)
+  assert.equal(calls.match(/thread\/resume/g)?.length,1)
+})

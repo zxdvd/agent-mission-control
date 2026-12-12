@@ -129,7 +129,11 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     }
     const r = handoff
       ? await rpc('thread/start',{cwd:session.cwd,modelProvider:session.provider||undefined,model:session.modelId||undefined})
-      : await rpc('thread/resume',{threadId,excludeTurns:true})
+      : await rpc('thread/resume',{threadId,excludeTurns:true}).catch(error=>{
+          if (error instanceof Error && error.message.includes('already has an active writer'))
+            throw Error('原会话由另一个 Codex 入口持有。此次委托未发出，请从原入口继续。',{cause:error})
+          throw error
+        })
     if ((handoff ? r.thread.id===threadId : r.thread.id!==threadId) || r.thread.status.type !== 'idle' ||
         (session.provider && session.provider !== r.modelProvider))
       throw Error('原会话未空闲或提供方不一致，未提交。')
