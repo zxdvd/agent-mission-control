@@ -86,7 +86,7 @@ async function plan(direction: string) {
   try {
     const rows = (await list()).map(({name,last,state,error,goal})=>({
       name, error, approval:!!state?.approvals.length,
-      status:state?.status ?? goal?.status ?? (last?.busy?'仅有日志，没有结束记录，当前状态未知':last?.state),
+      status:goal?.status ?? state?.status ?? (last?.busy?'仅有日志，没有结束记录，当前状态未知':last?.state),
       time:last?.progress ? last.progressTime : last?.time,
       request:last?.request.slice(0,400), progress:last?.progress.slice(0,500),
       result:last?.result?.slice(0,1400)
@@ -190,8 +190,11 @@ async function action(body: any) {
     const session = await snapshot(id)
     if (project.checkpoint?.marker || project.reviews?.some(w=>w.marker)) throw Error('自动消息正在交接，请先核对原会话。')
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
+    if((message || body.action==='start') && body.turn && session.turn!==body.turn) throw Error('原会话已有新进展，请核对后再发送。')
     if(handoff && (session.turn!==body.turn||!session.cwd))throw Error('原会话已变化或缺少工作目录，请重新核对。')
     const run=runGoal(id,session,task.trim(),budget,resume,handoff?'handoff':message?'message':'goal',resume&&runs.get(id)?.info.reminded)
+    // 单次反馈等到 Codex 接受消息再清空页面草稿。失败时保留先前的目标。
+    if (message) await run.ready
     if(handoff){
       const next=await run.ready
       project.past=[...project.past||[],id]
@@ -204,7 +207,7 @@ async function action(body: any) {
     const active=project.id
     runs.set(active,run)
     run.finished.then(async()=>{
-      if (!['complete','replied'].includes(run.info.status)) return
+      if (!['complete','replied','blocked'].includes(run.info.status)) return
       const last=await snapshot(active)
       if (runs.get(active)!==run || last.turn!==run.info.turnId) return
       project.checkpoint=checkpoint(last)

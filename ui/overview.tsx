@@ -55,7 +55,7 @@ type Select = (id: string) => void
 
 function Card({ project: p, select }: { project: ProjectView; select: Select }) {
   const { state, last } = p
-  const { kind, attention, limited, label } = describe(p)
+  const { kind, attention, limited, blocked, label } = describe(p)
   const result = last?.handoff === 'unmarked' ? last.result : last?.result?.replace(/^\s*【[^】]+】\s*/, '')
   const content =
     state?.approvals[0]?.text ||
@@ -66,13 +66,11 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
     last?.request ||
     state?.task ||
     '尚无可显示的进展'
-  const note = limited
-    ? statusName(kind) + '，已停止'
-    : kind === 'external'
-      ? '仅观察，执行与等待状态未知'
-      : state?.running
-        ? 'PMC 托管'
-        : statusName(state?.status) || last?.state
+  let note = statusName(state?.status) || last?.state
+  if (limited) note = statusName(kind) + '，已停止'
+  else if (kind === 'external') note = '仅观察，执行与等待状态未知'
+  else if (state?.running) note = 'PMC 托管'
+  else if (blocked) note = '原目标遇到阻塞'
   const stamp =
     last?.progressTime && last.progress
       ? '进展 ' + when(last.progressTime)

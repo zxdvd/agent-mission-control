@@ -90,7 +90,9 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     if (resume && (goal?.status !== 'paused' || goal.objective !== objective))
       throw Error('暂停的目标已改变，请到原会话核对。')
     if (handoff && goal?.status!=='budgetLimited') throw Error('原目标状态已变化，请重新核对。')
-    if (!handoff && !resume && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
+    // 新证据可以交给已阻塞的原会话，保留目标，不重设或另开线程。
+    const feedback = message && goal?.status === 'blocked'
+    if (!handoff && !resume && !feedback && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
     // CLI 无本地 daemon 时，恢复原线程就能消费队列，不再发一次 turn/start。
     if (mode === 'queue') {
       submitted = true
@@ -111,7 +113,8 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     submitted = true
     if (message) {
       info.status = 'active'
-      const text = owner + '\n\n## 本次委托\n\n' + task
+      const context = feedback ? '\n原目标曾被阻塞。核实新信息是否解除了阻塞，能继续就直接做，按实际结果更新原目标。' : ''
+      const text = owner + context + '\n\n## 本次委托\n\n' + task
       await rpc('turn/start', {threadId, input:[{type:'text', text}]})
       return
     }

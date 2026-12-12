@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -57,7 +57,7 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
   await page.click('#once')
   await page.fill('#task', '周六上午可以交接。')
   await page.click('#add')
-  await bind('读书会', '【等待外部】等场地回复。')
+  const waiting = await bind('读书会', '【等待外部】等场地回复。')
   assert.equal(await page.inputValue('#task'), '')
   await page.click('nav button:text("工作台")')
   assert.match(await page.innerText('#counts'), /1 项明确需要你/)
@@ -80,17 +80,19 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   const reply=result=>console.log(JSON.stringify({id,result}))
   if(method==='initialize')return reply({})
   if(method==='initialized')return
-  if(method==='thread/goal/get')return reply({goal:null})
   const threadId=params.threadId
+  const blocked=threadId==='${waiting}'
+  if(method==='thread/goal/get')return reply({goal:blocked?{threadId,status:fs.existsSync(root+'/paused')?'paused':'blocked'}:null})
   if(method==='thread/resume')return reply({thread:{id:threadId,status:{type:'idle'}}})
   if(method!=='turn/start')process.exit(1)
   fs.writeFileSync(root+'/sent',JSON.stringify(params))
+  reply({})
+  const result=blocked?'【无需你】已确认场地。':'【无需你】已记录周六交接。'
   const turn={id:'new',status:'completed'}
-  for(const [suffix,payload] of [['started',{}],['completed',{last_agent_message:'【无需你】已记录周六交接。'}]]){
+  for(const [suffix,payload] of [['started',{}],['completed',{last_agent_message:result}]]){
     fs.appendFileSync(root+'/sessions/rollout-demo-'+threadId+'.jsonl',JSON.stringify({type:'event_msg',payload:{turn_id:turn.id,type:suffix==='started'?'task_started':'task_complete',...payload}})+'\\n')
     console.log(JSON.stringify({method:'turn/'+suffix,params:{threadId,turn}}))
   }
-  reply({})
 })`,
     { mode: 0o700 }
   )
@@ -101,6 +103,31 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   assert.match(sent.input[0].text, /周六上午可以交接。/)
   assert.match(sent.input[0].text, /仅使用已有日历。/)
   assert.doesNotMatch(sent.input[0].text, /读书会/)
+  // 读书会已有阻塞目标。状态在看完页面之后又变化时，原反馈必须留下。
+  const file = join(root, 'sessions', 'rollout-demo-' + waiting + '.jsonl')
+  appendFileSync(
+    file,
+    [
+      { type: 'task_started', turn_attribution: { turn_trigger: 'goal' } },
+      { type: 'task_complete', last_agent_message: '【等待外部】等场地回复。' }
+    ]
+      .map((e) => JSON.stringify({ type: 'event_msg', payload: { ...e, turn_id: 'waiting' } }))
+      .join('\n') + '\n'
+  )
+  await page.click('nav button:text("读书会")')
+  await page.locator('#start', { hasText: '发送新进展' }).waitFor()
+  assert.equal(await page.locator('#long').count(), 0)
+  await page.fill('#task', '场地已开放。')
+  writeFileSync(join(root, 'paused'), '')
+  await page.click('#start')
+  await page.locator('#error', { hasText: 'paused' }).waitFor()
+  assert.equal(await page.inputValue('#task'), '场地已开放。')
+  assert.equal(JSON.parse(readFileSync(join(root, 'sent'), 'utf8')).threadId, id)
+  rmSync(join(root, 'paused'))
+  await page.click('#start')
+  await page.locator('#output', { hasText: '已确认场地' }).waitFor()
+  assert.equal(JSON.parse(readFileSync(join(root, 'sent'), 'utf8')).threadId, waiting)
+  assert.equal(await page.inputValue('#task'), '')
   await page.setViewportSize({ width: 375, height: 812 })
   await page.click('nav button:text("工作台")')
   assert.match(await page.innerText('#counts'), /0 项明确需要你/)

@@ -173,3 +173,59 @@ require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
   assert.equal(steer.expectedTurnId,'b')
   assert.match(steer.input[0].text,/收尾/)
 })
+
+test('已阻塞的原目标只接受新一轮反馈，不覆盖目标，明确的复查时间会保留',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-blocked-'))
+  const id='019f8888-5555-7711-b333-888899991111'
+  mkdirSync(join(root,'sessions'))
+  const log=join(root,'sessions','rollout-test-'+id+'.jsonl')
+  appendFileSync(log,[
+    {type:'task_started',turn_attribution:{turn_trigger:'goal'}},
+    {type:'task_complete',last_agent_message:'【等待外部】等复核窗口'}
+  ].map(e=>JSON.stringify({type:'event_msg',payload:{turn_id:'first',...e}})).join('\n')+'\n')
+  appendFileSync(join(root,'projects.json'),JSON.stringify([{id,name:'复核材料'}]))
+  appendFileSync(join(root,'codex'),`#!/usr/bin/env node
+const fs=require('node:fs'),root=process.env.PMC_DIR
+require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
+  const {method,id,params}=JSON.parse(s)
+  const reply=result=>console.log(JSON.stringify({id,result}))
+  if(method==='initialize')return reply({})
+  if(method==='initialized')return
+  const {threadId}=params
+  if(threadId!=='${id}') process.exit(1)
+  if(method==='thread/goal/get')return reply({goal:{threadId,status:'blocked'}})
+  if(method==='thread/resume')return reply({thread:{id:threadId,status:{type:'idle'}}})
+  if(method!=='turn/start')process.exit(1)
+  fs.appendFileSync(root+'/sent','1')
+  reply({})
+  for(const type of ['task_started','task_complete']){
+    const last_agent_message='【等待外部】已确认复核窗口。\\n【复查】2099-01-01T12:00:00+08:00 核对最终结果'
+    fs.appendFileSync('${log}',JSON.stringify({type:'event_msg',payload:{turn_id:'new',type,last_agent_message}})+'\\n')
+    const method=type==='task_started'?'turn/started':'turn/completed'
+    console.log(JSON.stringify({method,params:{threadId,turn:{id:'new',status:'completed'}}}))
+  }
+})`,{mode:0o700})
+  const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
+    env:{PATH:root+':'+process.env.PATH,PMC_DIR:root,CODEX_HOME:root,PORT:'0'}
+  })
+  t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
+  const [line]=await once(server.stdout,'data')
+  const url=line.toString().trim().split(' ').at(-1)+'/api'
+  const send=(turn:string)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id,turn,action:'message',task:'窗口时间已公布'})})
+  assert.equal((await send('stale')).status,400)
+  assert.equal((await send('first')).status,200)
+  const read=async()=>((await (await fetch(url)).json()) as Projects)[0]
+  let p=await read()
+  for(let retry=0;!p.checkpoint && retry<30;retry++){
+    await new Promise(resolve=>setTimeout(resolve,30))
+    p=await read()
+  }
+  assert.equal(p.id,id)
+  assert.equal(p.checkpoint?.turn,'new')
+  assert.equal(p.checkpoint?.reason,'核对最终结果')
+  assert.equal(p.state?.rounds,1)
+  assert.equal((await send('first')).status,400)
+  const {readFileSync}=await import('node:fs')
+  assert.equal(readFileSync(join(root,'sent'),'utf8'),'1')
+})

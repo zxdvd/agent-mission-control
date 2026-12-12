@@ -4,7 +4,7 @@ import type { ProjectView, HistoryPage, ReviewOption } from '../web.ts'
 type Action =
   | { action: 'bind'; name: string }
   | { action: 'remove' | 'pause' | 'resume' | 'check' | 'cancelCheck' }
-  | { action: 'message' | 'start'; task: string }
+  | { action: 'message' | 'start'; task: string; turn: string }
   | { action: 'steer'; task: string; turnId: string }
   | { action: 'handoff'; task: string; turn: string }
   | { action: 'approve'; request: string | number; accept: boolean }

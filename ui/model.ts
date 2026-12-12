@@ -49,6 +49,7 @@ export function describe(p: ProjectView) {
   const busy = !!(p.state?.running || p.last?.busy)
   // 停止原因和明确请求可以同时存在。运行新一轮时，上一轮的请求不再计入。
   const attention = kind === 'approval' || (!busy && p.last?.handoff === 'action')
+  const blocked = !busy && (p.goal?.status || p.state?.status) === 'blocked'
   const label =
     attention && kind !== 'approval'
       ? names.action
@@ -66,5 +67,5 @@ export function describe(p: ProjectView) {
   const details = [label, goalName !== label && goalName, p.state && p.state.rounds + ' 轮', tokens]
     .filter(Boolean)
     .join(' · ')
-  return { kind, attention, limited, busy, label, details }
+  return { kind, attention, limited, blocked, busy, label, details }
 }

@@ -20,14 +20,25 @@ export function Delegate({
   const [receipt, setReceipt] = useState('')
   const [sending, setSending] = useState(false)
   const { state: g, last, id } = p
-  const { busy, limited, kind } = describe(p)
+  const { busy, limited, blocked, kind } = describe(p)
   if (!last || kind === 'external' || limited) return null
   const paused = !busy && g?.status === 'paused'
   const active = g?.running && g.status === 'active'
   const steer = active && g.inTurn
-  const target = steer ? g.turnId : 'idle'
-  const action = steer ? 'steer' : draft.mode
+  if (!busy && !paused && ['active', 'paused'].includes(p.goal?.status || ''))
+    return <p class="meta">原会话已有目标，请在原会话中查看或继续。</p>
+  const turn = last.turn
+  const target = steer ? g.turnId : (blocked ? 'blocked:' : 'idle:') + turn
+  const action = steer ? 'steer' : blocked ? 'message' : draft.mode
   const request = last.request || g?.task
+
+  function heading() {
+    if (steer) return '补充方向'
+    if (busy) return '当前委托'
+    if (paused) return '已暂停'
+    if (blocked) return '向原会话补充新进展'
+    return '交给原会话'
+  }
 
   async function submit() {
     if (sending || !draft.text.trim()) return
@@ -38,7 +49,7 @@ export function Delegate({
     }
     setSending(true)
     const ok = await run(
-      action === 'steer' ? { id, action, turnId: target, task: draft.text } : { id, action, task: draft.text }
+      action === 'steer' ? { id, action, turnId: target, task: draft.text } : { id, action, turn, task: draft.text }
     )
     if (ok) {
       change({ ...draft, text: '', target: '' })
@@ -56,7 +67,7 @@ export function Delegate({
       }}
     >
       <div class="row">
-        <h2 id="label">{steer ? '补充方向' : busy ? '当前委托' : paused ? '已暂停' : '交给原会话'}</h2>
+        <h2 id="label">{heading()}</h2>
         {paused && (
           <button id="resume" type="button" class="primary" onClick={() => run({ id, action: 'resume' })}>
             继续目标
@@ -71,7 +82,7 @@ export function Delegate({
       <p id="goal">{g?.error || ((g?.running || paused) && g?.task !== request ? g?.task : '')}</p>
       {(steer || (!busy && !paused)) && (
         <>
-          {!steer && (
+          {!steer && !blocked && (
             <div class="row tabs" id="modes">
               <button
                 id="long"
@@ -109,9 +120,11 @@ export function Delegate({
             }}
           />
           <div class="row">
-            <small id="help">{actions[action].help}</small>
+            <small id="help">
+              {blocked ? '原目标遇到阻塞。新信息将交给原会话核实一次，保留原目标。' : actions[action].help}
+            </small>
             <button class="primary" id="start" disabled={sending}>
-              {actions[action].button}
+              {blocked ? '发送新进展' : actions[action].button}
             </button>
           </div>
         </>
