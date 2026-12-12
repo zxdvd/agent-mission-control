@@ -5,9 +5,9 @@ import { skill, latest } from './pmc.ts'
 
 type Snapshot = Awaited<ReturnType<typeof latest>>
 type Approval = { id: string | number, text: string }
-export function runGoal(threadId: string, session: Snapshot, task: string, budget: number, resume = false) {
+export function runGoal(threadId: string, session: Snapshot, task: string, budget: number, resume = false, message = false) {
   const proc = spawn('codex', ['app-server'], { cwd: session.cwd, stdio: ['pipe','pipe','inherit'] })
-  const info = { status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
+  const info = { message, turnId: '', status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
   let seq = 0, turn = '', stopped = false, submitted = false
   const pending = new Map<number, {resolve: (r: any) => void, reject: (e: Error) => void}>()
   const send = (obj: object) => proc.stdin.write(JSON.stringify(obj) + '\n')
@@ -48,8 +48,8 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       return
     }
     if (!submitted || p?.threadId !== threadId) return
-    if (method === 'turn/started') { turn = p.turn.id; info.rounds++ }
-    if (method === 'thread/goal/updated') {
+    if (method === 'turn/started') { turn = info.turnId = p.turn.id; info.rounds++ }
+    if (!message && method === 'thread/goal/updated') {
       // resume 可能晚到一条旧目标快照，不能据此关闭新委托。
       if (info.status === 'connecting' && !turn && p.goal.status !== 'active') return
       info.status = p.goal.status
@@ -61,6 +61,7 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       info.approvals = []
       if (p.turn.status === 'failed') close(Error(p.turn.error?.message || '回合失败'))
       else if (p.turn.status === 'interrupted' && !terminal()) close(Error('回合已中断，请核对原生目标。'))
+      else if (message) { info.status = 'replied'; close() }
       else if (terminal()) close()
     }
   })
@@ -77,6 +78,12 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
         (session.provider && session.provider !== r.modelProvider))
       throw Error('原会话未空闲或提供方不一致，未提交。')
     submitted = true
+    if (message) {
+      info.status = 'active'
+      const text = skill() + '\n\n## 本次委托\n\n' + task
+      await rpc('turn/start', {threadId, input:[{type:'text', text}]})
+      return
+    }
     const params = resume ? {} : {objective,tokenBudget:budget}
     const set = await rpc('thread/goal/set',{threadId,...params,status:'active',origin:'user'})
     if (info.status === 'connecting') {
@@ -88,13 +95,18 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
   begin().catch(close)
   return {
     info, get running() { return !stopped }, get inTurn() { return !!turn && !stopped },
+    async steer(text: string, expectedTurnId: string) {
+      if (!text || !turn || expectedTurnId !== turn || info.status !== 'active')
+        throw Error('原回合已经变化，请核对进展后再发送。')
+      await rpc('turn/steer', {threadId, expectedTurnId, input:[{type:'text',text}]})
+    },
     approve(id: string | number, accept: boolean) {
       if (!info.approvals.some(a=>a.id===id)) throw Error('请求已结束')
       info.approvals = info.approvals.filter(a=>a.id!==id)
       send({id,result:{decision:accept?'accept':'decline'}})
     },
     async pause() {
-      if (info.status === 'active') await rpc('thread/goal/set',{threadId,status:'paused',origin:'user'})
+      if (!message && info.status === 'active') await rpc('thread/goal/set',{threadId,status:'paused',origin:'user'})
       if (turn && !stopped) await rpc('turn/interrupt',{threadId,turnId:turn})
     }
   }

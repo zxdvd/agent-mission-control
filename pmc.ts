@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { createReadStream, globSync, readFileSync } from 'node:fs'
+import { createReadStream, globSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -28,34 +28,99 @@ export function sessionFile(id: string) {
 }
 
 export async function latest(id: string, file = sessionFile(id)) {
+  return readSession(file)()
+}
+
+// 会话可能很长。只追加解析已完整落盘的记录，不把工具上下文送到网页。
+export function readSession(file: string) {
+  let offset = 0, inode = -1, mtime = -1
+  let view = sessionView()
+  async function update() {
+    const stat = statSync(file)
+    if (stat.ino !== inode || stat.size < offset || (stat.size === offset && mtime !== stat.mtimeMs)) {
+      view = sessionView()
+      offset = 0
+    }
+    inode = stat.ino
+    mtime = stat.mtimeMs
+    if (stat.size > offset) {
+      let tail = ''
+      const stream = createReadStream(file, {start: offset, end:stat.size-1, encoding:'utf8'})
+      for await (const part of stream) {
+        const lines = (tail + part).split('\n')
+        tail = lines.pop()!
+        for (const line of lines) {
+          if (line.trim()) view.consume(line)
+          offset += Buffer.byteLength(line) + 1
+        }
+      }
+    }
+    return view.snapshot()
+  }
+  let reading: ReturnType<typeof update> | undefined
+  return () => reading ??= update().finally(() => { reading = undefined })
+}
+
+function sessionView() {
+  const history: {kind:string, text:string, time:string}[] = []
+  let request = '', objective = '', updated = '', previousTime = ''
   let cwd = '', provider = '', time = ''
   let turn = '', model = '', state = '', result = '', usage = '', duration = ''
-  let trigger = '', progress = '', previous = ''
+  let trigger = '', progress = '', progressTime = '', previous = '', final = ''
   const responses = new Set<string>()
-  for await (const line of createInterface({ input: createReadStream(file) })) {
-    if (!line.trim()) continue
-    const { type, payload: p, timestamp } = JSON.parse(line)
+  function consume(line: string) {
+    const { type, payload: p, timestamp = '' } = JSON.parse(line)
+    const log = (kind: string, text: string) => {
+      if (text) history.push({kind, text, time:timestamp})
+    }
+    if (type === 'event_msg' && p.type === 'thread_goal_cleared') objective = ''
+    if ((type === 'event_msg' && p.type === 'thread_goal_updated') ||
+        (type === 'response_item' && p.type === 'function_call_output' && p.name === 'goal_objective')) {
+      const raw = p.goal?.objective ?? p.output
+      if (typeof raw === 'string') {
+        const task = raw.split('\n\n---\nname: pmc-owner')[0].trim()
+        if (task !== objective) log('目标', task)
+        objective = task
+        if (trigger === 'goal' && state === '未完成') request = task
+      }
+    }
     if (type === 'session_meta') {
       cwd = p.cwd
       provider = p.model_provider
     }
     if (type === 'event_msg' && p.type === 'task_started') {
       turn = p.turn_id
-      time = timestamp
+      if (result) { previous = result; previousTime = time }
+      updated = time = timestamp
       trigger = p.turn_attribution?.turn_trigger ?? ''
-      if (result) previous = result
-      progress = ''
+      request = trigger === 'goal' ? objective : ''
+      progress = progressTime = final = ''
       responses.clear()
       state = '未完成'
       model = result = usage = duration = ''
     }
-    if (!turn || p.turn_id !== turn) continue
+    if (!turn || (p.turn_id && p.turn_id !== turn)) return
+    const message = type === 'response_item' && p.type === 'message'
+    const completed = type === 'event_msg' && p.type === 'item_completed'
+    const content = (item: any) => item.content?.map((c: any) => c.text || '').join(' ').trim() || ''
+    if ((message && p.role === 'user') || (completed && p.item?.type === 'UserMessage') ||
+        (type === 'event_msg' && p.type === 'user_message')) {
+      const raw = (p.message ?? content(completed ? p.item : p)).trim()
+      if (!raw || /^<(environment_context|codex_internal_context|turn_aborted|permissions instructions|skills_instructions|subagent_notification|user_instructions)\b|^# AGENTS\.md instructions/.test(raw)) return
+      const text = raw.startsWith('---\nname: pmc-owner') ? raw.split('\n## 本次委托\n').at(-1).trim() : raw
+      if (text && text !== request) { request = text; log('委托', text) }
+    }
+    if ((message && p.role === 'assistant') || (completed && p.item?.type === 'AgentMessage')) {
+      const item = message ? p : p.item
+      const text = content(item)
+      if (item.phase === 'final_answer') final = text
+      if (text && progress !== text) { progress = text; progressTime = timestamp }
+    }
     if (type === 'turn_context') {
       model = [p.model, p.effort].filter(Boolean).join(' ')
       cwd = p.cwd || cwd
     }
-    if (type === 'event_msg' && p.type === 'item_completed' && p.item?.type === 'AgentMessage')
-      progress = p.item.content?.map((c: any) => c.text).join(' ').trim() || progress
+    if (type === 'token_usage_record' || type === 'event_msg' && p.type === 'item_completed') updated = timestamp
     if (type === 'token_usage_record' && p.response_id) responses.add(p.response_id)
     if (type === 'token_usage_record' && p.turn_token_usage) {
       const { input_tokens: i, cached_input_tokens: c, output_tokens: o } = p.turn_token_usage
@@ -63,17 +128,24 @@ export async function latest(id: string, file = sessionFile(id)) {
         usage = `输入 ${i}（缓存 ${c}，未缓存 ${i - c}），输出 ${o}`
     }
     if (type === 'event_msg' && (p.type === 'task_complete' || p.type === 'turn_aborted')) {
-      time = timestamp
+      updated = time = timestamp
       const aborted = p.type === 'turn_aborted'
       state = aborted ? '已中断' : '本轮已结束'
-      result = aborted ? '' : p.last_agent_message
+      result = aborted ? '' : p.last_agent_message || final
+      if (result) log('回复', result)
       if (p.duration_ms != null) duration = `${p.duration_ms / 1000} 秒`
     }
   }
-  const source = trigger && `触发 ${trigger}`
-  const count = responses.size ? `记录到 ${responses.size} 个响应` : ''
-  const summary = [model, source, state, duration, count, usage || '本轮用量未知']
-  return { turn, result, previous: result ? '' : previous, progress: state === '未完成' ? progress : '', time, cwd, provider, busy: state === '未完成', summary: summary.filter(Boolean).join(' · ') }
+  function snapshot() {
+    const source = trigger && `触发 ${trigger}`
+    const count = responses.size ? `记录到 ${responses.size} 个响应` : ''
+    const summary = [model, source, state, duration, count, usage || '本轮用量未知']
+    const busy = state === '未完成'
+    return { turn, result, request, history, time, updated, cwd, provider, busy, state, model,
+      previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
+      summary: summary.filter(Boolean).join(' · ') }
+  }
+  return {consume, snapshot}
 }
 
 async function main() {

@@ -26,8 +26,26 @@ h2{font-size:16px}a{color:var(--green);white-space:nowrap}
 article,form{margin-top:22px;padding:22px 24px;border:1px solid var(--edge);background:white;border-radius:14px}
 form{box-shadow:0 3px 12px #143b2607}
 #status{padding:6px 0;color:var(--muted);font-size:14px}
-#output,#goal,#question,#error{white-space:pre-wrap;overflow-wrap:anywhere}
-#output{line-height:1.85;margin:18px 0;max-height:52vh;overflow:auto}
+.copy,#goal,#question,#error{white-space:pre-wrap;overflow-wrap:anywhere}
+.copy{line-height:1.8;margin:8px 0;max-height:42vh;overflow:auto}
+.copy a{padding:0;text-decoration:underline;white-space:normal;font:inherit}
+#result{margin:14px 0}#progress{color:#385e53}
+#request{max-height:10em}#direction{flex:1;min-width:150px}
+#cards article{padding:18px 22px;margin-top:14px}
+#cards .copy{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+#cards button{font-size:17px;margin-left:-10px;overflow-wrap:anywhere;text-align:left}
+.tag{color:var(--green);font-size:13px;flex:none;background:#edf6ef;padding:3px 10px;border-radius:7px}
+.attention{color:#904c05;background:#fff1d8}
+#counts{margin-top:8px}#sort{margin:22px 0 28px;padding:16px 20px}
+#sort small{display:block;margin-top:9px}#search{width:min(790px,94vw);padding:20px 24px}
+#search form{margin:12px 0;padding:0}#hits article{margin-top:10px;padding:16px;background:#fafbf9}
+#hits .copy{max-height:32vh}#hits a{padding:0}
+select{border:1px solid var(--edge);background:white;color:inherit;font:inherit;border-radius:8px;padding:9px;max-width:180px}
+#query{flex:1;min-width:115px}.tabs{justify-content:flex-start;gap:6px}
+.tabs button[aria-pressed=true]{background:#e4f1e9;color:var(--green)}
+#receipt{color:var(--green)}#owner{color:#875622}
+#cards h2{overflow-wrap:anywhere}#summary{margin-top:12px}
+#cards .row:first-child{flex-wrap:nowrap}
 #goal{margin:8px 0;color:#34554f}
 #summary{border-top:1px solid var(--edge);padding-top:13px}
 textarea,input{border-radius:8px;border:1px solid var(--edge);padding:10px 12px;width:100%;background:#fcfdfb}
@@ -45,25 +63,35 @@ footer{margin-top:19px;flex-wrap:wrap}
 </style>
 <header>
 <div class="brand"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#096953"/><path d="M8 10h16M8 16h10M8 22h5" stroke="white" stroke-width="2.7" stroke-linecap="round"/><circle cx="23" cy="21" r="3.3" fill="#aceda7"/></svg>PMC <small>V4</small></div>
-<button id="add">＋ 连接项目</button>
+<div><button id="find">搜索历史</button><button id="add">＋ 连接项目</button></div>
 </header>
 <main>
 <aside><div class="meta">我的项目</div><nav id="projects"></nav></aside>
 <section>
 <div id="error" hidden role="alert"></div>
 <div id="empty" hidden><h1>从一个已有会话开始</h1><p>贴入本机 Codex 会话链接，就能看到最近进展。连接时只读，不会启动新任务。</p><button class="primary" id="connect">连接第一个项目</button></div>
+<div id="overview" hidden>
+<h1>工作台</h1><p class="meta" id="counts"></p>
+<form id="sort"><div class="row"><input id="direction" aria-label="优先方向" placeholder="今天优先什么？可留空"><button class="primary" id="prioritize">帮我排序</button></div>
+<small id="hint">点击时用 Codex 分析近期摘要，仅给建议。</small><div id="plan" class="copy" role="status"></div></form>
+<div id="cards"></div></div>
 <div id="detail" hidden>
 <div class="row"><h1 id="title"></h1><a id="thread">打开原会话 ↗</a></div>
 <div id="status" role="status"></div>
 <div id="ask" hidden><h2>Codex 需要确认</h2><p id="question"></p><footer><button id="deny">拒绝</button><button class="primary" id="allow">允许这一次</button></footer></div>
-<article><div class="row"><h2 id="heading"></h2><small id="stamp"></small></div>
-<p id="output"></p><div class="meta" id="summary"></div></article>
+<p id="owner" class="meta"></p>
+<article>
+<div id="assignment"><h2>这次交代</h2><p class="copy" id="request"></p></div>
+<div id="update"><div class="row"><h2>最新进展</h2><small id="progressTime"></small></div><p class="copy" id="progress"></p></div>
+<div id="result"><div class="row"><h2 id="heading"></h2><small id="stamp"></small></div><p class="copy" id="output"></p></div>
+<div class="meta" id="summary"></div></article>
 <form id="delegate">
-<div class="row"><h2 id="label">交代目标</h2><button type="button" class="primary" id="resume" hidden>继续目标</button><button type="button" id="pause" hidden>暂停目标</button></div>
+<div class="row"><h2 id="label"></h2><button type="button" class="primary" id="resume" hidden>继续目标</button><button type="button" id="pause" hidden>暂停目标</button></div>
 <p id="goal"></p><div id="fields">
-<textarea id="task" required placeholder="这次优先解决什么？做到哪一步就可以交付？"></textarea>
-<div class="row"><label class="meta">目标预算 <input type="number" id="budget" value="45000" min="1" required> tokens</label><button class="primary" id="start">开始推进 →</button></div>
-<small>使用原会话的 Codex Goal。用量回报后才会限制续轮，实际消耗可能超出预算。</small></div>
+<div class="row tabs" id="modes"><button type="button" id="long">持续推进</button><button type="button" id="once">单次反馈</button></div>
+<textarea id="task" required aria-label="给原会话的消息"></textarea>
+<div class="row"><label class="meta" id="limit">目标预算 <input type="number" id="budget" value="45000" min="1" required> tokens</label><button class="primary" id="start"></button></div>
+<small id="help"></small></div><small id="receipt" role="status"></small>
 </form>
 <footer><small>仅本机 · 关闭页面后，本地服务继续运行</small><button id="remove">移除连接</button></footer>
 </div>
@@ -72,61 +100,190 @@ footer{margin-top:19px;flex-wrap:wrap}
 <label for="name">项目名称</label><input id="name" required placeholder="项目名" maxlength="60">
 <label for="link">本机 Codex 会话链接或 UUID</label><input id="link" required placeholder="codex://threads/…" autocomplete="off">
 <p id="problem" role="alert"></p><footer><button type="button" id="cancel">取消</button><button class="primary">连接项目</button></footer></form></dialog>
+<dialog id="search"><div class="row"><h2>搜索历史</h2><button id="close">关闭</button></div>
+<form id="lookup" class="row"><input id="query" type="search" placeholder="搜索委托、决定或产物" aria-label="关键词"><select id="scope" aria-label="所在项目"></select><button class="primary">搜索</button></form>
+<small id="total"></small><div id="hits"></div>
+<footer><button id="prev">上一页</button><button id="next">下一页</button></footer></dialog>
 <script>
 const $=id=>document.getElementById(id)
 const text=(id,value)=>{if($(id).textContent!==value) $(id).textContent=value||''}
 const show=(id,on)=>$(id).hidden=!on
-const statusNames={connecting:'连接中',active:'目标推进中',paused:'已暂停',complete:'目标已完成',blocked:'遇到阻塞',usageLimited:'用量受限',budgetLimited:'预算已到',error:'未能推进'}
-const label=p=>p.error?'记录不可用':p.state?.approvals.length?'需要确认':p.state?.running && p.state.inTurn && p.state.status!=='active'?'正在收尾':p.last?.busy&&!p.state?.running?'原会话有未结束回合':statusNames[p.state?.status]||'已连接'
-let all=[],current=localStorage.project||'',displayed='',version=0,waiting=false
-function render(){
-  const p=all.find(p=>p.id===current)||all[0]
-  show('empty',!p);show('detail',!!p)
-  current=localStorage.project=p?.id||''
-  $('projects').replaceChildren(...all.map(q=>{
-    const b=document.createElement('button'),s=document.createElement('small')
-    b.textContent=q.name;b.className=q===p?'selected':''
-    s.textContent=label(q);s.className='dot '+(q.state?.approvals.length||q.error?'warn':q.state?.running||q.last?.busy?'live':'')
-    b.append(s);b.onclick=()=>{current=q.id;render()};return b
+const when=t=>t?new Date(t).toLocaleString('zh-CN',{hour12:false}):''
+const make=(tag,value='',cls='')=>{const el=document.createElement(tag);el.textContent=value;el.className=cls;return el}
+const native=p=>{const a=make('a','打开原会话 ↗');a.href='codex://threads/'+p.id;return a}
+function copy(el,value=''){
+  if(el.textContent===value)return
+  el.replaceChildren()
+  for(const part of value.split(/(https?:\/\/[^\s<>"'）)\]，。；、]+)/g)){
+    if(!/^https?:\/\//.test(part)){el.append(part);continue}
+    const a=make('a',part);a.href=part;a.target='_blank';a.rel='noreferrer';el.append(a)
+  }
+}
+const statusNames={connecting:'正在连接',active:'目标推进中',paused:'已暂停',complete:'目标已完成',blocked:'遇到阻塞',usageLimited:'用量受限',budgetLimited:'预算已到',error:'未能推进',replied:'本轮已结束'}
+function label({last:l,state:g,error}){
+  if(error)return '记录不可用'
+  if(g?.approvals.length)return '需要确认'
+  if(g?.running)return g.status==='active'?(g.message?'处理反馈中':'目标推进中'):g.inTurn?'正在收尾':'正在连接'
+  if(l.busy)return '原会话未见结束记录'
+  if(g?.status==='error')return '未能推进'
+  return l.result?.match(/^【(需要你|等待外部|无需你)】/)?.[1] || (l.result?'待查看':statusNames[g?.status]||l.state||'状态未知')
+}
+const attention=p=>['需要你','需要确认'].includes(label(p))
+let all=[],current='',version=0,waiting=false,mode='start',previousData=''
+const drafts=new Map()
+let editTurn=''
+$('task').oninput=()=>{
+  const g=all.find(p=>p.id===current)?.state
+  if(!$('task').value)editTurn=''
+  else if(!editTurn)editTurn=g?.running?g.turnId:'idle'
+  text('receipt','')
+}
+function select(id){
+  drafts.set(current,{value:$('task').value,mode,editTurn})
+  const draft=drafts.get(id)
+  current=id;mode=draft?.mode||'start';editTurn=draft?.editTurn||''
+  $('task').value=draft?.value||'';text('receipt','')
+  render();window.scrollTo(0,0)
+}
+function overview(){
+  const count=all.filter(attention).length
+  const unknown=all.filter(p=>p.last?.busy&&!p.state?.running).length
+  const review=all.filter(p=>label(p)==='待查看').length
+  text('counts',all.length+' 个项目　·　'+count+' 项明确需要你　·　'+review+' 项待查看　·　'+unknown+' 项仅有未结束日志')
+  $('cards').replaceChildren(...all.slice().sort((a,b)=>Number(attention(b))-Number(attention(a))).map(p=>{
+    const card=make('article'),line=make('div','','row'),button=make('button',p.name+'  ›')
+    const l=p.last||{},g=p.state,a=g?.approvals[0],external=l.busy&&!g?.running
+    button.onclick=()=>select(p.id)
+    line.append(button,make('span',label(p),'tag'+(attention(p)?' attention':'')))
+    const body=make('p','','copy')
+    copy(body,a?.text||p.error||g?.error||l.progress||(!g?.running&&l.result?.replace(/^【(需要你|等待外部|无需你)】\s*/,''))||l.request||g?.task||'尚无可显示的进展')
+    const foot=make('div','','row')
+    const note=external?'仅观察，执行与等待状态未知':g?.running?'PMC 托管':statusNames[g?.status]||l.state
+    foot.append(make('small',[note,l.progress?'进展 '+when(l.progressTime):l.time?'记录 '+when(l.time):''].filter(Boolean).join(' · ')),native(p))
+    card.append(line,body,foot);return card
   }))
-  if(!p)return
-  if(displayed!==current){$('task').value='';displayed=current}
+}
+function render(){
+  const p=all.find(p=>p.id===current)
+  if(!p)current=''
+  show('empty',!all.length);show('overview',all.length&&!p);show('detail',p)
+  const count=all.filter(attention).length
+  document.title=(count?'('+count+') ':'')+'PMC · '+(p?.name||'工作台')
+  $('projects').replaceChildren(...[{name:'工作台',id:''},...all].map(q=>{
+    const b=make('button',q.name,q.id===current?'selected':'')
+    if(q.id)b.append(make('small',label(q),'dot '+(attention(q)||q.error?'warn':q.state?.running?'live':'')))
+    b.onclick=()=>select(q.id);return b
+  }))
+  if(!p){overview();return}
   const g=p.state,l=p.last||{},a=g?.approvals[0],busy=g?.running||l.busy
-  text('title',p.name);$('thread').href='codex://threads/'+p.id
-  text('status',label(p)+(g?' · '+g.rounds+' 轮 · 目标计数 '+g.used+' / '+g.budget:''))
-  show('ask',!!a);text('question',a?.text)
+  const steer=g?.running&&g.inTurn&&g.status==='active',external=l.busy&&!g?.running
+  text('title',p.name);$('thread').href=native(p).href
+  text('status',label(p)+(g?' · '+(statusNames[g.status]!==label(p)?statusNames[g.status]+' · ':'')+g.rounds+' 轮'+(g.message?'':' · 目标计数 '+g.used+' / '+g.budget):''))
+  text('owner',external?'仅观察日志，无法确认正在执行、等待谁或是否需要你。请到原会话核对。':label(p)==='待查看'?'原回复未标明是否需要你，请查看结果。':'')
+  show('ask',a);text('question',a?.text)
   for(const id of ['allow','deny']) $(id).onclick=()=>sync({action:'approve',request:a.id,accept:id==='allow'})
-  text('heading',l.progress?'当前进展':l.result?'最近回复':l.previous?'上一轮回复':'会话记录')
-  text('stamp',l.time?new Date(l.time).toLocaleString('zh-CN',{hour12:false}):'')
-  text('output',p.error||l.progress||l.result||l.previous||'还没有可显示的回复。')
+  const request=l.request||g?.task
+  show('assignment',request);copy($('request'),request)
+  show('update',l.progress);text('progressTime',when(l.progressTime));copy($('progress'),l.progress)
+  text('heading',l.result?'本轮结果':l.previous?'上轮结果':'会话记录')
+  text('stamp',when(l.result?l.time:l.previousTime))
+  copy($('output'),p.error||l.result||l.previous||'尚无已完成的回复。')
   text('summary',l.summary)
-  text('goal',g?.error||g?.task||(busy?'正在观察原会话，当前不追加委托。':''))
-  text('label',busy?'当前目标':g?.task?'上次委托':'交代目标')
-  show('resume',!busy&&g?.status==='paused');show('fields',!busy&&!p.error&&g?.status!=='paused');show('pause',g?.running&&g.status==='active')
+  show('delegate',!external&&!p.error)
+  text('goal',g?.error||((g?.running||g?.status==='paused')&&g.task!==request?g.task:''))
+  text('label',steer?'补充方向':busy?'当前委托':g?.status==='paused'?'已暂停':'交给原会话')
+  show('resume',!busy&&g?.status==='paused');show('fields',steer||(!busy&&g?.status!=='paused'))
+  show('pause',g?.running&&g.status==='active'&&(!g.message||g.inTurn));text('pause',g?.message?'停止本轮':'暂停目标')
+  show('modes',!steer)
+  $('long').setAttribute('aria-pressed',mode==='start');$('once').setAttribute('aria-pressed',mode==='message')
+  const action=steer?'steer':mode
+  show('limit',action==='start');$('budget').disabled=action!=='start'
+  $('task').placeholder=action==='start'?'优先解决什么？做到哪一步可以交付？':'补充回执、约束或纠偏信息…'
+  text('start',{steer:'发给当前回合',message:'发送一次',start:'开始推进 →'}[action])
+  text('help',{steer:'只发给当前回合，换轮后不会自动转发。',message:'在原会话发起一轮，不设置持续目标。',start:'使用原生 Codex Goal。用量回报后才会限制续轮，实际消耗可能超出预算。'}[action])
+  const turnId=g?.turnId
+  $('delegate').onsubmit=e=>{
+    e.preventDefault()
+    const target=steer?turnId:'idle'
+    if(editTurn&&editTurn!==target){
+      editTurn=target
+      text('receipt','原回合已变化。请核对进展和发送方式，再决定是否发送。')
+      return
+    }
+    sync({action,turnId,task:$('task').value,budget:Number($('budget').value)})
+  }
   $('remove').disabled=!!g?.running
+}
+async function request(path,body){
+  const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+  const data=await r.json()
+  if(!r.ok)throw Error(data.error)
+  return data
 }
 async function sync(body){
   if(waiting)return
   const v=++version,requested=current
-  if(body)waiting=true
+  waiting=!!body
   try{
-    const r=await fetch('/api',body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:current,...body})}:{})
-    const data=await r.json()
+    const data=await request('/api',body?{id:current,...body}:null)
     if(v!==version)return
-    if(!r.ok)throw Error(data.error)
-    if(body?.action==='bind'){current=body.id.replace(/^codex:\/\/threads\//i,'').replace(/\/$/,'').toLowerCase();$('modal').close();$('bind').reset()}
-    if(body?.action==='start'&&current===requested)$('task').value=''
     if(body||$('error').dataset.offline)show('error',false)
-    all=data;render()
+    const raw=JSON.stringify(data)
+    if(!body&&previousData===raw)return
+    all=data;previousData=raw
+    if(body?.action==='bind'){
+      $('modal').close();$('bind').reset();return select(body.id.replace(/^codex:\/\/threads\//i,'').replace(/\/$/,'').toLowerCase())
+    }
+    if(body?.action==='remove')return select('')
+    if(body?.task&&current===requested){
+      if($('task').value===body.task){$('task').value='';editTurn=''}
+      text('receipt',body.action==='steer'?'Codex 已接收补充，是否采纳请看后续结果。':'')
+    }
+    render()
   }catch(e){
     if($('modal').open)text('problem',e.message)
     else{show('error',true);$('error').dataset.offline=body?'':'1';text('error',body?e.message:'本地服务未连接，当前信息可能过期。')}
   }finally{if(body)waiting=false}
 }
+$('long').onclick=()=>{mode='start';render()}
+$('once').onclick=()=>{mode='message';render()}
+$('sort').onsubmit=async e=>{
+  e.preventDefault();$('prioritize').disabled=true;text('hint','Codex 正在分析近期摘要…')
+  try{
+    const {text:plan}=await request('/brief',{direction:$('direction').value})
+    copy($('plan'),plan);text('hint','建议生成于 '+when(Date.now())+' · 不会自动执行或刷新')
+  }catch(e){text('hint',e.message);text('plan','')}
+  finally{$('prioritize').disabled=false}
+}
+let offset=0,searchId=0
+async function lookup(start=0){
+  const seq=++searchId
+  const params=new URLSearchParams({offset:start,q:$('query').value.trim(),id:$('scope').value})
+  try{
+    const {hits,total,missing}=await request('/history?'+params)
+    if(seq!==searchId)return
+    offset=start
+    text('total','共 '+total+' 条'+(total?' · 当前 '+(offset+1)+'–'+(offset+hits.length):'')+(missing.length?' · 未读到 '+missing.join('、'):''))
+    $('hits').replaceChildren(...hits.map(h=>{
+      const el=make('article'),head=make('div','','row'),b=make('button',h.name+' · '+h.kind+'  ›')
+      b.onclick=()=>{$('search').close();select(h.id)}
+      head.append(b,make('small',when(h.time)))
+      const body=make('p','','copy');copy(body,h.text)
+      el.append(head,body,native(h));return el
+    }))
+    show('prev',offset>0);show('next',offset+hits.length<total);$('search').scrollTop=0
+  }catch(e){text('total',e.message)}
+}
+$('find').onclick=()=>{
+  $('scope').replaceChildren(new Option('所有项目',''),...all.map(p=>new Option(p.name,p.id)))
+  $('scope').value=current;$('search').showModal();$('query').focus();lookup()
+}
+$('prev').onclick=()=>lookup(offset-25);$('next').onclick=()=>lookup(offset+25)
+$('scope').onchange=()=>lookup();$('close').onclick=()=>$('search').close()
+$('lookup').onsubmit=e=>{e.preventDefault();lookup()}
 $('connect').onclick=$('add').onclick=()=>{text('problem','');$('modal').showModal()}
 $('cancel').onclick=()=>$('modal').close()
 $('bind').onsubmit=e=>{e.preventDefault();sync({action:'bind',id:$('link').value.trim(),name:$('name').value})}
-$('delegate').onsubmit=e=>{e.preventDefault();sync({action:'start',task:$('task').value,budget:Number($('budget').value)})}
 $('resume').onclick=()=>sync({action:'resume'})
 $('pause').onclick=()=>sync({action:'pause'})
 $('remove').onclick=()=>{if(confirm('仅移除项目连接，保留 Codex 原会话。'))sync({action:'remove'})}
