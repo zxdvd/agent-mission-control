@@ -23,17 +23,21 @@ export function ThreadLink({
   )
 }
 
-export function Copy({ id, value = '' }: { id?: string; value?: string }) {
+export function Copy({ id, value = '', reviews }: { id?: string; value?: string; reviews?: ProjectView['reviews'] }) {
   const text = /^\[PMC-(review|check)-/.test(value)
     ? value.split('\n')[0].replace(/^\[PMC-(review|check)-[a-f0-9]+\] /, '')
     : value
+  function linkLabel(url: string) {
+    const title = reviews?.find(w => w.uri === url)?.title
+    return title && !reviews?.some(w => w.title === title && w.uri !== url) ? title : url
+  }
   const parts = text.split(/(https?:\/\/[^\s<>"'）)\]，。；、]+)/g)
   return (
     <div class="copy" id={id}>
       {parts.map((part, i) =>
         i % 2 ? (
-          <a key={i} href={part} target="_blank" rel="noreferrer">
-            {part}
+          <a key={i} href={part} target="_blank" rel="noreferrer" title={part}>
+            {linkLabel(part)}
           </a>
         ) : (
           part
@@ -44,7 +48,7 @@ export function Copy({ id, value = '' }: { id?: string; value?: string }) {
 }
 
 // 原文仅在展开时读取。按项目和回合查找，不能误用后续回复。
-export function Original({ id, turn }: { id: string; turn: string }) {
+export function Original({ id, turn, label = '查看本轮原文' }: { id: string; turn: string; label?: string }) {
   const [source, setSource] = useState<{ text: string; label: string }>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -65,7 +69,7 @@ export function Original({ id, turn }: { id: string; turn: string }) {
   }
   return (
     <details class="original" onToggle={event => { if (event.currentTarget.open) void load() }}>
-      <summary>查看本轮原文</summary>
+      <summary>{label}</summary>
       <small>{source?.label || error || '读取中…'}</small>
       {source && <Copy value={source.text} />}
     </details>
@@ -73,14 +77,13 @@ export function Original({ id, turn }: { id: string; turn: string }) {
 }
 
 export function RecentDeliveries({
-  id,
-  last,
+  project,
   omitCurrent = false
 }: {
-  id: string
-  last: ProjectView['last']
+  project: ProjectView
   omitCurrent?: boolean
 }) {
+  const { id, last, reviews } = project
   if (!last?.delivery) return null
   const entries = omitCurrent && last.delivery.turn === last.turn
     ? last.earlierDeliveries
@@ -93,7 +96,7 @@ export function RecentDeliveries({
         <div class="delivery" key={entry.turn}>
           <div>
             {entry.items.map((text, i) => (
-              <Copy key={i} value={text} />
+              <Copy key={i} value={text} reviews={reviews} />
             ))}
           </div>
           <small>

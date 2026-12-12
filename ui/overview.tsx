@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks'
 import type { ProjectView } from '../web.ts'
 import { ReviewActions } from './ledger'
 import { describe, statusName } from './model'
-import { Copy, ThreadLink, when, RecentDeliveries } from './shared'
+import { Copy, ThreadLink, when, RecentDeliveries, Original } from './shared'
 
 type Select = (id: string) => void
 
@@ -68,7 +68,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       </div>
       {decisions.map((d) => (
         <div key={d.topic} class="decision">
-          <Copy value={d.topic + ' · ' + d.reason} />
+          <Copy value={d.topic + ' · ' + d.reason} reviews={p.reviews} />
         </div>
       ))}
       {recoveryIssue && <p class="decision">{recoveryNote}</p>}
@@ -76,7 +76,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       {kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
         <small>未记录这项等待的唤醒条件</small>
       )}
-      <RecentDeliveries id={p.id} last={last} />
+      <RecentDeliveries project={p} />
       {last?.next && (
         <div class="next">
           <Copy value={'下一步 · ' + last.next} />
@@ -84,8 +84,9 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       )}
       {waiting.map((w) => (
         <div key={w.topic} class="waiting">
-          <Copy value={(w.sent ? '复查 · ' : '等待外部 · ') + w.topic + ' · ' + w.reason} />
+          <Copy value={(w.sent ? '复查 · ' : '等待外部 · ') + w.topic + ' · ' + w.reason} reviews={p.reviews} />
           <small>{w.source}</small>
+          {w.checked && <Original key={w.checked.turn} id={p.id} turn={w.checked.turn} label="查看复查原文" />}
         </div>
       ))}
       {scheduled

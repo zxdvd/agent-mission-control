@@ -492,6 +492,14 @@ nav button:focus-visible {
   }
 }
 
+.context {
+  margin: 12px 0;
+}
+.context summary {
+  cursor: pointer;
+  color: var(--green);
+  font-size: 14px;
+}
 .turns {
   margin-top: 12px;
   font-size: 14px;
@@ -687,6 +695,7 @@ nav button:focus-visible {
   cursor: pointer;
   color: var(--green);
 }
+#cards .decision .copy,
 #cards .original .copy {
   display: block;
   overflow: auto;

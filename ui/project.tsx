@@ -155,7 +155,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
                     )}
                 </div>
               </div>
-              <Copy value={d.reason} />
+              <Copy value={d.reason} reviews={p.reviews} />
               <Original key={d.turn} id={id} turn={d.turn} />
             </div>
           ))}
@@ -178,12 +178,12 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
                   )}
                 </div>
               </div>
-              <Copy value={w.reason} />
+              <Copy value={w.reason} reviews={p.reviews} />
               <small>{w.sent && when(w.at) + ' · '}{w.source}</small>
               {w.checked && (
                 <div class="meta">
-                  {!w.sent && <Copy value={'原复查 · ' + w.checked.reason} />}
-                  <Original key={w.checked.turn} id={id} turn={w.checked.turn} />
+                  {!w.sent && <Copy value={'原复查 · ' + w.checked.reason} reviews={p.reviews} />}
+                  <Original key={w.checked.turn} id={id} turn={w.checked.turn} label="查看复查原文" />
                 </div>
               )}
             </div>
@@ -216,18 +216,6 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
       )}
       {kind === 'budgetLimited' && <Handoff key={last?.turn} project={p} run={run} />}
       <article class="timeline">
-        {last?.objective && last.objective !== request && (
-          <div>
-            <h2>原目标</h2>
-            <Copy value={last.objective} />
-          </div>
-        )}
-        {request && (
-          <div id="assignment">
-            <h2>这次交代</h2>
-            <Copy id="request" value={request} />
-          </div>
-        )}
         {last?.progress && (
           <div id="update">
             <div class="row">
@@ -237,7 +225,6 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <Copy id="progress" value={last.progress} />
           </div>
         )}
-        <RecentDeliveries id={p.id} last={last} omitCurrent />
         <div id="result">
           <div class="row">
             <h2 id="heading">{p.error ? '未能推进' : last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>
@@ -245,6 +232,14 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
           </div>
           <Copy id="output" value={result || '尚无已完成的回复。'} />
         </div>
+        <RecentDeliveries project={p} omitCurrent />
+        {(last?.objective || request) && (
+          <details class="context" key={last?.turn} open={!last?.result}>
+            <summary>{last?.objective && request && last.objective !== request ? '原目标与这次交代' : '这次交代'}</summary>
+            {last?.objective && last.objective !== request && <Copy value={last.objective} />}
+            {request && <Copy id="request" value={request} />}
+          </details>
+        )}
         {last && (
           <div class="meta" id="summary">
             {last.summary}
