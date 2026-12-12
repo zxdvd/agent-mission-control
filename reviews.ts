@@ -11,6 +11,7 @@ const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
 export type Watch = Review & Delivery & {
   seen: string[]
+  queuedHash?: string
   since?: string
   warning?: string
   followCI?: boolean
@@ -74,7 +75,11 @@ export function reconcile(p:Project, session:Session) {
       const request=recoveryRequest({turn:reply.turn,result:reply.text}, 'at' in row?'到期复查':'评审动态')
       if (request) p.recovery=request
     }
+    // 分页可能没有触发来源。只为本机已入队且全文吻合的合入委托核实这一次预约。
+    const matched=!input.trigger && 'queuedHash' in row && row.queuedHash===digest(input.text) &&
+      !!row.queuedFrom && input.turn!==row.queuedFrom
     if (reply || !running) {
+      if ('queuedHash' in row) delete row.queuedHash
       delete row.marker
       delete row.queuedFrom
       delete row.blockedGoal
@@ -84,7 +89,10 @@ export function reconcile(p:Project, session:Session) {
       const merges=replies.get(reply.turn) || []
       if ('receipt' in row && row.receipt) {
         row.receipt.turn=reply.turn
-        if (input.trigger==='queue' && row.receipt.merged && row.afterMerge) merges.push(row.uri)
+        if (row.receipt.merged && row.afterMerge) {
+          if (input.trigger==='queue' || matched) merges.push(row.uri)
+          else if (reply.text.includes('【复查】')) row.status='原会话已回复，无法核对投递来源，复查未登记'
+        }
       }
       replies.set(reply.turn,merges)
     }
@@ -219,7 +227,11 @@ ${JSON.stringify(changes).slice(0,16000)}`
   }
   save()
   const delivery=await send(project,session,message,read,()=>!busy()&&batch.every(({w})=>project.reviews?.includes(w)),resume)
-  for (const {w} of batch) if (w.marker===marker && !w.received) Object.assign(w,delivery)
+  for (const {w} of batch) if (w.marker===marker) {
+    if (!w.received) Object.assign(w,delivery)
+    if (w.receipt?.merged && delivery.delivery==='queued' && !process.env.PMC_CODEX_REMOTE)
+      w.queuedHash=digest(message.trim())
+  }
   save()
 }
 

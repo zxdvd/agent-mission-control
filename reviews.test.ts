@@ -227,7 +227,8 @@ test('核实合入后，原负责人可就已交代的评审约一次验收，�
   await check()
   const message=readFileSync(sent,'utf8')
   assert.match(message,/测试环境验收/)
-  p=JSON.parse(JSON.stringify(p))
+  const dispatched=JSON.stringify(p)
+  p=JSON.parse(dispatched)
   turn('merged',message,[
     '【等待外部】交付｜核对目标版本 '+uri,
     '【复查】2024-02-01T00:20:00Z 交付｜部署窗口核实前后端 '+uri,
@@ -236,6 +237,31 @@ test('核实合入后，原负责人可就已交代的评审约一次验收，�
     '【复查】2024-02-01T00:20:00Z 别处｜另一条评审 '+uri+'0'
   ].join('\n'))
   await check()
+  // 同一笔合入回执走分页读取，保留消息和回合，缺少触发来源。模拟收到回执前重启。
+  const paged=await read()
+  const replay=(text:string,trigger='',confirmed=true)=>{
+    const project:Project=JSON.parse(dispatched)
+    const review=project.reviews![0]
+    review.blockedGoal=project.managedGoal='same-goal'
+    if (!confirmed) delete review.queuedHash
+    const snapshot=structuredClone(paged)
+    for (const item of snapshot.history) {
+      item.trigger=trigger
+      if (item.kind==='委托' && item.turn==='merged') item.text=text
+      if (item.kind==='回复' && item.turn==='merged') item.text+='\n【恢复目标】已合入｜继续处理'
+    }
+    reconcile(project,snapshot)
+    assert.equal(project.recovery,undefined)
+    return {at:project.followups?.find(f=>f.topic==='交付')?.at,status:review.status}
+  }
+  const exact=message.trim()
+  assert.equal(replay(exact).at, Date.parse('2024-02-01T00:20:00Z'))
+  assert.equal(replay(exact.split(' ')[0]+' 手动引用').at, undefined)
+  assert.equal(replay(exact+' 修改后的内容').at, undefined)
+  assert.equal(replay(exact,'exec').at, undefined)
+  const unknown=replay(exact,'',false)
+  assert.equal(unknown.at,undefined)
+  assert.match(unknown.status,/复查未登记/)
   const due=p.followups?.find(f=>f.topic==='交付')
   assert.ok(due?.marker, '已确认的合入回执应能安排这次核验')
   assert.equal(p.followups?.length,2)
