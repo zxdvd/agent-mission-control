@@ -33,7 +33,12 @@ async function request<T>(path: string, body?: object): Promise<T> {
   return data
 }
 
+export type ReviewInbox = Awaited<ReturnType<typeof import('../review-source.ts').reviewInbox>>
+export type LedgerPage = Awaited<ReturnType<typeof import('../ledger.ts').lookup>>
+
 export const api = {
+  inbox: () => request<ReviewInbox>('/reviews?inbox'),
+  ledger: (q: string, cursor: string) => request<LedgerPage>('/ledger?' + new URLSearchParams({ q, cursor })),
   queue: (id: string) => request<{ busy: boolean; empty?: boolean }>('/api?queue=' + encodeURIComponent(id)),
   history: (params: URLSearchParams) => request<HistoryPage>('/history?' + params),
   reviews: () => request<ReviewOption[]>('/reviews')

@@ -618,3 +618,52 @@ nav button:focus-visible {
     max-width: 100%;
   }
 }
+
+#review-actions {
+  padding: 16px 20px 10px;
+  text-align: left;
+}
+.action-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px 20px;
+}
+.action-group {
+  max-height: 14rem;
+  overflow-y: auto;
+}
+.action-group h2 span {
+  font-size: 13px;
+  color: var(--green);
+}
+#review-actions > .row {
+  border-top: 1px solid var(--edge);
+  margin-top: 10px;
+  padding-top: 6px;
+}
+#review-actions button {
+  color: var(--green);
+  padding: 3px 0;
+  flex-shrink: 0;
+}
+.ledger-item {
+  padding: 7px 0;
+  overflow-wrap: anywhere;
+}
+.ledger-item + .ledger-item {
+  border-top: 1px solid var(--edge);
+}
+.ledger-item a,
+.ledger-item small {
+  display: block;
+  white-space: normal;
+  padding: 0;
+}
+#ledger-results {
+  margin: 14px 0;
+  padding: 10px 14px;
+  background: #f2f7f4;
+  max-height: 32vh;
+  overflow-y: auto;
+  border-radius: 10px;
+}

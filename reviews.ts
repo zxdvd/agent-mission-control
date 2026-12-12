@@ -9,7 +9,7 @@ import type { latest } from './pmc.ts'
 
 const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
-export type Watch = Review & Delivery & { seen:string[], followCI?:boolean, afterMerge?:string, checked?:string }
+export type Watch = Review & Delivery & { seen:string[], since?:string, warning?:string, followCI?:boolean, afterMerge?:string, checked?:string }
 export type Project = {
   id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint, followups?:FollowUp[],
   observedReply?:string, dismissedTurn?:string, managedGoal?:string, recovery?:Recovery,
@@ -25,8 +25,8 @@ function describe(notes:Feedback[]){
   return [ci&&'CI 失败',count&&count+' 条新评论'].filter(Boolean).join('、')
 }
 export async function watch(id:string,afterMerge?:string,followCI=false):Promise<Watch>{
-  const {title,uri,notes}=await detail(id,undefined,followCI)
-  return {id,followCI,afterMerge:afterMerge?.trim(),title,uri,seen:notes.map(identity),status:followCI?'等待新评论或 CI 失败':'等待新评论',checked:new Date().toISOString()}
+  const {title,uri,notes,observed,warning}=await detail(id,{followCI},true)
+  return {id,followCI,since:observed,warning,afterMerge:afterMerge?.trim(),title,uri,seen:notes.map(identity),status:followCI?'等待新评论或 CI 失败':'等待新评论',checked:new Date().toISOString()}
 }
 
 async function enqueue(id:string, message:string) {
@@ -128,16 +128,17 @@ type Busy = ()=>boolean | string
 
 // 每个项目同一批只排一条。保存去重标记后再调用 CLI，异常退出不盲重发。
 export async function checkReviews(project:Project, read:Read, busy:Busy, save:()=>void, resume?:(session:Session)=>void) {
-  const batch:{w:Watch, notes:Feedback[], revision?:string}[]=[]
+  const batch:{w:Watch, notes:Feedback[], revision?:string, base_revision?:string, patchset?:number}[]=[]
   for (const w of project.reviews||[]) {
     if (w.marker) continue
     try {
-      const {revision,notes}=await detail(w.id,w.afterMerge,w.followCI)
+      const {revision,base_revision,patchset,notes,warning}=await detail(w.id,w)
+      w.warning=warning
       w.checked=new Date().toISOString()
       const fresh=notes.filter(n=>!w.seen.includes(identity(n)))
-      if (fresh.length) batch.push({w,notes:fresh,revision})
+      if (fresh.length) batch.push({w,notes:fresh,revision,base_revision,patchset})
       else if (!w.received && w.delivery!=='retired') w.status=w.followCI?'等待新评论或 CI 失败':'等待新评论'
-    } catch(e) { delete w.received; w.status=(e as Error).message }
+    } catch(e) { delete w.received; delete w.warning; w.status=(e as Error).message }
   }
   if (!batch.length && !project.reviews?.some(w=>w.marker)) return
   const session=await read(!!batch.length)
@@ -150,8 +151,8 @@ export async function checkReviews(project:Project, read:Read, busy:Busy, save:(
   }
   const marker='[PMC-review-'+digest(JSON.stringify(batch.map(b=>[b.w.id,b.notes.map(identity)]))).slice(0,16)+']'
   const sources=batch.map(({w,notes})=>w.id+' '+describe(notes)+(notes[0].kind==='merged'?'，用户交代「'+w.afterMerge+'」':'')).join('、')
-  const changes=batch.map(({w,notes,revision})=>({
-    id:w.id,uri:w.uri,revision,新增:notes.length,
+  const changes=batch.map(({w,notes,revision,base_revision,patchset})=>({
+    id:w.id,uri:w.uri,revision,base_revision,patchset,提示:w.warning,新增:notes.length,
     摘录:notes.slice(0,5).map(({key,body,url,path,line,patchset})=>({key,url,path,line,patchset,body:body.slice(0,600)}))
   }))
   const message=`${marker} 有新的评审动态，跟进 ${sources}。

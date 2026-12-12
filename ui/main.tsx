@@ -3,6 +3,7 @@ import { useState, useEffect } from 'preact/hooks'
 import { useProjects, type Run } from './client'
 import { Modal } from './shared'
 import { describe } from './model'
+import { ReviewActions } from './ledger'
 import { Overview } from './overview'
 import { Project } from './project'
 import { History } from './history'
@@ -118,10 +119,11 @@ function App() {
               <button class="primary" id="connect" onClick={() => setDialog('connect')}>
                 连接第一个项目
               </button>
+              <ReviewActions projects={projects} select={select} />
             </div>
           )}
           <div hidden={!!project || !projects.length}>
-            <Overview projects={projects} select={select} review={() => setDialog('deliveries')} />
+            <Overview active={!project && !!projects.length} projects={projects} select={select} review={() => setDialog('deliveries')} />
           </div>
           {project && (
             <Project

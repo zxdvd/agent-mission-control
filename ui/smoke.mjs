@@ -18,10 +18,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium } from 'playwright-core'
 
-test('普通会话从连接到反馈，无仓库、评审服务或模型调用', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'pmc-browser-'))
-  mkdirSync(join(root, 'sessions'))
-  const browser = await chromium.launch({
+function openBrowser() {
+  return chromium.launch({
     executablePath:
       process.env.CHROME_BIN ||
       [
@@ -30,6 +28,12 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
         '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
       ].find(existsSync)
   })
+}
+
+test('普通会话从连接到反馈，无仓库、评审服务或模型调用', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-browser-'))
+  mkdirSync(join(root, 'sessions'))
+  const browser = await openBrowser()
   writeFileSync(join(root, 'instructions.md'), '仅使用已有日历。')
   const launch = () =>
     spawn(process.execPath, ['web.ts'], {
@@ -81,7 +85,7 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
   const waiting = await bind('读书会', '【等待外部】等场地回复。')
   assert.equal(await page.inputValue('#task'), '')
   await page.click('nav button:text("工作台")')
-  assert.match(await page.innerText('#counts'), /需要你\s*1/)
+  assert.match(await page.innerText('#counts'), /待你回应\s*1/)
   await page.click('#find')
   await page.fill('#query', '钥匙')
   await page.press('#query', 'Enter')
@@ -161,9 +165,9 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.match(await page.innerText('.turns'), /等场地回复/)
   await page.setViewportSize({ width: 375, height: 812 })
   await page.click('nav button:text("工作台")')
-  assert.match(await page.innerText('#counts'), /需要你\s*1/)
+  assert.match(await page.innerText('#counts'), /待你回应\s*1/)
   assert.match(await page.innerText('#cards .decision'), /确认货车规格/)
-  await page.click('#counts button:text("需要你")')
+  await page.click('#counts button:text("待你回应")')
   assert.equal(await page.locator('#cards article').count(), 1)
   assert.equal(await page.getAttribute('#cards .outcome a', 'href'), 'https://example.org/boxes')
   await page.click('#counts button:text("全部")')
@@ -199,7 +203,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.reload()
   await page.locator('#title').waitFor()
   await page.click('nav button:text("工作台")')
-  assert.match(await page.innerText('#counts'), /需要你\s*0/)
+  assert.match(await page.innerText('#counts'), /待你回应\s*0/)
   assert.match(await page.innerText('#cards .waiting'), /等物业确认/)
   assert.doesNotMatch(await page.innerText('#cards'), /门禁|确认货车规格/)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
@@ -404,4 +408,66 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
   }
   assert.equal(reads, 3)
   assert.deepEqual(calls, [['thread/resume', 0]])
+})
+
+test('只读 V3 评审和历史，来源未知不显示零，查询不连接项目或派工', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-ledger-'))
+  const browser = await openBrowser()
+  const fixture = join(root, 'fixture')
+  const row = (id) => ({
+    id, kind: 'gitlab_mr', title: '修订稿 ' + id, uri: 'https://example.org/' + id,
+    delivery: { verification: 'historical' }, snapshot: { revision: 'abcdef1234' }
+  })
+  const empty = { items: [], coverage: { state: 'confirmed', confirmed_zero: true } }
+  const data = {
+    review: { items: [row('first')], next_cursor: 'more', coverage: { state: 'partial' } },
+    more: { items: [row('second')], coverage: { state: 'partial' } },
+    ready: { ...empty, coverage: { state: 'confirmed', confirmed_zero: false } },
+    config: { server: 'http://127.0.0.1:8080' },
+    search: { items: [{ kind: 'work', id: 'W_1', title: '展览手册' }], next_cursor: 'next' },
+    next: { items: [{ kind: 'update', id: 'U_2', status: 'decision', title: '保留纸质版' }] }
+  }
+  writeFileSync(fixture, JSON.stringify(data))
+  writeFileSync(join(root, 'pmc'), '#!' + process.execPath + `
+const fs=process.getBuiltinModule('node:fs'), args=process.argv.slice(2), root=process.env.PMC_DIR
+const get=(name)=>args[args.indexOf(name)+1]
+const key=args.includes('--cursor')?get('--cursor'):args[0]==='delivery'?
+  get('--audience')==='review' && get('--view')==='open'?'review':get('--view'):args[0]
+const result=JSON.parse(fs.readFileSync(root+'/fixture','utf8'))[key]
+if(!result) process.exit(1)
+console.log(JSON.stringify(result))`, { mode: 0o700 })
+  writeFileSync(join(root, 'codex'), '#!' + process.execPath +
+    '\nprocess.getBuiltinModule("node:fs").writeFileSync(process.env.PMC_DIR+"/called","")', { mode: 0o700 })
+  const server = spawn(process.execPath, ['web.ts'], {
+    env: { PMC_DIR: root, CODEX_HOME: root, PATH: root, PORT: '0' }
+  })
+  t.after(async () => {
+    server.kill()
+    await browser.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const [line] = await once(server.stdout, 'data')
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+  page.setDefaultTimeout(6000)
+  await page.goto(line.toString().trim().split(' ').at(-1))
+  const inbox = page.locator('#review-actions')
+  assert.match(await inbox.innerText(), /待我评审\s*已知 2/)
+  assert.match(await inbox.innerText(), /可合入\s*待核实/)
+  assert.match(await inbox.innerText(), /旧评审仅供参考/)
+  assert.equal(await inbox.locator('a').last().getAttribute('href'), 'https://example.org/second')
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  writeFileSync(fixture, JSON.stringify({ ...data, ready: empty, review: null }))
+  await inbox.getByText('刷新评审').click()
+  await inbox.getByText('读取失败').waitFor()
+  assert.match(await inbox.innerText(), /可合入\s*0/)
+  await page.click('#find')
+  await page.fill('#query', '纸质版')
+  await page.press('#query', 'Enter')
+  await page.getByText('更多台账记录').click()
+  const results = page.locator('#ledger-results')
+  await results.getByText('决定').waitFor()
+  assert.match(await results.innerText(), /展览手册/)
+  assert.equal(await results.locator('a').last().getAttribute('href'), 'http://127.0.0.1:8080/#overview/update/U_2')
+  assert.equal(existsSync(join(root, 'projects.json')), false)
+  assert.equal(existsSync(join(root, 'called')), false)
 })

@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks'
 import type { ProjectView } from '../web.ts'
+import { ReviewActions } from './ledger'
 import { describe, statusName } from './model'
 import { Copy, ThreadLink, when, RecentDeliveries } from './shared'
 
@@ -100,7 +101,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       )}
       {!!p.reviews?.length && (
         <small>
-          跟进 {p.reviews.length} 个评审 · {[...new Set(p.reviews.map((w) => w.status))].join('、')}
+          跟进 {p.reviews.length} 个评审 · {[...new Set(p.reviews.flatMap((w) => [w.status, w.warning].filter(Boolean)))].join('、')}
         </small>
       )}
       <div class="row">
@@ -113,10 +114,12 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
 
 export function Overview({
   projects,
+  active,
   select,
   review
 }: {
   projects: ProjectView[]
+  active: boolean
   select: Select
   review: () => void
 }) {
@@ -125,7 +128,7 @@ export function Overview({
   rows.sort((a, b) => Number(b.attention) - Number(a.attention))
   const groups: Record<string, typeof rows> = {
     全部: rows,
-    需要你: rows.filter((r) => r.attention),
+    待你回应: rows.filter((r) => r.attention),
     等待外部: rows.filter((r) => r.waiting.length || r.kind === 'waiting'),
     待查看: rows.filter((r) => ['unmarked', 'external', 'missing', 'error'].includes(r.kind))
   }
@@ -137,6 +140,7 @@ export function Overview({
           交付回顾 ↗
         </button>
       </div>
+      {active && <ReviewActions projects={projects} select={select} />}
       <div id="counts" class="row tabs">
         {Object.entries(groups).map(([name, items]) => (
           <button key={name} aria-pressed={name === filter} onClick={() => setFilter(name)}>

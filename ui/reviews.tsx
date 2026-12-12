@@ -49,7 +49,7 @@ function ReviewPicker({ project, projects, run, close }: Props & { close: () => 
       >
         <div id="options">
           {!choices && !error && '正在读取评审…'}
-          {choices?.length === 0 && '当前没有可添加的开放评审。'}
+          {choices?.length === 0 && '当前列表未返回可添加的开放评审，请核对台账同步范围。'}
           {choices?.map((r) => (
             <label key={r.id}>
               <input name="review" type="checkbox" value={r.id} />
@@ -106,6 +106,7 @@ export function Reviews(props: Props) {
               <a href={/^https?:\/\//i.test(w.uri) ? w.uri : undefined} target="_blank" rel="noreferrer">
                 {w.title || w.uri}
               </a>
+              {w.warning && <small>{w.warning}</small>}
               {w.followCI && <small>跟进评论和 CI 失败</small>}
               {w.afterMerge && <small>合入后 · {w.afterMerge}</small>}
               <small>

@@ -1,4 +1,5 @@
-import { choices, reviewAvailable, reviewPrompt } from './review-source.ts'
+import { ledgerAvailable as reviewAvailable, lookup } from './ledger.ts'
+import { choices, reviewInbox, reviewPrompt } from './review-source.ts'
 import { checks } from './followups.ts'
 import { lastReply, checkDue, checkReviews, pending, reconcile, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
@@ -73,7 +74,7 @@ const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||sta
 async function list() {
   observeChanges()
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,followCI,afterMerge,marker,delivery}))})
+    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
@@ -414,7 +415,7 @@ const server = createServer(async (req,res) => {
   const url = new URL(req.url!, 'http://' + host)
   const page = assets.get(url.pathname)
   if (page) return res.writeHead(200,{'Content-Type':page.type}).end(page.body)
-  if (!['/api','/history','/reviews'].includes(url.pathname)) return res.writeHead(404).end()
+  if (!['/api','/history','/reviews','/ledger'].includes(url.pathname)) return res.writeHead(404).end()
   res.setHeader('Content-Type','application/json')
   try {
     if (url.pathname==='/api' && url.searchParams.has('queue')) {
@@ -425,7 +426,8 @@ const server = createServer(async (req,res) => {
       const busy=session.busy || runs.get(id)?.running
       return res.end(JSON.stringify({busy:!!busy,empty}))
     }
-    if (url.pathname === '/reviews') return res.end(JSON.stringify(await choices()))
+    if (url.pathname === '/ledger') return res.end(JSON.stringify(await lookup(url.searchParams.get('q') || '', url.searchParams.get('cursor') || '')))
+    if (url.pathname === '/reviews') return res.end(JSON.stringify(url.searchParams.has('inbox') ? await reviewInbox() : await choices()))
     if (url.pathname === '/history') return res.end(JSON.stringify(await search(url.searchParams)))
     if (req.method === 'POST' && req.headers['content-type'] === 'application/json') {
       let raw = ''

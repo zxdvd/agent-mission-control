@@ -18,7 +18,7 @@ const names = {
   approval: '需要确认',
   action: '需要你',
   waiting: '等待外部',
-  done: '无需你',
+  done: '本轮无需回应',
   unmarked: '待查看',
   unknown: '状态未知'
 }
@@ -51,6 +51,7 @@ function wakeSource(p: ProjectView, reason: string) {
   const urls = reason.match(/https?:\/\/[^\s<>"'）)\]，。；、]+/g) || []
   const watch = p.reviews?.find((w) => urls.some((url) => url === w.uri))
   if (!watch) return '尚无自动唤醒安排'
+  if (watch.warning) return watch.warning
   const events = ['新评论', watch.followCI && 'CI 失败', watch.afterMerge && '合入']
   return '该评审仅跟进' + events.filter(Boolean).join('、')
 }

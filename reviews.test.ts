@@ -147,3 +147,50 @@ test('只跟进已选评审的当前提交失败，等候中恢复则跳过，�
   await check()
   assert.match(sent().slice(first.length),/jobs\/3/)
 })
+
+test('V3 部分同步时只唤醒当前版本的新意见，保留可信回执和独立 CI 失败',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'review-scope-'))
+  const path=process.env.PATH
+  t.after(()=>{ process.env.PATH=path;rmSync(dir,{recursive:true,force:true}) })
+  process.env.PATH=dir+':'+path
+  const sent=join(dir,'sent')
+  writeFileSync(sent,'')
+  writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/$3"\n',{mode:0o700})
+  writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$@" >> "'+sent+'"\n',{mode:0o700})
+  let observed='2026-10-02T11:00:00Z'
+  const save=(id:string,snapshot:object)=>writeFileSync(join(dir,id),JSON.stringify({
+    id,title:id,uri:'https://example.org/'+id,kind:id==='cr'?'gerrit_change':'gitlab_mr',
+    observed_at:observed,delivery:{freshness:'fresh',merge:'open'},
+    snapshot:{revision:'a',...snapshot}
+  }))
+  const note=(body:string,extra={})=>({key:'gerrit:comment:'+body,body,kind:'comment',actor:'peer',
+    patchset:4,observed_comment_at:'2026-10-02T10:30:00Z',...extra})
+  const cr={patchset:4,feedback_coverage:'partial'}
+  save('cr',{...cr,feedback:[note('已在基线',{last_known:true})]})
+  save('mr',{feedback:[]})
+  const project:Project={id:'original',name:'评审',reviews:[await watch('cr'),await watch('mr',undefined,true)]}
+  const s=await readSession(sent)()
+  s.phase='completed'
+  const check=()=>checkReviews(project,async()=>s,()=>false,()=>{})
+  const calls=()=>readFileSync(sent,'utf8')
+  observed='2026-10-02T11:05:00Z'
+  const recent={observed_comment_at:'2026-10-02T11:01:00Z'}
+  const history=[note('旧版',{...recent,patchset:3}),note('旧快照',{...recent,last_known:true}),
+    note('已在基线',recent),note('补录'),note('无时间',{observed_comment_at:undefined}),
+    note('无作者',{...recent,actor:''}),note('无标识',{...recent,key:'gerrit:comment:'}),
+    note('未来时间',{observed_comment_at:'2026-10-02T12:00:00Z'})]
+  const prior={kind:'comment',key:'gitlab:note:1',body:'换版前行评',position:{head_sha:'old'}}
+  save('cr',{...cr,feedback:history})
+  save('mr',{feedback:[prior]})
+  await check()
+  assert.equal(calls(),'')
+  assert.match(project.reviews![0].warning||'',/部分/)
+  save('cr',{...cr,feedback:[...history,note('当前行评',recent)]})
+  save('mr',{discussion_coverage:'authentication_required',feedback:[{...prior,body:'旧讨论缓存',position:null}],
+    ci:{status:'failed',revision:'a'}})
+  await check()
+  assert.match(calls(),/当前行评/)
+  assert.match(calls(),/mr CI 失败/)
+  assert.doesNotMatch(calls(),/换版前行评|旧快照|旧版|补录|旧讨论缓存|已在基线|无时间|无作者|无标识|未来时间/)
+  assert.equal(calls().split('queue --thread original').length,2)
+})
