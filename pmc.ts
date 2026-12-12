@@ -151,7 +151,19 @@ export function handoffKind(result:string):'action'|'waiting'|'done'|'unmarked' 
 
 const phases = { unknown:'', running:'未完成', aborted:'已中断', completed:'本轮已结束' }
 
+// 会话重放时保留最近几轮的启动依据，不能把多轮执行直接算成自主交付。
+type TurnRecord = {
+  turn: string
+  trigger: string
+  started: string
+  phase: keyof typeof phases
+  feedback: boolean
+  excerpt: string
+}
+
 function sessionView() {
+  const recent: TurnRecord[] = []
+  let current: TurnRecord | undefined
   let phase:keyof typeof phases='unknown'
   const history: {kind:string, text:string, time:string, turn:string, trigger:string}[] = []
   let request = '', objective = '', updated = '', previousTime = ''
@@ -181,10 +193,14 @@ function sessionView() {
       provider = p.model_provider
     }
     if (type === 'event_msg' && p.type === 'task_started') {
+      if (turn && turn === p.turn_id) return
       turn = p.turn_id
       if (result) { previous = result; previousTime = time }
       updated = time = timestamp
       trigger = p.turn_attribution?.turn_trigger ?? ''
+      current = {turn, trigger, started:timestamp, phase:'running', feedback:false, excerpt:''}
+      recent.unshift(current)
+      if (recent.length > 5) recent.pop()
       request = trigger === 'goal' ? objective : ''
       progress = progressTime = final = ''
       responses.clear()
@@ -201,7 +217,19 @@ function sessionView() {
       const raw = (p.message ?? content(completed ? p.item : p)).trim()
       if (!raw || raw===wrapUp || /^<(environment_context|codex_internal_context|turn_aborted|permissions instructions|skills_instructions|subagent_notification|user_instructions)\b|^# AGENTS\.md instructions/.test(raw)) return
       const text = raw.startsWith('---\nname: pmc-owner') ? raw.split('\n## 本次委托\n').at(-1).trim() : raw
-      if (text && text !== request) { request = text; log('委托', text) }
+      if (text && text !== request) {
+        if (current && phase === 'running') {
+          if (trigger === 'goal') current.feedback = true
+          if (!current.trigger && raw.startsWith('---\nname: pmc-owner') && raw.includes('\n## 本次委托\n'))
+            current.trigger = 'message'
+          if (current.trigger === 'queue' && !request) {
+            if (/^\[PMC-review-[a-f0-9]+\] /.test(raw)) current.trigger = 'review'
+            if (/^\[PMC-check-[a-f0-9]+\] /.test(raw)) current.trigger = 'check'
+          }
+        }
+        request = text
+        log('委托', text)
+      }
     }
     if ((message && p.role === 'assistant') || (completed && p.item?.type === 'AgentMessage')) {
       const item = message ? p : p.item
@@ -227,6 +255,10 @@ function sessionView() {
       const aborted = p.type === 'turn_aborted'
       phase = aborted ? 'aborted' : 'completed'
       result = aborted ? '' : p.last_agent_message || final
+      if (current) {
+        current.phase = phase
+        current.excerpt = result.length > 160 ? result.slice(0,160) + '…' : result
+      }
       if (result) log('回复', result)
       if (p.duration_ms != null) duration = `${p.duration_ms / 1000} 秒`
     }
@@ -237,7 +269,7 @@ function sessionView() {
     const busy = phase === 'running'
     const state = phases[phase]
     const summary = busy ? [model,source,state] : [model, source, state, duration, count, usage || '本轮用量未知']
-    return { turn, result, handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!objective||trigger==='goal',
+    return { turn, result, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }

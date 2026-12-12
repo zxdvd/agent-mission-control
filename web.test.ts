@@ -78,10 +78,10 @@ test('服务重启后只读一次原生目标，收尾展示整轮用量',async 
   add('event_msg',{type:'task_complete',last_agent_message:'本轮结束'})
   appendFileSync(join(root,'projects.json'),JSON.stringify([{id,name:'示例'}]))
   appendFileSync(join(root,'codex'),`#!/usr/bin/env node
-const input=require('node:readline').createInterface({input:process.stdin})
+const input=process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
 input.on('line',s=>{
   const {method,id,params}=JSON.parse(s)
-  require('node:fs').appendFileSync(process.env.PMC_DIR+'/calls',method+'\\n')
+  process.getBuiltinModule('node:fs').appendFileSync(process.env.PMC_DIR+'/calls',method+'\\n')
   if(method==='initialized')return
   const result=method==='initialize'?{}:{goal:{threadId:params.threadId,status:'budgetLimited',tokenBudget:80000,tokensUsed:380400}}
   console.log(JSON.stringify({id,result}))
@@ -119,9 +119,9 @@ test('短交接只在新线程设一次目标，保留原会话和检索入口',
   ].map(e=>JSON.stringify(e)).join('\n')+'\n')
   appendFileSync(join(root,'projects.json'),JSON.stringify([{id,name:'例子'}]))
   appendFileSync(join(root,'codex'),`#!/usr/bin/env node
-const fs=require('node:fs')
+const fs=process.getBuiltinModule('node:fs')
 const next='${next}'
-require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
+process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',s=>{
   const {method,id,params}=JSON.parse(s)
   if(method==='initialized')return
   const reply=result=>console.log(JSON.stringify({id,result}))
@@ -185,8 +185,8 @@ test('已阻塞的原目标只接受新一轮反馈，不覆盖目标，明确�
   ].map(e=>JSON.stringify({type:'event_msg',payload:{turn_id:'first',...e}})).join('\n')+'\n')
   appendFileSync(join(root,'projects.json'),JSON.stringify([{id,name:'复核材料'}]))
   appendFileSync(join(root,'codex'),`#!/usr/bin/env node
-const fs=require('node:fs'),root=process.env.PMC_DIR
-require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
+const fs=process.getBuiltinModule('node:fs'),root=process.env.PMC_DIR
+process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',s=>{
   const {method,id,params}=JSON.parse(s)
   const reply=result=>console.log(JSON.stringify({id,result}))
   if(method==='initialize')return reply({})

@@ -2,7 +2,15 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -73,9 +81,9 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
   writeFileSync(
     join(root, 'codex'),
     `#!${process.execPath}
-const fs=require('node:fs')
+const fs=process.getBuiltinModule('node:fs')
 const root=process.env.PMC_DIR
-require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const {method,id,params}=JSON.parse(line)
   const reply=result=>console.log(JSON.stringify({id,result}))
   if(method==='initialize')return reply({})
@@ -128,6 +136,10 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   await page.locator('#output', { hasText: '已确认场地' }).waitFor()
   assert.equal(JSON.parse(readFileSync(join(root, 'sent'), 'utf8')).threadId, waiting)
   assert.equal(await page.inputValue('#task'), '')
+  await page.reload()
+  await page.locator('.turns summary', { hasText: '目标触发 1 轮' }).click()
+  assert.match(await page.innerText('.turns'), /已确认场地/)
+  assert.match(await page.innerText('.turns'), /等场地回复/)
   await page.setViewportSize({ width: 375, height: 812 })
   await page.click('nav button:text("工作台")')
   assert.match(await page.innerText('#counts'), /0 项明确需要你/)

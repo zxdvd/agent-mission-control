@@ -506,3 +506,20 @@ nav button:focus-visible {
     gap: 5px;
   }
 }
+
+.turns {
+  margin-top: 12px;
+  font-size: 14px;
+}
+.turns > div {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--edge);
+}
+.turns > div:last-child {
+  border: none;
+  padding-bottom: 0;
+}
+.turns p {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}

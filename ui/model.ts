@@ -64,7 +64,12 @@ export function describe(p: ProjectView) {
         goal.used.toLocaleString('zh-CN') +
         (goal.budget ? ' / ' + goal.budget.toLocaleString('zh-CN') : '')
       : ''
-  const details = [label, goalName !== label && goalName, p.state && p.state.rounds + ' 轮', tokens]
+  const details = [
+    label,
+    goalName !== label && goalName,
+    p.state && !p.state.message && p.state.rounds > 0 && '本次托管 ' + p.state.rounds + ' 轮',
+    tokens
+  ]
     .filter(Boolean)
     .join(' · ')
   return { kind, attention, limited, blocked, busy, label, details }

@@ -74,7 +74,7 @@ test('缺标准日志时只读原生分页历史，不能将元数据等同可�
   const {spawnSync}=await import('node:child_process')
   const cli=join(import.meta.dirname,'pmc.ts')
   writeFileSync(join(root,'codex'),`#!/usr/bin/env node
-const lines=require('node:readline').createInterface({input:process.stdin})
+const lines=process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
 lines.on('line',line=>{
   const {method,params,id}=JSON.parse(line)
   if(method==='initialized')return
@@ -99,4 +99,33 @@ lines.on('line',line=>{
   const lost=read('1')
   assert.equal(lost.status,1)
   assert.match(lost.stderr,/缺少原始记录/)
+})
+
+test('最近五轮按日志还原目标、补充、评审和复查，不把缺失来源算成目标触发',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pmc-turns-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=join(dir,'log')
+  const read=readSession(file)
+  const event=(turn_id:string,type:string,fields={})=>appendFileSync(file,
+    JSON.stringify({type:'event_msg',payload:{turn_id,type,...fields}})+'\n')
+  for(const [turn,trigger,text] of [
+    ['0','exec','旧轮'],
+    ['1','goal','<codex_internal_context source="goal">'],
+    ['2','goal','改为核对第二份材料'],
+    ['3','queue','[PMC-review-123ace] 有新的评审动态'],
+    ['4','queue','[PMC-check-bbcc] 到期复查'],
+    ['5','','[PMC-check-bbcc] 手动引用']
+  ]){
+    event(turn,'task_started',{turn_attribution:{turn_trigger:trigger}})
+    event(turn,'user_message',{message:text})
+    event(turn,turn==='5'?'turn_aborted':'task_complete',{last_agent_message:'核对结果 '+turn})
+    await read()
+  }
+  const {recent}=await read()
+  assert.deepEqual(recent,(await readSession(file)()).recent)
+  assert.deepEqual(recent.map(r=>r.trigger),['','check','review','goal','goal'])
+  assert.deepEqual(recent.filter(r=>r.feedback).map(r=>r.turn),['2'])
+  assert.equal(recent[0].phase,'aborted')
+  assert.equal(recent[0].excerpt,'')
+  assert.equal(recent[1].excerpt,'核对结果 4')
 })

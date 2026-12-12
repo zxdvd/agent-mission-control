@@ -13,6 +13,45 @@ interface Props {
   change: (draft: Draft) => void
 }
 
+const sources: Record<string, string> = {
+  goal: '原生目标',
+  review: '评审动态',
+  check: '到期复查',
+  queue: '排队消息',
+  exec: '命令行',
+  message: '单次委托'
+}
+
+function RecentTurns({ rows }: { rows: NonNullable<ProjectView['last']>['recent'] }) {
+  if (rows.length < 2) return null
+  const goals = rows.filter((row) => row.trigger === 'goal').length
+  return (
+    <details class="turns">
+      <summary>
+        最近 {rows.length} 轮{goals > 0 && ' · 目标触发 ' + goals + ' 轮'}
+      </summary>
+      {rows.map((row) => (
+        <div key={row.turn}>
+          <div class="row">
+            <strong>
+              {sources[row.trigger] || '来源未标明'}
+              {row.feedback && ' · 轮内有补充'}
+            </strong>
+            <small>{when(row.started)}</small>
+          </div>
+          <p>
+            {row.phase === 'running'
+              ? '未见结束记录'
+              : row.phase === 'aborted'
+                ? '已中断'
+                : row.excerpt || '未记录回复'}
+          </p>
+        </div>
+      ))}
+    </details>
+  )
+}
+
 export function Project({ project: p, projects, run, draft, change }: Props) {
   const { state, last, id, checkpoint } = p
   const { kind, details } = describe(p)
@@ -97,6 +136,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             {last.summary}
           </div>
         )}
+        {last && <RecentTurns rows={last.recent} />}
       </article>
       <Delegate project={p} run={run} draft={draft} change={change} />
       {checkpoint && (
