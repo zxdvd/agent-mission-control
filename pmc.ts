@@ -62,7 +62,7 @@ export function readSession(file: string) {
 }
 
 function sessionView() {
-  const history: {kind:string, text:string, time:string}[] = []
+  const history: {kind:string, text:string, time:string, turn:string, trigger:string}[] = []
   let request = '', objective = '', updated = '', previousTime = ''
   let cwd = '', provider = '', time = ''
   let turn = '', model = '', state = '', result = '', usage = '', duration = ''
@@ -71,7 +71,7 @@ function sessionView() {
   function consume(line: string) {
     const { type, payload: p, timestamp = '' } = JSON.parse(line)
     const log = (kind: string, text: string) => {
-      if (text) history.push({kind, text, time:timestamp})
+      if (text) history.push({kind, text, time:timestamp, turn, trigger})
     }
     if (type === 'event_msg' && p.type === 'thread_goal_cleared') objective = ''
     if ((type === 'event_msg' && p.type === 'thread_goal_updated') ||

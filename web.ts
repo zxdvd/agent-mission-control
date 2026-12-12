@@ -1,5 +1,6 @@
+import { checkReviews, choices, receipt, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { readSession, sessionFile, threadId } from './pmc.ts'
 import { brief } from './brief.ts'
@@ -8,8 +9,11 @@ import { runGoal } from './goal.ts'
 const dir = process.env.PMC_DIR || join(import.meta.dirname, '.pmc')
 mkdirSync(dir, { recursive: true })
 const file = join(dir, 'projects.json')
-const projects: {id:string, name:string}[] = existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : []
-const save = () => writeFileSync(file, JSON.stringify(projects, null, 2))
+const projects: Project[] = existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : []
+function save(){
+  writeFileSync(file+'.tmp', JSON.stringify(projects,null,2))
+  renameSync(file+'.tmp',file)
+}
 const runs = new Map<string,ReturnType<typeof runGoal>>()
 const cache = new Map<string, ReturnType<typeof readSession>>()
 async function snapshot(id: string) {
@@ -21,13 +25,16 @@ async function snapshot(id: string) {
 
 async function list() {
   return Promise.all(projects.map(async p => {
+    const project = ()=>({id:p.id,name:p.name,reviews:p.reviews?.map(({id,title,uri,status,checked})=>({id,title,uri,status,checked}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
-      const {history, ...last} = await snapshot(p.id)
+      const session = await snapshot(p.id)
+      for(const w of p.reviews||[]) if(w.marker)receipt(w,session)
+      const {history, ...last} = session
       const stale = !state?.running && state?.turnId && state.turnId !== last.turn
-      return {...p, error:undefined, state:stale ? undefined : state, last}
-    } catch (e) { return {...p, state, last:undefined, error:(e as Error).message} }
+      return {...project(), error:undefined, state:stale ? undefined : state, last}
+    } catch (e) { return {...project(), state, last:undefined, error:(e as Error).message} }
   }))
 }
 
@@ -66,6 +73,26 @@ async function plan(direction: string) {
 }
 
 const starting = new Set<string>()
+const checking=new Set<string>()
+async function check(p:Project){
+  if (!p.reviews?.length || checking.has(p.id)) return
+  checking.add(p.id)
+  try {
+    await checkReviews(p,()=>snapshot(p.id),()=>{
+      const run=runs.get(p.id)
+      return !projects.includes(p)||starting.has(p.id)||!!run?.running||run?.info.status==='paused'
+    },save,session=>runs.set(p.id,runGoal(p.id,session,"跟进评审新评论",0,false,"queue")))
+    save()
+  } catch (e) { console.error('评审跟进未完成', (e as Error).message) }
+  finally { checking.delete(p.id) }
+}
+// 只检查已选评审的 V3 本地缓存。没有新反馈时不调用模型。
+function scan(){
+  for (const p of projects) if (p.reviews?.length) void check(p)
+}
+setInterval(scan,60000).unref()
+scan()
+
 async function action(body: any) {
   const id = threadId(body.id)
   if (body.action === 'bind') {
@@ -80,6 +107,23 @@ async function action(body: any) {
   }
   const index = projects.findIndex(p=>p.id===id)
   if (index < 0) throw Error('未绑定这个会话')
+  const project=projects[index]
+  if(body.action==='watch'){
+    const ids=new Set<string>(body.reviews??[body.review])
+    const rows=[]
+    for (const id of ids) rows.push(await watch(id))
+    if(projects.some(p=>p.reviews?.some(w=>ids.has(w.id)))) throw Error('评审已有跟进会话，请重新选择。')
+    project.reviews??=[]
+    project.reviews.push(...rows)
+    save()
+    return
+  }
+  if(body.action==='unwatch'){
+    project.reviews=project.reviews?.filter(w=>w.id!==body.review)
+    save()
+    return
+  }
+  if(body.action==='check') return check(project)
   const run = runs.get(id)
   if (starting.has(id)) throw Error('正在连接原会话')
   if (run?.running) {
@@ -104,8 +148,9 @@ async function action(body: any) {
   starting.add(id)
   try {
     const session = await snapshot(id)
+    if (project.reviews?.some(w=>w.marker)) throw Error('评审消息正在交接，请先核对原会话。')
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
-    runs.set(id, runGoal(id,session,task.trim(),message ? 0 : budget,resume,message))
+    runs.set(id, runGoal(id,session,task.trim(),message ? 0 : budget,resume,message?'message':'goal'))
   } finally { starting.delete(id) }
 }
 
@@ -117,9 +162,10 @@ const server = createServer(async (req,res) => {
     return res.writeHead(403).end()
   if (req.url === '/') return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(page)
   const url = new URL(req.url!, 'http://' + host)
-  if (!['/api','/history','/brief'].includes(url.pathname)) return res.writeHead(404).end()
+  if (!['/api','/history','/brief','/reviews'].includes(url.pathname)) return res.writeHead(404).end()
   res.setHeader('Content-Type','application/json')
   try {
+    if (url.pathname === '/reviews') return res.end(JSON.stringify(await choices()))
     if (url.pathname === '/history') return res.end(JSON.stringify(await search(url.searchParams)))
     if (req.method === 'POST' && req.headers['content-type'] === 'application/json') {
       let raw = ''

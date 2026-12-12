@@ -5,7 +5,8 @@ import { skill, latest } from './pmc.ts'
 
 type Snapshot = Awaited<ReturnType<typeof latest>>
 type Approval = { id: string | number, text: string }
-export function runGoal(threadId: string, session: Snapshot, task: string, budget: number, resume = false, message = false) {
+export function runGoal(threadId: string, session: Snapshot, task: string, budget: number, resume = false, mode:'goal'|'message'|'queue'='goal') {
+  const message = mode !== 'goal'
   const proc = spawn('codex', ['app-server'], { cwd: session.cwd, stdio: ['pipe','pipe','inherit'] })
   const info = { message, turnId: '', status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
   let seq = 0, turn = '', stopped = false, submitted = false
@@ -73,6 +74,16 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     if (resume && (goal?.status !== 'paused' || goal.objective !== objective))
       throw Error('暂停的目标已改变，请到原会话核对。')
     if (!resume && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
+    // CLI 无本地 daemon 时，恢复原线程就能消费队列，不再发一次 turn/start。
+    if (mode === 'queue') {
+      submitted = true
+      info.status = 'active'
+      await rpc('thread/resume',{threadId,excludeTurns:true})
+      setTimeout(()=>{
+        if (!info.turnId) close(Error('未看到队列启动，请核对原会话。'))
+      },15000).unref()
+      return
+    }
     const r = await rpc('thread/resume',{threadId,excludeTurns:true})
     if (r.thread.id !== threadId || r.thread.status.type !== 'idle' ||
         (session.provider && session.provider !== r.modelProvider))
