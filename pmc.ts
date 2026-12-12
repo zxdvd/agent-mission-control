@@ -155,6 +155,7 @@ const phases = { unknown:'', running:'未完成', aborted:'已中断', completed
 type TurnRecord = {
   turn: string
   trigger: string
+  goalStart?: 'activation' | 'continuation'
   started: string
   phase: keyof typeof phases
   feedback: boolean
@@ -164,6 +165,8 @@ type TurnRecord = {
 function sessionView() {
   const recent: TurnRecord[] = []
   let current: TurnRecord | undefined
+  // 只有读到目标激活记录，后续的连续 goal 回合才有归属依据。
+  let nextGoal: TurnRecord['goalStart']
   let phase:keyof typeof phases='unknown'
   const history: {kind:string, text:string, time:string, turn:string, trigger:string}[] = []
   let request = '', objective = '', updated = '', previousTime = ''
@@ -177,18 +180,30 @@ function sessionView() {
     const log = (kind: string, text: string) => {
       if (text) history.push({kind, text, time:timestamp, turn, trigger})
     }
-    if (type === 'event_msg' && p.type === 'thread_goal_cleared') objective = ''
+    if (type === 'event_msg' && p.type === 'thread_goal_cleared') {
+      objective = ''
+      nextGoal = undefined
+    }
     if ((type === 'event_msg' && p.type === 'thread_goal_updated') ||
         (type === 'response_item' && p.type === 'function_call_output' && p.name === 'goal_objective')) {
       const raw = p.goal?.objective ?? p.output
+      if (type === 'event_msg')
+        nextGoal = p.goal?.status === 'active' && typeof raw === 'string' && raw.trim() ? 'activation' : undefined
       if (typeof raw === 'string') {
         const task = raw.split('\n\n---\nname: pmc-owner')[0].trim()
-        if (task !== objective) log('目标', task)
+        if (task !== objective) {
+          if (type === 'response_item') {
+            nextGoal = undefined
+            if (current && phase === 'running') current.goalStart = undefined
+          }
+          log('目标', task)
+        }
         objective = task
         if (trigger === 'goal' && phase === 'running') request = task
       }
     }
     if (type === 'session_meta') {
+      nextGoal = undefined
       cwd = p.cwd
       provider = p.model_provider
     }
@@ -198,7 +213,10 @@ function sessionView() {
       if (result) { previous = result; previousTime = time }
       updated = time = timestamp
       trigger = p.turn_attribution?.turn_trigger ?? ''
-      current = {turn, trigger, started:timestamp, phase:'running', feedback:false, excerpt:''}
+      const eligible = nextGoal === 'activation' || (current?.phase === 'completed' && !current.feedback)
+      const goalStart: TurnRecord['goalStart'] = trigger === 'goal' && eligible ? nextGoal : undefined
+      current = {turn, trigger, goalStart, started:timestamp, phase:'running', feedback:false, excerpt:''}
+      nextGoal = goalStart ? 'continuation' : undefined
       recent.unshift(current)
       if (recent.length > 5) recent.pop()
       request = trigger === 'goal' ? objective : ''
@@ -217,6 +235,7 @@ function sessionView() {
       const raw = (p.message ?? content(completed ? p.item : p)).trim()
       if (!raw || raw===wrapUp || /^<(environment_context|codex_internal_context|turn_aborted|permissions instructions|skills_instructions|subagent_notification|user_instructions)\b|^# AGENTS\.md instructions/.test(raw)) return
       const text = raw.startsWith('---\nname: pmc-owner') ? raw.split('\n## 本次委托\n').at(-1).trim() : raw
+      if (phase !== 'running') nextGoal = undefined
       if (text && text !== request) {
         if (current && phase === 'running') {
           if (trigger === 'goal') current.feedback = true

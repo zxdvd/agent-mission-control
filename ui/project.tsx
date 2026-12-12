@@ -24,17 +24,25 @@ const sources: Record<string, string> = {
 
 function RecentTurns({ rows }: { rows: NonNullable<ProjectView['last']>['recent'] }) {
   if (rows.length < 2) return null
-  const goals = rows.filter((row) => row.trigger === 'goal').length
+  const starts = rows.filter((row) => row.goalStart === 'activation').length
+  const continuations = rows.filter((row) => row.goalStart === 'continuation' && !row.feedback).length
+  const other = rows.filter((row) => row.trigger === 'goal').length - starts - continuations
   return (
     <details class="turns">
       <summary>
-        最近 {rows.length} 轮{goals > 0 && ' · 目标触发 ' + goals + ' 轮'}
+        最近 {rows.length} 轮{starts > 0 && ' · 目标启动 ' + starts + ' 轮'}
+        {continuations > 0 && ' · 自动续接 ' + continuations + ' 轮'}
+        {other > 0 && ' · 仅知目标触发 ' + other + ' 轮'}
       </summary>
       {rows.map((row) => (
         <div key={row.turn}>
           <div class="row">
             <strong>
-              {sources[row.trigger] || '来源未标明'}
+              {row.goalStart === 'activation'
+                ? '目标设定或恢复后启动'
+                : row.goalStart === 'continuation' && !row.feedback
+                  ? '自动续接'
+                  : sources[row.trigger] || '来源未标明'}
               {row.feedback && ' · 轮内有补充'}
             </strong>
             <small>{when(row.started)}</small>

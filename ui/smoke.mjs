@@ -116,10 +116,13 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   appendFileSync(
     file,
     [
-      { type: 'task_started', turn_attribution: { turn_trigger: 'goal' } },
-      { type: 'task_complete', last_agent_message: '【等待外部】等场地回复。' }
+      { type: 'thread_goal_updated', goal: { status: 'active', objective: '筹备读书会' } },
+      ...['已核对日期。', '备选地点已确认。', '【等待外部】等场地回复。'].flatMap((result, i) => [
+        { type: 'task_started', turn_id: String(i), turn_attribution: { turn_trigger: 'goal' } },
+        { type: 'task_complete', turn_id: String(i), last_agent_message: result }
+      ])
     ]
-      .map((e) => JSON.stringify({ type: 'event_msg', payload: { ...e, turn_id: 'waiting' } }))
+      .map((e) => JSON.stringify({ type: 'event_msg', payload: e }))
       .join('\n') + '\n'
   )
   await page.click('nav button:text("读书会")')
@@ -137,7 +140,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.equal(JSON.parse(readFileSync(join(root, 'sent'), 'utf8')).threadId, waiting)
   assert.equal(await page.inputValue('#task'), '')
   await page.reload()
-  await page.locator('.turns summary', { hasText: '目标触发 1 轮' }).click()
+  await page.locator('.turns summary', { hasText: '目标启动 1 轮 · 自动续接 2 轮' }).click()
   assert.match(await page.innerText('.turns'), /已确认场地/)
   assert.match(await page.innerText('.turns'), /等场地回复/)
   await page.setViewportSize({ width: 375, height: 812 })
