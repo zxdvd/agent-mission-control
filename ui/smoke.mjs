@@ -188,6 +188,24 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
       delivery: 'unknown',
       status: '未确认入队'
     })
+  const reader = projects.find((p) => p.id === waiting)
+  reader.recovery = {
+    turn: 'new',
+    startedTurn: 'resume',
+    reason: '场地已开放 · 核实人数',
+    source: '用户反馈',
+    state: 'started'
+  }
+  appendFileSync(
+    file,
+    [
+      { type: 'thread_goal_updated', goal: { status: 'active', objective: '筹备读书会' } },
+      { type: 'task_started', turn_id: 'resume', turn_attribution: { turn_trigger: 'goal' } },
+      { type: 'task_complete', turn_id: 'resume', last_agent_message: '人数已核实' }
+    ]
+      .map((payload) => JSON.stringify({ type: 'event_msg', payload }))
+      .join('\n') + '\n'
+  )
   writeFileSync(join(root, 'projects.json'), JSON.stringify(projects))
   server = launch()
   const [restarted] = await once(server.stdout, 'data')
@@ -201,5 +219,9 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.locator('.deliveries').waitFor({ state: 'detached' })
   assert.match(await page.innerText('.scheduled'), /未重发/)
   assert.match(await page.innerText('.waiting'), /物业/)
+  await page.click('nav button:text("读书会")')
+  await page.locator('.turns summary').click()
+  assert.match(await page.innerText('.turns'), /用户反馈后恢复原目标/)
+  assert.match(await page.innerText('#detail'), /场地已开放 · 核实人数/)
   assert.deepEqual(errors, [])
 })

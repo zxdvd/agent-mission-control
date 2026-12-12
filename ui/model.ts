@@ -73,20 +73,39 @@ export function describe(p: ProjectView) {
     batches.set(row.marker, batch)
   }
   const scheduled = (p.followups || []).filter((row) => row.at).sort((a, b) => a.at! - b.at!)
-  const attention =
-    deliveryIssue ||
+  const recovery = p.last?.recent.some(
+    (row) => row.turn === p.recovery?.startedTurn || row.turn === p.recovery?.turn
+  )
+    ? p.recovery
+    : undefined
+  const recoveryIssue =
+    !busy &&
+    (recovery?.state === 'failed' || recovery?.state === 'submitted') &&
+    recovery.turn === p.last?.turn
+  const recoveryNote =
+    recovery &&
+    {
+      pending: '负责人请求恢复原目标',
+      submitted: '已请求恢复，未确认启动',
+      started: '已恢复原目标',
+      failed: '未恢复原目标'
+    }[recovery.state] +
+      ' · ' +
+      recovery.source +
+      ' · ' +
+      (recovery.error || recovery.reason)
+  const userAction =
     decisions.length > 0 ||
     kind === 'approval' ||
     (!busy && p.last?.handoff === 'action' && p.dismissedTurn !== p.last.turn)
   const blocked = !busy && (p.goal?.status || p.state?.status) === 'blocked'
-  const label =
-    attention && kind !== 'approval'
-      ? deliveryIssue && !decisions.length && p.last?.handoff !== 'action'
-        ? '投递待核实'
-        : names.action
-      : kind === 'unknown'
-        ? p.last?.state || names.unknown
-        : names[kind]
+  const attention = userAction || recoveryIssue || deliveryIssue
+  let label = kind === 'unknown' ? p.last?.state || names.unknown : names[kind]
+  if (kind !== 'approval') {
+    if (userAction) label = names.action
+    else if (recoveryIssue) label = '恢复待核实'
+    else if (deliveryIssue) label = '投递待核实'
+  }
   const goal = p.goal || p.state
   const goalName = p.goal?.status === 'active' ? '已有原生目标' : statusName(goal?.status)
   const tokens =
@@ -103,5 +122,19 @@ export function describe(p: ProjectView) {
   ]
     .filter(Boolean)
     .join(' · ')
-  return { kind, attention, limited, blocked, busy, label, details, decisions, scheduled, waiting, batches }
+  return {
+    kind,
+    attention,
+    limited,
+    blocked,
+    busy,
+    label,
+    details,
+    decisions,
+    scheduled,
+    waiting,
+    batches,
+    recoveryNote,
+    recoveryIssue
+  }
 }

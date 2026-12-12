@@ -1,5 +1,6 @@
 import { workspaceInstructions } from './workspace.ts'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createReadStream, globSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -96,12 +97,19 @@ async function readNative<T>(read:(rpc:(method:string,params:object)=>Promise<an
   } finally {clearTimeout(timeout);proc.stdin.end();proc.kill()}
 }
 
+// 目标身份不受用量和状态更新影响。缺少依据时不允许自动恢复。
+export function goalKey(goal?: {threadId: string, objective: string, createdAt: number} | null) {
+  if (!goal?.threadId || !goal.objective || !Number.isFinite(goal.createdAt)) return
+  const identity = JSON.stringify([goal.threadId, goal.createdAt, goal.objective])
+  return createHash('sha256').update(identity).digest('hex')
+}
+
 export function nativeGoal(id:string) {
   return readNative(async rpc=>{
     const {goal}=await rpc('thread/goal/get',{threadId:id})
     if (goal===null) return
     if (goal?.threadId!==id || !goal.status) throw Error('无法核实原生目标。')
-    return {status:goal.status as string, used:goal.tokensUsed as number, budget:goal.tokenBudget as number|null}
+    return {key:goalKey(goal),status:goal.status as string, used:goal.tokensUsed as number, budget:goal.tokenBudget as number|null}
   })
 }
 
@@ -210,7 +218,10 @@ function sessionView() {
           const changed = !activeGoal || activeGoal.objective !== raw ||
             (created != null && activeGoal.created != null && activeGoal.created !== created) ||
             (id != null && activeGoal.id != null && activeGoal.id !== id)
-          if (changed) nextGoal = 'activation'
+          // CLI 有时只落盘恢复时的 active 快照，没有之前的 blocked 快照。
+          // 回执打断了原生续轮。它结束后重新激活相同目标，也要从一次启动算起。
+          const afterFeedback = current?.phase==='completed' && ['review','check','message','queue'].includes(current.trigger)
+          if (changed || afterFeedback) nextGoal = 'activation'
           activeGoal = changed ? {objective:raw, created, id}
             : {objective:raw, created:created ?? activeGoal?.created, id:id ?? activeGoal?.id}
         } else if (goal?.status != null && goal.status !== 'active') {

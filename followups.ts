@@ -2,6 +2,7 @@
 export type Delivery = {
   status: string
   marker?: string
+  blockedGoal?: string
   received?: boolean
   delivery?: 'unknown' | 'failed' | 'queued' | 'received' | 'replied' | 'retired'
 }
@@ -26,6 +27,25 @@ function* lines(result: string) {
     if (/^\s*(?:```|~~~)/.test(line)) fenced = !fenced
     if (!fenced) yield line.trim()
   }
+}
+
+export type Recovery = {
+  turn: string
+  source: '评审动态' | '到期复查' | '用户反馈'
+  reason: string
+  startedTurn?: string
+  state: 'pending' | 'submitted' | 'started' | 'failed'
+  error?: string
+}
+
+export const recoveryPrompt =
+  '先在本轮核实新证据并尽量完成工作。不要尝试用 update_goal 设置 active。仅当原阻塞已实际解除、仍有可直接执行的原目标工作且需要跨轮时，在最终回复末尾另起一行写「【恢复目标】解除依据｜下一项具体工作」，由 PMC 恢复原目标一次。已完成就更新目标为完成，仍受阻或只有等待就不要请求恢复。'
+
+export function recoveryRequest(reply: Reply, source: Recovery['source']): Recovery | undefined {
+  const last = [...lines(reply.result)].filter(Boolean).at(-1)
+  const match = /^【恢复目标】([^｜|]+)[｜|](.+)$/.exec(last || '')
+  if (!match?.[1].trim() || !match[2].trim()) return
+  return { turn: reply.turn, source, reason: match[1].trim() + ' · ' + match[2].trim(), state: 'pending' }
 }
 
 // 旧式无主题复查仍然仅对最后一轮有效。
@@ -80,4 +100,4 @@ export const replyPrompt =
 
 export const followUpPrompt =
   replyPrompt +
-  '只有真实业务时点才改用「【复查】带时区的 ISO 8601 时间 短主题｜业务原因和核验动作」，每次只触发一次。'
+  '只有真实业务时点才改用「【复查】带时区的 ISO 8601 时间 短主题｜业务原因和核验动作」，每次只触发一次。收到自动回执后恢复原目标时不再安排复查。'

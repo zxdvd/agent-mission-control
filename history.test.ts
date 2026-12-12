@@ -174,6 +174,10 @@ test('目标启动与续接按激活边界区分，五轮窗口滑动后仍能�
   await next()
   await next('queue')
   assert.equal((await next()).goalStart,undefined)
+  await next('queue')
+  activate()
+  assert.equal((await next()).goalStart,'activation')
+  assert.equal((await next()).goalStart,'continuation')
 })
 
 test('长委托优先保留原生目标全文，模型的截断副本不产生第二个目标',async t=>{

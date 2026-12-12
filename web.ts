@@ -1,5 +1,5 @@
 import { choices, reviewAvailable } from './review-source.ts'
-import { checks, remember } from './followups.ts'
+import { checks, remember, recoveryRequest } from './followups.ts'
 import { checkpoint, checkDue, checkReviews, pending, reconcile, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
@@ -62,7 +62,12 @@ function collect(p:Project, s:Awaited<ReturnType<typeof snapshot>>) {
     const at=run.completed.get(item.turn)
     if (!at) continue
     run.completed.delete(item.turn)
-    remember(p,{turn:item.turn,result:item.text}, Date.parse(item.time)||at)
+    const reply={turn:item.turn,result:item.text}
+    remember(p,reply,Date.parse(item.time)||at,run.mode!=='unblock')
+    if (run.mode==='message' && run.blockedGoal && run.blockedGoal===p.managedGoal && item.turn===s.turn) {
+      const request=recoveryRequest(reply,'用户反馈')
+      if (request) p.recovery=request
+    }
     changed=true
   }
   if (changed) save()
@@ -70,7 +75,7 @@ function collect(p:Project, s:Awaited<ReturnType<typeof snapshot>>) {
 
 async function list() {
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,reviewAvailable,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,followCI,afterMerge,marker,delivery}))})
+    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,followCI,afterMerge,marker,delivery}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
@@ -130,13 +135,75 @@ async function plan(direction: string) {
 
 const starting = new Set<string>()
 const checking=new Set<string>()
+function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:Parameters<typeof runGoal>[4]) {
+  const run=runGoal(p.id,s,task,budget,{
+    ...options, managedGoal:p.managedGoal,
+    onTurnEnd(active){
+      if (runs.get(active)!==run) return
+      snapshot(active).then(last=>{
+        if (runs.get(active)===run) collect(p,last)
+      }).catch(e=>console.error('本轮交代读取失败',e.message))
+    }
+  })
+  return run
+}
+
+// 原委托、回执和恢复后的原生目标都沿用同一套收尾，页面关闭时也读取结果。
+function track(p:Project, run:ReturnType<typeof runGoal>) {
+  const id=p.id
+  goals.delete(id)
+  runs.set(id,run)
+  run.finished.then(async()=>{
+    const last=await snapshot(id)
+    if (runs.get(id)!==run || p.id!==id) return
+    collect(p,last)
+    if (reconcile(p,last)) save()
+    if (run.mode!=='queue' && run.mode!=='unblock' && !p.checkpoint?.marker &&
+        ['complete','replied','blocked'].includes(run.info.status) && last.turn===run.info.turnId) {
+      p.checkpoint=checkpoint(last)
+      save()
+    }
+    await recover(p)
+  }).catch(e=>console.error('本轮结果读取失败',e.message))
+}
+
+async function recover(p:Project) {
+  const {id,recovery}=p
+  if (recovery?.state!=='pending' || !projects.includes(p) || starting.has(id) || runs.get(id)?.running) return
+  starting.add(id)
+  try {
+    const s=await snapshot(id)
+    if (p.recovery!==recovery || !projects.includes(p)) return
+    if (s.turn!==recovery.turn || s.phase!=='completed' || s.busy || !p.managedGoal)
+      throw Error('会话已有变化，未自动恢复。')
+    recovery.state='submitted'
+    save() // 先消费请求。进程中断不重发。
+    const run=launch(p,s,'恢复原目标',null,{
+      mode:'unblock',reminded:runs.get(id)?.info.reminded,
+      onFirstTurn(turn){
+        recovery.state='started'
+        recovery.startedTurn=turn
+        save()
+      }
+    })
+    track(p,run)
+    await run.ready
+  } catch (e) {
+    recovery.state='failed'
+    recovery.error=(e as Error).message
+  } finally {
+    save()
+    starting.delete(id)
+  }
+}
+
 async function check(p:Project){
   if (checking.has(p.id)) return
   const id = p.id
   checking.add(id)
   try {
     let hold=''
-    const busy=()=>hold||p.id!==id||!projects.includes(p)||starting.has(id)||!!runs.get(id)?.running
+    const busy=()=>hold||p.recovery?.state==='pending'||p.id!==id||!projects.includes(p)||starting.has(id)||!!runs.get(id)?.running
     const read=async(delivering=false)=>{
       hold=''
       const s=await snapshot(id)
@@ -145,10 +212,12 @@ async function check(p:Project){
       // 只在有新消息时查原生状态。旧标记仅约束对应事项，不能凭超时认定已出队。
       if (pending(p).some(row=>row.delivery!=='failed') && await queueEmpty(id)!==true)
         hold='上一条消息仍在队列或无法核实，请到项目中检查'
+      let blockedGoal:string|undefined
       if (!hold) {
         try {
           const goal=await nativeGoal(id)
           goals.set(id,{turn:s.turn,read:Promise.resolve(goal)})
+          if (!process.env.PMC_CODEX_REMOTE && goal?.status==='blocked' && goal.key===p.managedGoal) blockedGoal=goal.key
           const local=runs.get(id)?.info
           if (stopped(goal?.status ?? (local?.turnId===s.turn ? local.status : undefined))) hold='原目标已暂停或用量受限'
           else if (goal && !['complete','blocked'].includes(goal.status)) hold='等待原生目标空闲'
@@ -156,24 +225,19 @@ async function check(p:Project){
       }
       const latest=await snapshot(id)
       if (latest.turn!==s.turn) hold='原会话已有新进展，稍后核对'
-      return latest
+      return {...latest,blockedGoal}
     }
-    const resume=(s:Snapshot)=>{
-      const run=runGoal(id,s,'自动接续',0,false,'queue')
-      runs.set(id,run)
-      run.finished.then(async()=>{
-        if (p.id===id && reconcile(p,await snapshot(id))) save()
-      }).catch(e=>console.error('自动回复读取失败',e.message))
-    }
+    const resume=(s:Snapshot)=>track(p,launch(p,s,'自动接续',0,{mode:'queue'}))
     await checkReviews(p,read,busy,save,resume)
     await checkDue(p,read,busy,save,resume)
     save()
+    await recover(p)
   } catch (e) { console.error('评审跟进未完成', (e as Error).message) }
   finally { checking.delete(id) }
 }
 // 只检查已选评审和待复查时间。无事时不调用模型。
 function scan(){
-  for (const p of projects) if (p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p)
+  for (const p of projects) if (p.recovery?.state==='pending' || p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p)
 }
 setInterval(scan,60000).unref()
 scan()
@@ -279,13 +343,9 @@ async function action(body: any) {
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
     if((message || body.action==='start') && body.turn && session.turn!==body.turn) throw Error('原会话已有新进展，请核对后再发送。')
     if(handoff && (session.turn!==body.turn||!session.cwd))throw Error('原会话已变化或缺少工作目录，请重新核对。')
-    const onTurnEnd=(active:string)=>{
-      if (runs.get(active)!==run) return
-      snapshot(active).then(s=>{
-        if (runs.get(active)===run) collect(project,s)
-      }).catch(e=>console.error('本轮交代读取失败',e.message))
-    }
-    const run=runGoal(id,session,task.trim(),budget,resume,handoff?'handoff':message?'message':'goal',resume&&runs.get(id)?.info.reminded,onTurnEnd)
+    const run=launch(project,session,task.trim(),budget,{
+      mode:handoff?'handoff':message?'message':'goal',resume,reminded:resume && runs.get(id)?.info.reminded
+    })
     // 单次反馈等到 Codex 接受消息再清空页面草稿。失败时保留先前的目标。
     if (message) await run.ready
     if(handoff){
@@ -296,17 +356,13 @@ async function action(body: any) {
       runs.delete(id)
       save()
     }
-    goals.delete(id)
-    const active=project.id
-    runs.set(active,run)
-    run.finished.then(async()=>{
-      const last=await snapshot(active)
-      if (runs.get(active)!==run || project.id!==active) return
-      collect(project,last)
-      if (!['complete','replied','blocked'].includes(run.info.status) || last.turn!==run.info.turnId) return
-      if (!project.checkpoint?.marker) project.checkpoint=checkpoint(last)
+    track(project,run)
+    if (!message) run.ready.then(()=>{
+      if (runs.get(project.id)!==run) return
+      project.managedGoal=run.key
+      delete project.recovery
       save()
-    }).catch(e=>console.error('复查安排读取失败',e.message))
+    }).catch(e=>console.error('未记录本次托管目标',e.message))
   } finally { starting.delete(id) }
 }
 

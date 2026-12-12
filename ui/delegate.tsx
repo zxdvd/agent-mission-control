@@ -126,7 +126,9 @@ export function Delegate({
           />
           <div class="row">
             <small id="help">
-              {blocked ? '原目标遇到阻塞。新信息将交给原会话核实一次，保留原目标。' : actions[action].help}
+              {blocked
+                ? '原目标遇到阻塞。原会话先核实新信息。阻塞解除后，负责人可请求恢复由 PMC 托管的原目标。'
+                : actions[action].help}
             </small>
             <button class="primary" id="start" disabled={sending}>
               {blocked ? '发送新进展' : actions[action].button}

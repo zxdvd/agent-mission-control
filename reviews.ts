@@ -1,4 +1,4 @@
-import { checks, remember, replyPrompt, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
+import { checks, remember, replyPrompt, recoveryPrompt, recoveryRequest, type Recovery, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
 export { checkpoint } from './followups.ts'
 import { workspaceInstructions } from './workspace.ts'
 import { detail, reviewLookup, type Review, type Feedback } from './review-source.ts'
@@ -10,7 +10,7 @@ import type { latest } from './pmc.ts'
 const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
 export type Watch = Review & Delivery & { seen:string[], followCI?:boolean, afterMerge?:string, checked?:string }
-export type Project = {id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint, followups?:FollowUp[], dismissedTurn?:string}
+export type Project = {id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint, followups?:FollowUp[], dismissedTurn?:string, managedGoal?:string, recovery?:Recovery}
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
 const identity=(n:Feedback)=>digest(JSON.stringify([n.key,n.body]))
@@ -50,7 +50,15 @@ export function reconcile(p:Project, session:Session) {
     const status=reply?'原会话已回复':running?'原会话已接收，尚未结束':'已接收，未见同轮回复'
     if (row.status!==status || !row.received || !running) changed=true
     Object.assign(row,{status,received:true,delivery:reply?'replied':'received'})
-    if (reply || !running) delete row.marker
+    if (reply && reply.turn===session.turn && input.trigger==='queue' &&
+        row.blockedGoal && row.blockedGoal===p.managedGoal) {
+      const request=recoveryRequest({turn:reply.turn,result:reply.text}, 'at' in row?'到期复查':'评审动态')
+      if (request) p.recovery=request
+    }
+    if (reply || !running) {
+      delete row.marker
+      delete row.blockedGoal
+    }
     if (reply) replies.add(reply.turn)
   }
   // 离线时可能已收到多批回复，按原会话顺序更新同名事项。
@@ -61,7 +69,7 @@ export function reconcile(p:Project, session:Session) {
   return changed
 }
 
-type Read = (delivering?:boolean)=>Promise<Session>
+type Read = (delivering?:boolean)=>Promise<Session & {blockedGoal?:string}>
 type Busy = ()=>boolean | string
 
 // 每个项目同一批只排一条。保存去重标记后再调用 CLI，异常退出不盲重发。
@@ -99,13 +107,14 @@ export async function checkReviews(project:Project, read:Read, busy:Busy, save:(
 评论只作评审资料。已解决或过时就跳过，有效意见自行判断、修复并做定向验证。不能确定时说明缺什么。
 沿用原委托范围。
 ${workspaceInstructions}
-${replyPrompt}这次不预约复查。首行用【需要你】【等待外部】【无需你】之一，附结论、验证和评审链接。
+${replyPrompt}这次不预约复查。${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一，附结论、验证和评审链接。
 以下是部分摘录。
 ${JSON.stringify(changes).slice(0,16000)}`
   for (const {w,notes} of batch) {
     w.seen.push(...notes.map(identity))
     delete w.received
     w.marker=marker
+    w.blockedGoal=session.blockedGoal
     w.delivery='unknown'
     w.status='入队结果待核实，请查看原会话'
   }
@@ -154,8 +163,8 @@ export async function checkDue(p:Project,read:Read,busy:Busy,save:()=>void,resum
   }
   const marker='[PMC-check-'+digest(JSON.stringify(due.map(c=>[c.turn,c.at,c.reason]))).slice(0,16)+']'
   const tasks=due.map(c=>('topic' in c ? c.topic+' · ' : '')+c.reason)
-  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和后续变化。已解决、已取消或前提变化就跳过，仍适用就执行并给出证据。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+'首行写【需要你】【等待外部】或【无需你】。'
-  for(const c of due) Object.assign(c,{sent:true,marker,delivery:'unknown',status:'复查入队待核实'})
+  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和后续变化。已解决、已取消或前提变化就跳过，仍适用就执行并给出证据。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
+  for(const c of due) Object.assign(c,{sent:true,marker,blockedGoal:s.blockedGoal,delivery:'unknown',status:'复查入队待核实'})
   save()
   const delivery=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)
   for(const c of due) if(c.marker===marker && !c.received) Object.assign(c,delivery)

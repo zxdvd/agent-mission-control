@@ -23,7 +23,13 @@ const sources: Record<string, string> = {
   message: '单次委托'
 }
 
-function RecentTurns({ rows }: { rows: NonNullable<ProjectView['last']>['recent'] }) {
+function RecentTurns({
+  rows,
+  recovery
+}: {
+  rows: NonNullable<ProjectView['last']>['recent']
+  recovery: ProjectView['recovery']
+}) {
   if (rows.length < 2) return null
   const starts = rows.filter((row) => row.goalStart === 'activation').length
   const continuations = rows.filter((row) => row.goalStart === 'continuation' && !row.feedback).length
@@ -39,11 +45,13 @@ function RecentTurns({ rows }: { rows: NonNullable<ProjectView['last']>['recent'
         <div key={row.turn}>
           <div class="row">
             <strong>
-              {row.goalStart === 'activation'
-                ? '目标设定或恢复后启动'
-                : row.goalStart === 'continuation' && !row.feedback
-                  ? '自动续接'
-                  : sources[row.trigger] || '来源未标明'}
+              {row.turn === recovery?.startedTurn
+                ? recovery.source + '后恢复原目标'
+                : row.goalStart === 'activation'
+                  ? '目标设定或恢复后启动'
+                  : row.goalStart === 'continuation' && !row.feedback
+                    ? '自动续接'
+                    : sources[row.trigger] || '来源未标明'}
               {row.feedback && ' · 轮内有补充'}
             </strong>
             <small>{when(row.started)}</small>
@@ -89,7 +97,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
     if (!draft.text) change({ ...draft, mode: 'message', text: topic + '，', target: '' })
     input.current?.focus()
   }
-  const { kind, details, decisions, scheduled, waiting, batches } = describe(p)
+  const { kind, details, decisions, scheduled, waiting, batches, recoveryNote, recoveryIssue } = describe(p)
   const prior = p.past?.at(-1)
   const approval = state?.approvals[0]
   const request = last?.request || state?.task
@@ -106,6 +114,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
       <div id="status" role="status">
         {details}
       </div>
+      {recoveryNote && <p class={recoveryIssue ? 'decision' : 'meta'}>{recoveryNote}</p>}
       {approval && (
         <div id="ask">
           <h2>Codex 需要确认</h2>
@@ -240,7 +249,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             {last.summary}
           </div>
         )}
-        {last && <RecentTurns rows={last.recent} />}
+        {last && <RecentTurns rows={last.recent} recovery={p.recovery} />}
       </article>
       <Delegate input={input} project={p} run={run} draft={draft} change={change} />
       {scheduled.length > 0 && (

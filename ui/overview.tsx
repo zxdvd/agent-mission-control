@@ -55,7 +55,18 @@ type Select = (id: string) => void
 
 function Card({ project: p, select }: { project: ProjectView; select: Select }) {
   const { state, last } = p
-  const { kind, attention, limited, blocked, label, decisions, scheduled, waiting } = describe(p)
+  const {
+    kind,
+    attention,
+    limited,
+    blocked,
+    label,
+    decisions,
+    scheduled,
+    waiting,
+    recoveryNote,
+    recoveryIssue
+  } = describe(p)
   const result = last?.result
     ?.split('\n')
     .filter((line) => {
@@ -101,6 +112,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
           <Copy value={d.topic + ' · ' + d.reason} />
         </div>
       ))}
+      {recoveryIssue && <p class="decision">{recoveryNote}</p>}
       <Copy value={content} />
       {waiting.map((w) => (
         <div key={w.topic} class="waiting">

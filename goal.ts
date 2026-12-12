@@ -1,12 +1,23 @@
 // 每次委托只设置一次原生目标。后续回合由 Codex 启动。
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { followUpPrompt } from './followups.ts'
-import { skill, latest, wrapUp } from './pmc.ts'
+import { followUpPrompt, recoveryPrompt } from './followups.ts'
+import { goalKey, skill, latest, wrapUp } from './pmc.ts'
 
 type Snapshot = Awaited<ReturnType<typeof latest>>
 type Approval = { id: string | number, text: string }
-export function runGoal(threadId: string, session: Snapshot, task: string, budget: number|null, resume = false, mode:'goal'|'message'|'queue'|'handoff'='goal', reminded=false, onTurnEnd?:(id:string)=>void) {
+type Options = {
+  mode: 'goal' | 'message' | 'queue' | 'handoff' | 'unblock'
+  managedGoal?: string
+  resume?: boolean
+  reminded?: boolean
+  onFirstTurn?: (turn:string)=>void
+  onTurnEnd?: (id:string)=>void
+}
+export function runGoal(threadId: string, session: Snapshot, task: string, budget: number|null, options:Options) {
+  const {mode, managedGoal, resume, reminded=false, onTurnEnd}=options
+  const unblock=mode==='unblock'
+  let key:string|undefined, blockedGoal:string|undefined
   const message = mode === 'message' || mode === 'queue'
   const handoff = mode === 'handoff'
   const proc = spawn('codex', ['app-server'], { cwd: session.cwd, stdio: ['pipe','pipe','inherit'] })
@@ -65,7 +76,11 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       return
     }
     if (!submitted || p?.threadId !== threadId) return
-    if (method === 'turn/started') { turn = info.turnId = p.turn.id; info.rounds++; suggestWrap() }
+    if (method === 'turn/started') {
+      turn = info.turnId = p.turn.id
+      if (++info.rounds===1) options.onFirstTurn?.(turn)
+      suggestWrap()
+    }
     if (!message && method === 'thread/goal/updated') {
       // resume 可能晚到一条旧目标快照，不能据此关闭新委托。
       if (info.status === 'connecting' && !turn && p.goal.status !== 'active') return
@@ -98,7 +113,17 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     if (handoff && goal?.status!=='budgetLimited') throw Error('原目标状态已变化，请重新核对。')
     // 新证据可以交给已阻塞的原会话，保留目标，不重设或另开线程。
     const feedback = message && goal?.status === 'blocked'
-    if (!handoff && !resume && !feedback && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
+    if (!process.env.PMC_CODEX_REMOTE && feedback && managedGoal && goalKey(goal)===managedGoal) blockedGoal=managedGoal
+    const sameBlocked=(g:typeof goal)=>g?.status==='blocked' && managedGoal && goalKey(g)===managedGoal
+    if (unblock) {
+      if (!sameBlocked(goal)) throw Error('目标已变化或已暂停，未自动恢复。')
+      if (process.env.PMC_CODEX_REMOTE) throw Error('请在远端原会话核实目标并继续。')
+      const queue=await rpc('thread/queue/list',{threadId,limit:1})
+      if (queue.data?.length!==0 || queue.nextCursor!==null) throw Error('队列未清空，未自动恢复。')
+      info.task=goal.objective.split('\n\n---\nname: pmc-owner')[0].trim()
+      info.budget=goal.tokenBudget
+    }
+    if (!unblock && !handoff && !resume && !feedback && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
     // CLI 无本地 daemon 时，恢复原线程就能消费队列，不再发一次 turn/start。
     if (mode === 'queue') {
       submitted = true
@@ -116,16 +141,24 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
         (session.provider && session.provider !== r.modelProvider))
       throw Error('原会话未空闲或提供方不一致，未提交。')
     threadId = r.thread.id
+    if (unblock) {
+      // 目标恢复由系统发起。只改原目标状态，不重写目标、预算，也不追加“继续”。
+      const {data}=await rpc('thread/turns/list',{threadId,sortDirection:'desc',limit:1,itemsView:'summary'})
+      if (data?.[0]?.id!==session.turn || data[0].status!=='completed' ||
+          !sameBlocked((await rpc('thread/goal/get',{threadId})).goal))
+        throw Error('原会话或目标已有变化，未自动恢复。')
+    }
     submitted = true
     if (message) {
       info.status = 'active'
       const context = feedback ? '\n原目标曾被阻塞。核实新信息是否解除了阻塞，能继续就直接做，按实际结果更新原目标。' : ''
-      const text = owner + context + '\n\n## 本次委托\n\n' + task
+      const text = owner + context + (blockedGoal?recoveryPrompt:'') + '\n\n## 本次委托\n\n' + task
       await rpc('turn/start', {threadId, input:[{type:'text', text}]})
       return
     }
-    const params = resume ? {} : {objective,tokenBudget:budget}
-    const set = await rpc('thread/goal/set',{threadId,...params,status:'active',origin:'user'})
+    const params = resume || unblock ? {} : {objective,tokenBudget:budget}
+    const set = await rpc('thread/goal/set',{threadId,...params,status:'active',origin:unblock?'automatic':'user'})
+    key=goalKey(set.goal)
     if (info.status === 'connecting') {
       info.status = set.goal.status
       info.used = set.goal.tokensUsed
@@ -135,7 +168,7 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
   const ready=begin().then(()=>threadId)
   ready.catch(close)
   return {
-    ready,
+    ready, mode, get key(){return key}, get blockedGoal(){return blockedGoal},
     info, finished, completed, get running() { return !stopped }, get inTurn() { return !!turn && !stopped },
     async steer(text: string, expectedTurnId: string) {
       if (!text || !turn || expectedTurnId !== turn || info.status !== 'active')
