@@ -1,4 +1,5 @@
-import { checkpoint, checkDue, checkReviews, choices, receipt, watch, type Project } from './reviews.ts'
+import { choices, reviewAvailable } from './review-source.ts'
+import { checkpoint, checkDue, checkReviews, receipt, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
@@ -6,7 +7,7 @@ import { nativeGoal, nativeSession, readSession, sessionFile, threadId } from '.
 import { brief } from './brief.ts'
 import { runGoal } from './goal.ts'
 
-const dir = process.env.PMC_DIR || join(import.meta.dirname, '.pmc')
+import { dataDir as dir } from './workspace.ts'
 mkdirSync(dir, { recursive: true })
 const file = join(dir, 'projects.json')
 const projects: Project[] = existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : []
@@ -42,7 +43,7 @@ const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||sta
 
 async function list() {
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,past:p.past,checkpoint:p.checkpoint,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge})=>({id,title,uri,status,checked,followCI,afterMerge}))})
+    const project = ()=>({id:p.id,name:p.name,reviewAvailable,past:p.past,checkpoint:p.checkpoint,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge})=>({id,title,uri,status,checked,followCI,afterMerge}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
@@ -74,7 +75,8 @@ async function search(params: URLSearchParams) {
     }
   }
   hits.reverse().sort((a,b)=>b.time.localeCompare(a.time))
-  return {total:hits.length, hits:hits.slice(offset,offset+25), missing}
+  const limit=25
+  return {total:hits.length, hits:hits.slice(offset,offset+limit), missing, limit}
 }
 
 let sorting = false
@@ -211,14 +213,26 @@ async function action(body: any) {
   } finally { starting.delete(id) }
 }
 
-const page = readFileSync(new URL('index.html', import.meta.url))
+export type ProjectView = Awaited<ReturnType<typeof list>>[number]
+export type HistoryPage = Awaited<ReturnType<typeof search>>
+export type ReviewOption = Awaited<ReturnType<typeof choices>>[number]
+
+function asset(file:string, type:string) {
+  return {body:readFileSync(new URL(file,import.meta.url)), type:type+'; charset=utf-8'}
+}
+const assets = new Map([
+  ['/',asset('index.html','text/html')],
+  ['/app.js',asset('public/app.js','text/javascript')],
+  ['/style.css',asset('ui/style.css','text/css')]
+])
 const server = createServer(async (req,res) => {
   res.setHeader('Cache-Control','no-store')
   const host = '127.0.0.1:' + req.socket.localPort
   if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== 'http://' + host))
     return res.writeHead(403).end()
-  if (req.url === '/') return res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}).end(page)
   const url = new URL(req.url!, 'http://' + host)
+  const page = assets.get(url.pathname)
+  if (page) return res.writeHead(200,{'Content-Type':page.type}).end(page.body)
   if (!['/api','/history','/brief','/reviews'].includes(url.pathname)) return res.writeHead(404).end()
   res.setHeader('Content-Type','application/json')
   try {

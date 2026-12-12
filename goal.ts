@@ -85,7 +85,7 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     await rpc('initialize', {clientInfo:{name:'pmc_v4',version:'0.1'},capabilities:{experimentalApi:true}})
     send({method:'initialized',params:{}})
     const owner=skill()+'\n当前在 PMC 网页。只有本轮完成且确有未来业务窗口可核验时，可在最终回复单独一行写「【复查】带时区的 ISO 8601 时间 业务原因及核验动作」。只会唤起一次。没有明确时点就不写，不用它轮询或代替当前能做的事。'
-    const objective = task + '\n\n' + owner + '\n达到验收条件后更新原生目标。无需用户处理时明确说明。公司环境只拉取，禁止 push。'
+    const objective = task + '\n\n' + owner + '\n达到验收条件后更新原生目标。无需用户处理时明确说明。'
     const {goal} = await rpc('thread/goal/get',{threadId})
     if (resume && (goal?.status !== 'paused' || goal.objective !== objective))
       throw Error('暂停的目标已改变，请到原会话核对。')

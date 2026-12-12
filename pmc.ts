@@ -1,3 +1,4 @@
+import { workspaceInstructions } from './workspace.ts'
 import { spawn } from 'node:child_process'
 import { createReadStream, globSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -19,7 +20,7 @@ export function threadId(link: string) {
 
 export const wrapUp='请就当前进展收尾，做完最关键的验证，交付结果、证据与未完成项，并如实更新目标状态，不再扩展范围。'
 
-export const skill = () => readFileSync(new URL('./skills/pmc-owner/SKILL.md', import.meta.url), 'utf8')
+export const skill = () => readFileSync(new URL('./skills/pmc-owner/SKILL.md', import.meta.url), 'utf8') + '\n' + workspaceInstructions
 
 // 只读取原会话，缺少记录时不自动换人或另开会话。
 export function sessionFile(id: string) {
@@ -139,11 +140,23 @@ export function nativeSession(id:string) {
   })
 }
 
+// 识别负责人约定的首行标记，界面文案不参与分类。
+export function handoffKind(result:string):'action'|'waiting'|'done'|'unmarked' {
+  result=result.trimStart()
+  if (result.startsWith('【需要你】')) return 'action'
+  if (result.startsWith('【等待外部】')) return 'waiting'
+  if (result.startsWith('【无需你】')) return 'done'
+  return 'unmarked'
+}
+
+const phases = { unknown:'', running:'未完成', aborted:'已中断', completed:'本轮已结束' }
+
 function sessionView() {
+  let phase:keyof typeof phases='unknown'
   const history: {kind:string, text:string, time:string, turn:string, trigger:string}[] = []
   let request = '', objective = '', updated = '', previousTime = ''
   let cwd = '', provider = '', time = ''
-  let turn = '', modelId = '', model = '', state = '', result = '', usage = '', duration = ''
+  let turn = '', modelId = '', model = '', result = '', usage = '', duration = ''
   let trigger = '', progress = '', progressTime = '', previous = '', final = ''
   const responses = new Set<string>()
   let totals:{input_tokens:number,cached_input_tokens:number,output_tokens:number}|undefined
@@ -160,7 +173,7 @@ function sessionView() {
         const task = raw.split('\n\n---\nname: pmc-owner')[0].trim()
         if (task !== objective) log('目标', task)
         objective = task
-        if (trigger === 'goal' && state === '未完成') request = task
+        if (trigger === 'goal' && phase === 'running') request = task
       }
     }
     if (type === 'session_meta') {
@@ -176,7 +189,7 @@ function sessionView() {
       progress = progressTime = final = ''
       responses.clear()
       totals=undefined
-      state = '未完成'
+      phase = 'running'
       model = result = usage = duration = ''
     }
     if (!turn || (p.turn_id && p.turn_id !== turn)) return
@@ -212,7 +225,7 @@ function sessionView() {
       }
       updated = time = timestamp
       const aborted = p.type === 'turn_aborted'
-      state = aborted ? '已中断' : '本轮已结束'
+      phase = aborted ? 'aborted' : 'completed'
       result = aborted ? '' : p.last_agent_message || final
       if (result) log('回复', result)
       if (p.duration_ms != null) duration = `${p.duration_ms / 1000} 秒`
@@ -221,9 +234,10 @@ function sessionView() {
   function snapshot() {
     const source = trigger && `触发 ${trigger}`
     const count = responses.size ? `记录到 ${responses.size} 个响应` : ''
-    const busy = state === '未完成'
+    const busy = phase === 'running'
+    const state = phases[phase]
     const summary = busy ? [model,source,state] : [model, source, state, duration, count, usage || '本轮用量未知']
-    return { turn, result, request, history, time, updated, cwd, provider, busy, state, model, modelId, checkGoal:!!objective||trigger==='goal',
+    return { turn, result, handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }

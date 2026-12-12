@@ -1,0 +1,127 @@
+import type { ProjectView } from '../web.ts'
+import type { Run } from './client'
+import { Delegate, Handoff, type Draft } from './delegate'
+import { Reviews } from './reviews'
+import { describe } from './model'
+import { Copy, ThreadLink, when } from './shared'
+
+interface Props {
+  project: ProjectView
+  projects: ProjectView[]
+  run: Run
+  draft: Draft
+  change: (draft: Draft) => void
+}
+
+export function Project({ project: p, projects, run, draft, change }: Props) {
+  const { state, last, id, checkpoint } = p
+  const { kind, details } = describe(p)
+  const prior = p.past?.at(-1)
+  const approval = state?.approvals[0]
+  const request = last?.request || state?.task
+  const result = p.error || last?.result || last?.previous
+  function remove() {
+    if (confirm('仅移除项目连接，保留 Codex 原会话。')) run({ id, action: 'remove' })
+  }
+  return (
+    <div id="detail">
+      <div class="row">
+        <h1 id="title">{p.name}</h1>
+        <ThreadLink id="thread" thread={id} />
+      </div>
+      <div id="status" role="status">
+        {details}
+      </div>
+      {approval && (
+        <div id="ask">
+          <h2>Codex 需要确认</h2>
+          <p id="question">{approval.text}</p>
+          <footer>
+            <button
+              id="deny"
+              onClick={() => run({ id, action: 'approve', accept: false, request: approval.id })}
+            >
+              拒绝
+            </button>
+            <button
+              id="allow"
+              class="primary"
+              onClick={() => run({ id, action: 'approve', accept: true, request: approval.id })}
+            >
+              允许这一次
+            </button>
+          </footer>
+        </div>
+      )}
+      {kind === 'external' && (
+        <p id="owner" class="meta">
+          仅观察日志，无法确认正在执行、等待谁或是否需要你。请到原会话核对。
+        </p>
+      )}
+      {kind === 'unmarked' && (
+        <p id="owner" class="meta">
+          原回复未标明是否需要你，请查看结果。
+        </p>
+      )}
+      {prior && (
+        <div id="lineage">
+          <ThreadLink thread={prior}>查看上一会话 ↗</ThreadLink>
+        </div>
+      )}
+      {kind === 'budgetLimited' && <Handoff key={last?.turn} project={p} run={run} />}
+      <article class="timeline">
+        {request && (
+          <div id="assignment">
+            <h2>这次交代</h2>
+            <Copy id="request" value={request} />
+          </div>
+        )}
+        {last?.progress && (
+          <div id="update">
+            <div class="row">
+              <h2>最新进展</h2>
+              <small id="progressTime">{when(last.progressTime)}</small>
+            </div>
+            <Copy id="progress" value={last.progress} />
+          </div>
+        )}
+        <div id="result">
+          <div class="row">
+            <h2 id="heading">{last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>
+            <small id="stamp">{when(last?.result ? last.time : last?.previousTime)}</small>
+          </div>
+          <Copy id="output" value={result || '尚无已完成的回复。'} />
+        </div>
+        {last && (
+          <div class="meta" id="summary">
+            {last.summary}
+          </div>
+        )}
+      </article>
+      <Delegate project={p} run={run} draft={draft} change={change} />
+      {checkpoint && (
+        <article id="scheduled">
+          <div class="row">
+            <h2>到期复查</h2>
+            {!checkpoint.sent && (
+              <button id="cancelCheck" onClick={() => run({ id, action: 'cancelCheck' })}>
+                取消复查
+              </button>
+            )}
+          </div>
+          <Copy id="reason" value={checkpoint.reason} />
+          <small id="due">
+            {when(checkpoint.at)} · {checkpoint.status}
+          </small>
+        </article>
+      )}
+      {(p.reviewAvailable || !!p.reviews?.length) && <Reviews project={p} projects={projects} run={run} />}
+      <footer>
+        <small>仅本机 · 关闭页面后，本地服务继续运行</small>
+        <button id="remove" disabled={state?.running} onClick={remove}>
+          移除连接
+        </button>
+      </footer>
+    </div>
+  )
+}

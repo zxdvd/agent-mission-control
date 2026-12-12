@@ -1,0 +1,127 @@
+import { useEffect, useState } from 'preact/hooks'
+import type { ProjectView, ReviewOption } from '../web.ts'
+import { api, type Run } from './client'
+import { Modal, when } from './shared'
+
+interface Props {
+  project: ProjectView
+  projects: ProjectView[]
+  run: Run
+}
+
+function ReviewPicker({ project, projects, run, close }: Props & { close: () => void }) {
+  const [rows, setRows] = useState<ReviewOption[]>()
+  const [error, setError] = useState('')
+  const [sending, setSending] = useState(false)
+  useEffect(() => {
+    api
+      .reviews()
+      .then(setRows)
+      .catch((e) => setError(e.message))
+  }, [])
+  const existing = new Set(projects.flatMap((p) => p.reviews?.map((w) => w.id) || []))
+  const choices = rows?.filter((r) => !existing.has(r.id))
+  async function submit(data: FormData) {
+    const reviews = data.getAll('review').map(String)
+    if (!reviews.length) return setError('请勾选要跟进的评审。')
+    setSending(true)
+    const ok = await run(
+      {
+        action: 'watch',
+        id: project.id,
+        reviews,
+        afterMerge: String(data.get('afterMerge') || ''),
+        followCI: data.has('ci')
+      },
+      setError
+    )
+    if (ok) close()
+    else setSending(false)
+  }
+  return (
+    <Modal id="reviews" title="把评审动态交给原会话" close={close}>
+      <small>选择自己发起的开放评审。新反馈可唤起原会话，使用模型额度。</small>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit(new FormData(e.currentTarget))
+        }}
+      >
+        <div id="options">
+          {!choices && !error && '正在读取评审…'}
+          {choices?.length === 0 && '当前没有可添加的开放评审。'}
+          {choices?.map((r) => (
+            <label key={r.id}>
+              <input name="review" type="checkbox" value={r.id} />
+              <span>
+                {r.title}
+                {r.uri !== r.title && <small>{r.uri}</small>}
+              </span>
+            </label>
+          ))}
+        </div>
+        <label>
+          <input type="checkbox" name="ci" id="followCI" defaultChecked /> 跟进当前提交的 CI
+          失败，每个提交一次
+        </label>
+        <label for="afterMerge">合入后交给原会话做什么？</label>
+        <input
+          name="afterMerge"
+          id="afterMerge"
+          maxLength={240}
+          placeholder="例如核对迁移结果，留空不跟进合入"
+        />
+        <p id="reviewError" role="alert">
+          {error}
+        </p>
+        <footer>
+          <small>每分钟读取本机台账</small>
+          <button id="watch" class="primary" disabled={!choices?.length || sending}>
+            开始跟进
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  )
+}
+
+export function Reviews(props: Props) {
+  const { project: p, run } = props
+  const [open, setOpen] = useState(false)
+  return (
+    <article>
+      <div class="row">
+        <h2>评审跟进</h2>
+        <button id="choose" onClick={() => setOpen(true)}>
+          ＋ 选择 MR / CR
+        </button>
+      </div>
+      <p class="meta" id="reviewNote">
+        已有记录不触发，新反馈等原会话空闲后再处理。
+      </p>
+      <div id="watches">
+        {p.reviews?.map((w) => (
+          <div key={w.id} class="row">
+            <div>
+              <a href={/^https?:\/\//i.test(w.uri) ? w.uri : undefined} target="_blank" rel="noreferrer">
+                {w.title || w.uri}
+              </a>
+              {w.followCI && <small>跟进评论和 CI 失败</small>}
+              {w.afterMerge && <small>合入后 · {w.afterMerge}</small>}
+              <small>
+                {w.status} · {when(w.checked)}
+              </small>
+            </div>
+            <button onClick={() => run({ id: p.id, action: 'unwatch', review: w.id })}>停止跟进</button>
+          </div>
+        ))}
+      </div>
+      {!!p.reviews?.length && (
+        <button id="check" onClick={() => run({ id: p.id, action: 'check' })}>
+          立即检查
+        </button>
+      )}
+      {open && <ReviewPicker {...props} close={() => setOpen(false)} />}
+    </article>
+  )
+}

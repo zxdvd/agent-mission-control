@@ -5,9 +5,10 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import type { latest } from './pmc.ts'
+import type { ProjectView } from './web.ts'
+import { describe } from './ui/model.ts'
 
-type Projects = {last: Awaited<ReturnType<typeof latest>>}[]
+type Projects = (ProjectView & {last:NonNullable<ProjectView['last']>})[]
 
 test('粘贴链接只读绑定，已有目标运行中不插话，原会话交付后可读', async t => {
   const root = mkdtempSync(join(tmpdir(), 'pmc-web-'))
@@ -26,11 +27,21 @@ test('粘贴链接只读绑定，已有目标运行中不插话，原会话交�
   const post = (body:object, origin = new URL(url).origin) => fetch(url,{
     method:'POST', headers:{'Content-Type':'application/json',origin}, body:JSON.stringify({id,...body})
   })
+  for (const [path,type] of [['/','text/html'],['/app.js','text/javascript'],['/style.css','text/css']]) {
+    const asset=await fetch(new URL(path,url))
+    assert.equal(asset.status,200)
+    assert.equal(asset.headers.get('content-type')?.split(';')[0],type)
+    assert.ok((await asset.text()).length)
+  }
+  for (const path of ['/web.ts','/.pmc/projects.json','/ui/client.ts'])
+    assert.equal((await fetch(new URL(path,url))).status,404)
   const bind = {action:'bind',id:'codex://threads/'+id,name:'示例'}
   assert.equal((await post(bind, 'https://example.org')).status,403)
   assert.equal((await post(bind)).status,200)
   const [p] = await (await post(bind)).json() as Projects
   assert.equal(p.last.busy,true)
+  assert.equal(p.reviewAvailable,false)
+  assert.equal(describe(p).kind,'external')
   assert.match(p.last.summary,/触发 goal/)
   assert.equal((await post({action:'start',task:'推进',budget:10})).status,400)
   assert.equal((await post({action:'message',task:'收到回执'})).status,400)
@@ -40,6 +51,7 @@ test('粘贴链接只读绑定，已有目标运行中不插话，原会话交�
   assert.equal(projects.length,1)
   assert.equal(projects[0].last.result,'本轮证据已保存')
   assert.equal(projects[0].last.busy,false)
+  assert.equal(describe(projects[0]).kind,'unmarked')
   assert.ok(!('history' in projects[0].last))
   const search = async (params:string) => await (await fetch(new URL('/history?'+params,url))).json() as
     {total:number,hits:{id:string,text:string}[]}
@@ -83,6 +95,11 @@ input.on('line',s=>{
   for(let i=0;i<2;i++){
     const [p]=await (await fetch(url)).json() as (Projects[number]&{goal:object})[]
     assert.deepEqual(p.goal,{status:'budgetLimited',budget:80000,used:380400})
+    assert.equal(describe(p).attention,false)
+    assert.equal(describe(p).limited,true)
+    const actionable = {...p,last:{...p.last, handoff:'action' as const,result:'【需要你】请确认开始日期。'}}
+    assert.equal(describe(actionable).attention,true)
+    assert.equal(describe(actionable).limited,true)
     assert.match(p.last.summary,/未缓存 380000/)
   }
   const {readFileSync}=await import('node:fs')

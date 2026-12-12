@@ -1,0 +1,110 @@
+import { useEffect, useRef, useState } from 'preact/hooks'
+import type { ProjectView, HistoryPage, ReviewOption } from '../web.ts'
+
+type Action =
+  | { action: 'bind'; name: string }
+  | { action: 'remove' | 'pause' | 'resume' | 'check' | 'cancelCheck' }
+  | { action: 'message' | 'start'; task: string }
+  | { action: 'steer'; task: string; turnId: string }
+  | { action: 'handoff'; task: string; turn: string }
+  | { action: 'approve'; request: string | number; accept: boolean }
+  | { action: 'watch'; reviews: string[]; followCI: boolean; afterMerge: string }
+  | { action: 'unwatch'; review: string }
+
+type Command = Action & { id: string }
+export type Run = (cmd: Command, onError?: (message: string) => void) => Promise<boolean>
+
+async function request<T>(path: string, body?: object): Promise<T> {
+  const response = await fetch(
+    path,
+    body
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        }
+      : {}
+  )
+  const data = await response.json()
+  if (!response.ok) throw Error(data.error || '请求失败')
+  return data
+}
+
+export const api = {
+  history: (params: URLSearchParams) => request<HistoryPage>('/history?' + params),
+  reviews: () => request<ReviewOption[]>('/reviews'),
+  prioritize: (direction: string) => request<{ text: string }>('/brief', { direction })
+}
+
+export function useProjects(select: (id: string) => void) {
+  const [projects, setProjects] = useState<ProjectView[]>([])
+  const [error, setError] = useState('')
+  const [offline, setOffline] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const writing = useRef(false)
+  const revision = useRef(0)
+
+  useEffect(() => {
+    let reading = false
+    let disposed = false
+    async function refresh() {
+      if (writing.current || reading || document.hidden) return
+      reading = true
+      const version = revision.current
+      try {
+        const rows = await request<ProjectView[]>('/api')
+        if (disposed || version !== revision.current) return
+        setOffline(false)
+        setLoaded(true)
+        setProjects(rows)
+      } catch {
+        if (!disposed && version === revision.current) setOffline(true)
+      } finally {
+        reading = false
+      }
+    }
+    refresh()
+    const timer = setInterval(refresh, 3000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      disposed = true
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+
+  const run: Run = async (cmd, onError = setError) => {
+    if (writing.current) {
+      onError('正在提交上一项操作，请稍后再试。')
+      return false
+    }
+    writing.current = true
+    revision.current++
+    try {
+      const rows = await request<ProjectView[]>('/api', cmd)
+      setProjects(rows)
+      setLoaded(true)
+      setOffline(false)
+      setError('')
+      if (cmd.action === 'bind')
+        select(
+          cmd.id
+            .trim()
+            .replace(/^codex:\/\/threads\//i, '')
+            .replace(/\/$/, '')
+            .toLowerCase()
+        )
+      if (location.hash === '#' + cmd.id) {
+        if (cmd.action === 'remove') select('')
+        if (cmd.action === 'handoff') select(rows.find((p) => p.past?.at(-1) === cmd.id)?.id || '')
+      }
+      return true
+    } catch (e) {
+      onError((e as Error).message)
+      return false
+    } finally {
+      writing.current = false
+    }
+  }
+  return { projects, run, loaded, error: offline ? '本地服务未连接，当前信息可能过期。' : error }
+}

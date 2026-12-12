@@ -79,7 +79,8 @@ test('只接受明确的未来时间和原因，有新回合时撤下旧复查',
   writeFileSync(log,'')
   const s=await readSession(log)()
   s.turn='original'
-  s.state='本轮已结束'
+  s.phase='completed'
+  s.state='已完成（自定义显示名称）'
   for(const text of ['过会再看','2099-01-01T10:00 没有时区','2099-01-01T12:00:00Z','2020-01-01T12:00:00Z 已过期']){
     s.result='【复查】'+text
     assert.equal(checkpoint(s),undefined)
@@ -115,7 +116,8 @@ test('只跟进已选评审的当前提交失败，等候中恢复则跳过，�
   const log=join(root,'log')
   writeFileSync(log,'')
   const s=await readSession(log)()
-  s.state='本轮已结束'
+  s.phase='completed'
+  s.state='已完成（自定义显示名称）'
   const check=()=>checkReviews(project,async()=>s,()=>false,()=>{})
   const sent=()=>readFileSync(calls,'utf8')
   data('old','a','failed')
