@@ -4,6 +4,7 @@ const names = {
   connecting: '正在连接',
   active: '目标推进中',
   paused: '已暂停',
+  interrupted: '目标待接续',
   complete: '目标已完成',
   blocked: '遇到阻塞',
   usageLimited: '用量受限',
@@ -38,6 +39,7 @@ function status(p: ProjectView): Status {
   if (last.busy) return 'external'
   const key = goal?.status || state?.status
   if (key === 'budgetLimited' || key === 'usageLimited') return key
+  if (p.canResume) return key === 'paused' ? 'paused' : 'interrupted'
   if (state?.status === 'error') return 'error'
   if (last.handoff === 'action' && p.dismissedTurn === last.turn) return 'replied'
   if (last.result) return last.handoff
@@ -95,6 +97,7 @@ export function describe(p: ProjectView) {
       ' · ' +
       (recovery.error || recovery.reason)
   const userAction =
+    kind === 'interrupted' ||
     decisions.length > 0 ||
     kind === 'approval' ||
     (!busy && p.last?.handoff === 'action' && p.dismissedTurn !== p.last.turn)
@@ -102,7 +105,7 @@ export function describe(p: ProjectView) {
   const attention = userAction || recoveryIssue || deliveryIssue
   let label = kind === 'unknown' ? p.last?.state || names.unknown : names[kind]
   if (kind !== 'approval') {
-    if (userAction) label = names.action
+    if (userAction && (kind !== 'interrupted' || decisions.length > 0)) label = names.action
     else if (recoveryIssue) label = '恢复待核实'
     else if (deliveryIssue) label = '投递待核实'
   }

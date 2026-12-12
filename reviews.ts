@@ -10,7 +10,11 @@ import type { latest } from './pmc.ts'
 const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
 export type Watch = Review & Delivery & { seen:string[], followCI?:boolean, afterMerge?:string, checked?:string }
-export type Project = {id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint, followups?:FollowUp[], dismissedTurn?:string, managedGoal?:string, recovery?:Recovery}
+export type Project = {
+  id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint, followups?:FollowUp[],
+  dismissedTurn?:string, managedGoal?:string, recovery?:Recovery,
+  awaiting?:{turn:string, blockedGoal?:string, noSchedule?:boolean}[]
+}
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
 const identity=(n:Feedback)=>digest(JSON.stringify([n.key,n.body]))

@@ -9,10 +9,11 @@ type Approval = { id: string | number, text: string }
 type Options = {
   mode: 'goal' | 'message' | 'queue' | 'handoff' | 'unblock'
   managedGoal?: string
-  resume?: boolean
+  resume?: 'active' | 'paused'
   reminded?: boolean
   onFirstTurn?: (turn:string)=>void
-  onTurnEnd?: (id:string)=>void
+  onTurnStart?: (turn:string, blockedGoal?:string)=>void
+  onTurnEnd?: (id:string,turn:string,ok:boolean)=>void
 }
 export function runGoal(threadId: string, session: Snapshot, task: string, budget: number|null, options:Options) {
   const {mode, managedGoal, resume, reminded=false, onTurnEnd}=options
@@ -23,7 +24,6 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
   const proc = spawn('codex', ['app-server'], { cwd: session.cwd, stdio: ['pipe','pipe','inherit'] })
   const finished = new Promise<void>(resolve=>proc.once('close',()=>resolve()))
   const info = { reminded, message, turnId: '', status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
-  const completed = new Map<string, number>()
   let seq = 0, turn = '', stopped = false, submitted = false
   const pending = new Map<number, {resolve: (r: any) => void, reject: (e: Error) => void}>()
   const send = (obj: object) => proc.stdin.write(JSON.stringify(obj) + '\n')
@@ -78,6 +78,7 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     if (!submitted || p?.threadId !== threadId) return
     if (method === 'turn/started') {
       turn = info.turnId = p.turn.id
+      if (mode!=='queue') options.onTurnStart?.(turn,blockedGoal)
       if (++info.rounds===1) options.onFirstTurn?.(turn)
       suggestWrap()
     }
@@ -90,10 +91,7 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       if (!turn && terminal()) close()
     }
     if (method === 'turn/completed' && turn === p.turn.id) {
-      if (mode!=='queue' && p.turn.status==='completed') {
-        completed.set(turn,Date.now())
-        onTurnEnd?.(threadId)
-      }
+      if (mode!=='queue') onTurnEnd?.(threadId,turn,p.turn.status==='completed')
       turn = ''
       info.approvals = []
       if (p.turn.status === 'failed') close(Error(p.turn.error?.message || '回合失败'))
@@ -108,29 +106,35 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     const owner=skill()+'\n当前在 PMC 网页。'+followUpPrompt
     const objective = task + '\n\n' + owner + '\n达到验收条件后更新原生目标。无需用户处理时明确说明。'
     const {goal} = await rpc('thread/goal/get',{threadId})
-    if (resume && (goal?.status !== 'paused' || goal.objective !== objective))
-      throw Error('暂停的目标已改变，请到原会话核对。')
     if (handoff && goal?.status!=='budgetLimited') throw Error('原目标状态已变化，请重新核对。')
     // 新证据可以交给已阻塞的原会话，保留目标，不重设或另开线程。
     const feedback = message && goal?.status === 'blocked'
     if (!process.env.PMC_CODEX_REMOTE && feedback && managedGoal && goalKey(goal)===managedGoal) blockedGoal=managedGoal
-    const sameBlocked=(g:typeof goal)=>g?.status==='blocked' && managedGoal && goalKey(g)===managedGoal
-    if (unblock) {
-      if (!sameBlocked(goal)) throw Error('目标已变化或已暂停，未自动恢复。')
+    const expected = unblock ? 'blocked' : resume
+    const sameGoal=(g:typeof goal)=>g?.status===expected && managedGoal && goalKey(g)===managedGoal
+    if (expected) {
+      if (!sameGoal(goal)) throw Error('原目标或状态已改变，请核对后再继续。')
       if (process.env.PMC_CODEX_REMOTE) throw Error('请在远端原会话核实目标并继续。')
       const queue=await rpc('thread/queue/list',{threadId,limit:1})
-      if (queue.data?.length!==0 || queue.nextCursor!==null) throw Error('队列未清空，未自动恢复。')
+      if (queue.data?.length!==0 || queue.nextCursor!==null) throw Error('请先核对原会话的排队消息。')
       info.task=goal.objective.split('\n\n---\nname: pmc-owner')[0].trim()
       info.budget=goal.tokenBudget
+      info.used=goal.tokensUsed
+      if (resume) {
+        const {data}=await rpc('thread/turns/list',{threadId,sortDirection:'desc',limit:1,itemsView:'summary'})
+        if (data?.[0]?.id!==session.turn || !['completed','interrupted','failed'].includes(data[0].status))
+          throw Error('原会话已有新进展，请刷新。')
+      }
     }
-    if (!unblock && !handoff && !resume && !feedback && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
-    // CLI 无本地 daemon 时，恢复原线程就能消费队列，不再发一次 turn/start。
-    if (mode === 'queue') {
-      submitted = true
-      info.status = 'active'
+    if (!expected && !handoff && !feedback && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
+    // active 目标和本机队列都由原生 resume 启动，再 set 或 turn/start 会多跑一轮。
+    if (mode==='queue' || resume==='active') {
+      submitted=true
+      key=managedGoal
+      info.status='active'
       await rpc('thread/resume',{threadId,excludeTurns:true})
       setTimeout(()=>{
-        if (!info.turnId) close(Error('未看到队列启动，请核对原会话。'))
+        if (!info.turnId) close(Error('未看到新回合启动，请核对原会话。'))
       },15000).unref()
       return
     }
@@ -141,12 +145,12 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
         (session.provider && session.provider !== r.modelProvider))
       throw Error('原会话未空闲或提供方不一致，未提交。')
     threadId = r.thread.id
-    if (unblock) {
-      // 目标恢复由系统发起。只改原目标状态，不重写目标、预算，也不追加“继续”。
+    if (expected) {
+      // 仅改原目标状态，不重写目标、预算，也不追加消息。
       const {data}=await rpc('thread/turns/list',{threadId,sortDirection:'desc',limit:1,itemsView:'summary'})
-      if (data?.[0]?.id!==session.turn || data[0].status!=='completed' ||
-          !sameBlocked((await rpc('thread/goal/get',{threadId})).goal))
-        throw Error('原会话或目标已有变化，未自动恢复。')
+      if (data?.[0]?.id!==session.turn || (unblock && data[0].status!=='completed') ||
+          !sameGoal((await rpc('thread/goal/get',{threadId})).goal))
+        throw Error('原会话或目标已有变化，未恢复。')
     }
     submitted = true
     if (message) {
@@ -168,8 +172,8 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
   const ready=begin().then(()=>threadId)
   ready.catch(close)
   return {
-    ready, mode, get key(){return key}, get blockedGoal(){return blockedGoal},
-    info, finished, completed, get running() { return !stopped }, get inTurn() { return !!turn && !stopped },
+    ready, get key(){return key},
+    info, finished, get running() { return !stopped }, get inTurn() { return !!turn && !stopped },
     async steer(text: string, expectedTurnId: string) {
       if (!text || !turn || expectedTurnId !== turn || info.status !== 'active')
         throw Error('原回合已经变化，请核对进展后再发送。')

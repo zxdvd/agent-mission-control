@@ -5,7 +5,8 @@ type Action =
   | { action: 'retire'; marker: string; verified: boolean }
   | { action: 'dismiss'; topic: string; turn: string }
   | { action: 'bind'; name: string }
-  | { action: 'remove' | 'pause' | 'resume' | 'check' | 'cancelCheck' }
+  | { action: 'resume'; status: 'active' | 'paused'; turn: string }
+  | { action: 'remove' | 'pause' | 'check' | 'cancelCheck' }
   | { action: 'message' | 'start'; task: string; turn: string }
   | { action: 'steer'; task: string; turnId: string }
   | { action: 'handoff'; task: string; turn: string }

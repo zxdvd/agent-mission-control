@@ -40,37 +40,38 @@ async function snapshot(id: string, display=false) {
 }
 
 // 原生目标独立于 Web 进程。只读计数，不恢复线程，也不让每次页面刷新都启动 CLI。
-const goals=new Map<string,{turn:string,read:ReturnType<typeof nativeGoal>}>()
+const goals=new Map<string,{turn:string,at:number,read:ReturnType<typeof nativeGoal>}>()
 async function observedGoal(id:string,s:Awaited<ReturnType<typeof snapshot>>) {
   if (s.busy || !s.checkGoal) return
   let entry=goals.get(id)
-  if (!entry || entry.turn!==s.turn) {
-    entry={turn:s.turn,read:nativeGoal(id).catch(()=>undefined)}
+  if (!entry || entry.turn!==s.turn || Date.now()-entry.at>=60000) {
+    entry={turn:s.turn,at:Date.now(),read:nativeGoal(id).catch(()=>undefined)}
     goals.set(id,entry)
   }
   return entry.read
 }
 const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||status==='usageLimited'
 
-// 只消费本次托管中已正常结束的回合。一次目标可能跨多轮，末轮不能覆盖前面的承诺。
-function collect(p:Project, s:Awaited<ReturnType<typeof snapshot>>) {
-  const run=runs.get(p.id)
-  if (!run?.completed.size) return
-  let changed=false
-  for (const item of s.history) {
-    if (item.kind!=='回复') continue
-    const at=run.completed.get(item.turn)
-    if (!at) continue
-    run.completed.delete(item.turn)
-    const reply={turn:item.turn,result:item.text}
-    remember(p,reply,Date.parse(item.time)||at,run.mode!=='unblock')
-    if (run.mode==='message' && run.blockedGoal && run.blockedGoal===p.managedGoal && item.turn===s.turn) {
-      const request=recoveryRequest(reply,'用户反馈')
-      if (request) p.recovery=request
+// 只读取 PMC 实际接手的回合。回复以原生结束记录为准，重启后也能补收一次。
+function collect(p:Project, s:Snapshot) {
+  if (!p.awaiting?.length) return
+  const left=p.awaiting.filter(({turn,blockedGoal,noSchedule})=>{
+    const item=s.history.findLast(h=>h.turn===turn && h.kind==='回复')
+    if (!item) return !s.recent.some(row=>row.turn===turn && row.phase!=='running')
+    const reply={turn,result:item.text}
+    remember(p,reply,Date.parse(item.time)||Date.now(),!noSchedule)
+    if (turn===s.turn) {
+      if (!noSchedule && !p.checkpoint?.marker) p.checkpoint=checkpoint(reply)
+      if (blockedGoal && blockedGoal===p.managedGoal) {
+        const request=recoveryRequest(reply,'用户反馈')
+        if (request) p.recovery=request
+      }
     }
-    changed=true
-  }
-  if (changed) save()
+    return false
+  })
+  if (left.length===p.awaiting.length) return
+  p.awaiting=left.length?left:undefined
+  save()
 }
 
 async function list() {
@@ -90,8 +91,11 @@ async function list() {
       const stale = !state?.running && state?.turnId && state.turnId !== last.turn
       const local=stale?undefined:state
       const goal=local?.running?undefined:await observedGoal(p.id,session)
-      return {...project(), error:undefined, state:local, goal, last}
-    } catch (e) { return {...project(), state, goal:undefined, last:undefined, error:(e as Error).message} }
+      const canResume = !process.env.PMC_CODEX_REMOTE && !local?.running && !last.busy &&
+        !!p.managedGoal && goal?.key===p.managedGoal && (goal.status==='paused' || goal.status==='active') &&
+        (last.phase==='aborted' || last.phase==='completed')
+      return {...project(), error:undefined, state:local, goal, last, canResume}
+    } catch (e) { return {...project(), canResume:false, state, goal:undefined, last:undefined, error:(e as Error).message} }
   }))
 }
 
@@ -138,7 +142,19 @@ const checking=new Set<string>()
 function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:Parameters<typeof runGoal>[4]) {
   const run=runGoal(p.id,s,task,budget,{
     ...options, managedGoal:p.managedGoal,
-    onTurnEnd(active){
+    onTurnStart(turn,blockedGoal){
+      p.awaiting??=[]
+      if (!p.awaiting.some(item=>item.turn===turn)) {
+        p.awaiting.push({turn,blockedGoal,noSchedule:options.mode==='unblock'||undefined})
+        save()
+      }
+    },
+    onTurnEnd(active,turn,ok){
+      if (!ok) {
+        p.awaiting=p.awaiting?.filter(item=>item.turn!==turn)
+        save()
+        return
+      }
       if (runs.get(active)!==run) return
       snapshot(active).then(last=>{
         if (runs.get(active)===run) collect(p,last)
@@ -158,11 +174,6 @@ function track(p:Project, run:ReturnType<typeof runGoal>) {
     if (runs.get(id)!==run || p.id!==id) return
     collect(p,last)
     if (reconcile(p,last)) save()
-    if (run.mode!=='queue' && run.mode!=='unblock' && !p.checkpoint?.marker &&
-        ['complete','replied','blocked'].includes(run.info.status) && last.turn===run.info.turnId) {
-      p.checkpoint=checkpoint(last)
-      save()
-    }
     await recover(p)
   }).catch(e=>console.error('本轮结果读取失败',e.message))
 }
@@ -202,6 +213,7 @@ async function check(p:Project){
   const id = p.id
   checking.add(id)
   try {
+    if (p.awaiting?.length && !runs.get(id)?.running) collect(p,await snapshot(id))
     let hold=''
     const busy=()=>hold||p.recovery?.state==='pending'||p.id!==id||!projects.includes(p)||starting.has(id)||!!runs.get(id)?.running
     const read=async(delivering=false)=>{
@@ -216,7 +228,7 @@ async function check(p:Project){
       if (!hold) {
         try {
           const goal=await nativeGoal(id)
-          goals.set(id,{turn:s.turn,read:Promise.resolve(goal)})
+          goals.set(id,{turn:s.turn,at:Date.now(),read:Promise.resolve(goal)})
           if (!process.env.PMC_CODEX_REMOTE && goal?.status==='blocked' && goal.key===p.managedGoal) blockedGoal=goal.key
           const local=runs.get(id)?.info
           if (stopped(goal?.status ?? (local?.turnId===s.turn ? local.status : undefined))) hold='原目标已暂停或用量受限'
@@ -237,7 +249,7 @@ async function check(p:Project){
 }
 // 只检查已选评审和待复查时间。无事时不调用模型。
 function scan(){
-  for (const p of projects) if (p.recovery?.state==='pending' || p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p)
+  for (const p of projects) if ((p.awaiting?.length && !runs.get(p.id)?.running) || p.recovery?.state==='pending' || p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p)
 }
 setInterval(scan,60000).unref()
 scan()
@@ -325,8 +337,10 @@ async function action(body: any) {
   const handoff=body.action==='handoff'
   if(handoff && (body.task?.length>2000||!body.turn))throw Error('请把交接控制在 2000 字符内并核对原回合。')
   const message = body.action === 'message'
-  const resume = body.action === 'resume' && run?.info.status === 'paused'
-  const {task,budget=null} = resume ? run.info : body
+  const resume = body.action==='resume' ? body.status : undefined
+  if (body.action==='resume' && (!['active','paused'].includes(resume) || !body.turn || !project.managedGoal))
+    throw Error('无法确认原目标，请刷新。')
+  const {task,budget=null} = resume ? {task:'继续原目标'} : body
   if (!task?.trim() || (!message && !resume && !handoff && body.action !== 'start')) throw Error('请填写目标')
   if (budget!=null && (!Number.isSafeInteger(budget)||budget<1)) throw Error('指定的目标上限应为正整数')
   starting.add(id)
@@ -341,13 +355,16 @@ async function action(body: any) {
       if (latest.busy || latest.turn!==session.turn) throw Error('原会话已有新进展，请核对。')
     }
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
-    if((message || body.action==='start') && body.turn && session.turn!==body.turn) throw Error('原会话已有新进展，请核对后再发送。')
+    if((resume || message || body.action==='start') && body.turn && session.turn!==body.turn) throw Error('原会话已有新进展，请核对后再发送。')
     if(handoff && (session.turn!==body.turn||!session.cwd))throw Error('原会话已变化或缺少工作目录，请重新核对。')
     const run=launch(project,session,task.trim(),budget,{
       mode:handoff?'handoff':message?'message':'goal',resume,reminded:resume && runs.get(id)?.info.reminded
     })
     // 单次反馈等到 Codex 接受消息再清空页面草稿。失败时保留先前的目标。
-    if (message) await run.ready
+    if (message || resume) {
+      goals.delete(id)
+      await run.ready
+    }
     if(handoff){
       const next=await run.ready
       project.past=[...project.past||[],id]
@@ -357,7 +374,7 @@ async function action(body: any) {
       save()
     }
     track(project,run)
-    if (!message) run.ready.then(()=>{
+    if (!message && !resume) run.ready.then(()=>{
       if (runs.get(project.id)!==run) return
       project.managedGoal=run.key
       delete project.recovery

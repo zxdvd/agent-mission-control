@@ -24,10 +24,34 @@ export function Delegate({
   const { state: g, last, id } = p
   const { busy, limited, blocked, kind } = describe(p)
   if (!last || kind === 'external' || limited) return null
-  const paused = !busy && g?.status === 'paused'
+  if (p.canResume && (p.goal?.status === 'paused' || p.goal?.status === 'active')) {
+    const status = p.goal.status
+    return (
+      <article id="restart">
+        <div class="row">
+          <h2>{status === 'paused' ? '原目标已暂停' : '原目标仍在，未见新回合'}</h2>
+          <button
+            class="primary"
+            id="resume"
+            disabled={sending}
+            onClick={async () => {
+              setSending(true)
+              await run({ id, action: 'resume', turn: last.turn, status })
+              setSending(false)
+            }}
+          >
+            继续原目标
+          </button>
+        </div>
+        <p class="meta">
+          {last.phase === 'aborted' ? '上一轮已中断。' : ''}沿用原会话、目标和累计用量，不重复发送委托。
+        </p>
+      </article>
+    )
+  }
   const active = g?.running && g.status === 'active'
   const steer = active && g.inTurn
-  if (!busy && !paused && ['active', 'paused'].includes(p.goal?.status || ''))
+  if (!busy && ['active', 'paused'].includes(p.goal?.status || g?.status || ''))
     return <p class="meta">原会话已有目标，请在原会话中查看或继续。</p>
   const turn = last.turn
   const target = steer ? g.turnId : (blocked ? 'blocked:' : 'idle:') + turn
@@ -37,7 +61,6 @@ export function Delegate({
   function heading() {
     if (steer) return '补充方向'
     if (busy) return '当前委托'
-    if (paused) return '已暂停'
     if (blocked) return '向原会话补充新进展'
     return '交给原会话'
   }
@@ -72,19 +95,14 @@ export function Delegate({
     >
       <div class="row">
         <h2 id="label">{heading()}</h2>
-        {paused && (
-          <button id="resume" type="button" class="primary" onClick={() => run({ id, action: 'resume' })}>
-            继续目标
-          </button>
-        )}
         {active && (!g.message || g.inTurn) && (
           <button type="button" id="pause" onClick={() => run({ id, action: 'pause' })}>
             {g.message ? '停止本轮' : '暂停目标'}
           </button>
         )}
       </div>
-      <p id="goal">{g?.error || ((g?.running || paused) && g?.task !== request ? g?.task : '')}</p>
-      {(steer || (!busy && !paused)) && (
+      <p id="goal">{g?.error || (g?.running && g?.task !== request ? g?.task : '')}</p>
+      {(steer || !busy) && (
         <>
           {!steer && !blocked && (
             <div class="row tabs" id="modes">
