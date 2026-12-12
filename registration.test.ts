@@ -161,3 +161,47 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.equal(project.last?.delivery?.trigger,'review')
   assert.equal(project.last?.delivery?.items[0],'已处理')
 })
+
+test('首轮正在写入时临时的中断摘要不撤销登记，关页后仍接住同轮等待', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pmc-start-'))
+  const id = '019f8888-5555-7711-b333-888899991111'
+  mkdirSync(join(dir,'sessions'))
+  writeFileSync(join(dir,'projects.json'),JSON.stringify([{id,name:'试用',observedReply:''}]))
+  writeFileSync(join(dir,'codex'),'#!'+process.execPath+`
+const fs=process.getBuiltinModule('node:fs'),root=process.env.PMC_DIR,threadId='${id}'
+const file=root+'/sessions/rollout-demo-'+threadId+'.jsonl'
+const send=value=>console.log(JSON.stringify(value))
+const event=payload=>fs.appendFileSync(file,JSON.stringify({type:'event_msg',payload:{turn_id:'one',...payload}})+'\\n')
+process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method}=JSON.parse(line)
+  if (!id) return
+  const reply=result=>send({id,result})
+  if (method==='thread/turns/list')
+    return reply({data:fs.existsSync(file)?[{id:'one',status:'interrupted',completedAt:null,items:[]}]:[],nextCursor:null})
+  if (method==='thread/read'||method==='thread/resume')return reply({thread:{id:threadId,status:{type:'idle'},preview:''}})
+  if (method==='thread/goal/get')return reply({goal:null})
+  if (method!=='thread/goal/set')return reply({})
+  event({type:'task_started',turn_attribution:{turn_trigger:'goal'}})
+  send({method:'turn/started',params:{threadId,turn:{id:'one'}}})
+  reply({goal:{threadId,status:'active'}})
+  const wait=setInterval(()=>{
+    if(!fs.existsSync(root+'/finish'))return
+    clearInterval(wait)
+    event({type:'task_complete',last_agent_message:'【等待外部】场地｜等场地方确认'})
+    send({method:'turn/completed',params:{threadId,turn:{id:'one',status:'completed'}}})
+    send({method:'thread/goal/updated',params:{threadId,goal:{status:'blocked'}}})
+  },10).unref()
+})`,{mode:0o700})
+  const server=spawn(process.execPath,['web.ts'],{env:{PORT:'0',PATH:dir,PMC_DIR:dir,CODEX_HOME:dir}})
+  t.after(()=>{server.kill();rmSync(dir,{recursive:true,force:true})})
+  const [line]=await once(server.stdout,'data')
+  const api=line.toString().trim().split(' ').at(-1)+'/api'
+  const response=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,action:'start',task:'确认场地'})})
+  assert.equal(response.status,200)
+  const project=()=>JSON.parse(readFileSync(join(dir,'projects.json'),'utf8'))[0]
+  assert.equal(project().awaiting?.[0].turn,'one')
+  writeFileSync(join(dir,'finish'),'')
+  for (let i=0;i<100 && !project().followups;i++) await new Promise(resolve=>setTimeout(resolve,20))
+  assert.equal(project().followups?.[0].topic,'场地')
+  assert.equal(project().awaiting,undefined)
+})

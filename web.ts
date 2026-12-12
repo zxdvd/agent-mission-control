@@ -36,7 +36,10 @@ async function snapshot(id: string, display=false) {
             if (path) {
               const read=readSession(path)
               const logged=await read()
-              if (logged.turn===s.turn && logged.phase===s.phase) {
+              // 刚开工时摘要可能暂报中断。托管连接和日志都确认同一轮仍在写，保留其登记资格。
+              const writer=runs.get(id)
+              const writing=logged.busy && writer?.inTurn && writer.info.turnId===logged.turn
+              if (logged.turn===s.turn && (logged.phase===s.phase || writing)) {
                 cache.set(id,read)
                 return logged
               }
