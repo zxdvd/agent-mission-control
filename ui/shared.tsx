@@ -1,6 +1,8 @@
 import type { ProjectView } from '../web.ts'
 import type { ComponentChildren } from 'preact'
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
+import { api } from './client'
+import { turnSource } from './model'
 
 export const when = (time?: string | number) =>
   time ? new Date(time).toLocaleString('zh-CN', { hour12: false }) : ''
@@ -41,10 +43,41 @@ export function Copy({ id, value = '' }: { id?: string; value?: string }) {
   )
 }
 
+// 原文仅在展开时读取。按项目和回合查找，不能误用后续回复。
+export function Original({ id, turn }: { id: string; turn: string }) {
+  const [source, setSource] = useState<{ text: string; label: string }>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  async function load() {
+    if (loading || source) return
+    setLoading(true)
+    setError('')
+    try {
+      const page = await api.history(new URLSearchParams({ id, turn, kind: 'replies' }))
+      const row = page.hits[0]
+      if (page.total !== 1 || row?.turn !== turn) setError('未能定位这一轮原文，请核对原会话。')
+      else setSource({ text: row.text, label: [turnSource(row, row.recoveredBy), when(row.time)].filter(Boolean).join(' · ') })
+    } catch {
+      setError('读取失败，重新展开可重试。')
+    } finally {
+      setLoading(false)
+    }
+  }
+  return (
+    <details class="original" onToggle={event => { if (event.currentTarget.open) void load() }}>
+      <summary>查看本轮原文</summary>
+      <small>{source?.label || error || '读取中…'}</small>
+      {source && <Copy value={source.text} />}
+    </details>
+  )
+}
+
 export function RecentDeliveries({
+  id,
   last,
   omitCurrent = false
 }: {
+  id: string
   last: ProjectView['last']
   omitCurrent?: boolean
 }) {
@@ -68,6 +101,7 @@ export function RecentDeliveries({
               .filter(Boolean)
               .join(' · ')}
           </small>
+          <Original id={id} turn={entry.turn} />
         </div>
       ))}
     </div>

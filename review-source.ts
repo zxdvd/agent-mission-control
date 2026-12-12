@@ -64,12 +64,37 @@ export async function choices(): Promise<Review[]> {
   return (await delivery('authored')).items.map(({id, title, uri}) => ({id, title, uri}))
 }
 
+type Discovery = {
+  provider: string
+  discovery_coverage: string
+  last_success_at?: string
+  status?: string
+}
+
+async function discovery() {
+  const { items } = await pmc('discovery', 'status')
+  return (items as Discovery[])
+    .filter(row => row.discovery_coverage !== 'unconfigured')
+    .map(row => ({
+      provider: row.provider === 'gitlab' ? 'GitLab' : row.provider === 'gerrit' ? 'Gerrit' : row.provider,
+      coverage: row.discovery_coverage,
+      disabled: row.status === 'disabled',
+      observed: row.last_success_at
+    }))
+}
+
 // 沿用 V3 当前账号、评审资格和合入资格。两项分别读取，缺失覆盖时不能声称为零。
 export async function reviewInbox() {
   if (!ledgerAvailable) return null
   const read = (scope: Scope) => delivery(scope).catch(() => ({ items: [], complete: false, failed: true }))
-  const [review, ready] = await Promise.all([read('review'), read('ready')])
-  return { review, ready, readAt: Date.now() }
+  const [review, ready, sources] = await Promise.all([
+    read('review'), read('ready'), discovery().catch(() => undefined)
+  ])
+  // 读取列表与来源之间可能恰逢同步失败。来源状态只能收窄结论，不能替列表确认空白。
+  if (sources && (!sources.length || sources.some(s => s.coverage !== 'confirmed'))) {
+    review.complete = ready.complete = false
+  }
+  return { review, ready, sources, readAt: Date.now() }
 }
 
 // V3 部分同步时会保留上次可见的评论。历史仍用于建立去重基线，不能当作本次新证据。

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { ProjectView } from './web.ts'
+import { describe } from './ui/model.ts'
 
 test('负责人回复登记评审，后台保留原安排，之后的评论只回到原会话一次', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pmc-registration-'))
@@ -78,6 +79,7 @@ if (process.argv[2]==='queue'){
   assert.equal(project.reviews?.[1].followCI,true)
   assert.match(project.reviewRequests?.[0].error||'',/未找到/)
   assert.equal(readFileSync(sent,'utf8'),'')
+  Object.assign(rows[1].snapshot, {revision:'draft-2'})
   rows[1].snapshot.feedback.push({key:'new', kind:'comment', body:'请修改入场时间'})
   put()
   for(let i=0;i<40&&!readFileSync(sent,'utf8');i++) {
@@ -95,8 +97,28 @@ if (process.argv[2]==='queue'){
   assert.deepEqual(project.followups?.map(f=>f.topic),['场地'])
   assert.deepEqual(project.reviews?.map(r=>r.id),['existing','new'])
   assert.equal(project.last?.delivery?.items[0],'定稿手册')
+  assert.equal(project.reviews?.[1].receipt?.turn,'returned')
+  assert.equal(project.reviews?.[1].receipt?.revision,'draft-2')
   assert.equal(project.last?.earlierDeliveries[0]?.items[0],'名单 https://example.org/attendees')
   assert.equal(readFileSync(sent,'utf8').trim().split('\n').length,1)
+  // 合入是最后一条已订阅事件。等待理由即便保留原链接，也不再表示有人跟进部署。
+  Object.assign(rows[1].snapshot, {revision:'draft-3'})
+  Object.assign(rows[1].delivery,{merge:'merged',merge_source:'detail'})
+  put()
+  await api('check')
+  const mergeArgs=JSON.parse(readFileSync(sent,'utf8').trim().split('\n')[1])
+  const merge=mergeArgs[mergeArgs.indexOf('--message')+1]
+  reply('merged','【等待外部】发布稿｜等印刷回执 '+uri('new'),'queue',merge)
+  reply('other','【无需你】名单已交付。','exec','有多少人参加')
+  project=await api()
+  const view=describe(project)
+  assert.equal(project.reviews?.[1].receipt?.turn,'merged')
+  assert.equal(project.reviews?.[1].receipt?.revision,'draft-3')
+  assert.match(view.waiting.find(w=>w.topic==='发布稿')!.source,/合入.*尚无自动唤醒/)
+  assert.match(view.label,/等待|接续/)
+  assert.equal(view.decisions.length,0)
+  assert.equal(readFileSync(sent,'utf8').trim().split('\n').length,2)
+
 })
 
 test('新会话生成日志后能按原生队列标记认出评审回执', async t => {

@@ -182,6 +182,14 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.click('#counts button:text("待你回应")')
   assert.equal(await page.locator('#cards article').count(), 1)
   assert.equal(await page.getAttribute('#cards .outcome a', 'href'), 'https://example.org/boxes')
+  const proof = page.locator('#cards .outcome details')
+  assert.equal(await proof.count(), 1)
+  const sentBefore = readFileSync(join(root, 'sent'), 'utf8')
+  await proof.locator('summary').click()
+  await proof.getByText(/钥匙交接时间/).waitFor()
+  assert.doesNotMatch(await proof.innerText(), /货车规格|已确认场地/)
+  assert.equal(readFileSync(join(root, 'sent'), 'utf8'), sentBefore)
+  await proof.locator('summary').click()
   await page.click('#counts button:text("全部")')
   await page.click('#outcomes')
   await page.locator('#total', { hasText: '共 1 条' }).waitFor()
@@ -267,6 +275,10 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
       status: '未确认入队'
     })
   const reader = projects.find((p) => p.id === waiting)
+  reader.followups = [{
+    topic: '书目', reason: '确认藏书是否到馆', turn: 'new',
+    at: 1, sent: true, marker: '[PMC-check-dacb]', delivery: 'queued', status: '已入队'
+  }]
   reader.recovery = {
     turn: 'new',
     startedTurn: 'resume',
@@ -277,6 +289,9 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   appendFileSync(
     file,
     [
+      { type: 'task_started', turn_id: 'check', turn_attribution: { turn_trigger: 'queue' } },
+      { type: 'user_message', turn_id: 'check', message: '[PMC-check-dacb] 到期复查 · 书目' },
+      { type: 'task_complete', turn_id: 'check', last_agent_message: '馆方暂未给到结果' },
       { type: 'thread_goal_updated', goal: { status: 'active', objective: '筹备读书会' } },
       { type: 'task_started', turn_id: 'resume', turn_attribution: { turn_trigger: 'goal' } },
       { type: 'task_complete', turn_id: 'resume', last_agent_message: '人数已核实' }
@@ -296,11 +311,16 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.getByText('结束这批跟踪').click()
   await page.locator('.deliveries').waitFor({ state: 'detached' })
   assert.match(await page.innerText('.scheduled'), /未重发/)
-  assert.equal(await page.locator('.pending, .waiting').count(), 0)
+  assert.equal(await page.locator('#detail .pending, #detail .waiting').count(), 0)
   await page.click('nav button:text("读书会")')
   await page.locator('.turns summary').click()
   assert.match(await page.innerText('.turns'), /用户反馈后恢复原目标/)
   assert.match(await page.innerText('#detail'), /场地已开放 · 核实人数/)
+  assert.match(await page.innerText('#detail'), /书目[\s\S]*未确认结案/)
+  await page.click('nav button:text("工作台")')
+  assert.match(await page.innerText('#cards'), /书目[\s\S]*没有后续安排/)
+  await page.click('#counts button:text("待查看")')
+  assert.match(await page.innerText('#cards'), /确认藏书是否到馆/)
   assert.deepEqual(errors, [])
 })
 
@@ -432,6 +452,11 @@ test('只读 V3 评审和历史，来源未知不显示零，查询不连接项�
   })
   const empty = { items: [], coverage: { state: 'confirmed', confirmed_zero: true } }
   const data = {
+    discovery: { items: [
+      { provider: 'gitlab', configured: true, discovery_coverage: 'confirmed', last_success_at: '2026-02-01T03:04:00Z' },
+      { provider: 'gerrit', configured: true, discovery_coverage: 'error', last_success_at: '2026-01-15T05:13:00Z',
+        last_error: 'server debug text', status: 'error' }
+    ] },
     review: { items: [row('first')], next_cursor: 'more', coverage: { state: 'partial' } },
     more: { items: [row('second')], coverage: { state: 'partial' } },
     ready: { ...empty, coverage: { state: 'confirmed', confirmed_zero: false } },
@@ -466,11 +491,24 @@ console.log(JSON.stringify(result))`, { mode: 0o700 })
   assert.match(await inbox.innerText(), /待我评审\s*已知 2/)
   assert.match(await inbox.innerText(), /可合入\s*待核实/)
   assert.match(await inbox.innerText(), /旧评审仅供参考/)
+  assert.match(await inbox.innerText(), /GitLab.*已同步/)
+  assert.match(await inbox.innerText(), /Gerrit.*同步失败.*2026\/1\/15/)
+  assert.doesNotMatch(await inbox.innerText(), /server debug text/)
   assert.equal(await inbox.locator('a').last().getAttribute('href'), 'https://example.org/second')
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-  writeFileSync(fixture, JSON.stringify({ ...data, ready: empty, review: null }))
+  writeFileSync(fixture, JSON.stringify({ ...data, discovery: null, ready: empty, review: null }))
   await inbox.getByText('刷新评审').click()
   await inbox.getByText('读取失败').waitFor()
+  assert.match(await inbox.innerText(), /可合入\s*0/)
+  assert.doesNotMatch(await inbox.innerText(), /Gerrit/)
+  writeFileSync(fixture, JSON.stringify({ ...data, review: empty, ready: empty }))
+  await inbox.getByText('刷新评审').click()
+  await inbox.getByText(/Gerrit.*同步失败/).waitFor()
+  assert.doesNotMatch(await inbox.innerText(), /待我评审\s*0|可合入\s*0/)
+  writeFileSync(fixture, JSON.stringify({ ...data, review: empty, ready: empty,
+    discovery: { items: [data.discovery.items[0]] } }))
+  await inbox.getByText('刷新评审').click()
+  await inbox.getByText(/待我评审\s*0/).waitFor()
   assert.match(await inbox.innerText(), /可合入\s*0/)
   await page.click('#find')
   await page.fill('#query', '纸质版')

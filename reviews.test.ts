@@ -194,3 +194,55 @@ test('V3 部分同步时只唤醒当前版本的新意见，保留可信回执�
   assert.doesNotMatch(calls(),/换版前行评|旧快照|旧版|补录|旧讨论缓存|已在基线|无时间|无作者|无标识|未来时间/)
   assert.equal(calls().split('queue --thread original').length,2)
 })
+
+test('核实合入后，原负责人可就已交代的评审约一次验收，复查不自行续约', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'pmc-merge-'))
+  const path=process.env.PATH
+  t.after(()=>{ process.env.PATH=path; rmSync(dir,{recursive:true,force:true}) })
+  process.env.PATH=dir+':'+path
+  const log=join(dir,'session'), sent=join(dir,'sent')
+  const read=readSession(log)
+  const uri='https://example.org/reviews/12'
+  const save=(merge:string)=>writeFileSync(join(dir,'mr'),JSON.stringify({
+    id:'mr',uri,kind:'gitlab_mr',title:'导出',
+    delivery:{freshness:'fresh',merge,merge_source:'detail'},snapshot:{revision:'c903af4',feedback:[]}
+  }))
+  writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/mr"\n',{mode:0o700})
+  writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$5" >> "'+sent+'"\n',{mode:0o700})
+  const turn=(turn_id:string, message:string, result:string)=>{
+    for (const payload of [
+      {type:'task_started',turn_attribution:{turn_trigger:message.startsWith('[PMC-')?'queue':'exec'}},
+      {type:'user_message',message},
+      {type:'task_complete',last_agent_message:result}
+    ]) appendFileSync(log,JSON.stringify({timestamp:'2024-02-01T00:00:00Z',type:'event_msg',payload:{turn_id,...payload}})+'\n')
+  }
+  save('open')
+  let p:Project={id:'original',name:'验收',observedReply:'',reviews:[await watch('mr','测试环境验收')]}
+  const check=async()=>{
+    await checkReviews(p,read,()=>false,()=>{})
+    await checkDue(p,read,()=>false,()=>{},()=>{})
+  }
+  turn('first','跟进验收','【等待外部】交付｜等待评审 '+uri+'\n【等待外部】名单｜待回信')
+  save('merged')
+  await check()
+  const message=readFileSync(sent,'utf8')
+  assert.match(message,/测试环境验收/)
+  p=JSON.parse(JSON.stringify(p))
+  turn('merged',message,[
+    '【等待外部】交付｜核对目标版本 '+uri,
+    '【复查】2024-02-01T00:20:00Z 交付｜部署窗口核实前后端 '+uri,
+    '【复查】2024-02-01T00:21:00Z 重复｜同一个合入回执 '+uri,
+    '【复查】2024-02-01T00:20:00Z 别处｜另一条评审 '+uri+'0'
+  ].join('\n'))
+  await check()
+  const due=p.followups?.find(f=>f.topic==='交付')
+  assert.ok(due?.marker, '已确认的合入回执应能安排这次核验')
+  assert.equal(p.followups?.length,2)
+  assert.equal(due.at, Date.parse('2024-02-01T00:20:00Z'))
+  p=JSON.parse(JSON.stringify(p))
+  turn('late',due.marker+' 到期复查','【等待外部】交付｜后端仍是旧版 '+uri+'\n【复查】2099-01-01T00:00:00Z 交付｜不应循环 '+uri)
+  await check()
+  await check()
+  assert.deepEqual(p.followups?.map(f=>[f.topic,f.external]),[['名单',true],['交付',true]])
+  assert.equal(readFileSync(sent,'utf8').match(/^\[PMC-/gm)?.length,2)
+})

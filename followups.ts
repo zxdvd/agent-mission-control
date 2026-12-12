@@ -77,8 +77,13 @@ export function checkpoint(s: Reply): Checkpoint | undefined {
   }
 }
 
-// 同名事项由负责人明确更新。只有允许预约的托管回合能新增到期复查。
-export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule = true) {
+export function links(text: string): string[] {
+  return text.match(/https?:\/\/[^\s<>"'）)\]，。；、]+/g) || []
+}
+
+// 合入回执只接受本批已约定的原链接。普通评论、复查和恢复回合都不能续约。
+export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule: boolean | readonly string[] = true) {
+  const merges = typeof allowSchedule === 'boolean' ? undefined : new Set(allowSchedule)
   for (const line of replyLines(reply.result)) {
     const clear = /^【已结】([^｜|]+)$/.exec(line)
     const due = allowSchedule ? dated.exec(line) : null
@@ -96,6 +101,7 @@ export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule 
     const reason = fields?.[2].trim()
     const at = due ? Date.parse(due[1]) : undefined
     if (!reason || (at !== undefined && !(at > now))) continue
+    if (due && merges && !links(reason).some(url => merges.delete(url))) continue
     if (old?.at === at && old?.reason === reason && !!old.external === external) continue
     const row: FollowUp = {
       topic,

@@ -86,7 +86,7 @@ const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||sta
 async function list() {
   observeChanges()
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery}))})
+    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery,receipt})=>({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery,receipt}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
@@ -115,6 +115,7 @@ async function search(params: URLSearchParams) {
   const query = (params.get('q') || '').trim().toLowerCase()
   const offset = Math.max(0,Number(params.get('offset')) || 0)
   const filter=params.get('kind')
+  const turn=params.get('turn')
   const since=Number(params.get('since'))
   const hits = [], missing = []
   for (const p of projects) {
@@ -123,6 +124,7 @@ async function search(params: URLSearchParams) {
       try {
         const {history} = await snapshot(source)
         for (const item of history) {
+          if (turn && turn!==item.turn) continue
           if (since>0 && !(Date.parse(item.time)>=since)) continue
           if (filter==='replies' && item.kind!=='回复') continue
           const recoveredBy=p.recovery?.startedTurn===item.turn?p.recovery.source:undefined
@@ -141,7 +143,7 @@ async function search(params: URLSearchParams) {
 }
 
 const starting = new Set<string>()
-const checking=new Set<string>()
+const checking=new Map<string, Promise<void>>()
 function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:Parameters<typeof runGoal>[4]) {
   const reviewRegistration = options.mode === 'goal' && reviewAvailable && !process.env.PMC_CODEX_REMOTE
   const run=runGoal(p.id,s,task,budget,{
@@ -251,9 +253,19 @@ async function registerRequested(p:Project, id:string, retry:boolean) {
 }
 
 async function check(p:Project, startup=false, retry=false){
-  if (checking.has(p.id)) return
-  const id = p.id
-  checking.add(id)
+  const id=p.id
+  // 页面要求立即检查时，先等正在进行的后台读取结束，再按最新来源与暂停状态核实。
+  if (retry) await checking.get(id)
+  if (!projects.includes(p) || p.id!==id) return
+  const current=checking.get(id)
+  if (current) return current
+  const task=checkProject(p,startup,retry).finally(()=>checking.delete(id))
+  checking.set(id,task)
+  return task
+}
+
+async function checkProject(p:Project, startup:boolean, retry:boolean) {
+  const id=p.id
   try {
     if (p.awaiting?.length && !runs.get(id)?.running && reconcile(p,await snapshot(id))) save()
     await registerRequested(p,id,retry)
@@ -299,11 +311,10 @@ async function check(p:Project, startup=false, retry=false){
     save()
     await recover(p)
   } catch (e) { console.error('评审跟进未完成', (e as Error).message) }
-  finally { checking.delete(id) }
 }
 // 只检查已选评审和待复查时间。无事时不调用模型。
 function scan(startup=false){
-  for (const p of projects) if ((p.awaiting?.length && !runs.get(p.id)?.running) || p.recovery?.state==='pending' || p.reviewRequests?.some(row=>!row.error) || p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p,startup)
+  for (const p of projects) if ((p.awaiting?.length && !runs.get(p.id)?.running) || p.recovery?.state==='pending' || p.reviewRequests?.some(row=>!row.error) || p.reviews?.some(w=>w.marker || !w.receipt?.merged) || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p,startup)
 }
 setInterval(scan,60000).unref()
 scan(true)

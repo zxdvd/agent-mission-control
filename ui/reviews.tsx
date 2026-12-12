@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks'
 import type { ProjectView, ReviewOption } from '../web.ts'
 import { api, type Run } from './client'
-import { Modal, when } from './shared'
+import { Modal, when, Original } from './shared'
 
 interface Props {
   project: ProjectView
@@ -97,7 +97,7 @@ export function Reviews(props: Props) {
         </button>
       </div>
       <p class="meta" id="reviewNote">
-        已有记录不触发，新反馈等原会话空闲后再处理。
+        只跟进台账收录的新反馈。GitLab 标为机器人的评论可能被过滤。
       </p>
       <div id="watches">
         {p.reviews?.map((w) => (
@@ -106,15 +106,22 @@ export function Reviews(props: Props) {
               <a href={/^https?:\/\//i.test(w.uri) ? w.uri : undefined} target="_blank" rel="noreferrer">
                 {w.title || w.uri}
               </a>
-              {w.warning && <small>{w.warning}</small>}
-              {w.followCI && <small>跟进评论和 CI 失败</small>}
+              {w.warning && w.warning !== w.status && <small>{w.warning}</small>}
+              {w.receipt && (
+                <small>
+                  {[w.receipt.summary, w.receipt.patchset && 'PS' + w.receipt.patchset,
+                    w.receipt.revision?.slice(0, 12)].filter(Boolean).join(' · ')}
+                </small>
+              )}
+              {!w.receipt?.merged && w.followCI && <small>跟进评论和 CI 失败</small>}
               {w.afterMerge && <small>合入后 · {w.afterMerge}</small>}
               <small>
                 {w.status} · {when(w.checked)}
               </small>
+              {w.receipt?.turn && <Original key={w.receipt.turn} id={p.id} turn={w.receipt.turn} />}
             </div>
             <button disabled={!!w.marker} onClick={() => run({ id: p.id, action: 'unwatch', review: w.id })}>
-              停止跟进
+              {w.receipt?.merged ? '移除记录' : '停止跟进'}
             </button>
           </div>
         ))}

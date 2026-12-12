@@ -275,6 +275,10 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   if(method==='initialize')return reply({})
   if(method==='initialized')return
   if(method==='thread/goal/get')return reply({goal:{threadId:params.threadId,status:read('goal')}})
+  if(method==='thread/queue/list' && !fs.existsSync(root+'waited')){
+    fs.writeFileSync(root+'waited','')
+    return setTimeout(()=>reply({data:[],nextCursor:null}),500)
+  }
   if(method==='thread/queue/list')return reply(read('queue')==='unknown'?{}:{data:read('queue')==='empty'?[]:[{}],nextCursor:null})
   process.exit(1)
 })`,{mode:0o700})

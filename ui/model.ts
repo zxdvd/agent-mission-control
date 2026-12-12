@@ -1,3 +1,4 @@
+import { links } from '../followups.ts'
 import type { ProjectView } from '../web.ts'
 
 const names = {
@@ -48,13 +49,14 @@ function status(p: ProjectView): Status {
 }
 
 function wakeSource(p: ProjectView, reason: string) {
-  const urls: readonly string[] = reason.match(/https?:\/\/[^\s<>"'）)\]，。；、]+/g) || []
+  const urls = links(reason)
   const watch = p.reviews?.find((w) => urls.some((url) => url === w.uri))
   if (!watch) {
     const request = p.reviewRequests?.find((row) => urls.includes(row.uri))
     if (!request) return '尚无自动唤醒安排'
     return request.error ? '尚未登记 · ' + request.error : 'PMC 正在登记评审'
   }
+  if (watch.receipt?.merged) return watch.marker ? '合入回执 · ' + watch.status : '该评审已合入，尚无自动唤醒安排'
   if (watch.warning) return watch.warning
   const events = ['新评论', watch.followCI && 'CI 失败', watch.afterMerge && '合入']
   return '该评审仅跟进' + events.filter(Boolean).join('、')
@@ -65,12 +67,15 @@ export function describe(p: ProjectView) {
   const limited = kind === 'budgetLimited' || kind === 'usageLimited'
   const busy = !!(p.state?.running || p.last?.busy)
   const decisions = (p.followups || []).filter((row) => !row.at && !row.external)
+  const unresolved = (row: NonNullable<ProjectView['followups']>[number]) =>
+    row.at && row.sent && !row.marker && row.delivery !== 'retired'
   const waiting = (p.followups || [])
-    .filter((row) => row.external)
+    .filter((row) => row.external || unresolved(row))
     .map((row) => ({
       ...row,
-      source: wakeSource(p, row.reason)
+      source: unresolved(row) ? row.status + '，未确认结案，没有后续安排' : wakeSource(p, row.reason)
     }))
+  const needsReview = waiting.some(w => w.sent) || !!p.reviewRequests?.some(r => r.error)
   const batches = new Map<string, { labels: string[]; status: string }>()
   let deliveryIssue = false
   for (const row of [...(p.followups || []), ...(p.reviews || []), ...(p.checkpoint ? [p.checkpoint] : [])]) {
@@ -80,7 +85,7 @@ export function describe(p: ProjectView) {
     batch.labels.push('title' in row ? row.title || row.uri : 'topic' in row ? row.topic : row.reason)
     batches.set(row.marker, batch)
   }
-  const scheduled = (p.followups || []).filter((row) => row.at).sort((a, b) => a.at! - b.at!)
+  const scheduled = (p.followups || []).filter((row) => row.at && !unresolved(row)).sort((a, b) => a.at! - b.at!)
   const recovery = p.last?.recent.some(
     (row) => row.turn === p.recovery?.startedTurn || row.turn === p.recovery?.turn
   )
@@ -114,6 +119,11 @@ export function describe(p: ProjectView) {
     if (userAction && (kind !== 'interrupted' || decisions.length > 0)) label = names.action
     else if (recoveryIssue) label = '恢复待核实'
     else if (deliveryIssue) label = '投递待核实'
+    else if (needsReview && !busy) label = '接续待查看'
+    else if (['done', 'replied', 'complete'].includes(kind)) {
+      if (waiting.length) label = '仍有等待'
+      else if (scheduled.some(d => !d.sent || d.marker)) label = '仍有复查'
+    }
   }
   const goal = p.goal || p.state
   const goalName = p.goal?.status === 'active' ? '已有原生目标' : statusName(goal?.status)
@@ -142,6 +152,7 @@ export function describe(p: ProjectView) {
     decisions,
     scheduled,
     waiting,
+    needsReview,
     batches,
     recoveryNote,
     recoveryIssue

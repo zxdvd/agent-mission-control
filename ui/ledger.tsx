@@ -16,6 +16,7 @@ export function ReviewActions({ projects, select }: Props) {
     try {
       setInbox(await api.inbox())
     } catch {
+      setInbox(undefined)
       setError('无法刷新评审，请检查本机连接。')
     } finally {
       setBusy(false)
@@ -31,13 +32,14 @@ export function ReviewActions({ projects, select }: Props) {
     document.addEventListener('visibilitychange', onReturn)
     return () => document.removeEventListener('visibilitychange', onReturn)
   }, [inbox, busy])
-  if (!inbox && !error) return null
+  if (inbox === null) return <small>本机未接入评审台账，项目计数不含待评审和可合入项。</small>
+  if (!inbox && !error) return <small role="status">正在核对评审来源…</small>
   function group(title: string, list: Inbox['review']) {
     const count = list.items.length
     const label = list.failed ? '读取失败' : list.complete ? count : count ? '已知 ' + count : '待核实'
     return (
       <div class="action-group">
-        <h2>{title} <span>{label}</span></h2>
+        <h2>{title} <span class={list.complete ? '' : 'uncertain'}>{label}</span></h2>
         {list.items.map((item) => {
           const owner = projects.find((p) => p.reviews?.some((w) => w.id === item.id))
           const evidence = item.verification === 'failed' ? '独立评审未通过'
@@ -65,6 +67,20 @@ export function ReviewActions({ projects, select }: Props) {
         <div class="action-lists">
           {group('待我评审', inbox.review)}
           {group('我的变更可合入', inbox.ready)}
+        </div>
+      )}
+      {inbox && (
+        <div class="sources">
+          {inbox.sources?.map((s) => {
+            const status = s.disabled ? '自动同步已停' : s.coverage === 'confirmed' ? '已同步'
+              : s.coverage === 'error' ? '同步失败' : s.coverage === 'initial' ? '等待首次同步' : '覆盖不全'
+            return (
+              <small key={s.provider} class={s.coverage === 'confirmed' ? '' : 'uncertain'}>
+                {s.provider} {status}{s.observed && ' · 上次成功 ' + when(s.observed)}
+              </small>
+            )
+          })}
+          {!inbox.sources?.length && <small>{inbox.sources ? '尚未配置评审来源' : '未取得各来源同步时间'}</small>}
         </div>
       )}
       <div class="row">

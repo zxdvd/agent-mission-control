@@ -667,3 +667,27 @@ nav button:focus-visible {
   overflow-y: auto;
   border-radius: 10px;
 }
+
+#review-actions .sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  margin-top: 8px;
+}
+#review-actions .uncertain {
+  color: #91541d;
+}
+
+.original {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.original summary {
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--green);
+}
+#cards .original .copy {
+  display: block;
+  overflow: auto;
+}

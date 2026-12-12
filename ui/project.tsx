@@ -4,7 +4,7 @@ import { api, type Run } from './client'
 import { Delegate, Handoff, type Draft } from './delegate'
 import { Reviews } from './reviews'
 import { describe, turnSource } from './model'
-import { Copy, ThreadLink, when, RecentDeliveries } from './shared'
+import { Copy, Original, ThreadLink, when, RecentDeliveries } from './shared'
 
 interface Props {
   project: ProjectView
@@ -158,6 +158,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
                 </div>
               </div>
               <Copy value={d.reason} />
+              <Original key={d.turn} id={id} turn={d.turn} />
             </div>
           ))}
           <small>“已处理”只收起提醒。需要告诉负责人时，在下方补充或回原会话。</small>
@@ -165,17 +166,17 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
       )}
       {waiting.length > 0 && (
         <article class="waiting">
-          <h2>等待外部</h2>
+          <h2>{waiting.some(w => w.sent) ? '未结等待与复查' : '等待外部'}</h2>
           {waiting.map((w) => (
             <div key={w.topic}>
               <div class="row">
                 <strong>{w.topic}</strong>
                 <button onClick={() => run({ id, action: 'dismiss', turn: w.turn, topic: w.topic })}>
-                  收起等待
+                  {w.sent ? '收起记录' : '收起等待'}
                 </button>
               </div>
               <Copy value={w.reason} />
-              <small>{w.source}</small>
+              <small>{w.sent && when(w.at) + ' · '}{w.source}</small>
             </div>
           ))}
         </article>
@@ -227,7 +228,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <Copy id="progress" value={last.progress} />
           </div>
         )}
-        <RecentDeliveries last={last} omitCurrent />
+        <RecentDeliveries id={p.id} last={last} omitCurrent />
         <div id="result">
           <div class="row">
             <h2 id="heading">{last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>

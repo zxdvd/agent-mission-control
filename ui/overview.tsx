@@ -20,6 +20,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
     recoveryNote,
     recoveryIssue
   } = describe(p)
+  const active = p.reviews?.filter(w => !w.receipt?.merged || w.marker) || []
   const result = last?.result
     ?.split('\n')
     .filter((line) => {
@@ -75,7 +76,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       {kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
         <small>未记录这项等待的唤醒条件</small>
       )}
-      <RecentDeliveries last={last} />
+      <RecentDeliveries id={p.id} last={last} />
       {last?.next && (
         <div class="next">
           <Copy value={'下一步 · ' + last.next} />
@@ -83,7 +84,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       )}
       {waiting.map((w) => (
         <div key={w.topic} class="waiting">
-          <Copy value={'等待外部 · ' + w.topic + ' · ' + w.reason} />
+          <Copy value={(w.sent ? '复查 · ' : '等待外部 · ') + w.topic + ' · ' + w.reason} />
           <small>{w.source}</small>
         </div>
       ))}
@@ -99,9 +100,14 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
           {p.checkpoint.status} · {when(p.checkpoint.at)}
         </p>
       )}
-      {!!p.reviews?.length && (
+      {p.reviewRequests?.filter(r => r.error).map(r => (
+        <div key={r.uri} class="waiting">
+          <Copy value={'评审尚未登记 · ' + r.error + ' ' + r.uri} />
+        </div>
+      ))}
+      {active.length > 0 && (
         <small>
-          跟进 {p.reviews.length} 个评审 · {[...new Set(p.reviews.flatMap((w) => [w.status, w.warning].filter(Boolean)))].join('、')}
+          跟进 {active.length} 个评审 · {[...new Set(active.flatMap((w) => [w.status, w.warning].filter(Boolean)))].join('、')}
         </small>
       )}
       <div class="row">
@@ -129,8 +135,8 @@ export function Overview({
   const groups: Record<string, typeof rows> = {
     全部: rows,
     待你回应: rows.filter((r) => r.attention),
-    等待外部: rows.filter((r) => r.waiting.length || r.kind === 'waiting'),
-    待查看: rows.filter((r) => ['unmarked', 'external', 'missing', 'error'].includes(r.kind))
+    等待外部: rows.filter((r) => r.waiting.length || r.scheduled.some(d => !d.sent || d.marker) || r.kind === 'waiting'),
+    待查看: rows.filter((r) => r.needsReview || ['unmarked', 'external', 'missing', 'error'].includes(r.kind))
   }
   return (
     <div id="overview">
