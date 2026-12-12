@@ -137,7 +137,7 @@ test('目标启动与续接按激活边界区分，五轮窗口滑动后仍能�
   const read = readSession(file)
   const event = (type:string, data:object={}) =>
     appendFileSync(file,JSON.stringify({type:'event_msg',payload:{type,...data}})+'\n')
-  const activate = () => event('thread_goal_updated',{goal:{status:'active',objective:'整理素材'}})
+  const activate = (objective='整理素材') => event('thread_goal_updated',{goal:{status:'active',objective}})
   let id = 0
   async function next(trigger='goal', during?:()=>void, end='task_complete') {
     const turn_id=String(++id)
@@ -155,6 +155,8 @@ test('目标启动与续接按激活边界区分，五轮窗口滑动后仍能�
   assert.deepEqual(replay.recent,(await read()).recent)
   assert.ok(replay.recent.every(row=>row.goalStart==='continuation'))
   activate()
+  assert.equal((await next()).goalStart,'continuation')
+  activate('复核素材')
   assert.equal((await next()).goalStart,'activation')
   await next('goal',()=>event('thread_goal_updated',{goal:{status:'paused'}}))
   assert.equal((await next()).goalStart,undefined)
@@ -195,4 +197,41 @@ test('长委托优先保留原生目标全文，模型的截断副本不产生�
   assert.equal(s.request,task)
   assert.deepEqual(s.history.map(h=>h.text),[task])
   assert.equal(s.recent[0].goalStart,'continuation')
+})
+
+test('活动目标更新用量不重启，暂停后恢复和新目标仍单独计启动', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pmc-goal-update-'))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const file = join(dir, 'log')
+  const read = readSession(file)
+  const event = (type:string, fields:object) =>
+    appendFileSync(file, JSON.stringify({type:'event_msg',payload:{type,...fields}})+'\n')
+  const update = (goal:object) => event('thread_goal_updated', {goal})
+  async function round(turn_id:string) {
+    event('task_started', {turn_id,turn_attribution:{turn_trigger:'goal'}})
+    event('task_complete', {turn_id})
+    return (await read()).recent[0].goalStart
+  }
+  const goal = {objective:'核对清单',status:'active',created_at:1}
+  update({...goal,tokens_used:0})
+  assert.equal(await round('a'),'activation')
+  update({...goal,tokens_used:100})
+  assert.equal(await round('b'),'continuation')
+  update({tokens_used:120})
+  assert.equal(await round('c'),'continuation')
+  update({...goal,status:'paused'})
+  update({...goal,tokens_used:120})
+  assert.equal(await round('d'),'activation')
+  update({...goal,created_at:2,tokens_used:0})
+  assert.equal(await round('e'),'activation')
+  update({objective:'核对另一张清单',status:'active',createdAt:3,tokensUsed:0})
+  assert.equal(await round('f'),'activation')
+  update({objective:'核对另一张清单',status:'active',createdAt:3,tokensUsed:30})
+  assert.equal(await round('g'),'continuation')
+  const same = {status:'active', objective:'核对另一张清单'}
+  update({...same, id:'first'})
+  assert.equal(await round('h'),'continuation')
+  update({...same, id:'second'})
+  assert.equal(await round('i'),'activation')
+  assert.deepEqual((await readSession(file)()).recent,(await read()).recent)
 })

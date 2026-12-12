@@ -167,6 +167,7 @@ function sessionView() {
   let current: TurnRecord | undefined
   // 只有读到目标激活记录，后续的连续 goal 回合才有归属依据。
   let nextGoal: TurnRecord['goalStart']
+  let activeGoal: {objective:string, created?:number, id?:string} | undefined
   let phase:keyof typeof phases='unknown'
   const history: {kind:string, text:string, time:string, turn:string, trigger:string}[] = []
   let request = '', objective = '', updated = '', previousTime = ''
@@ -182,13 +183,29 @@ function sessionView() {
     }
     if (type === 'event_msg' && p.type === 'thread_goal_cleared') {
       objective = ''
+      activeGoal = undefined
       nextGoal = undefined
     }
     if ((type === 'event_msg' && p.type === 'thread_goal_updated') ||
         (type === 'response_item' && p.type === 'function_call_output' && p.name === 'goal_objective')) {
       const raw = p.goal?.objective ?? p.output
-      if (type === 'event_msg')
-        nextGoal = p.goal?.status === 'active' && typeof raw === 'string' && raw.trim() ? 'activation' : undefined
+      if (type === 'event_msg') {
+        // 用量快照也走 updated，只有目标身份变化或重新激活才开始一段新记录。
+        const goal = p.goal
+        if (goal?.status === 'active' && typeof raw === 'string' && raw.trim()) {
+          const created = goal.createdAt ?? goal.created_at
+          const id = goal.id ?? goal.goalId ?? goal.goal_id
+          const changed = !activeGoal || activeGoal.objective !== raw ||
+            (created != null && activeGoal.created != null && activeGoal.created !== created) ||
+            (id != null && activeGoal.id != null && activeGoal.id !== id)
+          if (changed) nextGoal = 'activation'
+          activeGoal = changed ? {objective:raw, created, id}
+            : {objective:raw, created:created ?? activeGoal?.created, id:id ?? activeGoal?.id}
+        } else if (goal?.status != null && goal.status !== 'active') {
+          activeGoal = undefined
+          nextGoal = undefined
+        }
+      }
       if (typeof raw === 'string') {
         // 原生激活事件保存全文，模型上下文里的节选不能反过来覆盖原委托。
         if (type === 'response_item' && objective && /…[\d,]+ tokens? truncated…/.test(raw)) return
