@@ -306,11 +306,16 @@ async function action(body: any) {
   if(body.action==='cancelCheck'){if(project.checkpoint?.marker)throw Error('已在投递中。');delete project.checkpoint;save();return}
   if(body.action==='watch'){
     const ids=new Set<string>(body.reviews??[body.review])
+    // 同一负责人重复登记时，保留原基线、投递记录和用户选择的跟进范围。
+    const tracked=(id:string)=>project.reviews?.some(w=>w.id===id)
     const rows=[]
-    for (const id of ids) rows.push(await watch(id,body.afterMerge,body.followCI===true))
-    if(projects.some(p=>p.reviews?.some(w=>ids.has(w.id)))) throw Error('评审已有跟进会话，请重新选择。')
+    for (const id of ids) if (!tracked(id)) rows.push(await watch(id,body.afterMerge,body.followCI===true))
+    if (!projects.includes(project) || project.id!==id) throw Error('项目负责人已变化，请重新核对。')
+    if(projects.some(p=>p!==project && p.reviews?.some(w=>ids.has(w.id)))) throw Error('评审已有其他跟进会话，请重新选择。')
+    const added=rows.filter(row=>!tracked(row.id))
+    if (!added.length) return
     project.reviews??=[]
-    project.reviews.push(...rows)
+    project.reviews.push(...added)
     save()
     return
   }
