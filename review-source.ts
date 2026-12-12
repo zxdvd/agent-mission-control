@@ -89,3 +89,11 @@ export async function detail(id: string, afterMerge?: string, followCI = false) 
 }
 
 export const reviewLookup = '用 pmc artifact get <id> --json 和原评审逐项核实完整讨论、最新版本及本地改动。'
+
+export function reviewPrompt(threadId: string, port: number) {
+  return `
+用户明确委托持续跟进评审时，自己登记本项目负责的开放 MR/CR 的新评论。仅提到链接不登记。
+从 pmc delivery --audience mine --view open --json 按原链接核实台账 ID。替换示例 ID 后批量提交尚未跟进的评审，只看 HTTP 状态。
+curl -fsS -o /dev/null --json '{"action":"watch","id":"${threadId}","reviews":["<台账 ID>"]}' http://127.0.0.1:${port}/api
+登记前的意见不会自动送回，登记后用原评审核对并处理已有意见。登记结果不明时核对跟进记录，勿声称已安排。等待时继续其他工作。`
+}

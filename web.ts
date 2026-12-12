@@ -1,4 +1,4 @@
-import { choices, reviewAvailable } from './review-source.ts'
+import { choices, reviewAvailable, reviewPrompt } from './review-source.ts'
 import { checks } from './followups.ts'
 import { lastReply, checkDue, checkReviews, pending, reconcile, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
@@ -130,8 +130,12 @@ async function search(params: URLSearchParams) {
 const starting = new Set<string>()
 const checking=new Set<string>()
 function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:Parameters<typeof runGoal>[4]) {
+  const address = server.address()
+  const newGoal = options.mode === 'goal' && !options.resume
   const run=runGoal(p.id,s,task,budget,{
     ...options, managedGoal:p.managedGoal,
+    reviewPrompt: newGoal && reviewAvailable && !process.env.PMC_CODEX_REMOTE && address && typeof address !== 'string'
+      ? reviewPrompt(p.id, address.port) : undefined,
     onTurnStart(turn,blockedGoal){
       p.awaiting??=[]
       if (!p.awaiting.some(item=>item.turn===turn)) {

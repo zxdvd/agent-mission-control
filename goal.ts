@@ -8,6 +8,7 @@ type Approval = { id: string | number, text: string }
 type Options = {
   mode: 'goal' | 'message' | 'queue' | 'handoff' | 'unblock'
   managedGoal?: string
+  reviewPrompt?: string
   queueMarkers?:string[]
   resume?: 'active' | 'paused'
   reminded?: boolean
@@ -86,7 +87,7 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
   async function begin() {
     await connection.ready
     const owner=skill()+'\n当前在 PMC 网页。'+followUpPrompt
-    const objective = task + '\n\n' + owner + '\n达到验收条件后更新原生目标。无需用户处理时明确说明。'
+    const objective = task + '\n\n' + owner + (options.reviewPrompt || '') + '\n达到验收条件后更新原生目标。无需用户处理时明确说明。'
     const {goal} = await rpc('thread/goal/get',{threadId})
     if (handoff && goal?.status!=='budgetLimited') throw Error('原目标状态已变化，请重新核对。')
     // 新证据可以交给已阻塞的原会话，保留目标，不重设或另开线程。
