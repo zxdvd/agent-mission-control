@@ -1,6 +1,6 @@
 import { choices, reviewAvailable } from './review-source.ts'
-import { checks, remember, recoveryRequest } from './followups.ts'
-import { checkpoint, checkDue, checkReviews, pending, reconcile, watch, type Project } from './reviews.ts'
+import { checks } from './followups.ts'
+import { lastReply, checkDue, checkReviews, pending, reconcile, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
@@ -51,41 +51,6 @@ async function observedGoal(id:string,s:Awaited<ReturnType<typeof snapshot>>) {
 }
 const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||status==='usageLimited'
 
-// 只读取 PMC 实际接手的回合。回复以原生结束记录为准，重启后也能补收一次。
-function collect(p:Project, s:Snapshot) {
-  if (!p.awaiting?.length) return
-  // PMC 断线后常驻 Codex 仍能自然续轮。沿原生日志补收，不跨越重新激活或人工补充。
-  const waiting=new Map(p.awaiting.map(row=>[row.turn,row]))
-  const replies=new Map<string,Snapshot['history'][number]>()
-  function inherit(row:Snapshot['recent'][number] | Snapshot['history'][number]) {
-    if (!row.continuedFrom || row.goalStart!=='continuation' || row.feedback || waiting.has(row.turn)) return
-    const parent=waiting.get(row.continuedFrom)
-    if (parent) waiting.set(row.turn,{turn:row.turn,noSchedule:parent.noSchedule})
-  }
-  for (const item of s.history) if (item.kind==='回复') {
-    inherit(item)
-    if (waiting.has(item.turn)) replies.set(item.turn,item)
-  }
-  if (s.busy && s.recent[0]) inherit(s.recent[0])
-  const left=[...waiting.values()].filter(({turn,blockedGoal,noSchedule})=>{
-    const item=replies.get(turn)
-    if (!item) return !s.recent.some(row=>row.turn===turn && row.phase!=='running')
-    const reply={turn,result:item.text}
-    remember(p,reply,Date.parse(item.time)||Date.now(),!noSchedule)
-    if (turn===s.turn) {
-      if (!noSchedule && !p.checkpoint?.marker) p.checkpoint=checkpoint(reply)
-      if (blockedGoal && blockedGoal===p.managedGoal) {
-        const request=recoveryRequest(reply,'用户反馈')
-        if (request) p.recovery=request
-      }
-    }
-    return false
-  })
-  if (left.length===waiting.size && left.length===p.awaiting.length) return
-  p.awaiting=left.length?left:undefined
-  save()
-}
-
 async function list() {
   return Promise.all(projects.map(async p => {
     const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,followCI,afterMerge,marker,delivery}))})
@@ -93,12 +58,11 @@ async function list() {
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
       const session = await snapshot(p.id,!state?.running)
-      collect(p,session)
+      if (reconcile(p,session)) save()
       if (p.checkpoint && !p.checkpoint.sent && p.checkpoint.turn!==session.turn) {
         delete p.checkpoint
         save()
       }
-      if (reconcile(p,session)) save()
       const {history, ...last} = session
       const stale = !state?.running && state?.turnId && state.turnId !== last.turn
       const local=stale?undefined:state
@@ -160,7 +124,7 @@ function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:
       }
       if (runs.get(active)!==run) return
       snapshot(active).then(last=>{
-        if (runs.get(active)===run) collect(p,last)
+        if (runs.get(active)===run && reconcile(p,last)) save()
       }).catch(e=>console.error('本轮交代读取失败',e.message))
     }
   })
@@ -175,7 +139,6 @@ function track(p:Project, run:ReturnType<typeof runGoal>) {
   run.finished.then(async()=>{
     const last=await snapshot(id)
     if (runs.get(id)!==run || p.id!==id) return
-    collect(p,last)
     if (reconcile(p,last)) save()
     await recover(p)
   }).catch(e=>console.error('本轮结果读取失败',e.message))
@@ -216,7 +179,7 @@ async function check(p:Project, startup=false){
   const id = p.id
   checking.add(id)
   try {
-    if (p.awaiting?.length && !runs.get(id)?.running) collect(p,await snapshot(id))
+    if (p.awaiting?.length && !runs.get(id)?.running && reconcile(p,await snapshot(id))) save()
     let hold=''
     const busy=()=>hold||p.recovery?.state==='pending'||p.id!==id||!projects.includes(p)||starting.has(id)||!!runs.get(id)?.running
     const read=async(delivering=false)=>{
@@ -274,10 +237,10 @@ async function action(body: any) {
   if (body.action === 'bind') {
     const name = body.name.trim()
     if (!name) throw Error('请填写项目名')
-    await snapshot(id)
+    const baseline=await snapshot(id)
     const project = projects.find(p=>p.id===id)
     if (project) project.name = name
-    else projects.push({id,name})
+    else projects.push({id,name,observedReply:lastReply(baseline)})
     save()
     return
   }
@@ -385,6 +348,7 @@ async function action(body: any) {
       const next=await run.ready
       project.past=[...project.past||[],id]
       project.id=next
+      project.observedReply=''
       delete project.checkpoint
       runs.delete(id)
       save()

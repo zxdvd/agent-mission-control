@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readSession } from './pmc.ts'
 import { checkpoint, remember } from './followups.ts'
-import { checkDue, type Project } from './reviews.ts'
+import { checkDue, reconcile, type Project } from './reviews.ts'
 
 test('独立事项按主题更新，普通进展不清除等待，同名解决不影响其他事项', () => {
   const p: Project = { id: 'local', name: '筹备' }
@@ -149,4 +149,99 @@ test('命令无法启动时明确记为未发送，不反复重试', async (t) =
   writeFileSync(join(dir, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
   await check()
   assert.equal(p.checkpoint?.delivery, 'failed')
+})
+
+test('直接回原会话作决定，离线回复按顺序结清旧事项，不会激活新复查或恢复目标', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-inbox-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, 'log')
+  const read = readSession(file)
+  function reply(turn_id: string, message: string, result: string, trigger = 'exec') {
+    for (const payload of [
+      { type: 'task_started', turn_attribution: { turn_trigger: trigger } },
+      { type: 'user_message', message },
+      { type: 'task_complete', last_agent_message: result }
+    ])
+      appendFileSync(file, JSON.stringify({ type: 'event_msg', payload: { turn_id, ...payload } }) + '\n')
+  }
+
+  reply('past', '旧委托', '【需要你】旧项目｜不应登记')
+  const p: Project = { id: 'local', name: '筹备' }
+  reconcile(p, await read())
+  assert.deepEqual(p.followups || [], [])
+  p.awaiting = [{ turn: 'managed' }]
+  reply(
+    'managed',
+    '确认筹备进度',
+    '【需要你】封面｜选择版本\n【等待外部】讲义｜等作者交稿\n【复查】2099-05-01T10:00:00Z 人数｜核实报名'
+  )
+  reply(
+    'direct',
+    '用 B 版',
+    '【无需你】已按 B 版处理\n【已结】封面\n【需要你】印数｜确定印量\n【复查】2099-05-02T10:00:00Z 另约｜不应登记\n【恢复目标】已选｜不应启动'
+  )
+  reply('unconfirmed', '[PMC-review-111] 旧投递', '【已结】讲义', 'queue')
+  reply('quoted', '请举例', '以下是例子\n【已结】印数')
+  reply('ordinary', '【已结】讲义', '【无需你】已核对名单', '')
+  const first = await read()
+  reconcile(p, first)
+  assert.deepEqual(
+    p.followups?.map((x) => x.topic),
+    ['讲义', '人数', '印数']
+  )
+  assert.equal(p.recovery, undefined)
+  assert.equal(p.awaiting, undefined)
+  p.followups = p.followups?.filter((x) => x.topic !== '印数')
+  const reload: Project = JSON.parse(JSON.stringify(p))
+  assert.equal(reconcile(reload, await readSession(file)()), false)
+  assert.deepEqual(
+    reload.followups?.map((x) => x.topic),
+    ['讲义', '人数']
+  )
+
+  // 已在 Codex 确认人数，即使没有打开网页，下一次投递前也要撤掉复查。
+  reload.followups!.find((x) => x.topic === '人数')!.at = 1
+  reply('later', '最终按 70 人准备', '【已结】人数\n【等待外部】回单｜等印厂确认', '')
+  await checkDue(
+    reload,
+    read,
+    () => false,
+    () => {},
+    () => assert.fail('不应唤起')
+  )
+  assert.deepEqual(
+    reload.followups?.map((x) => x.topic),
+    ['讲义', '回单']
+  )
+})
+
+test('同一主题经过排队回执和原会话补充，以最后的明确回复为准', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-order-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, 'log')
+  const marker = '[PMC-review-abc]'
+  const p: Project = {
+    id: 'local',
+    name: '资料',
+    observedReply: '',
+    reviews: [{ id: 'a', uri: 'https://example.com/a', title: '文稿', seen: [], marker, status: '已入队' }]
+  }
+  for (const [turn_id, turn_trigger, message, last_agent_message] of [
+    ['first', 'exec', '核对署名', '【需要你】署名｜选择方案'],
+    ['second', 'queue', marker + ' 回执', '【已结】署名\n【需要你】出版｜是否提交'],
+    ['third', 'exec', '已提交', '【已结】出版\n【等待外部】确认｜等编辑回复']
+  ]) {
+    for (const payload of [
+      { type: 'task_started', turn_attribution: { turn_trigger } },
+      { type: 'user_message', message },
+      { type: 'task_complete', last_agent_message }
+    ])
+      appendFileSync(file, JSON.stringify({ type: 'event_msg', payload: { turn_id, ...payload } }) + '\n')
+  }
+  reconcile(p, await readSession(file)())
+  assert.equal(p.reviews?.[0].delivery, 'replied')
+  assert.deepEqual(
+    p.followups?.map((r) => r.topic),
+    ['确认']
+  )
 })

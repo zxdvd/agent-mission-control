@@ -1,5 +1,5 @@
-import { checks, remember, replyPrompt, reportPrompt, recoveryPrompt, recoveryRequest, type Recovery, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
-export { checkpoint } from './followups.ts'
+import { checks, checkpoint, remember, replyPrompt, reportPrompt, recoveryPrompt, recoveryRequest, type Recovery, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
+export { checkpoint }
 import { workspaceInstructions } from './workspace.ts'
 import { detail, reviewLookup, type Review, type Feedback } from './review-source.ts'
 import { createHash } from 'node:crypto'
@@ -12,7 +12,7 @@ type Session = Awaited<ReturnType<typeof latest>>
 export type Watch = Review & Delivery & { seen:string[], followCI?:boolean, afterMerge?:string, checked?:string }
 export type Project = {
   id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint, followups?:FollowUp[],
-  dismissedTurn?:string, managedGoal?:string, recovery?:Recovery,
+  observedReply?:string, dismissedTurn?:string, managedGoal?:string, recovery?:Recovery,
   awaiting?:{turn:string, blockedGoal?:string, noSchedule?:boolean}[]
 }
 
@@ -66,12 +66,61 @@ export function reconcile(p:Project, session:Session) {
     }
     if (reply) replies.add(reply.turn)
   }
-  // 离线时可能已收到多批回复，按原会话顺序更新同名事项。
-  if (replies.size) for (const item of session.history) {
-    if (item.kind==='回复' && replies.has(item.turn))
-      remember(p,{turn:item.turn,result:item.text},Date.now(),false)
+  return collectReplies(p,session,replies) || changed
+}
+
+export function lastReply(session:Session) {
+  return session.history.findLast(item=>item.kind==='回复')?.turn || ''
+}
+
+// 所有来源按原会话顺序更新同一组事项。连接前的历史仅用于查询。
+function collectReplies(p:Project,s:Session,queued:Set<string>) {
+  const latest=lastReply(s)
+  const cursor=p.observedReply
+  const advanced=!!latest && cursor!==latest
+  if (!advanced && !queued.size && !p.awaiting?.length) return false
+  const index=advanced && cursor ? s.history.findLastIndex(row=>row.kind==='回复' && row.turn===cursor) : -1
+  // 首次升级、历史截断后找不到上次位置时，只重建基线。
+  const from=advanced && (cursor==='' || index>=0) ? index+1 : s.history.length
+  const waiting=new Map(p.awaiting?.map(row=>[row.turn,row]))
+  function inherit(row:Session['recent'][number] | Session['history'][number]) {
+    if (!row.continuedFrom || row.goalStart!=='continuation' || row.feedback || waiting.has(row.turn)) return
+    const parent=waiting.get(row.continuedFrom)
+    if (parent) waiting.set(row.turn,{turn:row.turn,noSchedule:parent.noSchedule})
   }
-  return changed
+
+  const received=new Set<string>()
+  let directTurn=''
+  const start=waiting.size || queued.size ? 0 : from
+  for (let i=start; i<s.history.length; i++) {
+    const item=s.history[i]
+    if (item.kind==='委托' && item.trigger!=='queue' && !/^\[PMC-(review|check)-/.test(item.text))
+      directTurn=item.turn
+    if (item.kind!=='回复') continue
+    inherit(item)
+    const turn=item.turn
+    const managed=waiting.get(turn)
+    const direct=i>=from && (turn===directTurn || (item.trigger==='goal' && item.goalStart)) &&
+      /^【(?:需要你|等待外部|无需你|已结)】/.test(item.text.trimStart())
+    if (!managed && !queued.has(turn) && !direct) continue
+    const reply={turn,result:item.text}
+    remember(p,reply,Date.parse(item.time)||Date.now(),!!managed && !managed.noSchedule)
+    if (!managed) continue
+    received.add(turn)
+    if (turn!==s.turn) continue
+    if (!managed.noSchedule && !p.checkpoint?.marker) p.checkpoint=checkpoint(reply)
+    if (managed.blockedGoal && managed.blockedGoal===p.managedGoal) {
+      const request=recoveryRequest(reply,'用户反馈')
+      if (request) p.recovery=request
+    }
+  }
+  if (advanced) p.observedReply=latest
+  if (s.busy && s.recent[0]) inherit(s.recent[0])
+  const left=[...waiting.values()].filter(({turn})=>!received.has(turn) &&
+    !s.recent.some(row=>row.turn===turn && row.phase!=='running'))
+  const changed=left.length!==waiting.size || left.length!==(p.awaiting?.length||0)
+  if (changed) p.awaiting=left.length?left:undefined
+  return advanced || changed
 }
 
 type Read = (delivering?:boolean)=>Promise<Session & {blockedGoal?:string}>

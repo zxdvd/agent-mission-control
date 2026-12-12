@@ -77,7 +77,7 @@ export function checkpoint(s: Reply): Checkpoint | undefined {
   }
 }
 
-// 仅接收托管回合的最终回复，不在绑定、读取历史或页面刷新时解析旧安排。
+// 同名事项由负责人明确更新。只有允许预约的托管回合能新增到期复查。
 export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule = true) {
   for (const line of lines(reply.result)) {
     const clear = /^【已结】([^｜|]+)$/.exec(line)
@@ -118,5 +118,4 @@ export const replyPrompt =
   '一项等待时继续其他工作。每个待决定或外部等待事项（含首行）在最终回复各写一行「【需要你】短主题｜用户动作和链接」或「【等待外部】短主题｜等谁、等什么、满足什么条件后继续，附原链接」。同名更新，解决后写「【已结】原短主题」。'
 
 export const followUpPrompt =
-  replyPrompt +
   '只有真实业务时点才改用「【复查】带时区的 ISO 8601 时间 短主题｜业务原因和核验动作」，每次只触发一次。收到自动回执后恢复原目标时不再安排复查。'

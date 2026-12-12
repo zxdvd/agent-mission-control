@@ -203,7 +203,32 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.match(await page.innerText('#cards .waiting'), /等物业确认/)
   assert.doesNotMatch(await page.innerText('#cards'), /门禁|确认货车规格/)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  // 用户回 Codex 做了决定，随后处理了别的事。工作台保留新决定并撤下旧等待。
+  appendFileSync(
+    join(root, 'sessions', 'rollout-demo-' + id + '.jsonl'),
+    [
+      [
+        'native',
+        '物业确认预约，按约处理',
+        '【无需你】已通知搬运人员。\n【已结】电梯\n【需要你】停车｜确认车辆入口'
+      ],
+      ['later', '确认清单', '【无需你】装箱清单已更新。']
+    ]
+      .flatMap(([turn_id, message, last_agent_message]) => [
+        { type: 'task_started', turn_id, turn_attribution: { turn_trigger: 'exec' } },
+        { type: 'user_message', turn_id, message },
+        { type: 'task_complete', turn_id, last_agent_message }
+      ])
+      .map((payload) => JSON.stringify({ type: 'event_msg', payload }))
+      .join('\n') + '\n'
+  )
+  await page.reload()
+  await page.locator('#cards .decision', { hasText: '确认车辆入口' }).waitFor()
+  assert.doesNotMatch(await page.innerText('#cards'), /等物业确认|确认货车规格/)
   // 模拟在队列返回前退出。核对操作不得引发投递。
+  await page.click('nav button:text("搬家计划")')
+  await page.click('.pending button:text("已处理")')
+  await page.locator('.pending').waitFor({ state: 'detached' })
   await page.goto('about:blank')
   server.kill()
   await once(server, 'exit')
@@ -250,7 +275,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.getByText('结束这批跟踪').click()
   await page.locator('.deliveries').waitFor({ state: 'detached' })
   assert.match(await page.innerText('.scheduled'), /未重发/)
-  assert.match(await page.innerText('.waiting'), /物业/)
+  assert.equal(await page.locator('.pending, .waiting').count(), 0)
   await page.click('nav button:text("读书会")')
   await page.locator('.turns summary').click()
   assert.match(await page.innerText('.turns'), /用户反馈后恢复原目标/)
