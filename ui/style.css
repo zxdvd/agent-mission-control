@@ -578,6 +578,21 @@ nav button:focus-visible {
 .outcome .copy {
   margin: 4px 0 0;
 }
+.delivery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  column-gap: 12px;
+}
+.delivery > div {
+  min-width: 0;
+}
+.delivery + .delivery {
+  border-top: 1px solid var(--edge);
+  margin-top: 8px;
+  padding-top: 4px;
+}
 .next {
   color: #385e53;
   font-size: 14px;

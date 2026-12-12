@@ -41,17 +41,34 @@ export function Copy({ id, value = '' }: { id?: string; value?: string }) {
   )
 }
 
-export function LatestDelivery({ last }: { last: ProjectView['last'] }) {
-  const entry = last?.delivery
-  if (!entry) return null
+export function RecentDeliveries({
+  last,
+  omitCurrent = false
+}: {
+  last: ProjectView['last']
+  omitCurrent?: boolean
+}) {
+  if (!last?.delivery) return null
+  const entries = omitCurrent && last.delivery.turn === last.turn
+    ? last.earlierDeliveries
+    : [last.delivery, ...last.earlierDeliveries]
+  if (!entries.length) return null
   return (
     <div class="outcome">
-      <div class="row">
-        <strong>最近交付</strong>
-        <small>{when(entry.time)}</small>
-      </div>
-      {entry.items.map((text, i) => (
-        <Copy key={i} value={text} />
+      <strong>{omitCurrent ? '此前交付' : '最近交付'}</strong>
+      {entries.map((entry) => (
+        <div class="delivery" key={entry.turn}>
+          <div>
+            {entry.items.map((text, i) => (
+              <Copy key={i} value={text} />
+            ))}
+          </div>
+          <small>
+            {[entry.trigger === 'review' && '评审反馈', entry.trigger === 'check' && '到期复查', when(entry.time)]
+              .filter(Boolean)
+              .join(' · ')}
+          </small>
+        </div>
       ))}
     </div>
   )

@@ -206,7 +206,7 @@ function sessionView() {
     kind:string, text:string, time:string, turn:string, trigger:string,
     deliveries?:string[], goalStart?:TurnRecord['goalStart'], continuedFrom?:string, feedback?:boolean
   }[] = []
-  let delivery: {items:string[],turn:string,time:string}|undefined
+  const outcomes: {items:string[],turn:string,time:string,trigger:string}[] = []
   let next=''
   let request = '', objective = '', updated = '', previousTime = ''
   let cwd = '', provider = '', time = ''
@@ -344,8 +344,12 @@ function sessionView() {
         const summary=report(result)
         next=summary.next
         const deliveries=summary.deliveries.length?summary.deliveries:undefined
-        if (deliveries) delivery={items:deliveries,turn,time}
-        history.push({kind:'回复',text:result,time,turn,trigger:current?.trigger || trigger,
+        const source = current?.trigger || trigger
+        if (deliveries) {
+          outcomes.unshift({items:deliveries,turn,time,trigger:source})
+          if (outcomes.length > 3) outcomes.pop()
+        }
+        history.push({kind:'回复',text:result,time,turn,trigger:source,
           goalStart:current?.goalStart,continuedFrom:current?.continuedFrom,feedback:current?.feedback,deliveries})
       }
       if (p.duration_ms != null) duration = `${p.duration_ms / 1000} 秒`
@@ -355,9 +359,10 @@ function sessionView() {
     const source = trigger && `触发 ${trigger}`
     const count = responses.size ? `记录到 ${responses.size} 个响应` : ''
     const busy = phase === 'running'
+    const [delivery, ...earlierDeliveries] = outcomes
     const state = phases[phase]
     const summary = busy ? [model,source,state] : [model, source, state, duration, count, usage || '本轮用量未知']
-    return { turn, result, goalRevision, objective, delivery, next, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!goalRevision||!!objective||trigger==='goal',
+    return { turn, result, goalRevision, objective, delivery, earlierDeliveries, next, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!goalRevision||!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }

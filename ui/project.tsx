@@ -4,7 +4,7 @@ import { api, type Run } from './client'
 import { Delegate, Handoff, type Draft } from './delegate'
 import { Reviews } from './reviews'
 import { describe, turnSource } from './model'
-import { Copy, ThreadLink, when, LatestDelivery } from './shared'
+import { Copy, ThreadLink, when, RecentDeliveries } from './shared'
 
 interface Props {
   project: ProjectView
@@ -227,7 +227,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <Copy id="progress" value={last.progress} />
           </div>
         )}
-        {last?.delivery && last.delivery.turn !== last.turn && <LatestDelivery last={last} />}
+        <RecentDeliveries last={last} omitCurrent />
         <div id="result">
           <div class="row">
             <h2 id="heading">{last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>

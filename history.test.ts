@@ -286,4 +286,13 @@ test('交付可跨轮找回，引用、复查、普通进展与中断不冒充�
   assert.equal(after.next,'')
   assert.deepEqual(after.delivery,a.delivery)
   assert.deepEqual(after.history.filter(h=>h.deliveries).map(h=>h.turn),['a'])
+  for (const id of ['d','e','f']) {
+    event(id,'task_started',{turn_attribution:{turn_trigger:'queue'}})
+    event(id,'user_message',{message:'[PMC-review-12ab] 新意见'})
+    event(id,'task_complete',{last_agent_message:'【交付】修订稿 '+id})
+  }
+  const latest=await read()
+  assert.equal(latest.delivery?.trigger,'review')
+  assert.deepEqual(latest.earlierDeliveries.map(item=>item.turn),['e','d'])
+  assert.equal(latest.history.filter(item=>item.deliveries).length,4)
 })

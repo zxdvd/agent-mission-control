@@ -212,7 +212,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
         '物业确认预约，按约处理',
         '【无需你】已通知搬运人员。\n【已结】电梯\n【需要你】停车｜确认车辆入口'
       ],
-      ['later', '确认清单', '【无需你】装箱清单已更新。']
+      ['later', '确认清单', '【无需你】搬家安排已更新。\n【交付】搬运路线 https://example.org/route']
     ]
       .flatMap(([turn_id, message, last_agent_message]) => [
         { type: 'task_started', turn_id, turn_attribution: { turn_trigger: 'exec' } },
@@ -224,9 +224,14 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   )
   await page.reload()
   await page.locator('#cards .decision', { hasText: '确认车辆入口' }).waitFor()
+  assert.deepEqual(await page.locator('#cards .outcome a').allTextContents(), [
+    'https://example.org/route', 'https://example.org/boxes'
+  ])
   assert.doesNotMatch(await page.innerText('#cards'), /等物业确认|确认货车规格/)
   // 模拟在队列返回前退出。核对操作不得引发投递。
   await page.click('nav button:text("搬家计划")')
+  assert.match(await page.innerText('#detail .outcome'), /已核验装箱清单/)
+  assert.doesNotMatch(await page.innerText('#detail .outcome'), /搬运路线/)
   await page.click('.pending button:text("已处理")')
   await page.locator('.pending').waitFor({ state: 'detached' })
   await page.goto('about:blank')

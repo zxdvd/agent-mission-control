@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks'
 import type { ProjectView } from '../web.ts'
 import { describe, statusName } from './model'
-import { Copy, ThreadLink, when, LatestDelivery } from './shared'
+import { Copy, ThreadLink, when, RecentDeliveries } from './shared'
 
 type Select = (id: string) => void
 
@@ -74,7 +74,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       {kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
         <small>未记录这项等待的唤醒条件</small>
       )}
-      <LatestDelivery last={last} />
+      <RecentDeliveries last={last} />
       {last?.next && (
         <div class="next">
           <Copy value={'下一步 · ' + last.next} />
