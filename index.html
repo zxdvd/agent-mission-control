@@ -43,10 +43,8 @@ form{box-shadow:0 3px 12px #143b2607}
 select{border:1px solid var(--edge);background:white;color:inherit;font:inherit;border-radius:8px;padding:9px;max-width:180px}
 #query{flex:1;min-width:115px}.tabs{justify-content:flex-start;gap:6px}
 .tabs button[aria-pressed=true]{background:#e4f1e9;color:var(--green)}
-#cost{margin:14px 0 4px;padding:12px 16px;border-radius:10px;background:#edf5f1}
 #handoff{margin-top:16px}summary{cursor:pointer;color:var(--green);font-weight:600}
 #handoff form{margin-top:10px}#handoff textarea{min-height:155px}#lineage a{font-size:13px}
-#cost.alert{background:#fff2d8;color:#754715}
 #receipt{color:var(--green)}#owner{color:#875622}
 #watches>div{padding:10px 0;border-top:1px solid var(--edge)}
 #watches a,#options a{padding:0;white-space:normal;overflow-wrap:anywhere}
@@ -62,7 +60,6 @@ select{border:1px solid var(--edge);background:white;color:inherit;font:inherit;
 textarea,input{border-radius:8px;border:1px solid var(--edge);padding:10px 12px;width:100%;background:#fcfdfb}
 textarea{display:block;resize:vertical;min-height:95px;margin:12px 0 16px}
 :focus-visible{outline:2px solid #218e72;outline-offset:1px}
-input[type=number]{width:108px;padding:5px 7px;margin-left:6px}
 dialog{border:0;border-radius:18px;width:min(450px,92vw);padding:0}
 dialog form{margin:0;border:none;padding:28px}dialog label{display:block;margin:19px 0 5px}
 dialog::backdrop{background:#10231e66}
@@ -91,13 +88,12 @@ footer{margin-top:19px;flex-wrap:wrap}
 <div id="status" role="status"></div>
 <div id="ask" hidden><h2>Codex 需要确认</h2><p id="question"></p><footer><button id="deny">拒绝</button><button class="primary" id="allow">允许这一次</button></footer></div>
 <p id="owner" class="meta"></p>
-<div class="meta" id="cost" role="status" hidden></div>
 <div id="lineage" class="meta"></div>
 <details id="handoff" hidden><summary>用短交接在新会话继续</summary>
 <form id="continueForm">
 <p class="meta">下方是原目标和末轮回复的节选，可直接编辑。新会话在同一目录工作，沿用项目的评审跟进。旧线程保持停止，历史仍可搜索。</p>
 <textarea id="transfer" maxlength="2000" required aria-label="交接内容" placeholder="目标、已有证据、下一项具体验证"></textarea>
-<div class="row"><label class="meta">新目标预算 <input type="number" id="nextBudget" min="1" required> tokens</label><button class="primary" id="continueButton">新建会话并推进</button></div>
+<div class="row"><button class="primary" id="continueButton">新建会话并推进</button></div>
 <small>只传入交接内容和负责人指令。工作区自身的上下文仍会占用额度。</small></form></details>
 <article>
 <div id="assignment"><h2>这次交代</h2><p class="copy" id="request"></p></div>
@@ -109,8 +105,7 @@ footer{margin-top:19px;flex-wrap:wrap}
 <p id="goal"></p><div id="fields">
 <div class="row tabs" id="modes"><button type="button" id="long">持续推进</button><button type="button" id="once">单次反馈</button></div>
 <textarea id="task" required aria-label="给原会话的消息"></textarea>
-<div class="row"><label class="meta" id="limit">目标预算 <input type="number" id="budget" value="45000" min="1" required> tokens</label><button class="primary" id="start"></button></div>
-<small id="risk" class="attention" hidden>单次输入可能超过预算。请先看上方的上下文用量。</small> <small id="help"></small></div><small id="receipt" role="status"></small>
+<div class="row"><small id="help"></small><button class="primary" id="start"></button></div></div><small id="receipt" role="status"></small>
 </form>
 <article hidden id="scheduled"><div class="row"><h2>到期复查</h2><button id="cancelCheck">取消复查</button></div>
 <p class="copy" id="reason"></p><small id="due"></small></article>
@@ -153,20 +148,6 @@ function copy(el,value=''){
 const statusNames={connecting:'正在连接',active:'目标推进中',paused:'已暂停',complete:'目标已完成',blocked:'遇到阻塞',usageLimited:'用量受限',budgetLimited:'预算已到',error:'未能推进',replied:'本轮已结束'}
 const limited=p=>['budgetLimited','usageLimited'].includes(p.goal?.status||p.state?.status)
 const number=n=>n==null?'未知':n.toLocaleString('zh-CN')
-function cost(p){
-  const r=p.last?.recent, goal=p.goal||p.state
-  const stopped=limited(p)&&!p.state?.running
-  const budget=stopped?goal.budget:Number($('budget').value)
-  const atRisk=!!r&&budget>0&&r.peak>=budget&&mode==='start'&&!p.state?.running&&!p.last.busy
-  const parts=[]
-  if(stopped)parts.push('原生目标已停止，未自动重启。')
-  if(r)parts.push('最近一次请求输入 '+number(r.input)+'，其中缓存 '+number(r.cached)+'。该轮单次输入峰值 '+number(r.peak)+'。')
-  if(atRisk)parts.push('若缓存失效，单次输入就可能耗尽 '+number(budget)+' 的目标预算。建议先提炼旧结论和证据位置，用短交接接续。')
-  else if(stopped)parts.push('请到原会话核对目标，避免重复提交。')
-  show('risk',atRisk&&!stopped)
-  text('cost',parts.join(' '));show('cost',parts.length)
-  $('cost').classList.toggle('alert',atRisk||stopped)
-}
 function label(p){
   const {last:l,state:g,error}=p
   if(error)return '记录不可用'
@@ -271,9 +252,8 @@ function render(){
   text('title',p.name);$('thread').href=native(p).href
   const goal=p.goal||g
   const nativeStatus=p.goal?.status==='active'?'已有原生目标':statusNames[goal?.status]
-  const countText=goal&&!g?.message?'目标计数 '+number(goal.used)+' / '+(goal.budget==null?'未设置':number(goal.budget)):''
+  const countText=!busy&&goal&&!g?.message&&goal.used!=null?'目标累计 '+number(goal.used)+(goal.budget?' / '+number(goal.budget):''):''
   text('status',[label(p),nativeStatus!==label(p)&&nativeStatus,g&&g.rounds+' 轮',countText].filter(Boolean).join(' · '))
-  cost(p);$('budget').oninput=()=>cost(p)
   text('owner',external?'仅观察日志，无法确认正在执行、等待谁或是否需要你。请到原会话核对。':label(p)==='待查看'?'原回复未标明是否需要你，请查看结果。':'')
   show('ask',a);text('question',a?.text)
   for(const id of ['allow','deny']) $(id).onclick=()=>sync({action:'approve',request:a.id,accept:id==='allow'})
@@ -286,14 +266,13 @@ function render(){
   if($('handoff').dataset.thread!==p.id || $('handoff').dataset.turn!==l.turn){
     $('handoff').open=false
     $('handoff').dataset.thread=p.id;$('handoff').dataset.turn=l.turn
-    $('nextBudget').value=goal?.budget||45000
     $('transfer').value=[request&&'原目标 · '+request.slice(0,650),l.result&&'上轮记录 · '+l.result.slice(0,1050),'优先复用已准备的环境与证据，先完成一项可复现的验证，再继续。'].filter(Boolean).join('\n\n')
   }
   $('continueForm').onsubmit=async e=>{
     e.preventDefault()
     if(!canContinue)return
     $('continueButton').disabled=true
-    try{await sync({action:'handoff',turn:l.turn,task:$('transfer').value,budget:Number($('nextBudget').value)})}
+    try{await sync({action:'handoff',turn:l.turn,task:$('transfer').value})}
     finally{$('continueButton').disabled=false}
   }
   show('assignment',request);copy($('request'),request)
@@ -310,10 +289,9 @@ function render(){
   show('modes',!steer)
   $('long').setAttribute('aria-pressed',mode==='start');$('once').setAttribute('aria-pressed',mode==='message')
   const action=steer?'steer':mode
-  show('limit',action==='start');$('budget').disabled=action!=='start'
   $('task').placeholder=action==='start'?'优先解决什么？做到哪一步可以交付？':'补充回执、约束或纠偏信息…'
   text('start',{steer:'发给当前回合',message:'发送一次',start:'开始推进 →'}[action])
-  text('help',{steer:'只发给当前回合，换轮后不会自动转发。',message:'在原会话发起一轮。若约定了明确的复查时点，到时另起一轮。',start:'原生 Goal 在用量回报后限制续轮，可能超出预算。有明确时点的复查会另起一轮。'}[action])
+  text('help',{steer:'只发给当前回合，换轮后不会自动转发。',message:'在原会话发起一轮。若约定了明确的复查时点，到时另起一轮。',start:'由原会话持续推进，可随时暂停或补充方向。'}[action])
   const turnId=g?.turnId
   $('delegate').onsubmit=e=>{
     e.preventDefault()
@@ -323,7 +301,7 @@ function render(){
       text('receipt','原回合已变化。请核对进展和发送方式，再决定是否发送。')
       return
     }
-    sync({action,turnId,task:$('task').value,budget:Number($('budget').value)})
+    sync({action,turnId,task:$('task').value})
   }
   $('remove').disabled=!!g?.running
 }

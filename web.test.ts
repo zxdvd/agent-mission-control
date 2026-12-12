@@ -53,7 +53,7 @@ test('粘贴链接只读绑定，已有目标运行中不插话，原会话交�
   assert.equal((await search('')).total,0)
 })
 
-test('服务重启后只读原生预算，单请求峰值与整轮计数分开',async t=>{
+test('服务重启后只读一次原生目标，收尾展示整轮用量',async t=>{
   const root=mkdtempSync(join(tmpdir(),'pmc-cost-'))
   const id='019f8888-5555-7711-b333-888899991111'
   mkdirSync(join(root,'sessions'))
@@ -83,7 +83,7 @@ input.on('line',s=>{
   for(let i=0;i<2;i++){
     const [p]=await (await fetch(url)).json() as (Projects[number]&{goal:object})[]
     assert.deepEqual(p.goal,{status:'budgetLimited',budget:80000,used:380400})
-    assert.deepEqual(p.last.recent,{turn:'one',input:360000,cached:350000,peak:370000})
+    assert.match(p.last.summary,/未缓存 380000/)
   }
   const {readFileSync}=await import('node:fs')
   assert.equal(readFileSync(join(root,'calls'),'utf8'),'initialize\ninitialized\nthread/goal/get\n')
@@ -117,7 +117,15 @@ require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
   if(method==='thread/goal/set'){
     fs.appendFileSync('target',JSON.stringify(params))
     fs.writeFileSync('sessions/rollout-test-'+next+'.jsonl','')
-    return reply({goal:{status:'complete',tokensUsed:0}})
+    const emit=(method,p)=>console.log(JSON.stringify({method,params:{threadId:next,...p}}))
+    emit('turn/started',{turn:{id:'b'}})
+    for(const tokensUsed of [100,300000,320000])
+      emit('thread/goal/updated',{turnId:'b',goal:{status:'active',tokensUsed}})
+    return reply({goal:{status:'active',tokensUsed:320000}})
+  }
+  if(method==='turn/steer'){
+    fs.appendFileSync('steer',JSON.stringify(params))
+    return reply({})
   }
   process.exit(1)
 })`,{mode:0o700})
@@ -128,7 +136,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
   const [line]=await once(server.stdout,'data')
   const url=line.toString().trim().split(' ').at(-1)
   const send=(turn:string)=>fetch(url+'/api',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({id,action:'handoff',turn,task:'复用旧样本',budget:5000})})
+    body:JSON.stringify({id,action:'handoff',turn,task:'复用旧样本'})})
   assert.equal((await send('changed')).status,400)
   const response=await send('a')
   assert.equal(response.status,200)
@@ -139,9 +147,12 @@ require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
   const {readFileSync}=await import('node:fs')
   const target=JSON.parse(readFileSync(join(root,'target'),'utf8'))
   assert.equal(target.threadId,next)
-  assert.equal(target.tokenBudget,5000)
+  assert.equal(target.tokenBudget,null)
   assert.match(target.objective,/复用旧样本/)
   assert.doesNotMatch(target.objective,/过去的整段记录/)
   const history=await (await fetch(url+'/history?id='+next)).json() as {hits:{source:string}[]}
   assert.equal(history.hits[0].source,id)
+  const steer=JSON.parse(readFileSync(join(root,'steer'),'utf8'))
+  assert.equal(steer.expectedTurnId,'b')
+  assert.match(steer.input[0].text,/收尾/)
 })

@@ -28,12 +28,12 @@ async function snapshot(id: string) {
 }
 
 // 原生目标独立于 Web 进程。只读计数，不恢复线程，也不让每次页面刷新都启动 CLI。
-const goals=new Map<string,{turn:string,expires:number,read:ReturnType<typeof nativeGoal>}>()
+const goals=new Map<string,{turn:string,read:ReturnType<typeof nativeGoal>}>()
 async function observedGoal(id:string,s:Awaited<ReturnType<typeof snapshot>>) {
-  if (!s.checkGoal) return
+  if (s.busy || !s.checkGoal) return
   let entry=goals.get(id)
-  if (!entry || entry.turn!==s.turn || Date.now()>=entry.expires) {
-    entry={turn:s.turn,expires:Date.now()+60000,read:nativeGoal(id).catch(()=>undefined)}
+  if (!entry || entry.turn!==s.turn) {
+    entry={turn:s.turn,read:nativeGoal(id).catch(()=>undefined)}
     goals.set(id,entry)
   }
   return entry.read
@@ -180,16 +180,16 @@ async function action(body: any) {
   if(handoff && (body.task?.length>2000||!body.turn))throw Error('请把交接控制在 2000 字符内并核对原回合。')
   const message = body.action === 'message'
   const resume = body.action === 'resume' && run?.info.status === 'paused'
-  const {task,budget} = resume ? run.info : body
-  if (!task?.trim() || (!message && ((!resume && !handoff && body.action !== 'start') || !Number.isSafeInteger(budget) || budget < 1)))
-    throw Error('请填写目标和正整数预算')
+  const {task,budget=null} = resume ? run.info : body
+  if (!task?.trim() || (!message && !resume && !handoff && body.action !== 'start')) throw Error('请填写目标')
+  if (budget!=null && (!Number.isSafeInteger(budget)||budget<1)) throw Error('指定的目标上限应为正整数')
   starting.add(id)
   try {
     const session = await snapshot(id)
     if (project.checkpoint?.marker || project.reviews?.some(w=>w.marker)) throw Error('自动消息正在交接，请先核对原会话。')
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
     if(handoff && (session.turn!==body.turn||!session.cwd))throw Error('原会话已变化或缺少工作目录，请重新核对。')
-    const run=runGoal(id,session,task.trim(),message ? 0 : budget,resume,handoff?'handoff':message?'message':'goal')
+    const run=runGoal(id,session,task.trim(),budget,resume,handoff?'handoff':message?'message':'goal',resume&&runs.get(id)?.info.reminded)
     if(handoff){
       const next=await run.ready
       project.past=[...project.past||[],id]

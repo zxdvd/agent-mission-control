@@ -17,6 +17,8 @@ export function threadId(link: string) {
   return id
 }
 
+export const wrapUp='请就当前进展收尾，做完最关键的验证，交付结果、证据与未完成项，并如实更新目标状态，不再扩展范围。'
+
 export const skill = () => readFileSync(new URL('./skills/pmc-owner/SKILL.md', import.meta.url), 'utf8')
 
 // 只读取原会话，缺少记录时不自动换人或另开会话。
@@ -144,7 +146,7 @@ function sessionView() {
   let turn = '', modelId = '', model = '', state = '', result = '', usage = '', duration = ''
   let trigger = '', progress = '', progressTime = '', previous = '', final = ''
   const responses = new Set<string>()
-  let recent:{turn:string,input:number,cached:number|null,peak:number}|undefined
+  let totals:{input_tokens:number,cached_input_tokens:number,output_tokens:number}|undefined
   function consume(line: string) {
     const { type, payload: p, timestamp = '' } = JSON.parse(line)
     const log = (kind: string, text: string) => {
@@ -173,6 +175,7 @@ function sessionView() {
       request = trigger === 'goal' ? objective : ''
       progress = progressTime = final = ''
       responses.clear()
+      totals=undefined
       state = '未完成'
       model = result = usage = duration = ''
     }
@@ -183,7 +186,7 @@ function sessionView() {
     if ((message && p.role === 'user') || (completed && p.item?.type === 'UserMessage') ||
         (type === 'event_msg' && p.type === 'user_message')) {
       const raw = (p.message ?? content(completed ? p.item : p)).trim()
-      if (!raw || /^<(environment_context|codex_internal_context|turn_aborted|permissions instructions|skills_instructions|subagent_notification|user_instructions)\b|^# AGENTS\.md instructions/.test(raw)) return
+      if (!raw || raw===wrapUp || /^<(environment_context|codex_internal_context|turn_aborted|permissions instructions|skills_instructions|subagent_notification|user_instructions)\b|^# AGENTS\.md instructions/.test(raw)) return
       const text = raw.startsWith('---\nname: pmc-owner') ? raw.split('\n## 本次委托\n').at(-1).trim() : raw
       if (text && text !== request) { request = text; log('委托', text) }
     }
@@ -200,20 +203,13 @@ function sessionView() {
     }
     if (type === 'token_usage_record' || type === 'event_msg' && p.type === 'item_completed') updated = timestamp
     if (type === 'token_usage_record' && p.response_id) responses.add(p.response_id)
-    // 单次输入和整轮累计分开读。下一次请求未必还能命中缓存。
-    const sample = type==='token_usage_record' ? p.usage :
-      type==='event_msg' && p.type==='token_count' ? p.info?.last_token_usage : undefined
-    if (Number.isSafeInteger(sample?.input_tokens) && sample.input_tokens>0) {
-      const {input_tokens:input,cached_input_tokens:cached}=sample
-      const peak=Math.max(input,recent?.turn===turn?recent.peak:0)
-      recent={turn,input,cached:Number.isSafeInteger(cached)&&cached>=0&&cached<=input?cached:null,peak}
-    }
-    if (type === 'token_usage_record' && p.turn_token_usage) {
-      const { input_tokens: i, cached_input_tokens: c, output_tokens: o } = p.turn_token_usage
-      if ([i, c, o].every(Number.isFinite) && c <= i)
-        usage = `输入 ${i}（缓存 ${c}，未缓存 ${i - c}），输出 ${o}`
-    }
+    if (type==='token_usage_record' && p.turn_token_usage) totals=p.turn_token_usage
     if (type === 'event_msg' && (p.type === 'task_complete' || p.type === 'turn_aborted')) {
+      if(totals){
+        const {input_tokens:i,cached_input_tokens:c,output_tokens:o}=totals
+        if([i,c,o].every(Number.isFinite) && c<=i)
+          usage = `输入 ${i}（缓存 ${c}，未缓存 ${i-c}），输出 ${o}`
+      }
       updated = time = timestamp
       const aborted = p.type === 'turn_aborted'
       state = aborted ? '已中断' : '本轮已结束'
@@ -225,9 +221,9 @@ function sessionView() {
   function snapshot() {
     const source = trigger && `触发 ${trigger}`
     const count = responses.size ? `记录到 ${responses.size} 个响应` : ''
-    const summary = [model, source, state, duration, count, usage || '本轮用量未知']
     const busy = state === '未完成'
-    return { turn, result, request, history, time, updated, cwd, provider, busy, state, model, modelId, recent, checkGoal:!!objective||trigger==='goal',
+    const summary = busy ? [model,source,state] : [model, source, state, duration, count, usage || '本轮用量未知']
+    return { turn, result, request, history, time, updated, cwd, provider, busy, state, model, modelId, checkGoal:!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }

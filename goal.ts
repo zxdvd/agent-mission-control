@@ -1,16 +1,16 @@
 // 每次委托只设置一次原生目标。后续回合由 Codex 启动。
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { skill, latest } from './pmc.ts'
+import { skill, latest, wrapUp } from './pmc.ts'
 
 type Snapshot = Awaited<ReturnType<typeof latest>>
 type Approval = { id: string | number, text: string }
-export function runGoal(threadId: string, session: Snapshot, task: string, budget: number, resume = false, mode:'goal'|'message'|'queue'|'handoff'='goal') {
+export function runGoal(threadId: string, session: Snapshot, task: string, budget: number|null, resume = false, mode:'goal'|'message'|'queue'|'handoff'='goal', reminded=false) {
   const message = mode === 'message' || mode === 'queue'
   const handoff = mode === 'handoff'
   const proc = spawn('codex', ['app-server'], { cwd: session.cwd, stdio: ['pipe','pipe','inherit'] })
   const finished = new Promise<void>(resolve=>proc.once('close',()=>resolve()))
-  const info = { message, turnId: '', status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
+  const info = { reminded, message, turnId: '', status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
   let seq = 0, turn = '', stopped = false, submitted = false
   const pending = new Map<number, {resolve: (r: any) => void, reject: (e: Error) => void}>()
   const send = (obj: object) => proc.stdin.write(JSON.stringify(obj) + '\n')
@@ -34,6 +34,18 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
   proc.stdin.on('error', close)
   proc.on('exit', () => close(Error('Codex 已断开，请到原会话核对目标状态。')))
   const terminal = () => !['active','connecting'].includes(info.status)
+  // 只消费原生目标上报的累计值。最多送达一次，不另开回合或强停。
+  let attemptedTurn=''
+  const wrapAt = Number(process.env.PMC_WRAP_TOKENS || 300000)
+  function suggestWrap() {
+    if (!turn || attemptedTurn===turn || message || info.status!=='active' || info.reminded || !(wrapAt>0 && info.used>=wrapAt)) return
+    attemptedTurn=turn
+    info.reminded=true
+    rpc('turn/steer',{threadId,expectedTurnId:turn,input:[{type:'text',text:wrapUp}]}).catch(()=>{
+      // 回合恰好结束时，可交给该目标自然启动的下一轮。
+      info.reminded=false
+    })
+  }
   const lines = createInterface({input: proc.stdout})
   lines.on('line', line => {
     const {id, method, params: p, result, error} = JSON.parse(line)
@@ -51,12 +63,13 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       return
     }
     if (!submitted || p?.threadId !== threadId) return
-    if (method === 'turn/started') { turn = info.turnId = p.turn.id; info.rounds++ }
+    if (method === 'turn/started') { turn = info.turnId = p.turn.id; info.rounds++; suggestWrap() }
     if (!message && method === 'thread/goal/updated') {
       // resume 可能晚到一条旧目标快照，不能据此关闭新委托。
       if (info.status === 'connecting' && !turn && p.goal.status !== 'active') return
       info.status = p.goal.status
       info.used = p.goal.tokensUsed
+      if (!p.turnId || p.turnId===turn) suggestWrap()
       if (!turn && terminal()) close()
     }
     if (method === 'turn/completed' && turn === p.turn.id) {
@@ -72,7 +85,7 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     await rpc('initialize', {clientInfo:{name:'pmc_v4',version:'0.1'},capabilities:{experimentalApi:true}})
     send({method:'initialized',params:{}})
     const owner=skill()+'\n当前在 PMC 网页。只有本轮完成且确有未来业务窗口可核验时，可在最终回复单独一行写「【复查】带时区的 ISO 8601 时间 业务原因及核验动作」。只会唤起一次。没有明确时点就不写，不用它轮询或代替当前能做的事。'
-    const objective = task + '\n\n' + owner + '\n本次目标预算为 ' + budget + ' tokens，按未缓存输入与输出累计。先拿实证，限制大段工具输出。达到验收条件后更新原生目标。无需用户处理时明确说明。公司环境只拉取，禁止 push。'
+    const objective = task + '\n\n' + owner + '\n达到验收条件后更新原生目标。无需用户处理时明确说明。公司环境只拉取，禁止 push。'
     const {goal} = await rpc('thread/goal/get',{threadId})
     if (resume && (goal?.status !== 'paused' || goal.objective !== objective))
       throw Error('暂停的目标已改变，请到原会话核对。')
