@@ -278,6 +278,9 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   reader.followups = [{
     topic: '书目', reason: '确认藏书是否到馆', turn: 'new',
     at: 1, sent: true, marker: '[PMC-check-dacb]', delivery: 'queued', status: '已入队'
+  }, {
+    topic: '展品', reason: '确认展品是否到馆 https://example.org/museum', turn: 'new',
+    at: 1, sent: true, marker: '[PMC-check-dacb]', delivery: 'queued', status: '已入队'
   }]
   reader.recovery = {
     turn: 'new',
@@ -291,7 +294,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
     [
       { type: 'task_started', turn_id: 'check', turn_attribution: { turn_trigger: 'queue' } },
       { type: 'user_message', turn_id: 'check', message: '[PMC-check-dacb] 到期复查 · 书目' },
-      { type: 'task_complete', turn_id: 'check', last_agent_message: '馆方暂未给到结果' },
+      { type: 'task_complete', turn_id: 'check', last_agent_message: '【等待外部】展品｜馆方仍在核对。\n核实了前两件，尚缺第三件。' },
       { type: 'thread_goal_updated', goal: { status: 'active', objective: '筹备读书会' } },
       { type: 'task_started', turn_id: 'resume', turn_attribution: { turn_trigger: 'goal' } },
       { type: 'task_complete', turn_id: 'resume', last_agent_message: '人数已核实' }
@@ -317,6 +320,16 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.match(await page.innerText('.turns'), /用户反馈后恢复原目标/)
   assert.match(await page.innerText('#detail'), /场地已开放 · 核实人数/)
   assert.match(await page.innerText('#detail'), /书目[\s\S]*未确认结案/)
+  const exhibit = page.locator('#detail .waiting > div').filter({ hasText: '展品' })
+  assert.match(await exhibit.innerText(), /已复查.*尚无自动唤醒安排/)
+  assert.equal(await exhibit.locator('a').first().getAttribute('href'), 'https://example.org/museum')
+  await exhibit.locator('.original summary').click()
+  await exhibit.getByText(/尚缺第三件/).waitFor()
+  assert.doesNotMatch(await exhibit.innerText(), /人数已核实/)
+  const beforeEdit = readFileSync(join(root, 'sent'), 'utf8')
+  await exhibit.getByText('补充进展').click()
+  assert.equal(await page.inputValue('#task'), '展品，')
+  assert.equal(readFileSync(join(root, 'sent'), 'utf8'), beforeEdit)
   await page.click('nav button:text("工作台")')
   assert.match(await page.innerText('#cards'), /书目[\s\S]*没有后续安排/)
   await page.click('#counts button:text("待查看")')

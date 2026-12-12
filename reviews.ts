@@ -80,6 +80,7 @@ export function reconcile(p:Project, session:Session) {
       delete row.blockedGoal
     }
     if (reply) {
+      if ('at' in row) row.checked={turn:reply.turn,reason:row.reason}
       const merges=replies.get(reply.turn) || []
       if ('receipt' in row && row.receipt) {
         row.receipt.turn=reply.turn
@@ -261,7 +262,7 @@ export async function checkDue(p:Project,read:Read,busy:Busy,save:()=>void,resum
   }
   const marker='[PMC-check-'+digest(JSON.stringify(due.map(c=>[c.turn,c.at,c.reason]))).slice(0,16)+']'
   const tasks=due.map(c=>('topic' in c ? c.topic+' · ' : '')+c.reason)
-  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和最新证据，沿用原短主题交代去向。已解决或已取消就标已结。条件齐备就执行并给出证据，验收要核实目标环境实际版本和回执。仍未就绪用【等待外部】说明缺口、谁会跟。没有后续安排要明说。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
+  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和最新证据，沿用原短主题交代去向。已解决或已取消就标已结。条件齐备就执行并给出证据，验收要核实目标环境实际版本和回执。仍未就绪用【等待外部】保留原主题，说明缺哪项证据、谁能补充、收到后做什么。核实现成通知能否送回原会话，没有就明说。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
   for(const c of due) Object.assign(c,{sent:true,marker,queuedFrom:s.turn,blockedGoal:s.blockedGoal,delivery:'unknown',status:'复查入队待核实'})
   save()
   const delivery=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)

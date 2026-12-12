@@ -82,6 +82,8 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
     input.current?.focus()
   }
   const { kind, details, decisions, scheduled, waiting, batches, recoveryNote, recoveryIssue } = describe(p)
+  const canRespond = last && !['external', 'budgetLimited', 'usageLimited'].includes(kind) &&
+    (state?.inTurn || (!state?.running && !['paused', 'active'].includes(p.goal?.status || state?.status || '')))
   const prior = p.past?.at(-1)
   const approval = state?.approvals[0]
   const request = last?.request || state?.task
@@ -146,11 +148,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
                   <button onClick={() => run({ id, action: 'dismiss', turn: d.turn, topic: d.topic })}>
                     已处理
                   </button>
-                  {last &&
-                    !['external', 'budgetLimited', 'usageLimited'].includes(kind) &&
-                    (state?.inTurn ||
-                      (!state?.running &&
-                        !['paused', 'active'].includes(p.goal?.status || state?.status || ''))) && (
+                  {canRespond && (
                       <button class="primary" onClick={() => respond(d.topic)}>
                         {draft.text ? '继续编辑' : '回复'}
                       </button>
@@ -171,12 +169,23 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <div key={w.topic}>
               <div class="row">
                 <strong>{w.topic}</strong>
-                <button onClick={() => run({ id, action: 'dismiss', turn: w.turn, topic: w.topic })}>
-                  {w.sent ? '收起记录' : '收起等待'}
-                </button>
+                <div>
+                  <button onClick={() => run({ id, action: 'dismiss', turn: w.turn, topic: w.topic })}>
+                    {w.sent ? '收起记录' : '收起等待'}
+                  </button>
+                  {canRespond && w.untracked && (
+                    <button onClick={() => respond(w.topic)}>{draft.text ? '继续编辑' : '补充进展'}</button>
+                  )}
+                </div>
               </div>
               <Copy value={w.reason} />
               <small>{w.sent && when(w.at) + ' · '}{w.source}</small>
+              {w.checked && (
+                <div class="meta">
+                  {!w.sent && <Copy value={'原复查 · ' + w.checked.reason} />}
+                  <Original key={w.checked.turn} id={id} turn={w.checked.turn} />
+                </div>
+              )}
             </div>
           ))}
         </article>

@@ -14,6 +14,7 @@ export type FollowUp = Delivery & {
   at?: number
   sent?: boolean
   external?: boolean
+  checked?: { turn: string; reason: string }
 }
 export type Checkpoint = Omit<FollowUp, 'topic'> & { at: number }
 type Plan = { followups?: FollowUp[]; checkpoint?: Checkpoint }
@@ -94,6 +95,8 @@ export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule:
     if (!topic) continue
     const old = p.followups?.find((row) => row.topic === topic)
     if (old?.marker) continue
+    // 同一份回复可能先给预约，再重复概述等待。保留明确时点。
+    if (external && old?.at && old.turn === reply.turn) continue
     if (clear) {
       if (old) p.followups = p.followups!.filter((row) => row !== old)
       continue
@@ -109,6 +112,7 @@ export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule:
       turn: reply.turn,
       at,
       external: external || undefined,
+      checked: external ? old?.checked : undefined,
       status: due ? scheduled : external ? '等待外部' : '需要你'
     }
     p.followups = [...(p.followups || []).filter((x) => x !== old), row]

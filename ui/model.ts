@@ -48,18 +48,23 @@ function status(p: ProjectView): Status {
   return statusName(key) ? (key as Status) : 'unknown'
 }
 
-function wakeSource(p: ProjectView, reason: string) {
-  const urls = links(reason)
-  const watch = p.reviews?.find((w) => urls.some((url) => url === w.uri))
-  if (!watch) {
-    const request = p.reviewRequests?.find((row) => urls.includes(row.uri))
-    if (!request) return '尚无自动唤醒安排'
-    return request.error ? '尚未登记 · ' + request.error : 'PMC 正在登记评审'
-  }
-  if (watch.receipt?.merged) return watch.marker ? '合入回执 · ' + watch.status : '该评审已合入，尚无自动唤醒安排'
-  if (watch.warning) return watch.warning
-  const events = ['新评论', watch.followCI && 'CI 失败', watch.afterMerge && '合入']
-  return '该评审仅跟进' + events.filter(Boolean).join('、')
+function wakeSource(p: ProjectView, row: NonNullable<ProjectView['followups']>[number]) {
+  const urls = links(row.reason)
+  const watches = p.reviews?.filter(w => urls.includes(w.uri)) || []
+  const sources = watches.map(w => {
+    const name = watches.length > 1 ? (w.title || w.uri) + ' · ' : '该评审'
+    if (w.receipt?.merged) return name + (w.marker ? '合入回执 · ' + w.status : '已合入')
+    if (w.warning || !p.reviewAvailable) return name + (w.warning || '无法读取 V3 台账')
+    const events = ['新评论', w.followCI && 'CI 失败', w.afterMerge && '合入']
+    return name + '仅跟进' + events.filter(Boolean).join('、')
+  })
+  const request = p.reviewRequests?.find(r => urls.includes(r.uri))
+  if (request) sources.push(request.error ? '尚未登记 · ' + request.error : 'PMC 正在登记评审')
+  const ended = watches.every(w => w.receipt?.merged && !w.marker)
+  if (ended && !request) sources.push('尚无自动唤醒安排')
+  const untracked = (ended && (!!row.checked || watches.length > 0)) ||
+    watches.some(w => !w.receipt?.merged && (w.warning || !p.reviewAvailable))
+  return { source: sources.join('，'), untracked }
 }
 
 export function describe(p: ProjectView) {
@@ -71,11 +76,12 @@ export function describe(p: ProjectView) {
     row.at && row.sent && !row.marker && row.delivery !== 'retired'
   const waiting = (p.followups || [])
     .filter((row) => row.external || unresolved(row))
-    .map((row) => ({
-      ...row,
-      source: unresolved(row) ? row.status + '，未确认结案，没有后续安排' : wakeSource(p, row.reason)
-    }))
-  const needsReview = waiting.some(w => w.sent) || !!p.reviewRequests?.some(r => r.error)
+    .map((row) => {
+      if (unresolved(row)) return { ...row, source: row.status + '，未确认结案，没有后续安排', untracked: true }
+      const wake = wakeSource(p, row)
+      return { ...row, untracked: wake.untracked, source: (row.checked ? '已复查 · ' : '') + wake.source }
+    })
+  const needsReview = waiting.some(w => w.untracked) || !!p.reviewRequests?.some(r => r.error)
   const batches = new Map<string, { labels: string[]; status: string }>()
   let deliveryIssue = false
   for (const row of [...(p.followups || []), ...(p.reviews || []), ...(p.checkpoint ? [p.checkpoint] : [])]) {

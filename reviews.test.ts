@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, appendFileSync } from
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
-import { checkpoint, checkDue, watch, checkReviews, type Project } from './reviews.ts'
+import { reconcile, checkpoint, checkDue, watch, checkReviews, type Project } from './reviews.ts'
 import { readSession } from './pmc.ts'
 
 test('两份评审合并唤起，旧评、投票、未结束回合和重复采集不触发，重启后认同轮回复',async t=>{
@@ -231,6 +231,7 @@ test('核实合入后，原负责人可就已交代的评审约一次验收，�
   turn('merged',message,[
     '【等待外部】交付｜核对目标版本 '+uri,
     '【复查】2024-02-01T00:20:00Z 交付｜部署窗口核实前后端 '+uri,
+    '【等待外部】交付｜预计按此窗口再看 '+uri,
     '【复查】2024-02-01T00:21:00Z 重复｜同一个合入回执 '+uri,
     '【复查】2024-02-01T00:20:00Z 别处｜另一条评审 '+uri+'0'
   ].join('\n'))
@@ -240,9 +241,17 @@ test('核实合入后，原负责人可就已交代的评审约一次验收，�
   assert.equal(p.followups?.length,2)
   assert.equal(due.at, Date.parse('2024-02-01T00:20:00Z'))
   p=JSON.parse(JSON.stringify(p))
-  turn('late',due.marker+' 到期复查','【等待外部】交付｜后端仍是旧版 '+uri+'\n【复查】2099-01-01T00:00:00Z 交付｜不应循环 '+uri)
+  turn('late',due.marker+' 到期复查','【等待外部】交付｜后端仍是旧版，等发布方回执\n【复查】2099-01-01T00:00:00Z 交付｜不应循环 '+uri)
   await check()
   await check()
   assert.deepEqual(p.followups?.map(f=>[f.topic,f.external]),[['名单',true],['交付',true]])
+  assert.deepEqual(p.followups?.[1].checked,{turn:'late',reason:'部署窗口核实前后端 '+uri})
+  p=JSON.parse(JSON.stringify(p))
+  turn('other','整理样本','【无需你】已整理\n【等待外部】交付｜仍缺后端\n【交付】核实样本')
+  reconcile(p,await read())
+  assert.equal(p.followups?.[1].checked?.turn,'late')
+  turn('complete','发布方已确认','【无需你】验证通过\n【已结】交付')
+  reconcile(p,await read())
+  assert.deepEqual(p.followups?.map(f=>f.topic),['名单'])
   assert.equal(readFileSync(sent,'utf8').match(/^\[PMC-/gm)?.length,2)
 })

@@ -462,3 +462,22 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   const {readFileSync}=await import('node:fs')
   assert.equal(readFileSync(join(root,'reads'),'utf8'),'thread/turns/list 1\n'.repeat(2))
 })
+
+test('同一项验收跨两个评审，前一个合入后仍显示后一个实际跟进的变化', () => {
+  const uri = 'https://example.org/mr/'
+  const wait = {topic:'验收',reason:'前端 '+uri+'1 后端 '+uri+'2',turn:'now',external:true,
+    status:'等待外部',checked:{turn:'check',reason:'核实版本'}}
+  const front = {id:'1',title:'前端',uri:uri+'1',status:'原会话已回复',afterMerge:'核实验收',
+    receipt:{merged:true,summary:'已合入'}}
+  const back = {id:'2',title:'后端',uri:uri+'2',status:'等待新评论',afterMerge:'核实验收'}
+  const p = {name:'试用', id:'session', reviewAvailable:true, followups:[wait], reviews:[front,back]} as ProjectView
+  const source = describe(p).waiting[0].source
+  assert.match(source,/前端.*已合入/)
+  assert.match(source,/后端.*新评论、合入/)
+  assert.equal(describe(p).needsReview,false)
+  p.reviews = p.reviews?.slice(0,1)
+  assert.equal(describe(p).needsReview,true)
+  p.followups = [{...wait,reason:'后端仍未就绪'}]
+  assert.equal(describe(p).needsReview,true)
+  assert.equal(describe(p).attention,false)
+})
