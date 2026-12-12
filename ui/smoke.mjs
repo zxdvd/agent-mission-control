@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { WebSocketServer } from 'ws'
 import {
   appendFileSync,
   existsSync,
@@ -254,4 +256,92 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.match(await page.innerText('.turns'), /用户反馈后恢复原目标/)
   assert.match(await page.innerText('#detail'), /场地已开放 · 核实人数/)
   assert.deepEqual(errors, [])
+})
+
+test('重启时沿用本机 Codex，只接续已入队的原消息，不新建线程或补发委托', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-socket-'))
+  mkdirSync(join(root, 'sessions'))
+  mkdirSync(join(root, 'app-server-control'))
+  const server = createServer()
+  const wss = new WebSocketServer({ server })
+  const socket = join(root, 'app-server-control', 'app-server-control.sock')
+  server.listen(socket)
+  await once(server, 'listening')
+  const ids = ['ready', 'paused', 'other', 'more', 'changed'].map(() => randomUUID())
+  const marker = '[PMC-check-abc]'
+  const projects = ids.map((id) => {
+    const events = [{ type: 'task_started' }, { type: 'task_complete', last_agent_message: '等待回执' }]
+    writeFileSync(
+      join(root, 'sessions', 'rollout-demo-' + id + '.jsonl'),
+      events
+        .map((e) =>
+          JSON.stringify({
+            type: 'event_msg',
+            payload: { ...e, turn_id: 'before' }
+          })
+        )
+        .join('\n') + '\n'
+    )
+    return {
+      id,
+      name: '筹备',
+      followups: [
+        {
+          topic: '场地',
+          turn: 'before',
+          queuedFrom: 'before',
+          at: 1,
+          sent: true,
+          marker,
+          status: '待核实',
+          delivery: 'unknown'
+        }
+      ]
+    }
+  })
+  writeFileSync(join(root, 'projects.json'), JSON.stringify(projects))
+  const calls = []
+  const checked = new Set()
+  wss.on('connection', (client) =>
+    client.on('message', (raw) => {
+      const { id, method, params: p } = JSON.parse(raw.toString())
+      const reply = (result) => client.send(JSON.stringify({ id, result }))
+      if (method === 'initialize') return reply({})
+      if (method === 'initialized') return
+      const i = ids.indexOf(p.threadId)
+      if (method === 'thread/queue/list') {
+        checked.add(i)
+        return reply({
+          data: [{ input: [{ type: 'text', text: i === 2 ? '别人的消息' : marker + ' 到期复查' }] }],
+          nextCursor: i === 3 ? 'more' : null
+        })
+      }
+      if (method === 'thread/goal/get')
+        return reply({ goal: { threadId: p.threadId, status: i === 1 ? 'paused' : 'blocked' } })
+      if (method === 'thread/turns/list')
+        return reply({ data: [{ id: i === 4 ? 'later' : 'before', status: 'completed' }] })
+      calls.push([method, i])
+      reply({})
+    })
+  )
+  // PATH 内没有 CLI。如果尝试另开执行进程，无法通过。
+  const web = spawn(process.execPath, ['web.ts'], {
+    env: { PORT: '0', CODEX_HOME: root, PMC_DIR: root, PATH: root }
+  })
+  t.after(async () => {
+    web.kill()
+    for (const client of wss.clients) client.terminate()
+    wss.close()
+    server.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const [line] = await once(web.stdout, 'data')
+  const url = line.toString().trim().split(' ').at(-1)
+  for (let i = 0; i < 80; i++) {
+    const rows = await (await fetch(url + '/api')).json()
+    if (checked.size === ids.length && calls.length && rows[1].state?.error && rows[4].state?.error) break
+    await new Promise((r) => setTimeout(r, 30))
+  }
+  assert.equal(checked.size, 5)
+  assert.deepEqual(calls, [['thread/resume', 0]])
 })

@@ -61,6 +61,7 @@ export function reconcile(p:Project, session:Session) {
     }
     if (reply || !running) {
       delete row.marker
+      delete row.queuedFrom
       delete row.blockedGoal
     }
     if (reply) replies.add(reply.turn)
@@ -118,6 +119,7 @@ ${JSON.stringify(changes).slice(0,16000)}`
     w.seen.push(...notes.map(identity))
     delete w.received
     w.marker=marker
+    w.queuedFrom=session.turn
     w.blockedGoal=session.blockedGoal
     w.delivery='unknown'
     w.status='入队结果待核实，请查看原会话'
@@ -168,7 +170,7 @@ export async function checkDue(p:Project,read:Read,busy:Busy,save:()=>void,resum
   const marker='[PMC-check-'+digest(JSON.stringify(due.map(c=>[c.turn,c.at,c.reason]))).slice(0,16)+']'
   const tasks=due.map(c=>('topic' in c ? c.topic+' · ' : '')+c.reason)
   const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和后续变化。已解决、已取消或前提变化就跳过，仍适用就执行并给出证据。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
-  for(const c of due) Object.assign(c,{sent:true,marker,blockedGoal:s.blockedGoal,delivery:'unknown',status:'复查入队待核实'})
+  for(const c of due) Object.assign(c,{sent:true,marker,queuedFrom:s.turn,blockedGoal:s.blockedGoal,delivery:'unknown',status:'复查入队待核实'})
   save()
   const delivery=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)
   for(const c of due) if(c.marker===marker && !c.received) Object.assign(c,delivery)

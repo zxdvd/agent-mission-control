@@ -1,14 +1,14 @@
 // 每次委托只设置一次原生目标。后续回合由 Codex 启动。
-import { spawn } from 'node:child_process'
-import { createInterface } from 'node:readline'
+import { connectCodex } from './native.ts'
 import { followUpPrompt, recoveryPrompt } from './followups.ts'
-import { goalKey, skill, latest, wrapUp } from './pmc.ts'
+import { goalKey, skill, latest, wrapUp, soleMarker } from './pmc.ts'
 
 type Snapshot = Awaited<ReturnType<typeof latest>>
 type Approval = { id: string | number, text: string }
 type Options = {
   mode: 'goal' | 'message' | 'queue' | 'handoff' | 'unblock'
   managedGoal?: string
+  queueMarkers?:string[]
   resume?: 'active' | 'paused'
   reminded?: boolean
   onFirstTurn?: (turn:string)=>void
@@ -21,31 +21,17 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
   let key:string|undefined, blockedGoal:string|undefined
   const message = mode === 'message' || mode === 'queue'
   const handoff = mode === 'handoff'
-  const proc = spawn('codex', ['app-server'], { cwd: session.cwd, stdio: ['pipe','pipe','inherit'] })
-  const finished = new Promise<void>(resolve=>proc.once('close',()=>resolve()))
   const info = { reminded, message, turnId: '', status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
-  let seq = 0, turn = '', stopped = false, submitted = false
-  const pending = new Map<number, {resolve: (r: any) => void, reject: (e: Error) => void}>()
-  const send = (obj: object) => proc.stdin.write(JSON.stringify(obj) + '\n')
-  function rpc(method: string, params: object) {
-    return new Promise<any>((resolve, reject) => {
-      pending.set(++seq, {resolve,reject})
-      send({ id: seq, method, params })
-    })
-  }
+  let turn = '', stopped = false, submitted = false
+  const connection = connectCodex(session.cwd, notify, close)
+  const {rpc,send,finished} = connection
   function close(error?: Error) {
     if (stopped) return
     stopped = true
     if (error) { info.error = error.message; info.status = 'error' }
     info.approvals = []
-    for (const p of pending.values()) p.reject(error ?? Error('连接已关闭'))
-    pending.clear()
-    proc.stdin.end()
-    proc.kill()
+    connection.close()
   }
-  proc.on('error', close)
-  proc.stdin.on('error', close)
-  proc.on('exit', () => close(Error('Codex 已断开，请到原会话核对目标状态。')))
   const terminal = () => !['active','connecting'].includes(info.status)
   // 只消费原生目标上报的累计值。最多送达一次，不另开回合或强停。
   let attemptedTurn=''
@@ -59,16 +45,8 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       info.reminded=false
     })
   }
-  const lines = createInterface({input: proc.stdout})
-  lines.on('line', line => {
-    const {id, method, params: p, result, error} = JSON.parse(line)
-    if (!method) {
-      const ack = pending.get(id)
-      pending.delete(id)
-      if (error) ack?.reject(Error(error.message))
-      else ack?.resolve(result)
-      return
-    }
+  function notify({id,method,params:p}:any) {
+    if (p?.threadId && p.threadId!==threadId) return
     if (id != null) {
       if (['item/commandExecution/requestApproval','item/fileChange/requestApproval'].includes(method))
         info.approvals.push({id, text: [p.reason, p.command || p.grantRoot || p.itemId, p.cwd].filter(Boolean).join('\n')})
@@ -99,10 +77,9 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       else if (message) { info.status = 'replied'; close() }
       else if (terminal()) close()
     }
-  })
+  }
   async function begin() {
-    await rpc('initialize', {clientInfo:{name:'pmc_v4',version:'0.1'},capabilities:{experimentalApi:true}})
-    send({method:'initialized',params:{}})
+    await connection.ready
     const owner=skill()+'\n当前在 PMC 网页。'+followUpPrompt
     const objective = task + '\n\n' + owner + '\n达到验收条件后更新原生目标。无需用户处理时明确说明。'
     const {goal} = await rpc('thread/goal/get',{threadId})
@@ -127,6 +104,12 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       }
     }
     if (!expected && !handoff && !feedback && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
+    if (mode==='queue') {
+      const {data}=await rpc('thread/turns/list',{threadId,sortDirection:'desc',limit:1,itemsView:'summary'})
+      const marker=soleMarker(await rpc('thread/queue/list',{threadId,limit:1}))
+      if (!marker || !options.queueMarkers?.includes(marker) || data?.[0]?.id!==session.turn || data[0].status!=='completed')
+        throw Error('原队列或回合已变化，未主动唤起。')
+    }
     // active 目标和本机队列都由原生 resume 启动，再 set 或 turn/start 会多跑一轮。
     if (mode==='queue' || resume==='active') {
       submitted=true

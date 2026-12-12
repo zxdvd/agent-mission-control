@@ -2,6 +2,7 @@
 export type Delivery = {
   status: string
   marker?: string
+  queuedFrom?: string
   blockedGoal?: string
   received?: boolean
   delivery?: 'unknown' | 'failed' | 'queued' | 'received' | 'replied' | 'retired'

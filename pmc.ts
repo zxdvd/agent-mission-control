@@ -1,3 +1,4 @@
+import { connectCodex } from './native.ts'
 import { report } from './followups.ts'
 import { workspaceInstructions } from './workspace.ts'
 import { spawn } from 'node:child_process'
@@ -69,33 +70,18 @@ export function readSession(file: string) {
 
 // 桌面端、归档或分页存储可能没有标准路径。只读原生记录，不 resume 或另建项目。
 async function readNative<T>(read:(rpc:(method:string,params:object)=>Promise<any>)=>Promise<T>) {
-  const proc=spawn('codex',['app-server'],{stdio:['pipe','pipe','ignore']})
-  const lines=createInterface({input:proc.stdout})
-  const output=lines[Symbol.asyncIterator]()
-  const timeout=setTimeout(()=>proc.kill(),30000)
-  proc.on('error',()=>lines.close())
-  proc.stdin.on('error',()=>{})
-  let seq=0
-  const send=(v:object)=>proc.stdin.write(JSON.stringify(v)+'\n')
-  async function rpc(method:string,params:object) {
-    send({id:++seq,method,params})
-    while(true) {
-      const {value,done}=await output.next()
-      if(done)throw Error('读取原会话失败，请核对本机 Codex CLI。')
-      const response=JSON.parse(value)
-      if(response.id!==seq || response.method)continue
-      if(response.error){
-        if (/missing source rollout/i.test(response.error.message)) throw Error('Codex 能看到会话，但缺少原始记录，无法读取历史。请在原设备核实或连接接续会话。')
+  const connection=connectCodex()
+  const timeout=setTimeout(()=>connection.close(Error('读取原会话超时。')),30000)
+  try {
+    await connection.ready
+    return await read(async (method,params)=>{
+      try { return await connection.rpc(method,params) }
+      catch (e) {
+        if (/missing source rollout/i.test((e as Error).message)) throw Error('Codex 能看到会话，但缺少原始记录，无法读取历史。请在原设备核实或连接接续会话。')
         throw Error('本机 Codex 无法读取该会话的历史，请核对账号、设备和链接。')
       }
-      return response.result
-    }
-  }
-  try {
-    await rpc('initialize',{clientInfo:{name:'pmc_v4',version:'0.1'},capabilities:{experimentalApi:true}})
-    send({method:'initialized',params:{}})
-    return await read(rpc)
-  } finally {clearTimeout(timeout);proc.stdin.end();proc.kill()}
+    })
+  } finally {clearTimeout(timeout); connection.close()}
 }
 
 // 目标身份不受用量和状态更新影响。缺少依据时不允许自动恢复。
@@ -112,6 +98,18 @@ export function nativeGoal(id:string) {
     if (goal?.threadId!==id || !goal.status) throw Error('无法核实原生目标。')
     return {key:goalKey(goal),status:goal.status as string, used:goal.tokensUsed as number, budget:goal.tokenBudget as number|null}
   })
+}
+
+// 只认一条已知的 PMC 消息。队列里还有其他工作时不代用户启动。
+export function soleMarker(page: {data?:{input?:{type:string,text?:string}[]}[],nextCursor?:string|null}) {
+  if (page.nextCursor!==null || page.data?.length!==1) return
+  const input=page.data[0].input
+  if (input?.length===1 && input[0].type==='text') return input[0].text?.match(/^(\[PMC-(?:review|check)-[a-f0-9]+\]) /)?.[1]
+}
+
+export async function queuedMarker(id:string) {
+  if (process.env.PMC_CODEX_REMOTE) return
+  return readNative(async rpc=>soleMarker(await rpc('thread/queue/list',{threadId:id,limit:1}))).catch(()=>undefined)
 }
 
 // 只看有无排队消息。远端的队列不能用本机列表代替。
@@ -177,6 +175,7 @@ type TurnRecord = {
   turn: string
   trigger: string
   goalStart?: 'activation' | 'continuation'
+  continuedFrom?: string
   started: string
   phase: keyof typeof phases
   feedback: boolean
@@ -192,7 +191,7 @@ function sessionView() {
   let phase:keyof typeof phases='unknown'
   const history: {
     kind:string, text:string, time:string, turn:string, trigger:string,
-    deliveries?:string[], goalStart?:TurnRecord['goalStart'], feedback?:boolean
+    deliveries?:string[], goalStart?:TurnRecord['goalStart'], continuedFrom?:string, feedback?:boolean
   }[] = []
   let delivery: {items:string[],turn:string,time:string}|undefined
   let next=''
@@ -263,7 +262,8 @@ function sessionView() {
       trigger = p.turn_attribution?.turn_trigger ?? ''
       const eligible = nextGoal === 'activation' || (current?.phase === 'completed' && !current.feedback)
       const goalStart: TurnRecord['goalStart'] = trigger === 'goal' && eligible ? nextGoal : undefined
-      current = {turn, trigger, goalStart, started:timestamp, phase:'running', feedback:false, excerpt:''}
+      const continuedFrom=goalStart==='continuation'?current?.turn:undefined
+      current = {turn, trigger, goalStart, continuedFrom, started:timestamp, phase:'running', feedback:false, excerpt:''}
       nextGoal = goalStart ? 'continuation' : undefined
       recent.unshift(current)
       if (recent.length > 5) recent.pop()
@@ -332,7 +332,7 @@ function sessionView() {
         const deliveries=summary.deliveries.length?summary.deliveries:undefined
         if (deliveries) delivery={items:deliveries,turn,time}
         history.push({kind:'回复',text:result,time,turn,trigger:current?.trigger || trigger,
-          goalStart:current?.goalStart,feedback:current?.feedback,deliveries})
+          goalStart:current?.goalStart,continuedFrom:current?.continuedFrom,feedback:current?.feedback,deliveries})
       }
       if (p.duration_ms != null) duration = `${p.duration_ms / 1000} 秒`
     }

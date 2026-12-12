@@ -4,7 +4,7 @@ import { checkpoint, checkDue, checkReviews, pending, reconcile, watch, type Pro
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { nativeGoal, nativeSession, queueEmpty, readSession, sessionFile, threadId } from './pmc.ts'
+import { nativeGoal, nativeSession, queuedMarker, queueEmpty, readSession, sessionFile, threadId } from './pmc.ts'
 import { runGoal } from './goal.ts'
 
 import { dataDir as dir } from './workspace.ts'
@@ -54,8 +54,21 @@ const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||sta
 // 只读取 PMC 实际接手的回合。回复以原生结束记录为准，重启后也能补收一次。
 function collect(p:Project, s:Snapshot) {
   if (!p.awaiting?.length) return
-  const left=p.awaiting.filter(({turn,blockedGoal,noSchedule})=>{
-    const item=s.history.findLast(h=>h.turn===turn && h.kind==='回复')
+  // PMC 断线后常驻 Codex 仍能自然续轮。沿原生日志补收，不跨越重新激活或人工补充。
+  const waiting=new Map(p.awaiting.map(row=>[row.turn,row]))
+  const replies=new Map<string,Snapshot['history'][number]>()
+  function inherit(row:Snapshot['recent'][number] | Snapshot['history'][number]) {
+    if (!row.continuedFrom || row.goalStart!=='continuation' || row.feedback || waiting.has(row.turn)) return
+    const parent=waiting.get(row.continuedFrom)
+    if (parent) waiting.set(row.turn,{turn:row.turn,noSchedule:parent.noSchedule})
+  }
+  for (const item of s.history) if (item.kind==='回复') {
+    inherit(item)
+    if (waiting.has(item.turn)) replies.set(item.turn,item)
+  }
+  if (s.busy && s.recent[0]) inherit(s.recent[0])
+  const left=[...waiting.values()].filter(({turn,blockedGoal,noSchedule})=>{
+    const item=replies.get(turn)
     if (!item) return !s.recent.some(row=>row.turn===turn && row.phase!=='running')
     const reply={turn,result:item.text}
     remember(p,reply,Date.parse(item.time)||Date.now(),!noSchedule)
@@ -68,7 +81,7 @@ function collect(p:Project, s:Snapshot) {
     }
     return false
   })
-  if (left.length===p.awaiting.length) return
+  if (left.length===waiting.size && left.length===p.awaiting.length) return
   p.awaiting=left.length?left:undefined
   save()
 }
@@ -198,7 +211,7 @@ async function recover(p:Project) {
   }
 }
 
-async function check(p:Project){
+async function check(p:Project, startup=false){
   if (checking.has(p.id)) return
   const id = p.id
   checking.add(id)
@@ -229,7 +242,19 @@ async function check(p:Project){
       if (latest.turn!==s.turn) hold='原会话已有新进展，稍后核对'
       return {...latest,blockedGoal}
     }
-    const resume=(s:Snapshot)=>track(p,launch(p,s,'自动接续',0,{mode:'queue'}))
+    const markers=(s:Snapshot)=>pending(p)
+      .filter(row=>row.queuedFrom===s.turn && !row.received && row.delivery!=='failed')
+      .map(row=>row.marker!)
+    const resume=(s:Snapshot)=>track(p,launch(p,s,'自动接续',0,{mode:'queue',queueMarkers:markers(s)}))
+    // 进程可能停在入队与唤起之间。只在启动时核对一次，沿用已有消息。
+    if (startup && pending(p).some(row=>row.queuedFrom)) {
+      const s=await read()
+      if (reconcile(p,s)) save()
+      if (!s.busy && s.phase==='completed' && markers(s).length) {
+        const marker=await queuedMarker(id)
+        if (marker && markers(s).includes(marker) && !busy()) resume(s)
+      }
+    }
     await checkReviews(p,read,busy,save,resume)
     await checkDue(p,read,busy,save,resume)
     save()
@@ -238,11 +263,11 @@ async function check(p:Project){
   finally { checking.delete(id) }
 }
 // 只检查已选评审和待复查时间。无事时不调用模型。
-function scan(){
-  for (const p of projects) if ((p.awaiting?.length && !runs.get(p.id)?.running) || p.recovery?.state==='pending' || p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p)
+function scan(startup=false){
+  for (const p of projects) if ((p.awaiting?.length && !runs.get(p.id)?.running) || p.recovery?.state==='pending' || p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p,startup)
 }
 setInterval(scan,60000).unref()
-scan()
+scan(true)
 
 async function action(body: any) {
   const id = threadId(body.id)
@@ -275,6 +300,7 @@ async function action(body: any) {
         row.status='已结束跟踪，未重发。此前记录 · '+row.status
         row.delivery='retired'
         delete row.marker
+        delete row.queuedFrom
       }
       save()
       return

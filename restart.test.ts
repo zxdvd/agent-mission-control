@@ -20,10 +20,12 @@ test('服务中断后只补收托管回合一次，暂停和中断均可继续�
   const put = (file: string, text: string) => writeFileSync(join(root, file), text)
   const goal = { threadId: id, objective: '确认出席并交付名单', createdAt: 6 }
   add('first', 'thread_goal_updated', { goal: { ...goal, status: 'active' } })
-  add('first', 'task_started')
+  add('first', 'task_started', { turn_attribution: { turn_trigger: 'goal' } })
   add('first', 'task_complete', {
     last_agent_message: '【需要你】日期｜确认哪天出席\n【复查】2099-04-03T00:00:00Z 报名｜核对人数'
   })
+  add('offline', 'task_started', { turn_attribution: { turn_trigger: 'goal' } })
+  add('offline', 'task_complete', { last_agent_message: '【需要你】材料｜确认最终版本' })
   add('other', 'task_started')
   add('other', 'task_complete', { last_agent_message: '【已结】日期\n【需要你】未托管｜不应导入' })
   add('last', 'task_started', { turn_attribution: { turn_trigger: 'goal' } })
@@ -85,7 +87,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
       assert.equal(describe(state).kind, status === 'paused' ? 'paused' : 'interrupted')
       assert.deepEqual(
         state.followups?.map((f) => f.topic),
-        status === 'paused' ? ['日期', '报名'] : ['报名']
+        status === 'paused' ? ['日期', '报名', '材料'] : ['报名', '材料']
       )
       assert.equal(JSON.parse(readFileSync(join(root, 'projects.json'), 'utf8'))[0].awaiting, undefined)
       if (status === 'paused') assert.ok((await post({ action: 'dismiss', topic: '日期', turn: 'first' })).ok)
