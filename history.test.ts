@@ -80,8 +80,13 @@ lines.on('line',line=>{
   if(method==='initialized')return
   const reply=result=>console.log(JSON.stringify({id,result}))
   if(method==='initialize')return reply({})
-  if(method==='thread/read')return reply({thread:{id:params.threadId,status:{type:'notLoaded'}}})
+  if(method==='thread/read'){
+    const empty=process.env.MISSING.startsWith('empty')
+    return reply({thread:{id:params.threadId,status:{type:empty?'idle':'notLoaded'},
+      preview:'',turns:params.includeTurns && process.env.MISSING==='empty-fallback'?[]:undefined}})
+  }
   if(method!=='thread/turns/list'||params.sortDirection!=='asc')process.exit(1)
+  if(process.env.MISSING==='empty')return reply({data:[],nextCursor:null})
   if(process.env.MISSING)return console.log(JSON.stringify({id,error:{message:'missing source rollout'}}))
   const second=!!params.cursor
   reply({data:[{id:second?'b':'a',status:'completed',items:[
@@ -99,6 +104,20 @@ lines.on('line',line=>{
   const lost=read('1')
   assert.equal(lost.status,1)
   assert.match(lost.stderr,/缺少原始记录/)
+  for (const mode of ['empty','empty-fallback','empty-unconfirmed']) {
+    const result=spawnSync(process.execPath,['--input-type=module','-e',
+      `import {nativeSession} from './pmc.ts';console.log(JSON.stringify(await nativeSession('${id}')))`
+    ],{cwd:import.meta.dirname,env:{CODEX_HOME:root,PATH:root+':'+process.env.PATH,MISSING:mode},encoding:'utf8',timeout:5000})
+    if (mode==='empty-unconfirmed') {
+      assert.equal(result.status,1)
+      continue
+    }
+    assert.equal(result.status,0,result.stderr)
+    const state=JSON.parse(result.stdout)
+    assert.equal(state.turn,'')
+    assert.equal(state.busy,false)
+    assert.deepEqual(state.history,[])
+  }
 })
 
 test('最近五轮按日志还原目标、补充、评审和复查，不把缺失来源算成目标触发',async t=>{

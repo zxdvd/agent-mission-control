@@ -130,9 +130,20 @@ export function nativeSession(id:string) {
     const view=sessionView()
     const log=(type:string,payload:object,ms?:number)=>view.consume(JSON.stringify({type,payload,timestamp:ms?new Date(ms).toISOString():''}))
     log('session_meta',{cwd:thread.cwd,model_provider:thread.modelProvider})
+    const emptyCandidate = thread.status?.type === 'idle' && !thread.preview
     let cursor=null
     do {
-      const page=await rpc('thread/turns/list',{threadId:id,itemsView:'summary',sortDirection:'asc',limit:50,cursor})
+      let page
+      try {
+        page=await rpc('thread/turns/list',{threadId:id,itemsView:'summary',sortDirection:'asc',limit:50,cursor})
+      } catch (error) {
+        // 刚创建的会话可能还没有可分页的记录。只接受原生服务明确核实的空会话。
+        if (cursor || !emptyCandidate) throw error
+        const {thread:check}=await rpc('thread/read',{threadId:id,includeTurns:true})
+        if (check.id!==id || check.status?.type!=='idle' || check.preview ||
+            !Array.isArray(check.turns) || check.turns.length) throw error
+        break
+      }
       for(const t of page.data){
         const event=(type:string,data:object,ms:number)=>log('event_msg',{type,turn_id:t.id,...data},ms)
         event('task_started',{},t.startedAt*1000)
@@ -150,10 +161,11 @@ export function nativeSession(id:string) {
       cursor=page.nextCursor
     }while(cursor)
     const last=view.snapshot()
-    if(!last.turn)throw Error('本机 Codex 仅返回会话信息，未读到回合。')
+    if (!last.turn && !emptyCandidate)
+      throw Error('本机 Codex 仅返回会话信息，未读到回合。')
     last.modelId=thread.model||''
     last.checkGoal=true
-    last.summary='Codex 原生历史 · '+last.summary
+    last.summary=last.turn ? 'Codex 原生历史 · '+last.summary : '新会话 · 可以直接交代第一项工作'
     last.busy=last.busy||thread.status?.type==='active'
     return last
   })
