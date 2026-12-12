@@ -36,8 +36,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
 export const api = {
   queue: (id: string) => request<{ busy: boolean; empty?: boolean }>('/api?queue=' + encodeURIComponent(id)),
   history: (params: URLSearchParams) => request<HistoryPage>('/history?' + params),
-  reviews: () => request<ReviewOption[]>('/reviews'),
-  prioritize: (direction: string) => request<{ text: string }>('/brief', { direction })
+  reviews: () => request<ReviewOption[]>('/reviews')
 }
 
 export function useProjects(select: (id: string) => void) {

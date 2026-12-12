@@ -1,55 +1,7 @@
 import { useState } from 'preact/hooks'
 import type { ProjectView } from '../web.ts'
-import { api } from './client'
 import { describe, statusName } from './model'
 import { Copy, ThreadLink, when, LatestDelivery } from './shared'
-
-function Priority() {
-  const [direction, setDirection] = useState('')
-  const [plan, setPlan] = useState('')
-  const [pending, setPending] = useState(false)
-  const [hint, setHint] = useState('点击时用 Codex 分析近期摘要，仅给建议。')
-  async function prioritize() {
-    if (pending) return
-    setPending(true)
-    try {
-      const result = await api.prioritize(direction)
-      setPlan(result.text)
-      setHint('建议生成于 ' + when(Date.now()) + ' · 不会自动执行或刷新')
-    } catch (e) {
-      setPlan('')
-      setHint((e as Error).message)
-    } finally {
-      setPending(false)
-    }
-  }
-  return (
-    <form
-      id="sort"
-      onSubmit={(e) => {
-        e.preventDefault()
-        prioritize()
-      }}
-    >
-      <div class="row">
-        <input
-          id="direction"
-          value={direction}
-          onInput={(e) => setDirection(e.currentTarget.value)}
-          aria-label="优先方向"
-          placeholder="今天优先什么？可留空"
-        />
-        <button class="primary" id="prioritize" disabled={pending}>
-          帮我排序
-        </button>
-      </div>
-      <small id="hint" role="status">
-        {pending ? 'Codex 正在分析近期摘要…' : hint}
-      </small>
-      {plan && <Copy id="plan" value={plan} />}
-    </form>
-  )
-}
 
 type Select = (id: string) => void
 
@@ -191,7 +143,6 @@ export function Overview({
           </button>
         ))}
       </div>
-      <Priority />
       <div id="cards">
         {!groups[filter].length && <p class="meta">当前没有符合条件的项目。</p>}
         {groups[filter].map(({ project }) => (

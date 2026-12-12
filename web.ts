@@ -5,7 +5,6 @@ import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { nativeGoal, nativeSession, queueEmpty, readSession, sessionFile, threadId } from './pmc.ts'
-import { brief } from './brief.ts'
 import { runGoal } from './goal.ts'
 
 import { dataDir as dir } from './workspace.ts'
@@ -126,28 +125,6 @@ async function search(params: URLSearchParams) {
   hits.reverse().sort((a,b)=>(Date.parse(b.time)||0)-(Date.parse(a.time)||0))
   const limit=25
   return {total:hits.length, hits:hits.slice(offset,offset+limit), missing, limit}
-}
-
-let sorting = false
-async function plan(direction: string) {
-  if (sorting) throw Error('正在排序，请稍候。')
-  sorting = true
-  try {
-    const rows = (await list()).map(({name,last,state,error,goal,followups,checkpoint,dismissedTurn})=>({
-      name, error, checkpoint, followups:followups?.filter(f=>!f.sent || f.marker).map(({topic,reason,at,status})=>({topic,reason,status,at:at?new Date(at).toISOString():undefined})),
-      approval:!!state?.approvals.length,
-      status:goal?.status ?? state?.status ?? (last?.busy?'仅有日志，没有结束记录，当前状态未知':last?.state),
-      time:last?.progress ? last.progressTime : last?.time,
-      objective:last?.objective.slice(0,600), latestDelivery:last?.delivery && {
-        time:last.delivery.time, evidence:last.delivery.items.join('\n').slice(0,800)
-      },
-      next:last?.next.slice(0,350), progress:last?.progress.slice(0,500),
-      request:last && last.request!==last.objective ? last.request.replace(/^(\[PMC-(?:check|review)-[^\n]+)[\s\S]*/,'$1').slice(0,400) : undefined,
-      result:last && dismissedTurn===last.turn ? '用户已处理本轮提醒' : last?.result?.slice(0,1400)
-    }))
-    if (!rows.length) throw Error('请先连接项目。')
-    return {text:await brief(rows,direction)}
-  } finally { sorting = false }
 }
 
 const starting = new Set<string>()
@@ -416,7 +393,7 @@ const server = createServer(async (req,res) => {
   const url = new URL(req.url!, 'http://' + host)
   const page = assets.get(url.pathname)
   if (page) return res.writeHead(200,{'Content-Type':page.type}).end(page.body)
-  if (!['/api','/history','/brief','/reviews'].includes(url.pathname)) return res.writeHead(404).end()
+  if (!['/api','/history','/reviews'].includes(url.pathname)) return res.writeHead(404).end()
   res.setHeader('Content-Type','application/json')
   try {
     if (url.pathname==='/api' && url.searchParams.has('queue')) {
@@ -433,7 +410,6 @@ const server = createServer(async (req,res) => {
       let raw = ''
       for await (const c of req.setEncoding('utf8')) raw += c
       const body = JSON.parse(raw)
-      if (url.pathname === '/brief') return res.end(JSON.stringify(await plan(body.direction)))
       await action(body)
     } else if (req.method !== 'GET') return res.writeHead(405).end()
     res.end(JSON.stringify(await list()))
