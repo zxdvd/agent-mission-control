@@ -44,20 +44,46 @@ function status(p: ProjectView): Status {
   return statusName(key) ? (key as Status) : 'unknown'
 }
 
+function wakeSource(p: ProjectView, reason: string) {
+  const urls = reason.match(/https?:\/\/[^\s<>"'）)\]，。；、]+/g) || []
+  const watch = p.reviews?.find((w) => urls.some((url) => url === w.uri))
+  if (!watch) return '尚无自动唤醒安排'
+  const events = ['新评论', watch.followCI && 'CI 失败', watch.afterMerge && '合入']
+  return '该评审仅跟进' + events.filter(Boolean).join('、')
+}
+
 export function describe(p: ProjectView) {
   const kind = status(p)
   const limited = kind === 'budgetLimited' || kind === 'usageLimited'
   const busy = !!(p.state?.running || p.last?.busy)
-  const decisions = (p.followups || []).filter((row) => !row.at)
+  const decisions = (p.followups || []).filter((row) => !row.at && !row.external)
+  const waiting = (p.followups || [])
+    .filter((row) => row.external)
+    .map((row) => ({
+      ...row,
+      source: wakeSource(p, row.reason)
+    }))
+  const batches = new Map<string, { labels: string[]; status: string }>()
+  let deliveryIssue = false
+  for (const row of [...(p.followups || []), ...(p.reviews || []), ...(p.checkpoint ? [p.checkpoint] : [])]) {
+    if (!row.marker || row.delivery === 'received') continue
+    if (row.delivery === 'failed' || row.delivery === 'unknown') deliveryIssue = true
+    const batch = batches.get(row.marker) || { labels: [] as string[], status: row.status }
+    batch.labels.push('title' in row ? row.title || row.uri : 'topic' in row ? row.topic : row.reason)
+    batches.set(row.marker, batch)
+  }
   const scheduled = (p.followups || []).filter((row) => row.at).sort((a, b) => a.at! - b.at!)
   const attention =
+    deliveryIssue ||
     decisions.length > 0 ||
     kind === 'approval' ||
     (!busy && p.last?.handoff === 'action' && p.dismissedTurn !== p.last.turn)
   const blocked = !busy && (p.goal?.status || p.state?.status) === 'blocked'
   const label =
     attention && kind !== 'approval'
-      ? names.action
+      ? deliveryIssue && !decisions.length && p.last?.handoff !== 'action'
+        ? '投递待核实'
+        : names.action
       : kind === 'unknown'
         ? p.last?.state || names.unknown
         : names[kind]
@@ -77,5 +103,5 @@ export function describe(p: ProjectView) {
   ]
     .filter(Boolean)
     .join(' · ')
-  return { kind, attention, limited, blocked, busy, label, details, decisions, scheduled }
+  return { kind, attention, limited, blocked, busy, label, details, decisions, scheduled, waiting, batches }
 }

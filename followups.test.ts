@@ -68,7 +68,7 @@ test('原会话做完其他事再收到到期复查，重启合批一次，未�
   await check()
   event('turn_aborted', 'two')
   await check()
-  assert.match(p.followups![1].status,/原回合中断/)
+  assert.match(p.followups![1].status, /原回合中断/)
   event('task_started', 'second-attempt')
   event('task_complete', 'second-attempt', { last_agent_message: '清单已交付' })
   await check(true)
@@ -93,4 +93,60 @@ test('原会话做完其他事再收到到期复查，重启合批一次，未�
   assert.equal(p.followups!.length, 4)
   assert.equal(p.followups!.filter((f) => f.status === '原会话已回复').length, 2)
   assert.equal(readFileSync(calls, 'utf8'), sent)
+})
+
+test('外部等待、用户决定和复查可按同一主题转换，自动回复不能自行续约', () => {
+  const p: Project = { id: 'local', name: '示例' }
+  remember(p, { turn: 'a', result: '【等待外部】确认｜等场地方报价\n【等待外部】名单｜等报名结束' })
+  remember(p, { turn: 'b', result: '【无需你】已完成其他交付' })
+  const restored: Project = JSON.parse(JSON.stringify(p))
+  remember(
+    restored,
+    {
+      turn: 'c',
+      result: '【需要你】确认｜等场地方报价\n【已结】名单\n【复查】2099-12-01T00:00:00Z 新增｜禁止'
+    },
+    Date.now(),
+    false
+  )
+  assert.deepEqual(
+    restored.followups?.map((x) => [x.topic, x.status]),
+    [['确认', '需要你']]
+  )
+  remember(restored, { turn: 'd', result: '【复查】2099-12-01T00:00:00Z 确认｜核实合同' })
+  assert.ok(restored.followups?.[0].at)
+})
+
+test('命令无法启动时明确记为未发送，不反复重试', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pmc-no-cli-'))
+  const path = process.env.PATH
+  t.after(() => {
+    process.env.PATH = path
+    rmSync(dir, { recursive: true, force: true })
+  })
+  process.env.PATH = dir
+  const log = join(dir, 'log')
+  writeFileSync(log, '')
+  const s = await readSession(log)()
+  s.turn = 't'
+  s.phase = 'completed'
+  const p: Project = {
+    id: 'local',
+    name: '项目',
+    checkpoint: { at: 1, turn: 't', reason: '核实', status: '' }
+  }
+  const check = () =>
+    checkDue(
+      p,
+      async () => s,
+      () => false,
+      () => {},
+      () => assert.fail('不应恢复')
+    )
+  await check()
+  assert.equal(p.checkpoint?.delivery, 'failed')
+  assert.match(p.checkpoint!.status, /未发送/)
+  writeFileSync(join(dir, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+  await check()
+  assert.equal(p.checkpoint?.delivery, 'failed')
 })

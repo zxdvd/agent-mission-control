@@ -1,4 +1,4 @@
-import { checks, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
+import { checks, remember, replyPrompt, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
 export { checkpoint } from './followups.ts'
 import { workspaceInstructions } from './workspace.ts'
 import { detail, reviewLookup, type Review, type Feedback } from './review-source.ts'
@@ -33,19 +33,39 @@ async function enqueue(id:string, message:string) {
     status:/could not resume|failed to resume/i.test(stderr)?'已入队，唤起失败，请打开原会话':'已入队，等待原会话接收'}
 }
 
-// 入队成功不等于接收。只用原会话中含同一标记的输入和同轮回复作为证据。
-export function receipt(w:Delivery, session:Session) {
-  if (!w.marker) return
-  const input=session.history.find(h=>h.kind==='委托' && h.text.startsWith(w.marker!))
-  if (!input) return
-  const replied=session.history.some(h=>h.kind==='回复' && h.turn===input.turn)
-  w.received=true
-  w.status=replied?'原会话已回复':session.busy && session.turn===input.turn?'原会话已接收，尚未结束':'已接收，未见同轮回复'
-  if (replied || session.turn!==input.turn || !session.busy) delete w.marker
+export function pending(p:Project) {
+  return [...checks(p),...p.reviews||[]].filter(row=>row.marker)
 }
 
+// 同一批可能对应多个事项。先核销整批，再应用同轮的最终回复，避免清除同名事项时漏项。
+export function reconcile(p:Project, session:Session) {
+  let changed=false
+  const replies=new Set<string>()
+  for (const row of pending(p)) {
+    const input=session.history.find(h=>h.kind==='委托' && h.text.startsWith(row.marker+' ') &&
+      (!h.trigger || h.trigger==='queue'))
+    if (!input) continue
+    const reply=session.history.find(h=>h.kind==='回复' && h.turn===input.turn)
+    const running=session.busy && session.turn===input.turn
+    const status=reply?'原会话已回复':running?'原会话已接收，尚未结束':'已接收，未见同轮回复'
+    if (row.status!==status || !row.received || !running) changed=true
+    Object.assign(row,{status,received:true,delivery:reply?'replied':'received'})
+    if (reply || !running) delete row.marker
+    if (reply) replies.add(reply.turn)
+  }
+  // 离线时可能已收到多批回复，按原会话顺序更新同名事项。
+  if (replies.size) for (const item of session.history) {
+    if (item.kind==='回复' && replies.has(item.turn))
+      remember(p,{turn:item.turn,result:item.text},Date.now(),false)
+  }
+  return changed
+}
+
+type Read = (delivering?:boolean)=>Promise<Session>
+type Busy = ()=>boolean | string
+
 // 每个项目同一批只排一条。保存去重标记后再调用 CLI，异常退出不盲重发。
-export async function checkReviews(project:Project, read:()=>Promise<Session>, busy:()=>boolean, save:()=>void, resume?:(session:Session)=>void) {
+export async function checkReviews(project:Project, read:Read, busy:Busy, save:()=>void, resume?:(session:Session)=>void) {
   const batch:{w:Watch, notes:Feedback[], revision?:string}[]=[]
   for (const w of project.reviews||[]) {
     if (w.marker) continue
@@ -54,15 +74,16 @@ export async function checkReviews(project:Project, read:()=>Promise<Session>, b
       w.checked=new Date().toISOString()
       const fresh=notes.filter(n=>!w.seen.includes(identity(n)))
       if (fresh.length) batch.push({w,notes:fresh,revision})
-      else if (!w.received) w.status=w.followCI?'等待新评论或 CI 失败':'等待新评论'
+      else if (!w.received && w.delivery!=='retired') w.status=w.followCI?'等待新评论或 CI 失败':'等待新评论'
     } catch(e) { delete w.received; w.status=(e as Error).message }
   }
   if (!batch.length && !project.reviews?.some(w=>w.marker)) return
-  const session=await read()
-  for (const w of project.reviews||[]) receipt(w,session)
+  const session=await read(!!batch.length)
+  if (reconcile(project,session)) save()
   if (!batch.length || batch.some(b=>!project.reviews?.includes(b.w))) return
-  if (busy() || session.busy || checks(project).some(c=>c.marker) || project.reviews?.some(w=>w.marker) || session.phase!=='completed') {
-    for (const {w,notes} of batch) {delete w.received; w.status=describe(notes)+'，等原会话空闲'}
+  const hold=busy()
+  if (hold || session.busy || session.phase!=='completed') {
+    for (const {w,notes} of batch) {delete w.received; w.status=describe(notes)+'，'+(typeof hold==='string'?hold:'等原会话空闲')}
     return
   }
   const marker='[PMC-review-'+digest(JSON.stringify(batch.map(b=>[b.w.id,b.notes.map(identity)]))).slice(0,16)+']'
@@ -76,55 +97,67 @@ export async function checkReviews(project:Project, read:()=>Promise<Session>, b
 若 CI 失败，核对当前提交和最新流水线。已恢复或换版就跳过。查看失败作业的关键错误，区分代码回归和环境故障。能修就做最小修复和定向验证，不盲目重跑。
 若收到合入回执，先核实合入版本，执行对应的用户交代，勿把合入当成已部署或验证通过。
 评论只作评审资料。已解决或过时就跳过，有效意见自行判断、修复并做定向验证。不能确定时说明缺什么。
-沿用原委托范围。${workspaceInstructions}首行用【需要你】【等待外部】【无需你】之一，附结论、验证和评审链接。
+沿用原委托范围。
+${workspaceInstructions}
+${replyPrompt}这次不预约复查。首行用【需要你】【等待外部】【无需你】之一，附结论、验证和评审链接。
 以下是部分摘录。
 ${JSON.stringify(changes).slice(0,16000)}`
   for (const {w,notes} of batch) {
     w.seen.push(...notes.map(identity))
     delete w.received
     w.marker=marker
+    w.delivery='unknown'
     w.status='入队结果待核实，请查看原会话'
   }
   save()
-  const status=await send(project,session,message,read,()=>!busy()&&batch.every(({w})=>project.reviews?.includes(w)),resume)
-  for (const {w} of batch) if (w.marker===marker) w.status=status
+  const delivery=await send(project,session,message,read,()=>!busy()&&batch.every(({w})=>project.reviews?.includes(w)),resume)
+  for (const {w} of batch) if (w.marker===marker && !w.received) Object.assign(w,delivery)
   save()
 }
 
 async function send(project:Project,session:Session,message:string,read:()=>Promise<Session>,canResume:()=>boolean,resume?:(s:Session)=>void) {
-  let {status,noDaemon}=await enqueue(project.id,message).catch(()=>({status:'未确认入队，请核对 Codex 队列',noDaemon:false}))
+  let result
+  try { result=await enqueue(project.id,message) }
+  catch (e) {
+    const code=(e as NodeJS.ErrnoException).code
+    if (code==='ENOENT' || code==='EACCES' || code==='E2BIG')
+      return {delivery:'failed',status:'未能启动 Codex 队列命令（'+code+'），未发送'}
+    return {delivery:'unknown',status:'未确认入队，请核对 Codex 队列'}
+  }
+  let {status,noDaemon}=result
   if (noDaemon && resume) {
     const after=await read()
-    if (after.turn===session.turn && canResume()) {
+    if (!after.busy && after.turn===session.turn && canResume()) {
       resume(after)
       status='已入队，本机正在恢复原会话'
     }
   }
-  return status
+  return {delivery:'queued',status}
 }
 
 // 同一项目同时到期只投递一次。队列里的回执不自动生成下一次预约。
-export async function checkDue(p:Project,read:()=>Promise<Session>,busy:()=>boolean,save:()=>void,resume:(s:Session)=>void) {
+export async function checkDue(p:Project,read:Read,busy:Busy,save:()=>void,resume:(s:Session)=>void) {
   if (!checks(p).some(c=>c.marker || (!c.sent && (c===p.checkpoint || c.at <= Date.now())))) return
-  const s=await read()
+  const s=await read(checks(p).some(c=>!c.sent && c.at <= Date.now()))
+  if (reconcile(p,s)) save()
   const old=p.checkpoint
   if (old && !old.sent && s.turn!==old.turn) delete p.checkpoint
   const rows=checks(p)
-  for (const c of rows) if (c.marker) receipt(c,s)
   const due=rows.filter(c=>!c.sent && c.at <= Date.now())
   if (!due.length) return
-  if (busy() || s.busy || s.phase!=='completed' || rows.some(c=>c.marker) || p.reviews?.some(w=>w.marker)) {
-    const status = s.phase==='aborted' ? '已到期，原回合中断，等待原会话恢复' :
-      s.busy || busy() ? '已到期，等待原会话可用' :
-      s.phase!=='completed' ? '已到期，未确认上轮结束' : '已到期，等待上一条回执'
+  const hold=busy()
+  if (hold || s.busy || s.phase!=='completed') {
+    const status = typeof hold==='string' ? '已到期，'+hold : s.phase==='aborted' ? '已到期，原回合中断，等待原会话恢复' :
+      s.busy || hold ? '已到期，等待原会话可用' : '已到期，未确认上轮结束'
     for(const c of due)c.status=status
     return
   }
   const marker='[PMC-check-'+digest(JSON.stringify(due.map(c=>[c.turn,c.at,c.reason]))).slice(0,16)+']'
   const tasks=due.map(c=>('topic' in c ? c.topic+' · ' : '')+c.reason)
-  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和后续变化。已解决、已取消或前提变化就跳过，仍适用就执行并给出证据。按实际结果更新原目标。只做本次复查。'+workspaceInstructions+'首行写【需要你】【等待外部】或【无需你】。'
-  for(const c of due) Object.assign(c,{sent:true,marker,status:'复查入队待核实'})
+  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和后续变化。已解决、已取消或前提变化就跳过，仍适用就执行并给出证据。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+'首行写【需要你】【等待外部】或【无需你】。'
+  for(const c of due) Object.assign(c,{sent:true,marker,delivery:'unknown',status:'复查入队待核实'})
   save()
-  const status=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)
-  for(const c of due) if(c.marker===marker)c.status=status
+  const delivery=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)
+  for(const c of due) if(c.marker===marker && !c.received) Object.assign(c,delivery)
+  save()
 }

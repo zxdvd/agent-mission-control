@@ -99,9 +99,21 @@ async function readNative<T>(read:(rpc:(method:string,params:object)=>Promise<an
 export function nativeGoal(id:string) {
   return readNative(async rpc=>{
     const {goal}=await rpc('thread/goal/get',{threadId:id})
-    if (!goal || goal.threadId!==id) return
+    if (goal===null) return
+    if (goal?.threadId!==id || !goal.status) throw Error('无法核实原生目标。')
     return {status:goal.status as string, used:goal.tokensUsed as number, budget:goal.tokenBudget as number|null}
   })
+}
+
+// 只看有无排队消息。远端的队列不能用本机列表代替。
+export async function queueEmpty(id:string) {
+  if (process.env.PMC_CODEX_REMOTE) return undefined
+  return readNative(async rpc=>{
+    const page=await rpc('thread/queue/list',{threadId:id,limit:1})
+    if (!Array.isArray(page.data)) return undefined
+    if (page.data.length) return false
+    return page.nextCursor===null ? true : undefined
+  }).catch(()=>undefined)
 }
 
 export function nativeSession(id:string) {

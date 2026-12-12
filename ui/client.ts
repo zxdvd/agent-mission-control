@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ProjectView, HistoryPage, ReviewOption } from '../web.ts'
 
 type Action =
+  | { action: 'retire'; marker: string; verified: boolean }
   | { action: 'dismiss'; topic: string; turn: string }
   | { action: 'bind'; name: string }
   | { action: 'remove' | 'pause' | 'resume' | 'check' | 'cancelCheck' }
@@ -32,6 +33,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
 }
 
 export const api = {
+  queue: (id: string) => request<{ busy: boolean; empty?: boolean }>('/api?queue=' + encodeURIComponent(id)),
   history: (params: URLSearchParams) => request<HistoryPage>('/history?' + params),
   reviews: () => request<ReviewOption[]>('/reviews'),
   prioritize: (direction: string) => request<{ text: string }>('/brief', { direction })

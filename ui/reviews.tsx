@@ -112,7 +112,9 @@ export function Reviews(props: Props) {
                 {w.status} · {when(w.checked)}
               </small>
             </div>
-            <button onClick={() => run({ id: p.id, action: 'unwatch', review: w.id })}>停止跟进</button>
+            <button disabled={!!w.marker} onClick={() => run({ id: p.id, action: 'unwatch', review: w.id })}>
+              停止跟进
+            </button>
           </div>
         ))}
       </div>

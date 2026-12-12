@@ -535,6 +535,8 @@ nav button:focus-visible {
 .decision .copy {
   margin: 4px 0;
 }
+.waiting > div + div,
+.deliveries > div + div,
 .scheduled > div {
   border-top: 1px solid var(--edge);
   margin-top: 10px;
@@ -543,4 +545,16 @@ nav button:focus-visible {
 }
 #cards .meta {
   overflow-wrap: anywhere;
+}
+
+.waiting, .deliveries {
+  overflow-wrap: anywhere;
+}
+#cards .waiting {
+  margin: 10px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--edge);
+}
+.deliveries summary {
+  cursor: pointer;
 }

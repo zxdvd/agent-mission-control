@@ -1,10 +1,10 @@
 import { choices, reviewAvailable } from './review-source.ts'
 import { checks, remember } from './followups.ts'
-import { checkpoint, checkDue, checkReviews, receipt, watch, type Project } from './reviews.ts'
+import { checkpoint, checkDue, checkReviews, pending, reconcile, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { nativeGoal, nativeSession, readSession, sessionFile, threadId } from './pmc.ts'
+import { nativeGoal, nativeSession, queueEmpty, readSession, sessionFile, threadId } from './pmc.ts'
 import { brief } from './brief.ts'
 import { runGoal } from './goal.ts'
 
@@ -17,15 +17,25 @@ function save(){
   renameSync(file+'.tmp',file)
 }
 const runs = new Map<string,ReturnType<typeof runGoal>>()
-const cache = new Map<string, ReturnType<typeof readSession>>()
-async function snapshot(id: string) {
+type Snapshot = Awaited<ReturnType<typeof nativeSession>>
+const cache = new Map<string, (display?:boolean)=>Promise<Snapshot>>()
+async function snapshot(id: string, display=false) {
   try {
     if (!cache.has(id)) {
       const file=sessionFile(id)
       let pending:ReturnType<typeof nativeSession>|undefined
-      cache.set(id,file?readSession(file):()=>pending??=nativeSession(id).finally(()=>{pending=undefined}))
+      let last:Snapshot|undefined
+      let until=0
+      cache.set(id,file?readSession(file):(display)=>{
+        if(display && last && Date.now()<until && !pending) return Promise.resolve(last)
+        return pending??=nativeSession(id).then(s=>{
+          last=s
+          until=Date.now()+(s.busy?0:15000)
+          return s
+        }).finally(()=>{pending=undefined})
+      })
     }
-    return await cache.get(id)!()
+    return await cache.get(id)!(display)
   } catch (e) { cache.delete(id); throw e }
 }
 
@@ -60,18 +70,17 @@ function collect(p:Project, s:Awaited<ReturnType<typeof snapshot>>) {
 
 async function list() {
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,reviewAvailable,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge})=>({id,title,uri,status,checked,followCI,afterMerge}))})
+    const project = ()=>({id:p.id,name:p.name,reviewAvailable,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,followCI,afterMerge,marker,delivery}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
-      const session = await snapshot(p.id)
+      const session = await snapshot(p.id,!state?.running)
       collect(p,session)
       if (p.checkpoint && !p.checkpoint.sent && p.checkpoint.turn!==session.turn) {
         delete p.checkpoint
         save()
       }
-      for (const c of checks(p)) if(c.marker) receipt(c,session)
-      for(const w of p.reviews||[]) if(w.marker)receipt(w,session)
+      if (reconcile(p,session)) save()
       const {history, ...last} = session
       const stale = !state?.running && state?.turnId && state.turnId !== last.turn
       const local=stale?undefined:state
@@ -107,7 +116,7 @@ async function plan(direction: string) {
   sorting = true
   try {
     const rows = (await list()).map(({name,last,state,error,goal,followups,checkpoint,dismissedTurn})=>({
-      name, error, checkpoint, followups:followups?.filter(f=>!f.sent).map(({topic,reason,at})=>({topic,reason,at:at?new Date(at).toISOString():'需要用户'})),
+      name, error, checkpoint, followups:followups?.filter(f=>!f.sent || f.marker).map(({topic,reason,at,status})=>({topic,reason,status,at:at?new Date(at).toISOString():undefined})),
       approval:!!state?.approvals.length,
       status:goal?.status ?? state?.status ?? (last?.busy?'仅有日志，没有结束记录，当前状态未知':last?.state),
       time:last?.progress ? last.progressTime : last?.time,
@@ -126,19 +135,36 @@ async function check(p:Project){
   const id = p.id
   checking.add(id)
   try {
-    let limited=false
-    const read=async()=>{
-      const s=await snapshot(p.id)
-      const goal=await observedGoal(p.id,s)
-      const local=runs.get(p.id)?.info
-      limited=stopped(goal?.status ?? (local?.turnId===s.turn?local.status:undefined))
-      return s
+    let hold=''
+    const busy=()=>hold||p.id!==id||!projects.includes(p)||starting.has(id)||!!runs.get(id)?.running
+    const read=async(delivering=false)=>{
+      hold=''
+      const s=await snapshot(id)
+      if (!delivering || busy() || s.busy || s.phase!=='completed') return s
+      if (reconcile(p,s)) save()
+      // 只在有新消息时查原生状态。旧标记仅约束对应事项，不能凭超时认定已出队。
+      if (pending(p).some(row=>row.delivery!=='failed') && await queueEmpty(id)!==true)
+        hold='上一条消息仍在队列或无法核实，请到项目中检查'
+      if (!hold) {
+        try {
+          const goal=await nativeGoal(id)
+          goals.set(id,{turn:s.turn,read:Promise.resolve(goal)})
+          const local=runs.get(id)?.info
+          if (stopped(goal?.status ?? (local?.turnId===s.turn ? local.status : undefined))) hold='原目标已暂停或用量受限'
+          else if (goal && !['complete','blocked'].includes(goal.status)) hold='等待原生目标空闲'
+        } catch { hold='无法核实原生目标，暂缓投递' }
+      }
+      const latest=await snapshot(id)
+      if (latest.turn!==s.turn) hold='原会话已有新进展，稍后核对'
+      return latest
     }
-    const busy=()=>{
-      const run=runs.get(p.id)
-      return limited||p.id!==id||!projects.includes(p)||starting.has(p.id)||!!run?.running
+    const resume=(s:Snapshot)=>{
+      const run=runGoal(id,s,'自动接续',0,false,'queue')
+      runs.set(id,run)
+      run.finished.then(async()=>{
+        if (p.id===id && reconcile(p,await snapshot(id))) save()
+      }).catch(e=>console.error('自动回复读取失败',e.message))
     }
-    const resume=(s:Awaited<ReturnType<typeof read>>)=>runs.set(p.id,runGoal(p.id,s,'自动接续',0,false,'queue'))
     await checkReviews(p,read,busy,save,resume)
     await checkDue(p,read,busy,save,resume)
     save()
@@ -167,15 +193,36 @@ async function action(body: any) {
   const index = projects.findIndex(p=>p.id===id)
   if (index < 0) throw Error('未绑定这个会话')
   const project=projects[index]
+  if(body.action==='retire'){
+    if(!body.marker || checking.has(id) || starting.has(id)) throw Error('正在检查消息，请稍后重试。')
+    starting.add(id)
+    try {
+      const empty=await queueEmpty(id)
+      const s=await snapshot(id)
+      if (reconcile(project,s)) save()
+      const batch=pending(project).filter(row=>row.marker===body.marker)
+      if (!batch.length) throw Error('这批消息已有变化，请刷新。')
+      if (runs.get(id)?.running || s.busy || empty===false) throw Error('原会话忙或队列还有消息，请先到 Codex 核对。')
+      if (empty===undefined && !body.verified && batch.some(row=>row.delivery!=='failed'))
+        throw Error('无法读取本机队列，请先核对原会话和实际队列。')
+      for (const row of batch) {
+        row.status='已结束跟踪，未重发。此前记录 · '+row.status
+        row.delivery='retired'
+        delete row.marker
+      }
+      save()
+      return
+    } finally { starting.delete(id) }
+  }
   if(body.action==='dismiss'){
     const row=project.followups?.find(f=>f.turn===body.turn && f.topic===body.topic)
     if(!row || row.marker) throw Error('事项有新进展，请刷新后再处理。')
     project.followups=project.followups!.filter(f=>f!==row)
-    if (!row.at) project.dismissedTurn=row.turn
+    if (!row.at && !row.external) project.dismissedTurn=row.turn
     save()
     return
   }
-  if(body.action==='cancelCheck'){delete project.checkpoint;save();return}
+  if(body.action==='cancelCheck'){if(project.checkpoint?.marker)throw Error('已在投递中。');delete project.checkpoint;save();return}
   if(body.action==='watch'){
     const ids=new Set<string>(body.reviews??[body.review])
     const rows=[]
@@ -187,6 +234,7 @@ async function action(body: any) {
     return
   }
   if(body.action==='unwatch'){
+    if(project.reviews?.some(w=>w.id===body.review && w.marker)) throw Error('请先核对这批消息。')
     project.reviews=project.reviews?.filter(w=>w.id!==body.review)
     save()
     return
@@ -220,7 +268,14 @@ async function action(body: any) {
   starting.add(id)
   try {
     const session = await snapshot(id)
-    if (checks(project).some(c=>c.marker) || project.reviews?.some(w=>w.marker)) throw Error('自动消息正在交接，请先核对原会话。')
+    if (reconcile(project,session)) save()
+    if (pending(project).length) {
+      if (handoff || checking.has(id)) throw Error('自动消息正在交接，请先核对原会话。')
+      if (pending(project).some(row=>row.delivery!=='failed') && await queueEmpty(id)!==true)
+        throw Error('队列仍有消息或状态不明，请先核对自动消息。')
+      const latest=await snapshot(id)
+      if (latest.busy || latest.turn!==session.turn) throw Error('原会话已有新进展，请核对。')
+    }
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
     if((message || body.action==='start') && body.turn && session.turn!==body.turn) throw Error('原会话已有新进展，请核对后再发送。')
     if(handoff && (session.turn!==body.turn||!session.cwd))throw Error('原会话已变化或缺少工作目录，请重新核对。')
@@ -249,7 +304,7 @@ async function action(body: any) {
       if (runs.get(active)!==run || project.id!==active) return
       collect(project,last)
       if (!['complete','replied','blocked'].includes(run.info.status) || last.turn!==run.info.turnId) return
-      project.checkpoint=checkpoint(last)
+      if (!project.checkpoint?.marker) project.checkpoint=checkpoint(last)
       save()
     }).catch(e=>console.error('复查安排读取失败',e.message))
   } finally { starting.delete(id) }
@@ -278,6 +333,14 @@ const server = createServer(async (req,res) => {
   if (!['/api','/history','/brief','/reviews'].includes(url.pathname)) return res.writeHead(404).end()
   res.setHeader('Content-Type','application/json')
   try {
+    if (url.pathname==='/api' && url.searchParams.has('queue')) {
+      const id=threadId(url.searchParams.get('queue')!)
+      if (!projects.some(p=>p.id===id)) throw Error('未绑定这个会话')
+      const empty=await queueEmpty(id)
+      const session=await snapshot(id)
+      const busy=session.busy || runs.get(id)?.running
+      return res.end(JSON.stringify({busy:!!busy,empty}))
+    }
     if (url.pathname === '/reviews') return res.end(JSON.stringify(await choices()))
     if (url.pathname === '/history') return res.end(JSON.stringify(await search(url.searchParams)))
     if (req.method === 'POST' && req.headers['content-type'] === 'application/json') {

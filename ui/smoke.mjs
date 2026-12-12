@@ -29,9 +29,11 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
       ].find(existsSync)
   })
   writeFileSync(join(root, 'instructions.md'), '仅使用已有日历。')
-  const server = spawn(process.execPath, ['web.ts'], {
-    env: { PORT: '0', PMC_DIR: root, CODEX_HOME: root, PATH: root }
-  })
+  const launch = () =>
+    spawn(process.execPath, ['web.ts'], {
+      env: { PORT: '0', PMC_DIR: root, CODEX_HOME: root, PATH: root }
+    })
+  let server = launch()
   t.after(async () => {
     server.kill()
     await browser.close()
@@ -91,11 +93,12 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   const threadId=params.threadId
   const blocked=threadId==='${waiting}'
   if(method==='thread/goal/get')return reply({goal:blocked?{threadId,status:fs.existsSync(root+'/paused')?'paused':'blocked'}:null})
+  if(method==='thread/queue/list')return reply({data:[],nextCursor:null})
   if(method==='thread/resume')return reply({thread:{id:threadId,status:{type:'idle'}}})
   if(method!=='turn/start')process.exit(1)
   fs.writeFileSync(root+'/sent',JSON.stringify(params))
   reply({})
-  const result=blocked?'【无需你】已确认场地。':'【无需你】已记录周六交接。\\n【需要你】车辆｜确认货车规格 https://example.org/van\\n【复查】2099-02-01T08:30:00+08:00 门禁｜查看通行时间'
+  const result=blocked?'【无需你】已确认场地。':'【无需你】已记录周六交接。\\n【需要你】车辆｜确认货车规格 https://example.org/van\\n【等待外部】电梯｜等物业确认预约后通知搬运人员\\n【复查】2099-02-01T08:30:00+08:00 门禁｜查看通行时间'
   const turn={id:'new',status:'completed'}
   for(const [suffix,payload] of [['started',{}],['completed',{last_agent_message:result}]]){
     fs.appendFileSync(root+'/sessions/rollout-demo-'+threadId+'.jsonl',JSON.stringify({type:'event_msg',payload:{turn_id:turn.id,type:suffix==='started'?'task_started':'task_complete',...payload}})+'\\n')
@@ -152,6 +155,8 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.click('nav button:text("搬家计划")')
   assert.equal(await page.getAttribute('.pending a', 'href'), 'https://example.org/van')
   assert.match(await page.innerText('.scheduled'), /门禁/)
+  assert.match(await page.innerText('.waiting'), /等物业确认/)
+  assert.match(await page.innerText('.waiting'), /尚无自动唤醒安排/)
   await page.click('.pending .primary')
   assert.equal(await page.inputValue('#task'), '车辆，')
   assert.equal(await page.getAttribute('#once', 'aria-pressed'), 'true')
@@ -163,7 +168,38 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.locator('#title').waitFor()
   await page.click('nav button:text("工作台")')
   assert.match(await page.innerText('#counts'), /0 项明确需要你/)
+  assert.match(await page.innerText('#cards .waiting'), /等物业确认/)
   assert.doesNotMatch(await page.innerText('#cards'), /门禁|确认货车规格/)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  // 模拟在队列返回前退出。核对操作不得引发投递。
+  await page.goto('about:blank')
+  server.kill()
+  await once(server, 'exit')
+  const projects = JSON.parse(readFileSync(join(root, 'projects.json'), 'utf8'))
+  projects
+    .find((p) => p.id === id)
+    .followups.push({
+      topic: '搬运',
+      reason: '确认费用',
+      turn: 'new',
+      at: 1,
+      sent: true,
+      marker: '[PMC-check-abcd]',
+      delivery: 'unknown',
+      status: '未确认入队'
+    })
+  writeFileSync(join(root, 'projects.json'), JSON.stringify(projects))
+  server = launch()
+  const [restarted] = await once(server.stdout, 'data')
+  await page.goto(restarted.toString().trim().split(' ').at(-1) + '/#' + id)
+  await page.locator('.deliveries summary').click()
+  assert.match(await page.innerText('#status'), /投递待核实/)
+  await page.getByText('检查会话和队列').click()
+  await page.locator('.deliveries [role=status]', { hasText: '队列为空' }).waitFor()
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByText('结束这批跟踪').click()
+  await page.locator('.deliveries').waitFor({ state: 'detached' })
+  assert.match(await page.innerText('.scheduled'), /未重发/)
+  assert.match(await page.innerText('.waiting'), /物业/)
   assert.deepEqual(errors, [])
 })

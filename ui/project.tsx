@@ -1,6 +1,6 @@
-import { useRef } from 'preact/hooks'
+import { useRef, useState } from 'preact/hooks'
 import type { ProjectView } from '../web.ts'
-import type { Run } from './client'
+import { api, type Run } from './client'
 import { Delegate, Handoff, type Draft } from './delegate'
 import { Reviews } from './reviews'
 import { describe } from './model'
@@ -61,6 +61,27 @@ function RecentTurns({ rows }: { rows: NonNullable<ProjectView['last']>['recent'
   )
 }
 
+function QueueCheck({ id }: { id: string }) {
+  const [note, setNote] = useState('')
+  async function inspect() {
+    setNote('正在读取…')
+    try {
+      const { busy, empty } = await api.queue(id)
+      const state =
+        empty === undefined ? '无法读取，请在 Codex 核对队列' : empty ? '队列为空' : '队列中有消息'
+      setNote(when(Date.now()) + ' · ' + (busy ? '原会话忙' : '未见运行中回合') + ' · ' + state)
+    } catch (e) {
+      setNote((e as Error).message)
+    }
+  }
+  return (
+    <>
+      <button onClick={inspect}>检查会话和队列</button>
+      {note && <small role="status">{note}</small>}
+    </>
+  )
+}
+
 export function Project({ project: p, projects, run, draft, change }: Props) {
   const { state, last, id, checkpoint } = p
   const input = useRef<HTMLTextAreaElement>(null)
@@ -68,7 +89,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
     if (!draft.text) change({ ...draft, mode: 'message', text: topic + '，', target: '' })
     input.current?.focus()
   }
-  const { kind, details, decisions, scheduled } = describe(p)
+  const { kind, details, decisions, scheduled, waiting, batches } = describe(p)
   const prior = p.past?.at(-1)
   const approval = state?.approvals[0]
   const request = last?.request || state?.task
@@ -147,6 +168,47 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             </div>
           ))}
           <small>“已处理”只收起提醒。需要告诉负责人时，在下方补充或回原会话。</small>
+        </article>
+      )}
+      {waiting.length > 0 && (
+        <article class="waiting">
+          <h2>等待外部</h2>
+          {waiting.map((w) => (
+            <div key={w.topic}>
+              <div class="row">
+                <strong>{w.topic}</strong>
+                <button onClick={() => run({ id, action: 'dismiss', turn: w.turn, topic: w.topic })}>
+                  收起等待
+                </button>
+              </div>
+              <Copy value={w.reason} />
+              <small>{w.source}</small>
+            </div>
+          ))}
+        </article>
+      )}
+      {batches.size > 0 && (
+        <article class="deliveries">
+          <h2>自动消息</h2>
+          {[...batches].map(([marker, batch]) => (
+            <div key={marker}>
+              <strong>{batch.labels.join('、')}</strong>
+              <p>{batch.status}</p>
+              <details>
+                <summary>核对投递</summary>
+                <small>在原会话和 Codex 队列中查找 {marker}。结束跟踪只保留记录，不撤销、不重发。</small>
+                <QueueCheck id={id} />
+                <button
+                  onClick={() => {
+                    if (confirm('已核实原会话和 Codex 队列，结束这批消息的跟踪？不会重发或撤回。'))
+                      run({ id, action: 'retire', marker, verified: true })
+                  }}
+                >
+                  结束这批跟踪
+                </button>
+              </details>
+            </div>
+          ))}
         </article>
       )}
       {kind === 'budgetLimited' && <Handoff key={last?.turn} project={p} run={run} />}

@@ -229,3 +229,131 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   const {readFileSync}=await import('node:fs')
   assert.equal(readFileSync(join(root,'sent'),'utf8'),'1')
 })
+
+test('投递中断重启后，先核对队列和最新暂停状态，独立评论可接续，旧消息不重发', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-delivery-'))
+  const id = '019f8888-5555-7711-b333-888899991111'
+  mkdirSync(join(root,'sessions'))
+  const log = join(root,'sessions','rollout-test-'+id+'.jsonl')
+  const event = (turn_id:string, type:string, data={}) => appendFileSync(log,
+    JSON.stringify({type:'event_msg',payload:{turn_id,type,...data}})+'\n')
+  event('a','task_started',{turn_attribution:{turn_trigger:'goal'}})
+  event('a','task_complete',{last_agent_message:'已交付另一事项'})
+  const {readFileSync,writeFileSync,existsSync}=await import('node:fs')
+  const file=join(root,'projects.json')
+  const sent=join(root,'sent')
+  const read=()=>JSON.parse(readFileSync(file,'utf8'))[0]
+  const put=(name:string,value:string)=>writeFileSync(join(root,name),value)
+  put('goal','blocked')
+  put('queue','empty')
+  put('projects.json',JSON.stringify([{id,name:'活动',followups:[
+    {topic:'合同',reason:'等场地方回签',external:true,turn:'a',status:'等待外部'},
+    {topic:'报价',reason:'等供应商报价',external:true,turn:'a',status:'等待外部'},
+    {topic:'配色',reason:'选定封面',turn:'a',status:'需要你'},
+    {topic:'场地',reason:'核对场地',turn:'a',at:1,status:'已安排一次复查'}
+  ]}]))
+  writeFileSync(join(root,'codex'),`#!${process.execPath}
+const fs=process.getBuiltinModule('node:fs')
+const root=process.env.PMC_DIR+'/'
+const read=k=>fs.readFileSync(root+k,'utf8')
+if(process.argv[2]==='queue'){
+  fs.appendFileSync(root+'sent',JSON.stringify(process.argv[6])+'\\n')
+  process.exit(fs.existsSync(root+'succeed')?0:1)
+}
+process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,params}=JSON.parse(line)
+  const reply=result=>console.log(JSON.stringify({id,result}))
+  if(method==='initialize')return reply({})
+  if(method==='initialized')return
+  if(method==='thread/goal/get')return reply({goal:{threadId:params.threadId,status:read('goal')}})
+  if(method==='thread/queue/list')return reply(read('queue')==='unknown'?{}:{data:read('queue')==='empty'?[]:[{}],nextCursor:null})
+  process.exit(1)
+})`,{mode:0o700})
+  writeFileSync(join(root,'pmc'),'#!/bin/sh\n/bin/cat "$PMC_DIR/review"\n',{mode:0o700})
+  const start=async()=>{
+    const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
+      env:{PATH:root,PORT:'0',CODEX_HOME:root,PMC_DIR:root}
+    })
+    const [line]=await once(server.stdout,'data')
+    const url=line.toString().trim().split(' ').at(-1)+'/api'
+    const request=async(body?:object,code=200)=>{
+      const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,...body})}:{})
+      assert.equal(r.status,code)
+      return (await r.json() as Projects)[0]
+    }
+    return {server,request}
+  }
+  let app=await start()
+  t.after(()=>{app.server.kill();rmSync(root,{recursive:true,force:true})})
+  for(let i=0;i<120 && !read().followups[3].status.includes('未确认');i++)
+    await new Promise(r=>setTimeout(r,25))
+  const old=read().followups[3]
+  assert.ok(old.marker)
+  assert.equal(old.delivery,'unknown')
+  assert.ok(existsSync(sent))
+  app.server.kill()
+  app=await start()
+  const {request}=app
+  const initial=await request()
+  assert.equal(initial.goal?.status,'blocked')
+  assert.equal(describe(initial).waiting.length,2)
+  assert.equal(describe(initial).decisions.length,1)
+  const review=(body?:string)=>put('review',JSON.stringify({id:'mr',kind:'gitlab_mr',title:'通知',uri:'https://example.org/1',
+    delivery:{freshness:'fresh',merge:'open'},snapshot:{feedback:body?[{kind:'comment',key:'note',body}]:[]}}))
+  review()
+  await request({action:'watch',review:'mr'})
+  review('新评论')
+  put('succeed','1')
+  const messages=()=>readFileSync(sent,'utf8').trim().split('\n').map(line=>JSON.parse(line))
+  for(const state of ['unknown','busy']){
+    put('queue',state)
+    await request({action:'check'})
+    assert.equal(messages().length,1)
+  }
+  const retire={action:'retire',marker:old.marker,verified:true}
+  await request(retire,400)
+  put('queue','empty')
+  put('goal','paused')
+  const paused=await request({action:'check'})
+  assert.equal(paused.goal?.status,'paused')
+  assert.equal(messages().length,1)
+  put('goal','blocked')
+  const sentReview=await request({action:'check'})
+  assert.equal(messages().length,2)
+  assert.match(messages()[1],/新评论/)
+  assert.doesNotMatch(messages()[1],/核对场地/)
+  assert.equal(sentReview.reviews?.[0].delivery,'queued')
+  const marker=sentReview.reviews![0].marker!
+  event('b','task_started',{turn_attribution:{turn_trigger:'exec'}})
+  event('b','user_message',{message:marker+' 错误来源'})
+  event('b','task_complete',{last_agent_message:'【已结】报价'})
+  assert.equal((await request()).reviews![0].marker,marker)
+  event('c','task_started',{turn_attribution:{turn_trigger:'queue'}})
+  event('c','user_message',{message:messages()[1]})
+  event('c','task_complete',{last_agent_message:
+    '【已结】合同\n【需要你】日期｜确认日期\n【复查】2099-01-01T00:00:00Z 循环｜不应创建'})
+  const p=await request()
+  assert.equal(read().reviews[0].delivery,'replied')
+  assert.deepEqual(describe(p).waiting.map(f=>f.topic),['报价'])
+  assert.deepEqual(describe(p).decisions.map(f=>f.topic),['配色','日期'])
+  assert.deepEqual(describe(p).scheduled.map(f=>f.topic),['场地'])
+  assert.equal(read().followups.at(-1).topic,'日期')
+  await request(retire)
+  await request(retire,400)
+  await request({action:'check'})
+  assert.equal(read().followups.find((x:{topic:string})=>x.topic==='场地').delivery,'retired')
+  assert.equal(messages().length,2)
+})
+
+test('工作区规则只跟随本机数据目录，新环境不继承其他机器的约定',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-config-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const {spawnSync}=await import('node:child_process')
+  const read=(dir:string)=>spawnSync(process.execPath,['--input-type=module','-e',
+    "import {workspaceInstructions} from './workspace.ts'; console.log(JSON.stringify(workspaceInstructions))"
+  ],{cwd:import.meta.dirname,env:{PMC_DIR:dir},encoding:'utf8'}).stdout.trim()
+  assert.equal(read(root),'""')
+  appendFileSync(join(root,'instructions.md'),'使用本地日历。\n')
+  assert.equal(read(root),'"使用本地日历。"')
+  assert.equal(read(join(root,'other')),'""')
+})

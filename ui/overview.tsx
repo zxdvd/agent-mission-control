@@ -55,10 +55,11 @@ type Select = (id: string) => void
 
 function Card({ project: p, select }: { project: ProjectView; select: Select }) {
   const { state, last } = p
-  const { kind, attention, limited, blocked, label, decisions, scheduled } = describe(p)
+  const { kind, attention, limited, blocked, label, decisions, scheduled, waiting } = describe(p)
   const result = last?.result
     ?.split('\n')
     .filter((line) => {
+      if (/^【等待外部】[^｜|]+[｜|]/.test(line) && p.followups) return false
       if (/^【已结】/.test(line)) return false
       if (/^【复查】/.test(line) && p.followups) return false
       return !(
@@ -101,6 +102,12 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
         </div>
       ))}
       <Copy value={content} />
+      {waiting.map((w) => (
+        <div key={w.topic} class="waiting">
+          <Copy value={'等待外部 · ' + w.topic + ' · ' + w.reason} />
+          <small>{w.source}</small>
+        </div>
+      ))}
       {scheduled
         .filter((d) => !d.sent || d.marker)
         .map((d) => (
