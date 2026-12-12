@@ -123,12 +123,7 @@ export async function detail(id: string, options: Subscription, baseline = false
 
 export const reviewLookup = '用 pmc artifact get <id> --json 和原评审核对当前提交、基线或补丁集、完整讨论与本地改动。部分同步和历史快照不能证明已解决。'
 
-export function reviewPrompt(threadId: string, port: number) {
-  return `
-用户明确委托持续跟进评审时，自己登记本项目负责的开放 MR/CR 的新评论。仅提到链接不登记。
-下列本机查询和登记用于日后的接续。先交付本轮能独立完成的成果。按当前权限正常调用，遇到本机限制就记录仍待登记的原链接，继续做其余可行工作。不要为这项辅助操作请求额外权限。
-用 curl -fsS http://127.0.0.1:${port}/reviews 获取开放评审，按原链接 uri 核实 id，不能只凭标题。把示例换成这些 id，一次登记本次委托的评审。同项目已登记的会保留原安排。
-curl -fsS -o /dev/null --json '{"action":"watch","id":"${threadId}","reviews":["<台账 ID>"]}' http://127.0.0.1:${port}/api
-用户还要求跟进当前提交的 CI 失败或合入后有具体动作时，新登记项按需增加 JSON 字段 "followCI":true 或 "afterMerge":"用户交代的动作"，不同安排分开登记。已登记项不会被覆盖。
-登记前的意见不会自动送回，登记后用原评审核对并处理已有意见。每个等待单独写明主题和原链接。登记结果不明时核对跟进记录，勿声称已安排。等待时继续其他工作。`
-}
+export const reviewPrompt = `
+用户明确交代持续跟进评审时，从项目已有材料核实原链接。在最终回复另写一行「【跟进评审】https://评审原链接」，多个评审分行。PMC 会用台账登记并显示结果，你无需调用本机 PMC 接口。只跟进本项目负责的评审。普通链接或等待不会自动登记。
+只有用户也交代跟进当前提交的 CI 失败、或合入后有具体动作，才分别在链接后追加「｜CI」或「｜合入后 用户交代的动作」。若已有跟进安排，PMC 会保留。
+自动接续从 PMC 登记后开始。已有意见按当前可查证的材料处理。继续做独立工作。若只剩外部回执，说明等待条件和原链接，原目标标记 blocked。交付中如实说明已完成的结果和待登记的评审。`

@@ -1,4 +1,4 @@
-import { checks, checkpoint, remember, replyPrompt, reportPrompt, recoveryPrompt, recoveryRequest, type Recovery, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
+import { checks, checkpoint, remember, replyPrompt, reportPrompt, recoveryPrompt, recoveryRequest, replyLines, type Recovery, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
 export { checkpoint }
 import { workspaceInstructions } from './workspace.ts'
 import { detail, reviewLookup, type Review, type Feedback } from './review-source.ts'
@@ -10,10 +10,17 @@ import type { latest } from './pmc.ts'
 const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
 export type Watch = Review & Delivery & { seen:string[], since?:string, warning?:string, followCI?:boolean, afterMerge?:string, checked?:string }
+export type ReviewRequest = {
+  uri: string
+  followCI?: boolean
+  afterMerge?: string
+  error?: string
+}
 export type Project = {
   id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint, followups?:FollowUp[],
   observedReply?:string, dismissedTurn?:string, managedGoal?:string, recovery?:Recovery,
-  awaiting?:{turn:string, blockedGoal?:string, noSchedule?:boolean}[]
+  reviewRequests?:ReviewRequest[],
+  awaiting?:{turn:string, blockedGoal?:string, noSchedule?:boolean, reviewRegistration?:boolean}[]
 }
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
@@ -73,6 +80,21 @@ export function lastReply(session:Session) {
   return session.history.findLast(item=>item.kind==='回复')?.turn || ''
 }
 
+function requestReviews(p:Project, result:string) {
+  for (const line of replyLines(result)) {
+    const prefix='【跟进评审】'
+    if (!line.startsWith(prefix)) continue
+    const [uri,...options]=line.slice(prefix.length).split(/[｜|]/).map(value=>value.trim())
+    if (!/^https?:\/\/[^\s<>"]+$/.test(uri) || p.reviews?.some(row=>row.uri===uri)) continue
+    const mergePrefix='合入后 '
+    const afterMerge=options.find(option=>option.startsWith(mergePrefix))?.slice(mergePrefix.length).trim()
+    p.reviewRequests = [
+      ...(p.reviewRequests || []).filter(row=>row.uri!==uri),
+      {uri, followCI:options.includes('CI')||undefined, afterMerge:afterMerge||undefined}
+    ]
+  }
+}
+
 // 所有来源按原会话顺序更新同一组事项。连接前的历史仅用于查询。
 function collectReplies(p:Project,s:Session,queued:Set<string>) {
   const latest=lastReply(s)
@@ -86,7 +108,7 @@ function collectReplies(p:Project,s:Session,queued:Set<string>) {
   function inherit(row:Session['recent'][number] | Session['history'][number]) {
     if (!row.continuedFrom || row.goalStart!=='continuation' || row.feedback || waiting.has(row.turn)) return
     const parent=waiting.get(row.continuedFrom)
-    if (parent) waiting.set(row.turn,{turn:row.turn,noSchedule:parent.noSchedule})
+    if (parent) waiting.set(row.turn,{turn:row.turn,noSchedule:parent.noSchedule,reviewRegistration:parent.reviewRegistration})
   }
 
   const received=new Set<string>()
@@ -107,6 +129,7 @@ function collectReplies(p:Project,s:Session,queued:Set<string>) {
     remember(p,reply,Date.parse(item.time)||Date.now(),!!managed && !managed.noSchedule)
     if (!managed) continue
     received.add(turn)
+    if (managed.reviewRegistration) requestReviews(p,reply.result)
     if (turn!==s.turn) continue
     if (!managed.noSchedule && !p.checkpoint?.marker) p.checkpoint=checkpoint(reply)
     if (managed.blockedGoal && managed.blockedGoal===p.managedGoal) {

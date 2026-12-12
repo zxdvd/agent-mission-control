@@ -1,0 +1,141 @@
+import { strict as assert } from 'node:assert'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, mkdirSync, appendFileSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { once } from 'node:events'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import type { ProjectView } from './web.ts'
+
+test('负责人回复登记评审，后台保留原安排，之后的评论只回到原会话一次', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pmc-registration-'))
+  const id = '019f8888-5555-7711-b333-888899991111'
+  mkdirSync(join(dir, 'sessions'))
+  const log = join(dir, 'sessions', 'rollout-test-' + id + '.jsonl')
+  const event = (turn_id: string, payload: object) => appendFileSync(log,
+    JSON.stringify({type: 'event_msg', payload: {turn_id, ...payload}, timestamp: new Date().toISOString()}) + '\n')
+  const reply = (id: string, result: string, trigger = 'goal', message = '') => {
+    event(id, {type: 'task_started', turn_attribution: {turn_trigger: trigger}})
+    if (message) event(id, {type: 'user_message', message})
+    event(id, {type: 'task_complete', last_agent_message: result})
+  }
+  const uri = (key: string) => 'https://example.org/review/' + key
+  const rows = ['existing', 'new', 'other'].map(key => ({
+    id: key, kind: 'gitlab_mr', title: '同名评审', uri: uri(key), delivery: {freshness: 'fresh', merge: 'open'},
+    snapshot: {feedback: [{key: 'prior', kind: 'comment', body: '登记前的意见'}]}
+  }))
+  rows[0].snapshot.feedback=[]
+  const put = () => writeFileSync(join(dir, 'reviews'), JSON.stringify(rows))
+  put()
+  writeFileSync(join(dir, 'pmc'), '#!'+process.execPath+`
+const fs=process.getBuiltinModule('node:fs')
+const data=JSON.parse(fs.readFileSync(process.env.PMC_DIR+'/reviews'))
+console.log(JSON.stringify(process.argv[2]==='artifact' ? data.find(a=>a.id===process.argv[4]) : {items:data}))`, {mode: 0o700})
+  writeFileSync(join(dir, 'codex'), '#!'+process.execPath+`
+const fs=process.getBuiltinModule('node:fs')
+if (process.argv[2]==='queue'){
+  fs.appendFileSync(process.env.PMC_DIR+'/sent',JSON.stringify(process.argv.slice(2))+'\\n')
+} else {
+  process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+    const {id,method}=JSON.parse(line)
+    if (id) console.log(JSON.stringify({id,result:method==='thread/goal/get'?{goal:null}:{}}))
+  })
+}`, {mode: 0o700})
+  const sent = join(dir, 'sent')
+  writeFileSync(sent, '')
+  reply('first', '【无需你】已找回旧决定。\n【跟进评审】'+uri('other'))
+  reply('managed', [
+    '【无需你】已交付独立成果。',
+    '【交付】名单 https://example.org/attendees',
+    '【等待外部】手册｜等评审回复，随后更新手册 '+uri('new'),
+    '【等待外部】场地｜等主办方确认',
+    '【跟进评审】'+uri('existing'),
+    '【跟进评审】'+uri('new')+'｜CI｜合入后 核查发布稿',
+    '【跟进评审】'+uri('missing'),
+    '```text','【跟进评审】'+uri('other'),'```'
+  ].join('\n'))
+  writeFileSync(join(dir, 'projects.json'), JSON.stringify([{
+    id, name:'沙龙', observedReply:'first', awaiting:[{turn:'managed', reviewRegistration:true}],
+    reviews:[{id:'existing', title:'同名评审', uri:uri('existing'), seen:[], status:'已登记', afterMerge:'保留既有动作'}]
+  }]))
+  const server = spawn(process.execPath, ['web.ts'], {env:{PATH:dir, CODEX_HOME:dir, PMC_DIR:dir, PORT:'0'}})
+  t.after(()=>{server.kill();rmSync(dir,{recursive:true,force:true})})
+  const [line] = await once(server.stdout, 'data')
+  const url = line.toString().trim().split(' ').at(-1)+'/api'
+  const api = async (action?: string) => {
+    const response = await fetch(url, action ? {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action,id})
+    } : undefined)
+    assert.equal(response.status,200)
+    return (await response.json() as ProjectView[])[0]
+  }
+  let project: ProjectView = await api('check')
+  for (let i=0; i<80&&!project.reviews?.some(w=>w.id==='new'); i++) {
+    await new Promise(r=>setTimeout(r,20))
+    project=await api()
+  }
+  assert.deepEqual(project.reviews?.map(r=>[r.id,r.afterMerge]), [['existing','保留既有动作'],['new','核查发布稿']])
+  assert.equal(project.reviews?.[1].followCI,true)
+  assert.match(project.reviewRequests?.[0].error||'',/未找到/)
+  assert.equal(readFileSync(sent,'utf8'),'')
+  rows[1].snapshot.feedback.push({key:'new', kind:'comment', body:'请修改入场时间'})
+  put()
+  for(let i=0;i<40&&!readFileSync(sent,'utf8');i++) {
+    await api('check')
+    await new Promise(r=>setTimeout(r,20))
+  }
+  const [args] = readFileSync(sent,'utf8').trim().split('\n').filter(Boolean).map(s=>JSON.parse(s))
+  assert.ok(args,'新意见应送到原会话')
+  assert.equal(args[args.indexOf('--thread')+1],id)
+  const msg=args[args.indexOf('--message')+1]
+  assert.match(msg,/请修改入场时间/)
+  assert.doesNotMatch(msg,/登记前的意见/)
+  reply('returned','【无需你】已修订。\n【交付】定稿手册\n【已结】手册\n【跟进评审】'+uri('other'),'queue',msg)
+  project=await api('check')
+  assert.deepEqual(project.followups?.map(f=>f.topic),['场地'])
+  assert.deepEqual(project.reviews?.map(r=>r.id),['existing','new'])
+  assert.equal(project.last?.delivery?.items[0],'定稿手册')
+  assert.equal(project.last?.earlierDeliveries[0]?.items[0],'名单 https://example.org/attendees')
+  assert.equal(readFileSync(sent,'utf8').trim().split('\n').length,1)
+})
+
+test('新会话生成日志后能按原生队列标记认出评审回执', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'pmc-first-rollout-'))
+  const id='019f8888-5555-7711-b333-888899991111'
+  const marker='[PMC-review-abcdef] 新评论'
+  mkdirSync(join(dir,'sessions'))
+  writeFileSync(join(dir,'codex'),'#!'+process.execPath+`
+const fs=process.getBuiltinModule('node:fs')
+process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,params}=JSON.parse(line)
+  if (!id) return
+  const message=process.env.REVIEW_MARKER
+  const turn=fs.existsSync(process.env.PMC_DIR+'/settled')?[{id:'review',status:'completed',items:[
+    {type:'userMessage',content:[{text:message}]},{type:'agentMessage',text:'【交付】已处理'}
+  ]}]:[]
+  const result=method==='thread/read'?{thread:{id:params.threadId,status:{type:'idle'},preview:''}}
+    :method==='thread/turns/list'?{data:turn,nextCursor:null}:method==='thread/goal/get'?{goal:null}:{}
+  console.log(JSON.stringify({id,result}))
+})`,{mode:0o700})
+  const server=spawn(process.execPath,['web.ts'],{env:{PORT:'0',PATH:dir,PMC_DIR:dir,CODEX_HOME:dir,REVIEW_MARKER:marker}})
+  t.after(()=>{server.kill();rmSync(dir,{recursive:true,force:true})})
+  const [line]=await once(server.stdout,'data')
+  const url=line.toString().trim().split(' ').at(-1)+'/api'
+  const bind=async()=> {
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'bind',id,name:'示例'})})
+    assert.equal(r.status,200)
+    return (await r.json() as ProjectView[])[0]
+  }
+  assert.equal((await bind()).last?.turn,'')
+  writeFileSync(join(dir,'settled'),'')
+  const messages=[
+    {type:'task_started',turn_attribution:{turn_trigger:'queue'}},
+    {type:'item_completed',item:{type:'UserMessage',content:[{text:marker}]}},
+    {type:'task_complete',last_agent_message:'【交付】已处理'}
+  ]
+  writeFileSync(join(dir,'sessions','rollout-demo-'+id+'.jsonl'),
+    messages.map(payload=>JSON.stringify({type:'event_msg',payload:{...payload,turn_id:'review'}})).join('\n')+'\n')
+  const project=await bind()
+  assert.equal(project.last?.delivery?.trigger,'review')
+  assert.equal(project.last?.delivery?.items[0],'已处理')
+})

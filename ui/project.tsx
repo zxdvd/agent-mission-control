@@ -280,7 +280,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
           </small>
         </article>
       )}
-      {(p.reviewAvailable || !!p.reviews?.length) && <Reviews project={p} projects={projects} run={run} />}
+      {(p.reviewAvailable || !!p.reviews?.length || !!p.reviewRequests?.length) && <Reviews project={p} projects={projects} run={run} />}
       <footer>
         <small>仅本机 · 关闭页面后，本地服务继续运行</small>
         <button id="remove" disabled={state?.running} onClick={remove}>

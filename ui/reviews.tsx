@@ -119,7 +119,22 @@ export function Reviews(props: Props) {
           </div>
         ))}
       </div>
-      {!!p.reviews?.length && (
+      {!!p.reviewRequests?.length && (
+        <div id="review-requests">
+          {p.reviewRequests.map((row) => (
+            <div class="ledger-item row" key={row.uri}>
+              <div>
+                <a href={row.uri} target="_blank" rel="noreferrer">{row.uri}</a>
+                <small>{row.error ? '尚未登记 · ' + row.error : '负责人已交给 PMC 登记'}</small>
+              </div>
+              <button onClick={() => run({ id: p.id, action: 'dismissReviewRequest', uri: row.uri })}>
+                取消登记
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {!!(p.reviews?.length || p.reviewRequests?.length) && (
         <button id="check" onClick={() => run({ id: p.id, action: 'check' })}>
           立即检查
         </button>

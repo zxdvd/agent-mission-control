@@ -48,9 +48,13 @@ function status(p: ProjectView): Status {
 }
 
 function wakeSource(p: ProjectView, reason: string) {
-  const urls = reason.match(/https?:\/\/[^\s<>"'）)\]，。；、]+/g) || []
+  const urls: readonly string[] = reason.match(/https?:\/\/[^\s<>"'）)\]，。；、]+/g) || []
   const watch = p.reviews?.find((w) => urls.some((url) => url === w.uri))
-  if (!watch) return '尚无自动唤醒安排'
+  if (!watch) {
+    const request = p.reviewRequests?.find((row) => urls.includes(row.uri))
+    if (!request) return '尚无自动唤醒安排'
+    return request.error ? '尚未登记 · ' + request.error : 'PMC 正在登记评审'
+  }
   if (watch.warning) return watch.warning
   const events = ['新评论', watch.followCI && 'CI 失败', watch.afterMerge && '合入']
   return '该评审仅跟进' + events.filter(Boolean).join('、')

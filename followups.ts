@@ -22,7 +22,7 @@ type Reply = { turn: string; result: string }
 const dated = /^【复查】[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))[ \t]+(.+)$/
 const scheduled = '已安排一次复查'
 
-function* lines(result: string) {
+export function* replyLines(result: string) {
   let fenced = false
   for (const line of result.split(/\r?\n/)) {
     if (/^\s*(?:```|~~~)/.test(line)) fenced = !fenced
@@ -34,7 +34,7 @@ function* lines(result: string) {
 export function report(text: string) {
   const deliveries: string[] = []
   let next = ''
-  for (const line of lines(text)) {
+  for (const line of replyLines(text)) {
     const match = /^【(交付|下一步)】(.+)$/.exec(line)
     if (!match) continue
     const value = match[2].trim()
@@ -61,7 +61,7 @@ export const recoveryPrompt =
   '先在本轮核实新证据并尽量完成工作。不要尝试用 update_goal 设置 active。仅当原阻塞已实际解除、仍有可直接执行的原目标工作且需要跨轮时，在最终回复末尾另起一行写「【恢复目标】解除依据｜下一项具体工作」，由 PMC 恢复原目标一次。已完成就更新目标为完成，仍受阻或只有等待就不要请求恢复。'
 
 export function recoveryRequest(reply: Reply, source: Recovery['source']): Recovery | undefined {
-  const last = [...lines(reply.result)].filter(Boolean).at(-1)
+  const last = [...replyLines(reply.result)].filter(Boolean).at(-1)
   const match = /^【恢复目标】([^｜|]+)[｜|](.+)$/.exec(last || '')
   if (!match?.[1].trim() || !match[2].trim()) return
   return { turn: reply.turn, source, reason: match[1].trim() + ' · ' + match[2].trim(), state: 'pending' }
@@ -69,7 +69,7 @@ export function recoveryRequest(reply: Reply, source: Recovery['source']): Recov
 
 // 旧式无主题复查仍然仅对最后一轮有效。
 export function checkpoint(s: Reply): Checkpoint | undefined {
-  for (const line of lines(s.result)) {
+  for (const line of replyLines(s.result)) {
     const m = dated.exec(line)
     if (!m || /[｜|]/.test(m[2]) || !m[2].trim()) continue
     const at = Date.parse(m[1])
@@ -79,7 +79,7 @@ export function checkpoint(s: Reply): Checkpoint | undefined {
 
 // 同名事项由负责人明确更新。只有允许预约的托管回合能新增到期复查。
 export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule = true) {
-  for (const line of lines(reply.result)) {
+  for (const line of replyLines(reply.result)) {
     const clear = /^【已结】([^｜|]+)$/.exec(line)
     const due = allowSchedule ? dated.exec(line) : null
     const action = /^【(需要你|等待外部)】(.+)$/.exec(line)

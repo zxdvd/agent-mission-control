@@ -26,7 +26,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       if (/^【交付】/.test(line) && last.delivery?.turn === last.turn) return false
       if (/^【下一步】/.test(line) && last.next) return false
       if (/^【等待外部】[^｜|]+[｜|]/.test(line) && p.followups) return false
-      if (/^【已结】/.test(line)) return false
+      if (/^【(?:已结|跟进评审)】/.test(line)) return false
       if (/^【复查】/.test(line) && p.followups) return false
       return !(
         /^【需要你】[^｜|]+[｜|]/.test(line) &&

@@ -29,7 +29,19 @@ async function snapshot(id: string, display=false) {
       let until=0
       cache.set(id,file?readSession(file):(display)=>{
         if(display && last && Date.now()<until && !pending) return Promise.resolve(last)
-        return pending??=nativeSession(id).then(s=>{
+        return pending??=nativeSession(id).then(async s=>{
+          // 空会话绑定时没有日志。首轮落盘后改读日志，保留原生触发来源与用量。
+          if (s.turn && (last?.turn!==s.turn || last.busy && !s.busy)) {
+            const path=sessionFile(id)
+            if (path) {
+              const read=readSession(path)
+              const logged=await read()
+              if (logged.turn===s.turn && logged.phase===s.phase) {
+                cache.set(id,read)
+                return logged
+              }
+            }
+          }
           last=s
           until=Date.now()+(s.busy?0:15000)
           return s
@@ -74,7 +86,7 @@ const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||sta
 async function list() {
   observeChanges()
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery}))})
+    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
@@ -131,16 +143,14 @@ async function search(params: URLSearchParams) {
 const starting = new Set<string>()
 const checking=new Set<string>()
 function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:Parameters<typeof runGoal>[4]) {
-  const address = server.address()
-  const newGoal = options.mode === 'goal' && !options.resume
+  const reviewRegistration = options.mode === 'goal' && reviewAvailable && !process.env.PMC_CODEX_REMOTE
   const run=runGoal(p.id,s,task,budget,{
     ...options, managedGoal:p.managedGoal,
-    reviewPrompt: newGoal && reviewAvailable && !process.env.PMC_CODEX_REMOTE && address && typeof address !== 'string'
-      ? reviewPrompt(p.id, address.port) : undefined,
+    reviewPrompt: reviewRegistration && !options.resume ? reviewPrompt : undefined,
     onTurnStart(turn,blockedGoal){
       p.awaiting??=[]
       if (!p.awaiting.some(item=>item.turn===turn)) {
-        p.awaiting.push({turn,blockedGoal,noSchedule:options.mode==='unblock'||undefined})
+        p.awaiting.push({turn,blockedGoal,noSchedule:options.mode==='unblock'||undefined,reviewRegistration:reviewRegistration||undefined})
         save()
       }
     },
@@ -152,7 +162,9 @@ function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:
       }
       if (runs.get(active)!==run) return
       snapshot(active).then(last=>{
-        if (runs.get(active)===run && reconcile(p,last)) save()
+        if (runs.get(active)!==run) return
+        if (reconcile(p,last)) save()
+        if (p.reviewRequests?.some(row=>!row.error)) void check(p)
       }).catch(e=>console.error('本轮交代读取失败',e.message))
     }
   })
@@ -202,12 +214,49 @@ async function recover(p:Project) {
   }
 }
 
-async function check(p:Project, startup=false){
+// 登记写入沿用同一处归属、冲突和去重判断。
+function registerWatches(p:Project, thread:string, ids:Set<string>, rows:NonNullable<Project['reviews']>) {
+  if (!projects.includes(p) || p.id!==thread) throw Error('项目负责人已变化，请重新核对。')
+  if (projects.some(other=>other!==p && other.reviews?.some(w=>ids.has(w.id))))
+    throw Error('评审已有其他跟进会话，请重新选择。')
+  const added=rows.filter(row=>!p.reviews?.some(w=>w.id===row.id))
+  if (added.length) p.reviews=[...(p.reviews || []), ...added]
+  p.reviewRequests=p.reviewRequests?.filter(row=>!p.reviews?.some(w=>w.uri===row.uri))
+  save()
+}
+
+async function registerRequested(p:Project, id:string, retry:boolean) {
+  const requests=p.reviewRequests?.filter(row=>retry || !row.error) || []
+  if (!requests.length) return
+  const available=reviewAvailable ? await choices().catch(()=>undefined) : undefined
+  for (const row of requests) {
+    if (!projects.includes(p) || p.id!==id || !p.reviewRequests?.includes(row)) continue
+    try {
+      if (p.reviews?.some(w=>w.uri===row.uri)) {
+        p.reviewRequests=p.reviewRequests.filter(request=>request!==row)
+        continue
+      }
+      if (!available) throw Error('暂时读不到 V3 台账。')
+      const matches=available.filter(w=>w.uri===row.uri)
+      if (matches.length!==1) throw Error(matches.length ? '原链接对应多条评审，请核对台账。' : '未找到对应的本人开放评审。')
+      const registered=await watch(matches[0].id,row.afterMerge,row.followCI)
+      if (!p.reviewRequests?.includes(row)) continue
+      if (registered.uri!==row.uri) throw Error('评审原链接已变化，请核对。')
+      registerWatches(p,id,new Set([registered.id]),[registered])
+    } catch (e) {
+      row.error=(e as Error).message
+    }
+  }
+  save()
+}
+
+async function check(p:Project, startup=false, retry=false){
   if (checking.has(p.id)) return
   const id = p.id
   checking.add(id)
   try {
     if (p.awaiting?.length && !runs.get(id)?.running && reconcile(p,await snapshot(id))) save()
+    await registerRequested(p,id,retry)
     let hold=''
     const busy=()=>hold||p.recovery?.state==='pending'||p.id!==id||!projects.includes(p)||starting.has(id)||!!runs.get(id)?.running
     const read=async(delivering=false)=>{
@@ -254,7 +303,7 @@ async function check(p:Project, startup=false){
 }
 // 只检查已选评审和待复查时间。无事时不调用模型。
 function scan(startup=false){
-  for (const p of projects) if ((p.awaiting?.length && !runs.get(p.id)?.running) || p.recovery?.state==='pending' || p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p,startup)
+  for (const p of projects) if ((p.awaiting?.length && !runs.get(p.id)?.running) || p.recovery?.state==='pending' || p.reviewRequests?.some(row=>!row.error) || p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p,startup)
 }
 setInterval(scan,60000).unref()
 scan(true)
@@ -311,12 +360,11 @@ async function action(body: any) {
     const tracked=(id:string)=>project.reviews?.some(w=>w.id===id)
     const rows=[]
     for (const id of ids) if (!tracked(id)) rows.push(await watch(id,body.afterMerge,body.followCI===true))
-    if (!projects.includes(project) || project.id!==id) throw Error('项目负责人已变化，请重新核对。')
-    if(projects.some(p=>p!==project && p.reviews?.some(w=>ids.has(w.id)))) throw Error('评审已有其他跟进会话，请重新选择。')
-    const added=rows.filter(row=>!tracked(row.id))
-    if (!added.length) return
-    project.reviews??=[]
-    project.reviews.push(...added)
+    registerWatches(project,id,ids,rows)
+    return
+  }
+  if(body.action==='dismissReviewRequest'){
+    project.reviewRequests=project.reviewRequests?.filter(row=>row.uri!==body.uri)
     save()
     return
   }
@@ -326,7 +374,7 @@ async function action(body: any) {
     save()
     return
   }
-  if(body.action==='check') return check(project)
+  if(body.action==='check') return check(project,false,true)
   const run = runs.get(id)
   if (starting.has(id)) throw Error('正在连接原会话')
   if (run?.running) {

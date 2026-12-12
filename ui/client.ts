@@ -13,6 +13,7 @@ type Action =
   | { action: 'approve'; request: string | number; accept: boolean }
   | { action: 'watch'; reviews: string[]; followCI: boolean; afterMerge: string }
   | { action: 'unwatch'; review: string }
+  | { action: 'dismissReviewRequest'; uri: string }
 
 type Command = Action & { id: string }
 export type Run = (cmd: Command, onError?: (message: string) => void) => Promise<boolean>
