@@ -1,3 +1,4 @@
+import { useRef } from 'preact/hooks'
 import type { ProjectView } from '../web.ts'
 import type { Run } from './client'
 import { Delegate, Handoff, type Draft } from './delegate'
@@ -62,7 +63,12 @@ function RecentTurns({ rows }: { rows: NonNullable<ProjectView['last']>['recent'
 
 export function Project({ project: p, projects, run, draft, change }: Props) {
   const { state, last, id, checkpoint } = p
-  const { kind, details } = describe(p)
+  const input = useRef<HTMLTextAreaElement>(null)
+  function respond(topic: string) {
+    if (!draft.text) change({ ...draft, mode: 'message', text: topic + '，', target: '' })
+    input.current?.focus()
+  }
+  const { kind, details, decisions, scheduled } = describe(p)
   const prior = p.past?.at(-1)
   const approval = state?.approvals[0]
   const request = last?.request || state?.task
@@ -115,6 +121,34 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
           <ThreadLink thread={prior}>查看上一会话 ↗</ThreadLink>
         </div>
       )}
+      {decisions.length > 0 && (
+        <article class="pending">
+          <h2>需要你处理</h2>
+          {decisions.map((d) => (
+            <div key={d.topic} class="decision">
+              <div class="row">
+                <strong>{d.topic}</strong>
+                <div>
+                  <button onClick={() => run({ id, action: 'dismiss', turn: d.turn, topic: d.topic })}>
+                    已处理
+                  </button>
+                  {last &&
+                    !['external', 'budgetLimited', 'usageLimited'].includes(kind) &&
+                    (state?.inTurn ||
+                      (!state?.running &&
+                        !['paused', 'active'].includes(p.goal?.status || state?.status || ''))) && (
+                      <button class="primary" onClick={() => respond(d.topic)}>
+                        {draft.text ? '继续编辑' : '回复'}
+                      </button>
+                    )}
+                </div>
+              </div>
+              <Copy value={d.reason} />
+            </div>
+          ))}
+          <small>“已处理”只收起提醒。需要告诉负责人时，在下方补充或回原会话。</small>
+        </article>
+      )}
       {kind === 'budgetLimited' && <Handoff key={last?.turn} project={p} run={run} />}
       <article class="timeline">
         {request && (
@@ -146,7 +180,28 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
         )}
         {last && <RecentTurns rows={last.recent} />}
       </article>
-      <Delegate project={p} run={run} draft={draft} change={change} />
+      <Delegate input={input} project={p} run={run} draft={draft} change={change} />
+      {scheduled.length > 0 && (
+        <article class="scheduled">
+          <h2>复查安排</h2>
+          {scheduled.map((d) => (
+            <div key={d.topic}>
+              <div class="row">
+                <strong>{d.topic}</strong>
+                {!d.marker && (
+                  <button onClick={() => run({ id, action: 'dismiss', turn: d.turn, topic: d.topic })}>
+                    {d.sent ? '收起记录' : '取消复查'}
+                  </button>
+                )}
+              </div>
+              <Copy value={d.reason} />
+              <small>
+                {when(d.at)} · {d.status}
+              </small>
+            </div>
+          ))}
+        </article>
+      )}
       {checkpoint && (
         <article id="scheduled">
           <div class="row">

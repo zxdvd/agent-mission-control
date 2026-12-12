@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ProjectView, HistoryPage, ReviewOption } from '../web.ts'
 
 type Action =
+  | { action: 'dismiss'; topic: string; turn: string }
   | { action: 'bind'; name: string }
   | { action: 'remove' | 'pause' | 'resume' | 'check' | 'cancelCheck' }
   | { action: 'message' | 'start'; task: string; turn: string }

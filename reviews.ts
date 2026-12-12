@@ -1,3 +1,5 @@
+import { checks, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
+export { checkpoint } from './followups.ts'
 import { workspaceInstructions } from './workspace.ts'
 import { detail, reviewLookup, type Review, type Feedback } from './review-source.ts'
 import { createHash } from 'node:crypto'
@@ -7,10 +9,8 @@ import type { latest } from './pmc.ts'
 
 const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
-type Delivery = {status:string,marker?:string,received?:boolean}
 export type Watch = Review & Delivery & { seen:string[], followCI?:boolean, afterMerge?:string, checked?:string }
-type Checkpoint = Delivery & {at:number, reason:string, turn:string, sent?:boolean}
-export type Project = {id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint}
+export type Project = {id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint, followups?:FollowUp[], dismissedTurn?:string}
 
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
 const identity=(n:Feedback)=>digest(JSON.stringify([n.key,n.body]))
@@ -61,7 +61,7 @@ export async function checkReviews(project:Project, read:()=>Promise<Session>, b
   const session=await read()
   for (const w of project.reviews||[]) receipt(w,session)
   if (!batch.length || batch.some(b=>!project.reviews?.includes(b.w))) return
-  if (busy() || session.busy || project.checkpoint?.marker || project.reviews?.some(w=>w.marker) || session.phase!=='completed') {
+  if (busy() || session.busy || checks(project).some(c=>c.marker) || project.reviews?.some(w=>w.marker) || session.phase!=='completed') {
     for (const {w,notes} of batch) {delete w.received; w.status=describe(notes)+'，等原会话空闲'}
     return
   }
@@ -103,27 +103,28 @@ async function send(project:Project,session:Session,message:string,read:()=>Prom
   return status
 }
 
-// 仅从本次网页委托的收尾读取。排队触发的回复不能再预约下一次。
-export function checkpoint(s:Session):Checkpoint|undefined {
-  const m=s.result?.match(/^【复查】[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))[ \t]+(.+)$/m)
-  if (!m || !m[2].trim() || !(Date.parse(m[1])>Date.now())) return
-  return {turn:s.turn,at:Date.parse(m[1]),reason:m[2].trim(),status:'已安排一次复查'}
-}
-
+// 同一项目同时到期只投递一次。队列里的回执不自动生成下一次预约。
 export async function checkDue(p:Project,read:()=>Promise<Session>,busy:()=>boolean,save:()=>void,resume:(s:Session)=>void) {
-  const c=p.checkpoint
-  if(!c || (c.sent && !c.marker))return
+  if (!checks(p).some(c=>c.marker || (!c.sent && (c===p.checkpoint || c.at <= Date.now())))) return
   const s=await read()
-  if(p.checkpoint!==c)return
-  if(c.marker)return receipt(c,s)
-  if(s.turn!==c.turn){delete p.checkpoint;return}
-  if(c.at>Date.now()||s.busy||busy()||s.phase!=='completed'||p.reviews?.some(w=>w.marker))return
-  const marker='[PMC-check-'+digest(c.turn).slice(0,16)+']'
-  const message=marker+' 到期复查 · '+c.reason+'\n先核对前提和最新进展。仍适用就执行并给出证据，若已解决就说明，按实际结果更新原目标。只做本次复查。'+workspaceInstructions+'首行写【需要你】【等待外部】或【无需你】。'
-  c.sent=true
-  c.marker=marker
-  c.status='复查入队待核实'
+  const old=p.checkpoint
+  if (old && !old.sent && s.turn!==old.turn) delete p.checkpoint
+  const rows=checks(p)
+  for (const c of rows) if (c.marker) receipt(c,s)
+  const due=rows.filter(c=>!c.sent && c.at <= Date.now())
+  if (!due.length) return
+  if (busy() || s.busy || s.phase!=='completed' || rows.some(c=>c.marker) || p.reviews?.some(w=>w.marker)) {
+    const status = s.phase==='aborted' ? '已到期，原回合中断，等待原会话恢复' :
+      s.busy || busy() ? '已到期，等待原会话可用' :
+      s.phase!=='completed' ? '已到期，未确认上轮结束' : '已到期，等待上一条回执'
+    for(const c of due)c.status=status
+    return
+  }
+  const marker='[PMC-check-'+digest(JSON.stringify(due.map(c=>[c.turn,c.at,c.reason]))).slice(0,16)+']'
+  const tasks=due.map(c=>('topic' in c ? c.topic+' · ' : '')+c.reason)
+  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和后续变化。已解决、已取消或前提变化就跳过，仍适用就执行并给出证据。按实际结果更新原目标。只做本次复查。'+workspaceInstructions+'首行写【需要你】【等待外部】或【无需你】。'
+  for(const c of due) Object.assign(c,{sent:true,marker,status:'复查入队待核实'})
   save()
-  const status=await send(p,s,message,read,()=>!busy()&&p.checkpoint===c,resume)
-  if(c.marker===marker)c.status=status
+  const status=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)
+  for(const c of due) if(c.marker===marker)c.status=status
 }

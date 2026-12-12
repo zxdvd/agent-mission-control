@@ -39,6 +39,7 @@ function status(p: ProjectView): Status {
   const key = goal?.status || state?.status
   if (key === 'budgetLimited' || key === 'usageLimited') return key
   if (state?.status === 'error') return 'error'
+  if (last.handoff === 'action' && p.dismissedTurn === last.turn) return 'replied'
   if (last.result) return last.handoff
   return statusName(key) ? (key as Status) : 'unknown'
 }
@@ -47,8 +48,12 @@ export function describe(p: ProjectView) {
   const kind = status(p)
   const limited = kind === 'budgetLimited' || kind === 'usageLimited'
   const busy = !!(p.state?.running || p.last?.busy)
-  // 停止原因和明确请求可以同时存在。运行新一轮时，上一轮的请求不再计入。
-  const attention = kind === 'approval' || (!busy && p.last?.handoff === 'action')
+  const decisions = (p.followups || []).filter((row) => !row.at)
+  const scheduled = (p.followups || []).filter((row) => row.at).sort((a, b) => a.at! - b.at!)
+  const attention =
+    decisions.length > 0 ||
+    kind === 'approval' ||
+    (!busy && p.last?.handoff === 'action' && p.dismissedTurn !== p.last.turn)
   const blocked = !busy && (p.goal?.status || p.state?.status) === 'blocked'
   const label =
     attention && kind !== 'approval'
@@ -72,5 +77,5 @@ export function describe(p: ProjectView) {
   ]
     .filter(Boolean)
     .join(' · ')
-  return { kind, attention, limited, blocked, busy, label, details }
+  return { kind, attention, limited, blocked, busy, label, details, decisions, scheduled }
 }

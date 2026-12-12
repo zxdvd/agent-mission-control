@@ -55,8 +55,20 @@ type Select = (id: string) => void
 
 function Card({ project: p, select }: { project: ProjectView; select: Select }) {
   const { state, last } = p
-  const { kind, attention, limited, blocked, label } = describe(p)
-  const result = last?.handoff === 'unmarked' ? last.result : last?.result?.replace(/^\s*【[^】]+】\s*/, '')
+  const { kind, attention, limited, blocked, label, decisions, scheduled } = describe(p)
+  const result = last?.result
+    ?.split('\n')
+    .filter((line) => {
+      if (/^【已结】/.test(line)) return false
+      if (/^【复查】/.test(line) && p.followups) return false
+      return !(
+        /^【需要你】[^｜|]+[｜|]/.test(line) &&
+        (decisions.some((d) => d.turn === last.turn) || p.dismissedTurn === last.turn)
+      )
+    })
+    .join('\n')
+    .replace(/^\s*【(?:需要你|等待外部|无需你)】\s*/, '')
+    .trim()
   const content =
     state?.approvals[0]?.text ||
     p.error ||
@@ -83,7 +95,19 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
         <button onClick={() => select(p.id)}>{p.name} ›</button>
         <span class={attention || limited ? 'tag attention' : 'tag'}>{label}</span>
       </div>
+      {decisions.map((d) => (
+        <div key={d.topic} class="decision">
+          <Copy value={d.topic + ' · ' + d.reason} />
+        </div>
+      ))}
       <Copy value={content} />
+      {scheduled
+        .filter((d) => !d.sent || d.marker)
+        .map((d) => (
+          <p key={d.topic} class="meta">
+            {d.topic} · {d.status} · {when(d.at)}
+          </p>
+        ))}
       {p.checkpoint && (
         <p class="meta">
           {p.checkpoint.status} · {when(p.checkpoint.at)}

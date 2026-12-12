@@ -1,4 +1,5 @@
 import { choices, reviewAvailable } from './review-source.ts'
+import { checks, remember } from './followups.ts'
 import { checkpoint, checkDue, checkReviews, receipt, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
@@ -41,14 +42,35 @@ async function observedGoal(id:string,s:Awaited<ReturnType<typeof snapshot>>) {
 }
 const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||status==='usageLimited'
 
+// 只消费本次托管中已正常结束的回合。一次目标可能跨多轮，末轮不能覆盖前面的承诺。
+function collect(p:Project, s:Awaited<ReturnType<typeof snapshot>>) {
+  const run=runs.get(p.id)
+  if (!run?.completed.size) return
+  let changed=false
+  for (const item of s.history) {
+    if (item.kind!=='回复') continue
+    const at=run.completed.get(item.turn)
+    if (!at) continue
+    run.completed.delete(item.turn)
+    remember(p,{turn:item.turn,result:item.text}, Date.parse(item.time)||at)
+    changed=true
+  }
+  if (changed) save()
+}
+
 async function list() {
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,reviewAvailable,past:p.past,checkpoint:p.checkpoint,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge})=>({id,title,uri,status,checked,followCI,afterMerge}))})
+    const project = ()=>({id:p.id,name:p.name,reviewAvailable,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge})=>({id,title,uri,status,checked,followCI,afterMerge}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
       const session = await snapshot(p.id)
-      if(p.checkpoint?.marker)receipt(p.checkpoint,session)
+      collect(p,session)
+      if (p.checkpoint && !p.checkpoint.sent && p.checkpoint.turn!==session.turn) {
+        delete p.checkpoint
+        save()
+      }
+      for (const c of checks(p)) if(c.marker) receipt(c,session)
       for(const w of p.reviews||[]) if(w.marker)receipt(w,session)
       const {history, ...last} = session
       const stale = !state?.running && state?.turnId && state.turnId !== last.turn
@@ -84,12 +106,13 @@ async function plan(direction: string) {
   if (sorting) throw Error('正在排序，请稍候。')
   sorting = true
   try {
-    const rows = (await list()).map(({name,last,state,error,goal})=>({
-      name, error, approval:!!state?.approvals.length,
+    const rows = (await list()).map(({name,last,state,error,goal,followups,checkpoint,dismissedTurn})=>({
+      name, error, checkpoint, followups:followups?.filter(f=>!f.sent).map(({topic,reason,at})=>({topic,reason,at:at?new Date(at).toISOString():'需要用户'})),
+      approval:!!state?.approvals.length,
       status:goal?.status ?? state?.status ?? (last?.busy?'仅有日志，没有结束记录，当前状态未知':last?.state),
       time:last?.progress ? last.progressTime : last?.time,
       request:last?.request.slice(0,400), progress:last?.progress.slice(0,500),
-      result:last?.result?.slice(0,1400)
+      result:last && dismissedTurn===last.turn ? '用户已处理本轮提醒' : last?.result?.slice(0,1400)
     }))
     if (!rows.length) throw Error('请先连接项目。')
     return {text:await brief(rows,direction)}
@@ -100,7 +123,8 @@ const starting = new Set<string>()
 const checking=new Set<string>()
 async function check(p:Project){
   if (checking.has(p.id)) return
-  checking.add(p.id)
+  const id = p.id
+  checking.add(id)
   try {
     let limited=false
     const read=async()=>{
@@ -112,18 +136,18 @@ async function check(p:Project){
     }
     const busy=()=>{
       const run=runs.get(p.id)
-      return limited||!projects.includes(p)||starting.has(p.id)||!!run?.running
+      return limited||p.id!==id||!projects.includes(p)||starting.has(p.id)||!!run?.running
     }
     const resume=(s:Awaited<ReturnType<typeof read>>)=>runs.set(p.id,runGoal(p.id,s,'自动接续',0,false,'queue'))
     await checkReviews(p,read,busy,save,resume)
     await checkDue(p,read,busy,save,resume)
     save()
   } catch (e) { console.error('评审跟进未完成', (e as Error).message) }
-  finally { checking.delete(p.id) }
+  finally { checking.delete(id) }
 }
 // 只检查已选评审和待复查时间。无事时不调用模型。
 function scan(){
-  for (const p of projects) if (p.reviews?.length || p.checkpoint && (!p.checkpoint.sent || p.checkpoint.marker)) void check(p)
+  for (const p of projects) if (p.reviews?.length || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p)
 }
 setInterval(scan,60000).unref()
 scan()
@@ -143,6 +167,14 @@ async function action(body: any) {
   const index = projects.findIndex(p=>p.id===id)
   if (index < 0) throw Error('未绑定这个会话')
   const project=projects[index]
+  if(body.action==='dismiss'){
+    const row=project.followups?.find(f=>f.turn===body.turn && f.topic===body.topic)
+    if(!row || row.marker) throw Error('事项有新进展，请刷新后再处理。')
+    project.followups=project.followups!.filter(f=>f!==row)
+    if (!row.at) project.dismissedTurn=row.turn
+    save()
+    return
+  }
   if(body.action==='cancelCheck'){delete project.checkpoint;save();return}
   if(body.action==='watch'){
     const ids=new Set<string>(body.reviews??[body.review])
@@ -188,11 +220,17 @@ async function action(body: any) {
   starting.add(id)
   try {
     const session = await snapshot(id)
-    if (project.checkpoint?.marker || project.reviews?.some(w=>w.marker)) throw Error('自动消息正在交接，请先核对原会话。')
+    if (checks(project).some(c=>c.marker) || project.reviews?.some(w=>w.marker)) throw Error('自动消息正在交接，请先核对原会话。')
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
     if((message || body.action==='start') && body.turn && session.turn!==body.turn) throw Error('原会话已有新进展，请核对后再发送。')
     if(handoff && (session.turn!==body.turn||!session.cwd))throw Error('原会话已变化或缺少工作目录，请重新核对。')
-    const run=runGoal(id,session,task.trim(),budget,resume,handoff?'handoff':message?'message':'goal',resume&&runs.get(id)?.info.reminded)
+    const onTurnEnd=(active:string)=>{
+      if (runs.get(active)!==run) return
+      snapshot(active).then(s=>{
+        if (runs.get(active)===run) collect(project,s)
+      }).catch(e=>console.error('本轮交代读取失败',e.message))
+    }
+    const run=runGoal(id,session,task.trim(),budget,resume,handoff?'handoff':message?'message':'goal',resume&&runs.get(id)?.info.reminded,onTurnEnd)
     // 单次反馈等到 Codex 接受消息再清空页面草稿。失败时保留先前的目标。
     if (message) await run.ready
     if(handoff){
@@ -207,9 +245,10 @@ async function action(body: any) {
     const active=project.id
     runs.set(active,run)
     run.finished.then(async()=>{
-      if (!['complete','replied','blocked'].includes(run.info.status)) return
       const last=await snapshot(active)
-      if (runs.get(active)!==run || last.turn!==run.info.turnId) return
+      if (runs.get(active)!==run || project.id!==active) return
+      collect(project,last)
+      if (!['complete','replied','blocked'].includes(run.info.status) || last.turn!==run.info.turnId) return
       project.checkpoint=checkpoint(last)
       save()
     }).catch(e=>console.error('复查安排读取失败',e.message))

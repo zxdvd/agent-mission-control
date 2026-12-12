@@ -1,3 +1,4 @@
+import type { Ref } from 'preact'
 import { useState } from 'preact/hooks'
 import type { ProjectView } from '../web.ts'
 import type { Run } from './client'
@@ -13,10 +14,11 @@ const actions = {
 
 export function Delegate({
   project: p,
+  input,
   run,
   draft,
   change
-}: Props & { draft: Draft; change: (draft: Draft) => void }) {
+}: Props & { input: Ref<HTMLTextAreaElement>; draft: Draft; change: (draft: Draft) => void }) {
   const [receipt, setReceipt] = useState('')
   const [sending, setSending] = useState(false)
   const { state: g, last, id } = p
@@ -49,7 +51,9 @@ export function Delegate({
     }
     setSending(true)
     const ok = await run(
-      action === 'steer' ? { id, action, turnId: target, task: draft.text } : { id, action, turn, task: draft.text }
+      action === 'steer'
+        ? { id, action, turnId: target, task: draft.text }
+        : { id, action, turn, task: draft.text }
     )
     if (ok) {
       change({ ...draft, text: '', target: '' })
@@ -105,6 +109,7 @@ export function Delegate({
             </div>
           )}
           <textarea
+            ref={input}
             id="task"
             value={draft.text}
             required

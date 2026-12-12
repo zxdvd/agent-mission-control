@@ -523,3 +523,24 @@ nav button:focus-visible {
   margin-top: 4px;
   overflow-wrap: anywhere;
 }
+
+.decision {
+  padding: 6px 14px;
+  margin: 10px 0;
+  border-left: 3px solid #d68a16;
+  border-radius: 0 8px 8px 0;
+  background: #fff9ed;
+  overflow-wrap: anywhere;
+}
+.decision .copy {
+  margin: 4px 0;
+}
+.scheduled > div {
+  border-top: 1px solid var(--edge);
+  margin-top: 10px;
+  padding-top: 10px;
+  overflow-wrap: anywhere;
+}
+#cards .meta {
+  overflow-wrap: anywhere;
+}
