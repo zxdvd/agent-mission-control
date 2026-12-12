@@ -42,12 +42,12 @@ async function latest() {
       if ([i, c, o].every(Number.isFinite) && c <= i)
         usage = `输入 ${i}（缓存 ${c}，未缓存 ${i - c}），输出 ${o}`
     }
-    if (type === 'event_msg' && p.type === 'task_complete') {
-      state = '已结束'
-      result = p.last_agent_message
+    if (type === 'event_msg' && (p.type === 'task_complete' || p.type === 'turn_aborted')) {
+      const aborted = p.type === 'turn_aborted'
+      state = aborted ? '已中断' : '本轮已结束'
+      result = aborted ? '' : p.last_agent_message
       if (p.duration_ms != null) duration = `${p.duration_ms / 1000} 秒`
     }
-    if (type === 'event_msg' && p.type === 'turn_aborted') state = '已中断'
   }
   const source = trigger && `触发 ${trigger}`
   const count = responses.size ? `记录到 ${responses.size} 个响应` : ''
