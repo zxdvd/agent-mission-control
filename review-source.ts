@@ -126,6 +126,7 @@ export const reviewLookup = '用 pmc artifact get <id> --json 和原评审核对
 export function reviewPrompt(threadId: string, port: number) {
   return `
 用户明确委托持续跟进评审时，自己登记本项目负责的开放 MR/CR 的新评论。仅提到链接不登记。
+下列本机查询和登记用于日后的接续。先交付本轮能独立完成的成果。按当前权限正常调用，遇到本机限制就记录仍待登记的原链接，继续做其余可行工作。不要为这项辅助操作请求额外权限。
 用 curl -fsS http://127.0.0.1:${port}/reviews 获取开放评审，按原链接 uri 核实 id，不能只凭标题。把示例换成这些 id，一次登记本次委托的评审。同项目已登记的会保留原安排。
 curl -fsS -o /dev/null --json '{"action":"watch","id":"${threadId}","reviews":["<台账 ID>"]}' http://127.0.0.1:${port}/api
 用户还要求跟进当前提交的 CI 失败或合入后有具体动作时，新登记项按需增加 JSON 字段 "followCI":true 或 "afterMerge":"用户交代的动作"，不同安排分开登记。已登记项不会被覆盖。
