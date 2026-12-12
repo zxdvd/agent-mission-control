@@ -5,8 +5,9 @@ import { skill, latest } from './pmc.ts'
 
 type Snapshot = Awaited<ReturnType<typeof latest>>
 type Approval = { id: string | number, text: string }
-export function runGoal(threadId: string, session: Snapshot, task: string, budget: number, resume = false, mode:'goal'|'message'|'queue'='goal') {
-  const message = mode !== 'goal'
+export function runGoal(threadId: string, session: Snapshot, task: string, budget: number, resume = false, mode:'goal'|'message'|'queue'|'handoff'='goal') {
+  const message = mode === 'message' || mode === 'queue'
+  const handoff = mode === 'handoff'
   const proc = spawn('codex', ['app-server'], { cwd: session.cwd, stdio: ['pipe','pipe','inherit'] })
   const finished = new Promise<void>(resolve=>proc.once('close',()=>resolve()))
   const info = { message, turnId: '', status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
@@ -71,11 +72,12 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     await rpc('initialize', {clientInfo:{name:'pmc_v4',version:'0.1'},capabilities:{experimentalApi:true}})
     send({method:'initialized',params:{}})
     const owner=skill()+'\n当前在 PMC 网页。只有本轮完成且确有未来业务窗口可核验时，可在最终回复单独一行写「【复查】带时区的 ISO 8601 时间 业务原因及核验动作」。只会唤起一次。没有明确时点就不写，不用它轮询或代替当前能做的事。'
-    const objective = task + '\n\n' + owner + '\n按本次委托验收，完成后更新原生目标。无需用户处理时明确说明。公司环境只拉取，禁止 push。'
+    const objective = task + '\n\n' + owner + '\n本次目标预算为 ' + budget + ' tokens，按未缓存输入与输出累计。先拿实证，限制大段工具输出。达到验收条件后更新原生目标。无需用户处理时明确说明。公司环境只拉取，禁止 push。'
     const {goal} = await rpc('thread/goal/get',{threadId})
     if (resume && (goal?.status !== 'paused' || goal.objective !== objective))
       throw Error('暂停的目标已改变，请到原会话核对。')
-    if (!resume && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
+    if (handoff && goal?.status!=='budgetLimited') throw Error('原目标状态已变化，请重新核对。')
+    if (!handoff && !resume && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
     // CLI 无本地 daemon 时，恢复原线程就能消费队列，不再发一次 turn/start。
     if (mode === 'queue') {
       submitted = true
@@ -86,10 +88,13 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       },15000).unref()
       return
     }
-    const r = await rpc('thread/resume',{threadId,excludeTurns:true})
-    if (r.thread.id !== threadId || r.thread.status.type !== 'idle' ||
+    const r = handoff
+      ? await rpc('thread/start',{cwd:session.cwd,modelProvider:session.provider||undefined,model:session.modelId||undefined})
+      : await rpc('thread/resume',{threadId,excludeTurns:true})
+    if ((handoff ? r.thread.id===threadId : r.thread.id!==threadId) || r.thread.status.type !== 'idle' ||
         (session.provider && session.provider !== r.modelProvider))
       throw Error('原会话未空闲或提供方不一致，未提交。')
+    threadId = r.thread.id
     submitted = true
     if (message) {
       info.status = 'active'
@@ -105,8 +110,10 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       if (terminal() && !turn) close()
     }
   }
-  begin().catch(close)
+  const ready=begin().then(()=>threadId)
+  ready.catch(close)
   return {
+    ready,
     info, finished, get running() { return !stopped }, get inTurn() { return !!turn && !stopped },
     async steer(text: string, expectedTurnId: string) {
       if (!text || !turn || expectedTurnId !== turn || info.status !== 'active')

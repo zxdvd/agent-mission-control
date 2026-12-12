@@ -88,3 +88,60 @@ input.on('line',s=>{
   const {readFileSync}=await import('node:fs')
   assert.equal(readFileSync(join(root,'calls'),'utf8'),'initialize\ninitialized\nthread/goal/get\n')
 })
+
+test('短交接只在新线程设一次目标，保留原会话和检索入口',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-handoff-'))
+  const id='019f8888-5555-7711-b333-888899991111'
+  const next='019f8888-5555-7711-b333-888899992222'
+  mkdirSync(join(root,'sessions'))
+  const log=join(root,'sessions','rollout-test-'+id+'.jsonl')
+  appendFileSync(log,[
+    {type:'session_meta',payload:{cwd:root,model_provider:'fixture'}},
+    {type:'event_msg',payload:{type:'task_started',turn_id:'a',turn_attribution:{turn_trigger:'goal'}}},
+    {type:'event_msg',payload:{type:'task_complete',turn_id:'a',last_agent_message:'过去的整段记录'}}
+  ].map(e=>JSON.stringify(e)).join('\n')+'\n')
+  appendFileSync(join(root,'projects.json'),JSON.stringify([{id,name:'例子'}]))
+  appendFileSync(join(root,'codex'),`#!/usr/bin/env node
+const fs=require('node:fs')
+const next='${next}'
+require('node:readline').createInterface({input:process.stdin}).on('line',s=>{
+  const {method,id,params}=JSON.parse(s)
+  if(method==='initialized')return
+  const reply=result=>console.log(JSON.stringify({id,result}))
+  if(method==='initialize')return reply({})
+  if(method==='thread/goal/get')return reply({goal:{threadId:params.threadId,status:'budgetLimited'}})
+  if(method==='thread/start'){
+    if(params.cwd!==process.env.PMC_DIR||params.modelProvider!=='fixture')process.exit(1)
+    return reply({thread:{id:next,status:{type:'idle'}},modelProvider:'fixture'})
+  }
+  if(method==='thread/goal/set'){
+    fs.appendFileSync('target',JSON.stringify(params))
+    fs.writeFileSync('sessions/rollout-test-'+next+'.jsonl','')
+    return reply({goal:{status:'complete',tokensUsed:0}})
+  }
+  process.exit(1)
+})`,{mode:0o700})
+  const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
+    env:{CODEX_HOME:root,PMC_DIR:root,PORT:'0',PATH:root+':'+process.env.PATH}
+  })
+  t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
+  const [line]=await once(server.stdout,'data')
+  const url=line.toString().trim().split(' ').at(-1)
+  const send=(turn:string)=>fetch(url+'/api',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id,action:'handoff',turn,task:'复用旧样本',budget:5000})})
+  assert.equal((await send('changed')).status,400)
+  const response=await send('a')
+  assert.equal(response.status,200)
+  const [p]=await response.json() as {id:string,past:string[]}[]
+  assert.equal(p.id,next)
+  assert.deepEqual(p.past,[id])
+  assert.equal((await send('a')).status,400)
+  const {readFileSync}=await import('node:fs')
+  const target=JSON.parse(readFileSync(join(root,'target'),'utf8'))
+  assert.equal(target.threadId,next)
+  assert.equal(target.tokenBudget,5000)
+  assert.match(target.objective,/复用旧样本/)
+  assert.doesNotMatch(target.objective,/过去的整段记录/)
+  const history=await (await fetch(url+'/history?id='+next)).json() as {hits:{source:string}[]}
+  assert.equal(history.hits[0].source,id)
+})

@@ -42,7 +42,7 @@ const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||sta
 
 async function list() {
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,checkpoint:p.checkpoint,reviews:p.reviews?.map(({id,title,uri,status,checked,afterMerge})=>({id,title,uri,status,checked,afterMerge}))})
+    const project = ()=>({id:p.id,name:p.name,past:p.past,checkpoint:p.checkpoint,reviews:p.reviews?.map(({id,title,uri,status,checked,afterMerge})=>({id,title,uri,status,checked,afterMerge}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
@@ -64,12 +64,14 @@ async function search(params: URLSearchParams) {
   const hits = [], missing = []
   for (const p of projects) {
     if (params.get('id') && params.get('id') !== p.id) continue
-    try {
-      const {history} = await snapshot(p.id)
-      for (const item of history) {
-        if (item.text.toLowerCase().includes(query)) hits.push({...item,...p})
-      }
-    } catch { missing.push(p.name) }
+    for (const source of [...p.past||[],p.id]) {
+      try {
+        const {history} = await snapshot(source)
+        for (const item of history) {
+          if (item.text.toLowerCase().includes(query)) hits.push({...item,name:p.name,id:p.id,source})
+        }
+      } catch { missing.push(p.name) }
+    }
   }
   hits.reverse().sort((a,b)=>b.time.localeCompare(a.time))
   return {total:hits.length, hits:hits.slice(offset,offset+25), missing}
@@ -167,29 +169,42 @@ async function action(body: any) {
   if (body.action === 'steer') throw Error('原回合已结束，请核对进展后再发送。')
   if (body.action === 'remove') {
     projects.splice(index,1)
+    for(const source of project.past||[])cache.delete(source)
     cache.delete(id)
     goals.delete(id)
     runs.delete(id)
     save()
     return
   }
+  const handoff=body.action==='handoff'
+  if(handoff && (body.task?.length>2000||!body.turn))throw Error('请把交接控制在 2000 字符内并核对原回合。')
   const message = body.action === 'message'
   const resume = body.action === 'resume' && run?.info.status === 'paused'
   const {task,budget} = resume ? run.info : body
-  if (!task?.trim() || (!message && ((!resume && body.action !== 'start') || !Number.isSafeInteger(budget) || budget < 1)))
+  if (!task?.trim() || (!message && ((!resume && !handoff && body.action !== 'start') || !Number.isSafeInteger(budget) || budget < 1)))
     throw Error('请填写目标和正整数预算')
   starting.add(id)
   try {
     const session = await snapshot(id)
     if (project.checkpoint?.marker || project.reviews?.some(w=>w.marker)) throw Error('自动消息正在交接，请先核对原会话。')
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
-    const run=runGoal(id,session,task.trim(),message ? 0 : budget,resume,message?'message':'goal')
+    if(handoff && (session.turn!==body.turn||!session.cwd))throw Error('原会话已变化或缺少工作目录，请重新核对。')
+    const run=runGoal(id,session,task.trim(),message ? 0 : budget,resume,handoff?'handoff':message?'message':'goal')
+    if(handoff){
+      const next=await run.ready
+      project.past=[...project.past||[],id]
+      project.id=next
+      delete project.checkpoint
+      runs.delete(id)
+      save()
+    }
     goals.delete(id)
-    runs.set(id,run)
+    const active=project.id
+    runs.set(active,run)
     run.finished.then(async()=>{
       if (!['complete','replied'].includes(run.info.status)) return
-      const last=await snapshot(id)
-      if (runs.get(id)!==run || last.turn!==run.info.turnId) return
+      const last=await snapshot(active)
+      if (runs.get(active)!==run || last.turn!==run.info.turnId) return
       project.checkpoint=checkpoint(last)
       save()
     }).catch(e=>console.error('复查安排读取失败',e.message))

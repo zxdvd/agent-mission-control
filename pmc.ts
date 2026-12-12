@@ -129,6 +129,7 @@ export function nativeSession(id:string) {
     }while(cursor)
     const last=view.snapshot()
     if(!last.turn)throw Error('本机 Codex 仅返回会话信息，未读到回合。')
+    last.modelId=thread.model||''
     last.checkGoal=true
     last.summary='Codex 原生历史 · '+last.summary
     last.busy=last.busy||thread.status?.type==='active'
@@ -140,7 +141,7 @@ function sessionView() {
   const history: {kind:string, text:string, time:string, turn:string, trigger:string}[] = []
   let request = '', objective = '', updated = '', previousTime = ''
   let cwd = '', provider = '', time = ''
-  let turn = '', model = '', state = '', result = '', usage = '', duration = ''
+  let turn = '', modelId = '', model = '', state = '', result = '', usage = '', duration = ''
   let trigger = '', progress = '', progressTime = '', previous = '', final = ''
   const responses = new Set<string>()
   let recent:{turn:string,input:number,cached:number|null,peak:number}|undefined
@@ -193,6 +194,7 @@ function sessionView() {
       if (text && progress !== text) { progress = text; progressTime = timestamp }
     }
     if (type === 'turn_context') {
+      modelId = p.model || ''
       model = [p.model, p.effort].filter(Boolean).join(' ')
       cwd = p.cwd || cwd
     }
@@ -225,7 +227,7 @@ function sessionView() {
     const count = responses.size ? `记录到 ${responses.size} 个响应` : ''
     const summary = [model, source, state, duration, count, usage || '本轮用量未知']
     const busy = state === '未完成'
-    return { turn, result, request, history, time, updated, cwd, provider, busy, state, model, recent, checkGoal:!!objective||trigger==='goal',
+    return { turn, result, request, history, time, updated, cwd, provider, busy, state, model, modelId, recent, checkGoal:!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }

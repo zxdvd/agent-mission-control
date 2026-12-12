@@ -13,7 +13,7 @@ type Artifact = Review & {
 type Delivery = {status:string,marker?:string}
 export type Watch = Review & Delivery & { seen:string[], afterMerge?:string, checked?:string }
 type Checkpoint = Delivery & {at:number, reason:string, turn:string, sent?:boolean}
-export type Project = {id:string, name:string, reviews?:Watch[], checkpoint?:Checkpoint}
+export type Project = {id:string, name:string, past?:string[], reviews?:Watch[], checkpoint?:Checkpoint}
 
 async function pmc(...args:string[]) {
   const {stdout}=await exec('pmc',[...args,'--json'],{timeout:15000,maxBuffer:16*1024*1024})
