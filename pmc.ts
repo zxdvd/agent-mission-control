@@ -63,11 +63,12 @@ export function readSession(file: string) {
 }
 
 // 桌面端、归档或分页存储可能没有标准路径。只读原生记录，不 resume 或另建项目。
-export async function nativeSession(id:string) {
+async function readNative<T>(read:(rpc:(method:string,params:object)=>Promise<any>)=>Promise<T>) {
   const proc=spawn('codex',['app-server'],{stdio:['pipe','pipe','ignore']})
-  const output=createInterface({input:proc.stdout})[Symbol.asyncIterator]()
+  const lines=createInterface({input:proc.stdout})
+  const output=lines[Symbol.asyncIterator]()
   const timeout=setTimeout(()=>proc.kill(),30000)
-  proc.on('error',()=>proc.stdout.destroy())
+  proc.on('error',()=>lines.close())
   proc.stdin.on('error',()=>{})
   let seq=0
   const send=(v:object)=>proc.stdin.write(JSON.stringify(v)+'\n')
@@ -88,6 +89,20 @@ export async function nativeSession(id:string) {
   try {
     await rpc('initialize',{clientInfo:{name:'pmc_v4',version:'0.1'},capabilities:{experimentalApi:true}})
     send({method:'initialized',params:{}})
+    return await read(rpc)
+  } finally {clearTimeout(timeout);proc.stdin.end();proc.kill()}
+}
+
+export function nativeGoal(id:string) {
+  return readNative(async rpc=>{
+    const {goal}=await rpc('thread/goal/get',{threadId:id})
+    if (!goal || goal.threadId!==id) return
+    return {status:goal.status as string, used:goal.tokensUsed as number, budget:goal.tokenBudget as number|null}
+  })
+}
+
+export function nativeSession(id:string) {
+  return readNative(async rpc=>{
     const {thread}=await rpc('thread/read',{threadId:id,includeTurns:false})
     if(thread.id!==id)throw Error('原会话标识不一致。')
     const view=sessionView()
@@ -114,10 +129,11 @@ export async function nativeSession(id:string) {
     }while(cursor)
     const last=view.snapshot()
     if(!last.turn)throw Error('本机 Codex 仅返回会话信息，未读到回合。')
+    last.checkGoal=true
     last.summary='Codex 原生历史 · '+last.summary
     last.busy=last.busy||thread.status?.type==='active'
     return last
-  } finally {clearTimeout(timeout);proc.stdin.end();proc.kill()}
+  })
 }
 
 function sessionView() {
@@ -127,6 +143,7 @@ function sessionView() {
   let turn = '', model = '', state = '', result = '', usage = '', duration = ''
   let trigger = '', progress = '', progressTime = '', previous = '', final = ''
   const responses = new Set<string>()
+  let recent:{turn:string,input:number,cached:number|null,peak:number}|undefined
   function consume(line: string) {
     const { type, payload: p, timestamp = '' } = JSON.parse(line)
     const log = (kind: string, text: string) => {
@@ -181,6 +198,14 @@ function sessionView() {
     }
     if (type === 'token_usage_record' || type === 'event_msg' && p.type === 'item_completed') updated = timestamp
     if (type === 'token_usage_record' && p.response_id) responses.add(p.response_id)
+    // 单次输入和整轮累计分开读。下一次请求未必还能命中缓存。
+    const sample = type==='token_usage_record' ? p.usage :
+      type==='event_msg' && p.type==='token_count' ? p.info?.last_token_usage : undefined
+    if (Number.isSafeInteger(sample?.input_tokens) && sample.input_tokens>0) {
+      const {input_tokens:input,cached_input_tokens:cached}=sample
+      const peak=Math.max(input,recent?.turn===turn?recent.peak:0)
+      recent={turn,input,cached:Number.isSafeInteger(cached)&&cached>=0&&cached<=input?cached:null,peak}
+    }
     if (type === 'token_usage_record' && p.turn_token_usage) {
       const { input_tokens: i, cached_input_tokens: c, output_tokens: o } = p.turn_token_usage
       if ([i, c, o].every(Number.isFinite) && c <= i)
@@ -200,7 +225,7 @@ function sessionView() {
     const count = responses.size ? `记录到 ${responses.size} 个响应` : ''
     const summary = [model, source, state, duration, count, usage || '本轮用量未知']
     const busy = state === '未完成'
-    return { turn, result, request, history, time, updated, cwd, provider, busy, state, model,
+    return { turn, result, request, history, time, updated, cwd, provider, busy, state, model, recent, checkGoal:!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }

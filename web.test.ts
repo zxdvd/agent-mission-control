@@ -52,3 +52,39 @@ test('粘贴链接只读绑定，已有目标运行中不插话，原会话交�
   assert.deepEqual(await (await post({action:'remove'})).json(),[])
   assert.equal((await search('')).total,0)
 })
+
+test('服务重启后只读原生预算，单请求峰值与整轮计数分开',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-cost-'))
+  const id='019f8888-5555-7711-b333-888899991111'
+  mkdirSync(join(root,'sessions'))
+  const log=join(root,'sessions','rollout-test-'+id+'.jsonl')
+  const add=(type:string,data:object)=>appendFileSync(log,JSON.stringify({type,payload:{turn_id:'one',...data}})+'\n')
+  add('event_msg',{type:'task_started',turn_attribution:{turn_trigger:'goal'}})
+  add('token_usage_record',{usage:{input_tokens:370000,cached_input_tokens:0}})
+  add('event_msg',{type:'token_count',info:{last_token_usage:{input_tokens:360000,cached_input_tokens:350000}}})
+  add('token_usage_record',{turn_token_usage:{input_tokens:730000,cached_input_tokens:350000,output_tokens:400}})
+  add('event_msg',{type:'task_complete',last_agent_message:'本轮结束'})
+  appendFileSync(join(root,'projects.json'),JSON.stringify([{id,name:'示例'}]))
+  appendFileSync(join(root,'codex'),`#!/usr/bin/env node
+const input=require('node:readline').createInterface({input:process.stdin})
+input.on('line',s=>{
+  const {method,id,params}=JSON.parse(s)
+  require('node:fs').appendFileSync(process.env.PMC_DIR+'/calls',method+'\\n')
+  if(method==='initialized')return
+  const result=method==='initialize'?{}:{goal:{threadId:params.threadId,status:'budgetLimited',tokenBudget:80000,tokensUsed:380400}}
+  console.log(JSON.stringify({id,result}))
+})`,{mode:0o700})
+  const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
+    env:{CODEX_HOME:root,PMC_DIR:root,PORT:'0',PATH:root+':'+process.env.PATH}
+  })
+  t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
+  const [line]=await once(server.stdout,'data')
+  const url=line.toString().trim().split(' ').at(-1)+'/api'
+  for(let i=0;i<2;i++){
+    const [p]=await (await fetch(url)).json() as (Projects[number]&{goal:object})[]
+    assert.deepEqual(p.goal,{status:'budgetLimited',budget:80000,used:380400})
+    assert.deepEqual(p.last.recent,{turn:'one',input:360000,cached:350000,peak:370000})
+  }
+  const {readFileSync}=await import('node:fs')
+  assert.equal(readFileSync(join(root,'calls'),'utf8'),'initialize\ninitialized\nthread/goal/get\n')
+})

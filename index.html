@@ -43,6 +43,8 @@ form{box-shadow:0 3px 12px #143b2607}
 select{border:1px solid var(--edge);background:white;color:inherit;font:inherit;border-radius:8px;padding:9px;max-width:180px}
 #query{flex:1;min-width:115px}.tabs{justify-content:flex-start;gap:6px}
 .tabs button[aria-pressed=true]{background:#e4f1e9;color:var(--green)}
+#cost{margin:14px 0 4px;padding:12px 16px;border-radius:10px;background:#edf5f1}
+#cost.alert{background:#fff2d8;color:#754715}
 #receipt{color:var(--green)}#owner{color:#875622}
 #watches>div{padding:10px 0;border-top:1px solid var(--edge)}
 #watches a,#options a{padding:0;white-space:normal;overflow-wrap:anywhere}
@@ -87,6 +89,7 @@ footer{margin-top:19px;flex-wrap:wrap}
 <div id="status" role="status"></div>
 <div id="ask" hidden><h2>Codex 需要确认</h2><p id="question"></p><footer><button id="deny">拒绝</button><button class="primary" id="allow">允许这一次</button></footer></div>
 <p id="owner" class="meta"></p>
+<div class="meta" id="cost" role="status" hidden></div>
 <article>
 <div id="assignment"><h2>这次交代</h2><p class="copy" id="request"></p></div>
 <div id="update"><div class="row"><h2>最新进展</h2><small id="progressTime"></small></div><p class="copy" id="progress"></p></div>
@@ -98,7 +101,7 @@ footer{margin-top:19px;flex-wrap:wrap}
 <div class="row tabs" id="modes"><button type="button" id="long">持续推进</button><button type="button" id="once">单次反馈</button></div>
 <textarea id="task" required aria-label="给原会话的消息"></textarea>
 <div class="row"><label class="meta" id="limit">目标预算 <input type="number" id="budget" value="45000" min="1" required> tokens</label><button class="primary" id="start"></button></div>
-<small id="help"></small></div><small id="receipt" role="status"></small>
+<small id="risk" class="attention" hidden>单次输入可能超过预算。请先看上方的上下文用量。</small> <small id="help"></small></div><small id="receipt" role="status"></small>
 </form>
 <article hidden id="scheduled"><div class="row"><h2>到期复查</h2><button id="cancelCheck">取消复查</button></div>
 <p class="copy" id="reason"></p><small id="due"></small></article>
@@ -139,15 +142,33 @@ function copy(el,value=''){
   }
 }
 const statusNames={connecting:'正在连接',active:'目标推进中',paused:'已暂停',complete:'目标已完成',blocked:'遇到阻塞',usageLimited:'用量受限',budgetLimited:'预算已到',error:'未能推进',replied:'本轮已结束'}
-function label({last:l,state:g,error}){
+const limited=p=>['budgetLimited','usageLimited'].includes(p.goal?.status||p.state?.status)
+const number=n=>n==null?'未知':n.toLocaleString('zh-CN')
+function cost(p){
+  const r=p.last?.recent, goal=p.goal||p.state
+  const stopped=limited(p)&&!p.state?.running
+  const budget=stopped?goal.budget:Number($('budget').value)
+  const atRisk=!!r&&budget>0&&r.peak>=budget&&mode==='start'&&!p.state?.running&&!p.last.busy
+  const parts=[]
+  if(stopped)parts.push('原生目标已停止，未自动重启。')
+  if(r)parts.push('最近一次请求输入 '+number(r.input)+'，其中缓存 '+number(r.cached)+'。该轮单次输入峰值 '+number(r.peak)+'。')
+  if(atRisk)parts.push('若缓存失效，单次输入就可能耗尽 '+number(budget)+' 的目标预算。建议先提炼旧结论和证据位置，用短交接接续。')
+  else if(stopped)parts.push('请到原会话核对目标，避免重复提交。')
+  show('risk',atRisk&&!stopped)
+  text('cost',parts.join(' '));show('cost',parts.length)
+  $('cost').classList.toggle('alert',atRisk||stopped)
+}
+function label(p){
+  const {last:l,state:g,error}=p
   if(error)return '记录不可用'
   if(g?.approvals.length)return '需要确认'
   if(g?.running)return g.status==='active'?(g.message?'处理反馈中':'目标推进中'):g.inTurn?'正在收尾':'正在连接'
   if(l.busy)return '原会话未见结束记录'
+  if(limited(p))return statusNames[p.goal?.status||g.status]
   if(g?.status==='error')return '未能推进'
   return l.result?.match(/^【(需要你|等待外部|无需你)】/)?.[1] || (l.result?'待查看':statusNames[g?.status]||l.state||'状态未知')
 }
-const attention=p=>['需要你','需要确认'].includes(label(p))
+const attention=p=>['需要你','需要确认','预算已到','用量受限'].includes(label(p))
 let all=[],current='',version=0,waiting=false,mode='start',previousData=''
 const drafts=new Map()
 let editTurn=''
@@ -177,7 +198,7 @@ function overview(){
     const body=make('p','','copy')
     copy(body,a?.text||p.error||g?.error||l.progress||(!g?.running&&l.result?.replace(/^【(需要你|等待外部|无需你)】\s*/,''))||l.request||g?.task||'尚无可显示的进展')
     const foot=make('div','','row')
-    const note=external?'仅观察，执行与等待状态未知':g?.running?'PMC 托管':statusNames[g?.status]||l.state
+    const note=limited(p)?'已停止 · 目标计数 '+number((p.goal||g).used)+' / '+number((p.goal||g).budget):external?'仅观察，执行与等待状态未知':g?.running?'PMC 托管':statusNames[g?.status]||l.state
     foot.append(make('small',[note,l.progress?'进展 '+when(l.progressTime):l.time?'记录 '+when(l.time):''].filter(Boolean).join(' · ')),native(p))
     card.append(line,body)
     if(p.checkpoint)card.append(make('p',p.checkpoint.status+' · '+when(p.checkpoint.at),'meta'))
@@ -239,7 +260,11 @@ function render(){
   text('reason',p.checkpoint?.reason);text('due',p.checkpoint?when(p.checkpoint.at)+' · '+p.checkpoint.status:'')
   reviewRows(p)
   text('title',p.name);$('thread').href=native(p).href
-  text('status',label(p)+(g?' · '+(statusNames[g.status]!==label(p)?statusNames[g.status]+' · ':'')+g.rounds+' 轮'+(g.message?'':' · 目标计数 '+g.used+' / '+g.budget):''))
+  const goal=p.goal||g
+  const nativeStatus=p.goal?.status==='active'?'已有原生目标':statusNames[goal?.status]
+  const countText=goal&&!g?.message?'目标计数 '+number(goal.used)+' / '+(goal.budget==null?'未设置':number(goal.budget)):''
+  text('status',[label(p),nativeStatus!==label(p)&&nativeStatus,g&&g.rounds+' 轮',countText].filter(Boolean).join(' · '))
+  cost(p);$('budget').oninput=()=>cost(p)
   text('owner',external?'仅观察日志，无法确认正在执行、等待谁或是否需要你。请到原会话核对。':label(p)==='待查看'?'原回复未标明是否需要你，请查看结果。':'')
   show('ask',a);text('question',a?.text)
   for(const id of ['allow','deny']) $(id).onclick=()=>sync({action:'approve',request:a.id,accept:id==='allow'})
@@ -250,7 +275,7 @@ function render(){
   text('stamp',when(l.result?l.time:l.previousTime))
   copy($('output'),p.error||l.result||l.previous||'尚无已完成的回复。')
   text('summary',l.summary)
-  show('delegate',!external&&!p.error)
+  show('delegate',!external&&!p.error&&(!limited(p)||g?.running))
   text('goal',g?.error||((g?.running||g?.status==='paused')&&g.task!==request?g.task:''))
   text('label',steer?'补充方向':busy?'当前委托':g?.status==='paused'?'已暂停':'交给原会话')
   show('resume',!busy&&g?.status==='paused');show('fields',steer||(!busy&&g?.status!=='paused'))

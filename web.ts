@@ -2,7 +2,7 @@ import { checkpoint, checkDue, checkReviews, choices, receipt, watch, type Proje
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { nativeSession, readSession, sessionFile, threadId } from './pmc.ts'
+import { nativeGoal, nativeSession, readSession, sessionFile, threadId } from './pmc.ts'
 import { brief } from './brief.ts'
 import { runGoal } from './goal.ts'
 
@@ -27,6 +27,19 @@ async function snapshot(id: string) {
   } catch (e) { cache.delete(id); throw e }
 }
 
+// 原生目标独立于 Web 进程。只读计数，不恢复线程，也不让每次页面刷新都启动 CLI。
+const goals=new Map<string,{turn:string,expires:number,read:ReturnType<typeof nativeGoal>}>()
+async function observedGoal(id:string,s:Awaited<ReturnType<typeof snapshot>>) {
+  if (!s.checkGoal) return
+  let entry=goals.get(id)
+  if (!entry || entry.turn!==s.turn || Date.now()>=entry.expires) {
+    entry={turn:s.turn,expires:Date.now()+60000,read:nativeGoal(id).catch(()=>undefined)}
+    goals.set(id,entry)
+  }
+  return entry.read
+}
+const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||status==='usageLimited'
+
 async function list() {
   return Promise.all(projects.map(async p => {
     const project = ()=>({id:p.id,name:p.name,checkpoint:p.checkpoint,reviews:p.reviews?.map(({id,title,uri,status,checked,afterMerge})=>({id,title,uri,status,checked,afterMerge}))})
@@ -38,8 +51,10 @@ async function list() {
       for(const w of p.reviews||[]) if(w.marker)receipt(w,session)
       const {history, ...last} = session
       const stale = !state?.running && state?.turnId && state.turnId !== last.turn
-      return {...project(), error:undefined, state:stale ? undefined : state, last}
-    } catch (e) { return {...project(), state, last:undefined, error:(e as Error).message} }
+      const local=stale?undefined:state
+      const goal=local?.running?undefined:await observedGoal(p.id,session)
+      return {...project(), error:undefined, state:local, goal, last}
+    } catch (e) { return {...project(), state, goal:undefined, last:undefined, error:(e as Error).message} }
   }))
 }
 
@@ -65,9 +80,9 @@ async function plan(direction: string) {
   if (sorting) throw Error('正在排序，请稍候。')
   sorting = true
   try {
-    const rows = (await list()).map(({name,last,state,error})=>({
+    const rows = (await list()).map(({name,last,state,error,goal})=>({
       name, error, approval:!!state?.approvals.length,
-      status:state?.status ?? (last?.busy?'仅有日志，没有结束记录，当前状态未知':last?.state),
+      status:state?.status ?? goal?.status ?? (last?.busy?'仅有日志，没有结束记录，当前状态未知':last?.state),
       time:last?.progress ? last.progressTime : last?.time,
       request:last?.request.slice(0,400), progress:last?.progress.slice(0,500),
       result:last?.result?.slice(0,1400)
@@ -83,10 +98,17 @@ async function check(p:Project){
   if (checking.has(p.id)) return
   checking.add(p.id)
   try {
-    const read=()=>snapshot(p.id)
+    let limited=false
+    const read=async()=>{
+      const s=await snapshot(p.id)
+      const goal=await observedGoal(p.id,s)
+      const local=runs.get(p.id)?.info
+      limited=stopped(goal?.status ?? (local?.turnId===s.turn?local.status:undefined))
+      return s
+    }
     const busy=()=>{
       const run=runs.get(p.id)
-      return !projects.includes(p)||starting.has(p.id)||!!run?.running||run?.info.status==='paused'
+      return limited||!projects.includes(p)||starting.has(p.id)||!!run?.running
     }
     const resume=(s:Awaited<ReturnType<typeof read>>)=>runs.set(p.id,runGoal(p.id,s,'自动接续',0,false,'queue'))
     await checkReviews(p,read,busy,save,resume)
@@ -146,6 +168,7 @@ async function action(body: any) {
   if (body.action === 'remove') {
     projects.splice(index,1)
     cache.delete(id)
+    goals.delete(id)
     runs.delete(id)
     save()
     return
@@ -161,6 +184,7 @@ async function action(body: any) {
     if (project.checkpoint?.marker || project.reviews?.some(w=>w.marker)) throw Error('自动消息正在交接，请先核对原会话。')
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
     const run=runGoal(id,session,task.trim(),message ? 0 : budget,resume,message?'message':'goal')
+    goals.delete(id)
     runs.set(id,run)
     run.finished.then(async()=>{
       if (!['complete','replied'].includes(run.info.status)) return
