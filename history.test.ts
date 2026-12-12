@@ -173,3 +173,26 @@ test('目标启动与续接按激活边界区分，五轮窗口滑动后仍能�
   await next('queue')
   assert.equal((await next()).goalStart,undefined)
 })
+
+test('长委托优先保留原生目标全文，模型的截断副本不产生第二个目标',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pmc-long-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file=join(dir,'log')
+  const task='交代事项'.repeat(450)+'保留最后的验收条件'
+  const objective=task+'\n\n---\nname: pmc-owner\n负责人说明'
+  const start=(turn_id:string)=>({type:'event_msg',payload:{
+    type:'task_started',turn_id,turn_attribution:{turn_trigger:'goal'}
+  }})
+  writeFileSync(file,[
+    {type:'event_msg',payload:{type:'thread_goal_updated',goal:{status:'active',objective}}},
+    start('one'),
+    {type:'response_item',payload:{type:'function_call_output',name:'goal_objective',
+      output:task.slice(0,500)+'…1394 tokens truncated…负责人说明'}},
+    {type:'event_msg',payload:{type:'task_complete',turn_id:'one'}},
+    start('two')
+  ].map(r=>JSON.stringify(r)).join('\n')+'\n')
+  const s=await readSession(file)()
+  assert.equal(s.request,task)
+  assert.deepEqual(s.history.map(h=>h.text),[task])
+  assert.equal(s.recent[0].goalStart,'continuation')
+})

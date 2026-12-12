@@ -190,6 +190,8 @@ function sessionView() {
       if (type === 'event_msg')
         nextGoal = p.goal?.status === 'active' && typeof raw === 'string' && raw.trim() ? 'activation' : undefined
       if (typeof raw === 'string') {
+        // 原生激活事件保存全文，模型上下文里的节选不能反过来覆盖原委托。
+        if (type === 'response_item' && objective && /…[\d,]+ tokens? truncated…/.test(raw)) return
         const task = raw.split('\n\n---\nname: pmc-owner')[0].trim()
         if (task !== objective) {
           if (type === 'response_item') {
