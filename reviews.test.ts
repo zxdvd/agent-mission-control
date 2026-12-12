@@ -94,3 +94,54 @@ test('只接受明确的未来时间和原因，有新回合时撤下旧复查',
   await check()
   assert.equal(p.checkpoint,undefined)
 })
+
+test('只跟进已选评审的当前提交失败，等候中恢复则跳过，同一提交不重复',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-ci-'))
+  const path=process.env.PATH
+  t.after(()=>{ process.env.PATH=path;rmSync(root,{recursive:true,force:true}) })
+  process.env.PATH=root+':'+path
+  const calls=join(root,'calls')
+  writeFileSync(calls,'')
+  writeFileSync(join(root,'pmc'),'#!/bin/sh\ncat "'+root+'/$3"\n',{mode:0o700})
+  writeFileSync(join(root,'codex'),'#!/bin/sh\necho "$@" >> "'+calls+'"\n',{mode:0o700})
+  const data=(id:string,revision:string,status:string,head=revision,build=1)=>writeFileSync(join(root,id),
+    JSON.stringify({id,kind:id==='cr'?'gerrit_change':'gitlab_mr',title:id,uri:'https://example.org/'+id,
+      delivery:{freshness:'fresh',merge:'open'},snapshot:{revision,feedback:[],ci:id==='cr'?
+        {revision:head,status,label:'Verified'}:{revision:head,status,id:build,url:'https://example.org/jobs/'+build}}}))
+  data('mr','a','failed');data('cr','a','passed');data('old','a','passed')
+  const project:Project={id:'thread',name:'例子',reviews:[
+    await watch('mr',undefined,true),await watch('cr',undefined,true),await watch('old')
+  ]}
+  const log=join(root,'log')
+  writeFileSync(log,'')
+  const s=await readSession(log)()
+  s.state='本轮已结束'
+  const check=()=>checkReviews(project,async()=>s,()=>false,()=>{})
+  const sent=()=>readFileSync(calls,'utf8')
+  data('old','a','failed')
+  await check()
+  data('mr','b','failed','a');data('cr','b','unknown')
+  await check()
+  data('mr','b','canceled')
+  await check()
+  s.busy=true
+  data('mr','b','failed')
+  await check()
+  data('mr','b','success')
+  s.busy=false
+  await check()
+  assert.equal(sent(),'')
+  data('mr','c','failed');data('cr','c','failed')
+  await check()
+  const first=sent()
+  assert.match(first,/mr CI 失败、cr CI 失败/)
+  assert.match(first,/jobs\/1/)
+  assert.equal(first.split('queue --thread').length,2)
+  for(const w of project.reviews!)delete w.marker
+  data('mr','c','failed','c',2)
+  await check()
+  assert.equal(sent(),first)
+  data('mr','d','failed','d',3)
+  await check()
+  assert.match(sent().slice(first.length),/jobs\/3/)
+})

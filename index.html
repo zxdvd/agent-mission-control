@@ -110,7 +110,7 @@ footer{margin-top:19px;flex-wrap:wrap}
 <article hidden id="scheduled"><div class="row"><h2>到期复查</h2><button id="cancelCheck">取消复查</button></div>
 <p class="copy" id="reason"></p><small id="due"></small></article>
 <article><div class="row"><h2>评审跟进</h2><button id="choose">＋ 选择 MR / CR</button></div>
-<p class="meta" id="reviewNote">新评论出现时，等原会话结束后自动唤起。已有评论只作基线。</p>
+<p class="meta" id="reviewNote">跟进新评论和选定的 CI 失败。已有记录不触发，原会话空闲后再接续。</p>
 <div id="watches"></div><button id="check" hidden>立即检查</button></article>
 <footer><small>仅本机 · 关闭页面后，本地服务继续运行</small><button id="remove">移除连接</button></footer>
 </div>
@@ -123,11 +123,12 @@ footer{margin-top:19px;flex-wrap:wrap}
 <form id="lookup" class="row"><input id="query" type="search" placeholder="搜索委托、决定或产物" aria-label="关键词"><select id="scope" aria-label="所在项目"></select><button class="primary">搜索</button></form>
 <small id="total"></small><div id="hits"></div>
 <footer><button id="prev">上一页</button><button id="next">下一页</button></footer></dialog>
-<dialog id="reviews"><div class="row"><h2>把新评论交给原会话</h2><button id="dismiss">关闭</button></div>
+<dialog id="reviews"><div class="row"><h2>把评审动态交给原会话</h2><button id="dismiss">关闭</button></div>
 <small>从 V3 的「我发起的开放评审」中选择。勾选后自动跟进新评论，唤起 Codex 会使用模型额度。</small>
 <div id="options"></div>
+<label style="display:block;margin:12px 0"><input type="checkbox" style="width:auto" id="followCI" checked> 跟进当前提交的 CI 失败，每个提交一次</label>
 <label for="afterMerge">合入后交给原会话做什么？</label>
-<input id="afterMerge" maxlength="240" placeholder="例如核对迁移结果，留空只跟进评论"><p id="reviewError" role="alert"></p>
+<input id="afterMerge" maxlength="240" placeholder="例如核对迁移结果，留空不跟进合入"><p id="reviewError" role="alert"></p>
 <footer><small>每分钟读取本机台账</small><button id="watch" class="primary">开始跟进</button></footer></dialog>
 <script>
 const $=id=>document.getElementById(id)
@@ -203,6 +204,7 @@ function reviewRows(p){
     const row=make('div','','row'),left=make('div'),a=make('a',w.title||w.uri)
     a.href=w.uri;a.target='_blank';a.rel='noreferrer'
     const b=make('button','停止跟进');b.onclick=()=>sync({action:'unwatch',review:w.id})
+    if(w.followCI)left.append(make('small','跟进评论和 CI 失败'))
     if(w.afterMerge)left.append(make('small','合入后 · '+w.afterMerge))
     left.append(a,make('small',w.status+' · '+when(w.checked)))
     row.append(left,b);return row
@@ -227,7 +229,7 @@ $('choose').onclick=async()=>{
 $('watch').onclick=()=>{
   const ids=Array.from($('options').querySelectorAll(':checked'),v=>v.value)
   if(!ids.length)return text('reviewError','请勾选要跟进的评审。')
-  sync({action:'watch',reviews:ids,afterMerge:$('afterMerge').value})
+  sync({action:'watch',reviews:ids,followCI:$('followCI').checked,afterMerge:$('afterMerge').value})
 }
 $('dismiss').onclick=()=>$('reviews').close()
 $('cancelCheck').onclick=()=>sync({action:'cancelCheck'})

@@ -42,7 +42,7 @@ const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||sta
 
 async function list() {
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,past:p.past,checkpoint:p.checkpoint,reviews:p.reviews?.map(({id,title,uri,status,checked,afterMerge})=>({id,title,uri,status,checked,afterMerge}))})
+    const project = ()=>({id:p.id,name:p.name,past:p.past,checkpoint:p.checkpoint,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge})=>({id,title,uri,status,checked,followCI,afterMerge}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
@@ -145,7 +145,7 @@ async function action(body: any) {
   if(body.action==='watch'){
     const ids=new Set<string>(body.reviews??[body.review])
     const rows=[]
-    for (const id of ids) rows.push(await watch(id,body.afterMerge))
+    for (const id of ids) rows.push(await watch(id,body.afterMerge,body.followCI===true))
     if(projects.some(p=>p.reviews?.some(w=>ids.has(w.id)))) throw Error('评审已有跟进会话，请重新选择。')
     project.reviews??=[]
     project.reviews.push(...rows)
