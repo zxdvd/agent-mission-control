@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, appendFileSync } from
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
-import { watch, checkReviews, type Project } from './reviews.ts'
+import { checkpoint, checkDue, watch, checkReviews, type Project } from './reviews.ts'
 import { readSession } from './pmc.ts'
 
 test('两份评审合并唤起，旧评、投票、未结束回合和重复采集不触发，重启后认同轮回复',async t=>{
@@ -70,4 +70,27 @@ test('两份评审合并唤起，旧评、投票、未结束回合和重复采�
   assert.match(calls().slice(initial.length),/修订后的建议/)
   assert.match(calls().slice(initial.length),/核验迁移结果/)
   assert.doesNotMatch(calls().slice(initial.length),/旧反馈/)
+})
+
+test('只接受明确的未来时间和原因，有新回合时撤下旧复查',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'due-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const log=join(dir,'session')
+  writeFileSync(log,'')
+  const s=await readSession(log)()
+  s.turn='original'
+  s.state='本轮已结束'
+  for(const text of ['过会再看','2099-01-01T10:00 没有时区','2099-01-01T12:00:00Z','2020-01-01T12:00:00Z 已过期']){
+    s.result='【复查】'+text
+    assert.equal(checkpoint(s),undefined)
+  }
+  s.result='【等待外部】已约好采样窗口。\n【复查】2099-01-01T12:00:00+08:00 核验报告'
+  const p:Project={name:'示例',id:'thread',checkpoint:checkpoint(s)}
+  assert.equal(p.checkpoint?.reason,'核验报告')
+  const check=()=>checkDue(p,async()=>s,()=>false,()=>assert.fail('不应发送'),()=>assert.fail('不应唤起'))
+  await check()
+  assert.equal(p.checkpoint?.sent,undefined)
+  s.turn='new'
+  await check()
+  assert.equal(p.checkpoint,undefined)
 })

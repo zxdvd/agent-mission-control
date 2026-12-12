@@ -1,4 +1,4 @@
-import { checkReviews, choices, receipt, watch, type Project } from './reviews.ts'
+import { checkpoint, checkDue, checkReviews, choices, receipt, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
@@ -25,11 +25,12 @@ async function snapshot(id: string) {
 
 async function list() {
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,reviews:p.reviews?.map(({id,title,uri,status,checked,afterMerge})=>({id,title,uri,status,checked,afterMerge}))})
+    const project = ()=>({id:p.id,name:p.name,checkpoint:p.checkpoint,reviews:p.reviews?.map(({id,title,uri,status,checked,afterMerge})=>({id,title,uri,status,checked,afterMerge}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
       const session = await snapshot(p.id)
+      if(p.checkpoint?.marker)receipt(p.checkpoint,session)
       for(const w of p.reviews||[]) if(w.marker)receipt(w,session)
       const {history, ...last} = session
       const stale = !state?.running && state?.turnId && state.turnId !== last.turn
@@ -75,20 +76,24 @@ async function plan(direction: string) {
 const starting = new Set<string>()
 const checking=new Set<string>()
 async function check(p:Project){
-  if (!p.reviews?.length || checking.has(p.id)) return
+  if (checking.has(p.id)) return
   checking.add(p.id)
   try {
-    await checkReviews(p,()=>snapshot(p.id),()=>{
+    const read=()=>snapshot(p.id)
+    const busy=()=>{
       const run=runs.get(p.id)
       return !projects.includes(p)||starting.has(p.id)||!!run?.running||run?.info.status==='paused'
-    },save,session=>runs.set(p.id,runGoal(p.id,session,"跟进评审动态",0,false,"queue")))
+    }
+    const resume=(s:Awaited<ReturnType<typeof read>>)=>runs.set(p.id,runGoal(p.id,s,'自动接续',0,false,'queue'))
+    await checkReviews(p,read,busy,save,resume)
+    await checkDue(p,read,busy,save,resume)
     save()
   } catch (e) { console.error('评审跟进未完成', (e as Error).message) }
   finally { checking.delete(p.id) }
 }
-// 只检查已选评审的 V3 本地缓存。没有新反馈时不调用模型。
+// 只检查已选评审和待复查时间。无事时不调用模型。
 function scan(){
-  for (const p of projects) if (p.reviews?.length) void check(p)
+  for (const p of projects) if (p.reviews?.length || p.checkpoint && (!p.checkpoint.sent || p.checkpoint.marker)) void check(p)
 }
 setInterval(scan,60000).unref()
 scan()
@@ -108,6 +113,7 @@ async function action(body: any) {
   const index = projects.findIndex(p=>p.id===id)
   if (index < 0) throw Error('未绑定这个会话')
   const project=projects[index]
+  if(body.action==='cancelCheck'){delete project.checkpoint;save();return}
   if(body.action==='watch'){
     const ids=new Set<string>(body.reviews??[body.review])
     const rows=[]
@@ -148,9 +154,17 @@ async function action(body: any) {
   starting.add(id)
   try {
     const session = await snapshot(id)
-    if (project.reviews?.some(w=>w.marker)) throw Error('评审消息正在交接，请先核对原会话。')
+    if (project.checkpoint?.marker || project.reviews?.some(w=>w.marker)) throw Error('自动消息正在交接，请先核对原会话。')
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
-    runs.set(id, runGoal(id,session,task.trim(),message ? 0 : budget,resume,message?'message':'goal'))
+    const run=runGoal(id,session,task.trim(),message ? 0 : budget,resume,message?'message':'goal')
+    runs.set(id,run)
+    run.finished.then(async()=>{
+      if (!['complete','replied'].includes(run.info.status)) return
+      const last=await snapshot(id)
+      if (runs.get(id)!==run || last.turn!==run.info.turnId) return
+      project.checkpoint=checkpoint(last)
+      save()
+    }).catch(e=>console.error('复查安排读取失败',e.message))
   } finally { starting.delete(id) }
 }
 

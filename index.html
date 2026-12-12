@@ -100,6 +100,8 @@ footer{margin-top:19px;flex-wrap:wrap}
 <div class="row"><label class="meta" id="limit">目标预算 <input type="number" id="budget" value="45000" min="1" required> tokens</label><button class="primary" id="start"></button></div>
 <small id="help"></small></div><small id="receipt" role="status"></small>
 </form>
+<article hidden id="scheduled"><div class="row"><h2>到期复查</h2><button id="cancelCheck">取消复查</button></div>
+<p class="copy" id="reason"></p><small id="due"></small></article>
 <article><div class="row"><h2>评审跟进</h2><button id="choose">＋ 选择 MR / CR</button></div>
 <p class="meta" id="reviewNote">新评论出现时，等原会话结束后自动唤起。已有评论只作基线。</p>
 <div id="watches"></div><button id="check" hidden>立即检查</button></article>
@@ -128,7 +130,7 @@ const when=t=>t?new Date(t).toLocaleString('zh-CN',{hour12:false}):''
 const make=(tag,value='',cls='')=>{const el=document.createElement(tag);el.textContent=value;el.className=cls;return el}
 const native=p=>{const a=make('a','打开原会话 ↗');a.href='codex://threads/'+p.id;return a}
 function copy(el,value=''){
-  if(value.startsWith('[PMC-review-'))value=value.split('\n')[0].replace(/^\[PMC-review-[a-f0-9]+\] /,'')
+  if(/^\[PMC-(review|check)-/.test(value))value=value.split('\n')[0].replace(/^\[PMC-(review|check)-[a-f0-9]+\] /,'')
   if(el.textContent===value)return
   el.replaceChildren()
   for(const part of value.split(/(https?:\/\/[^\s<>"'）)\]，。；、]+)/g)){
@@ -178,6 +180,7 @@ function overview(){
     const note=external?'仅观察，执行与等待状态未知':g?.running?'PMC 托管':statusNames[g?.status]||l.state
     foot.append(make('small',[note,l.progress?'进展 '+when(l.progressTime):l.time?'记录 '+when(l.time):''].filter(Boolean).join(' · ')),native(p))
     card.append(line,body)
+    if(p.checkpoint)card.append(make('p',p.checkpoint.status+' · '+when(p.checkpoint.at),'meta'))
     if(p.reviews?.length)card.append(make('small','跟进 '+p.reviews.length+' 个评审 · '+[...new Set(p.reviews.map(w=>w.status))].join('、')))
     card.append(foot);return card
   }))
@@ -216,6 +219,7 @@ $('watch').onclick=()=>{
   sync({action:'watch',reviews:ids,afterMerge:$('afterMerge').value})
 }
 $('dismiss').onclick=()=>$('reviews').close()
+$('cancelCheck').onclick=()=>sync({action:'cancelCheck'})
 $('check').onclick=()=>sync({action:'check'})
 function render(){
   const p=all.find(p=>p.id===current)
@@ -231,6 +235,8 @@ function render(){
   if(!p){overview();return}
   const g=p.state,l=p.last||{},a=g?.approvals[0],busy=g?.running||l.busy
   const steer=g?.running&&g.inTurn&&g.status==='active',external=l.busy&&!g?.running
+  show('scheduled',p.checkpoint);show('cancelCheck',!p.checkpoint?.sent)
+  text('reason',p.checkpoint?.reason);text('due',p.checkpoint?when(p.checkpoint.at)+' · '+p.checkpoint.status:'')
   reviewRows(p)
   text('title',p.name);$('thread').href=native(p).href
   text('status',label(p)+(g?' · '+(statusNames[g.status]!==label(p)?statusNames[g.status]+' · ':'')+g.rounds+' 轮'+(g.message?'':' · 目标计数 '+g.used+' / '+g.budget):''))
@@ -255,7 +261,7 @@ function render(){
   show('limit',action==='start');$('budget').disabled=action!=='start'
   $('task').placeholder=action==='start'?'优先解决什么？做到哪一步可以交付？':'补充回执、约束或纠偏信息…'
   text('start',{steer:'发给当前回合',message:'发送一次',start:'开始推进 →'}[action])
-  text('help',{steer:'只发给当前回合，换轮后不会自动转发。',message:'在原会话发起一轮，不设置持续目标。',start:'使用原生 Codex Goal。用量回报后才会限制续轮，实际消耗可能超出预算。'}[action])
+  text('help',{steer:'只发给当前回合，换轮后不会自动转发。',message:'在原会话发起一轮。若约定了明确的复查时点，到时另起一轮。',start:'原生 Goal 在用量回报后限制续轮，可能超出预算。有明确时点的复查会另起一轮。'}[action])
   const turnId=g?.turnId
   $('delegate').onsubmit=e=>{
     e.preventDefault()

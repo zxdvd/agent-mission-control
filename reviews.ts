@@ -10,8 +10,10 @@ type Feedback = {key:string, kind:string, body:string, path?:string, line?:numbe
 type Artifact = Review & {
   kind:string, delivery:{freshness:string,merge:string,merge_source?:string}, snapshot:{feedback?:Feedback[],revision?:string}
 }
-export type Watch = Review & { seen:string[], afterMerge?:string, status:string, marker?:string, checked?:string }
-export type Project = {id:string, name:string, reviews?:Watch[]}
+type Delivery = {status:string,marker?:string}
+export type Watch = Review & Delivery & { seen:string[], afterMerge?:string, checked?:string }
+type Checkpoint = Delivery & {at:number, reason:string, turn:string, sent?:boolean}
+export type Project = {id:string, name:string, reviews?:Watch[], checkpoint?:Checkpoint}
 
 async function pmc(...args:string[]) {
   const {stdout}=await exec('pmc',[...args,'--json'],{timeout:15000,maxBuffer:16*1024*1024})
@@ -60,7 +62,7 @@ async function enqueue(id:string, message:string) {
 }
 
 // 入队成功不等于接收。只用原会话中含同一标记的输入和同轮回复作为证据。
-export function receipt(w:Watch, session:Session) {
+export function receipt(w:Delivery, session:Session) {
   if (!w.marker) return
   const input=session.history.find(h=>h.kind==='委托' && h.text.startsWith(w.marker!))
   if (!input) return
@@ -86,7 +88,7 @@ export async function checkReviews(project:Project, read:()=>Promise<Session>, b
   const session=await read()
   for (const w of project.reviews||[]) receipt(w,session)
   if (!batch.length || batch.some(b=>!project.reviews?.includes(b.w))) return
-  if (busy() || project.reviews?.some(w=>w.marker) || session.state!=='本轮已结束') {
+  if (busy() || project.checkpoint?.marker || project.reviews?.some(w=>w.marker) || session.state!=='本轮已结束') {
     for (const {w,notes} of batch) w.status=notes[0].kind==='merged'?'已合入，等原会话空闲':notes.length+' 条新评论，等原会话空闲'
     return
   }
@@ -109,14 +111,44 @@ ${JSON.stringify(changes).slice(0,16000)}`
     w.status='入队结果待核实，请查看原会话'
   }
   save()
+  const status=await send(project,session,message,read,()=>!busy()&&batch.every(({w})=>project.reviews?.includes(w)),resume)
+  for (const {w} of batch) if (w.marker===marker) w.status=status
+  save()
+}
+
+async function send(project:Project,session:Session,message:string,read:()=>Promise<Session>,canResume:()=>boolean,resume?:(s:Session)=>void) {
   let {status,noDaemon}=await enqueue(project.id,message).catch(()=>({status:'未确认入队，请核对 Codex 队列',noDaemon:false}))
   if (noDaemon && resume) {
     const after=await read()
-    if (!busy() && after.turn===session.turn && batch.every(({w})=>project.reviews?.includes(w))) {
+    if (after.turn===session.turn && canResume()) {
       resume(after)
       status='已入队，本机正在恢复原会话'
     }
   }
-  for (const {w} of batch) if (w.marker===marker) w.status=status
+  return status
+}
+
+// 仅从本次网页委托的收尾读取。排队触发的回复不能再预约下一次。
+export function checkpoint(s:Session):Checkpoint|undefined {
+  const m=s.result?.match(/^【复查】[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))[ \t]+(.+)$/m)
+  if (!m || !m[2].trim() || !(Date.parse(m[1])>Date.now())) return
+  return {turn:s.turn,at:Date.parse(m[1]),reason:m[2].trim(),status:'已安排一次复查'}
+}
+
+export async function checkDue(p:Project,read:()=>Promise<Session>,busy:()=>boolean,save:()=>void,resume:(s:Session)=>void) {
+  const c=p.checkpoint
+  if(!c || (c.sent && !c.marker))return
+  const s=await read()
+  if(p.checkpoint!==c)return
+  if(c.marker)return receipt(c,s)
+  if(s.turn!==c.turn){delete p.checkpoint;return}
+  if(c.at>Date.now()||busy()||s.state!=='本轮已结束'||p.reviews?.some(w=>w.marker))return
+  const marker='[PMC-check-'+digest(c.turn).slice(0,16)+']'
+  const message=marker+' 到期复查 · '+c.reason+'\n先核对前提和最新进展。仍适用就执行并给出证据，若已解决就说明。只做本次复查，公司端禁止 push。首行写【需要你】【等待外部】或【无需你】。'
+  c.sent=true
+  c.marker=marker
+  c.status='复查入队待核实'
   save()
+  const status=await send(p,s,message,read,()=>!busy()&&p.checkpoint===c,resume)
+  if(c.marker===marker)c.status=status
 }

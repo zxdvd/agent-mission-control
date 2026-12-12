@@ -8,6 +8,7 @@ type Approval = { id: string | number, text: string }
 export function runGoal(threadId: string, session: Snapshot, task: string, budget: number, resume = false, mode:'goal'|'message'|'queue'='goal') {
   const message = mode !== 'goal'
   const proc = spawn('codex', ['app-server'], { cwd: session.cwd, stdio: ['pipe','pipe','inherit'] })
+  const finished = new Promise<void>(resolve=>proc.once('close',()=>resolve()))
   const info = { message, turnId: '', status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
   let seq = 0, turn = '', stopped = false, submitted = false
   const pending = new Map<number, {resolve: (r: any) => void, reject: (e: Error) => void}>()
@@ -69,7 +70,8 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
   async function begin() {
     await rpc('initialize', {clientInfo:{name:'pmc_v4',version:'0.1'},capabilities:{experimentalApi:true}})
     send({method:'initialized',params:{}})
-    const objective = task + '\n\n' + skill() + '\n按本次委托验收，完成后更新原生目标。无需用户处理时明确说明。公司环境只拉取，禁止 push。'
+    const owner=skill()+'\n当前在 PMC 网页。只有本轮完成且确有未来业务窗口可核验时，可在最终回复单独一行写「【复查】带时区的 ISO 8601 时间 业务原因及核验动作」。只会唤起一次。没有明确时点就不写，不用它轮询或代替当前能做的事。'
+    const objective = task + '\n\n' + owner + '\n按本次委托验收，完成后更新原生目标。无需用户处理时明确说明。公司环境只拉取，禁止 push。'
     const {goal} = await rpc('thread/goal/get',{threadId})
     if (resume && (goal?.status !== 'paused' || goal.objective !== objective))
       throw Error('暂停的目标已改变，请到原会话核对。')
@@ -91,7 +93,7 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     submitted = true
     if (message) {
       info.status = 'active'
-      const text = skill() + '\n\n## 本次委托\n\n' + task
+      const text = owner + '\n\n## 本次委托\n\n' + task
       await rpc('turn/start', {threadId, input:[{type:'text', text}]})
       return
     }
@@ -105,7 +107,7 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
   }
   begin().catch(close)
   return {
-    info, get running() { return !stopped }, get inTurn() { return !!turn && !stopped },
+    info, finished, get running() { return !stopped }, get inTurn() { return !!turn && !stopped },
     async steer(text: string, expectedTurnId: string) {
       if (!text || !turn || expectedTurnId !== turn || info.status !== 'active')
         throw Error('原回合已经变化，请核对进展后再发送。')
