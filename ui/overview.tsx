@@ -92,9 +92,10 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       {scheduled
         .filter((d) => !d.sent || d.marker)
         .map((d) => (
-          <p key={d.topic} class="meta">
+          <div key={d.topic} class="meta">
             {d.topic} · {d.status} · {when(d.at)}
-          </p>
+            {d.wait && <Copy value={d.wait.reason} reviews={p.reviews} />}
+          </div>
         ))}
       {p.checkpoint && (
         <p class="meta">

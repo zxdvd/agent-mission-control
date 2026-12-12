@@ -245,3 +245,32 @@ test('同一主题经过排队回执和原会话补充，以最后的明确回�
     ['确认']
   )
 })
+
+test('复查前的同题进展保留原窗口和最新等待，已结或改期按新决定执行', () => {
+  const p: Project = { id: 'here', name: '验收' }
+  const at = '2099-01-01T12:00:00Z'
+  const original = '核对实际版本 https://example.org/12'
+  remember(p, { turn: 'merge', result: '【复查】' + at + ' 导出｜' + original })
+  const reason = '样例已核对，等后端版本 https://example.org/13'
+  remember(p, { turn: 'review', result: '【等待外部】导出｜' + reason +
+    '\n【复查】2099-01-01T12:30:00Z 导出｜评论不能改期 https://example.org/13' }, Date.now(), [])
+  const restored: Project = JSON.parse(JSON.stringify(p))
+  const scheduled = restored.followups![0]
+  assert.equal(scheduled.at, Date.parse(at))
+  assert.equal(scheduled.reason, original)
+  assert.equal(scheduled.turn, 'merge')
+  assert.equal(scheduled.wait?.reason, reason)
+  assert.equal(restored.followups!.length, 1)
+
+  remember(restored, { turn: 'direct', result: '【等待外部】导出｜灰度已开始' }, Date.now(), false)
+  assert.equal(restored.followups![0].wait?.reason, '灰度已开始')
+  assert.equal(restored.followups![0].at, Date.parse(at))
+  remember(restored, { turn: 'change', result: '【复查】2099-01-01T12:40:00Z 导出｜按新的发布时间核实' })
+  assert.equal(restored.followups![0].wait, undefined)
+  assert.equal(restored.followups![0].at, Date.parse('2099-01-01T12:40:00Z'))
+  remember(restored, { turn: 'cancel', result: '【已结】导出\n【等待外部】导出｜改等通知' })
+  assert.equal(restored.followups![0].external, true)
+  assert.equal(restored.followups![0].at, undefined)
+  remember(p, { turn: 'done', result: '【已结】导出' })
+  assert.equal(p.followups!.length, 0)
+})

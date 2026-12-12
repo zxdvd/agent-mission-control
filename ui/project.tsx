@@ -261,7 +261,8 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
                   </button>
                 )}
               </div>
-              <Copy value={d.reason} />
+              <Copy value={d.reason} reviews={p.reviews} />
+              {d.wait && <Copy value={'仍在等 · ' + d.wait.reason} reviews={p.reviews} />}
               <small>
                 {when(d.at)} · {d.status}
               </small>

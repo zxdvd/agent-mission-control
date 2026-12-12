@@ -363,6 +363,9 @@ async function action(body: any) {
     const row=project.followups?.find(f=>f.turn===body.turn && f.topic===body.topic)
     if(!row || row.marker) throw Error('事项有新进展，请刷新后再处理。')
     project.followups=project.followups!.filter(f=>f!==row)
+    if (row.wait && !row.sent) {
+      project.followups.push({...row.wait,topic:row.topic,external:true,status:'等待外部'})
+    }
     if (!row.at && !row.external) project.dismissedTurn=row.turn
     save()
     return

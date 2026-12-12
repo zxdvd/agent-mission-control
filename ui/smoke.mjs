@@ -208,9 +208,22 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
     )
   )
   await page.click('#close')
+  // 原会话在复查前补充同一事项，用户随后只取消复查。
+  appendFileSync(
+    join(root, 'sessions', 'rollout-demo-' + id + '.jsonl'),
+    [
+      { type: 'task_started', turn_attribution: { turn_trigger: 'exec' } },
+      { type: 'user_message', message: '还有新进展吗' },
+      { type: 'task_complete', last_agent_message: '【等待外部】门禁｜等物业签发通行证 https://example.org/pass' }
+    ].map(payload => JSON.stringify({ type: 'event_msg', payload: { ...payload, turn_id: 'permit' } })).join('\n') + '\n'
+  )
+  await page.reload()
+  await page.locator('#cards', { hasText: '等物业签发通行证' }).waitFor()
+  assert.match(await page.innerText('#cards'), /门禁.*复查/)
   await page.click('nav button:text("搬家计划")')
   assert.equal(await page.getAttribute('.pending a', 'href'), 'https://example.org/van')
-  assert.match(await page.innerText('.scheduled'), /门禁/)
+  assert.match(await page.innerText('.scheduled'), /查看通行时间/)
+  assert.equal(await page.getAttribute('.scheduled a', 'href'), 'https://example.org/pass')
   assert.match(await page.innerText('.waiting'), /等物业确认/)
   assert.match(await page.innerText('.waiting'), /尚无自动唤醒安排/)
   await page.click('.pending .primary')
@@ -220,6 +233,9 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.locator('.pending').waitFor({ state: 'detached' })
   await page.click('.scheduled button')
   await page.locator('.scheduled').waitFor({ state: 'detached' })
+  assert.match(await page.innerText('#detail .waiting'), /等物业签发通行证/)
+  await page.locator('#detail .waiting > div', { hasText: '等物业签发通行证' }).getByText('收起等待').click()
+  await page.locator('#detail .waiting', { hasText: '等物业签发通行证' }).waitFor({ state: 'detached' })
   await page.reload()
   await page.locator('#title').waitFor()
   await page.click('nav button:text("工作台")')

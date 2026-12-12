@@ -14,6 +14,7 @@ export type FollowUp = Delivery & {
   at?: number
   sent?: boolean
   external?: boolean
+  wait?: { turn: string; reason: string }
   checked?: { turn: string; reason: string }
 }
 export type Checkpoint = Omit<FollowUp, 'topic'> & { at: number }
@@ -95,8 +96,6 @@ export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule:
     if (!topic) continue
     const old = p.followups?.find((row) => row.topic === topic)
     if (old?.marker) continue
-    // 同一份回复可能先给预约，再重复概述等待。保留明确时点。
-    if (external && old?.at && old.turn === reply.turn) continue
     if (clear) {
       if (old) p.followups = p.followups!.filter((row) => row !== old)
       continue
@@ -104,6 +103,11 @@ export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule:
     const reason = fields?.[2].trim()
     const at = due ? Date.parse(due[1]) : undefined
     if (!reason || (at !== undefined && !(at > now))) continue
+    // 复查前收到新证据，更新等待原因，保留原先约定的核验动作和时间。
+    if (external && old?.at && !old.sent) {
+      if (old.turn !== reply.turn) old.wait = { turn: reply.turn, reason }
+      continue
+    }
     if (due && merges && !links(reason).some(url => merges.delete(url))) continue
     if (old?.at === at && old?.reason === reason && !!old.external === external) continue
     const row: FollowUp = {
@@ -125,7 +129,7 @@ export function checks(p: Plan): Checkpoint[] {
 }
 
 export const replyPrompt =
-  '一项等待时继续其他工作。每个待决定或外部等待事项（含首行）在最终回复各写一行「【需要你】短主题｜用户动作和链接」或「【等待外部】短主题｜等谁、等什么、满足什么条件后继续，附原链接」。同名更新，解决后写「【已结】原短主题」。'
+  '一项等待时继续其他工作。每个待决定或外部等待事项（含首行）在最终回复各写一行「【需要你】短主题｜用户动作和链接」或「【等待外部】短主题｜等谁、等什么、满足什么条件后继续，附原链接」。同名等待保留已有复查。解决或取消时写「【已结】原短主题」。'
 
 export const followUpPrompt =
   '只有真实业务时点才改用「【复查】带时区的 ISO 8601 时间 短主题｜业务原因和核验动作」，每次只触发一次。收到自动回执后恢复原目标时不再安排复查。'
