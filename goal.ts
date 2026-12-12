@@ -1,0 +1,101 @@
+// 每次委托只设置一次原生目标。后续回合由 Codex 启动。
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { skill, latest } from './pmc.ts'
+
+type Snapshot = Awaited<ReturnType<typeof latest>>
+type Approval = { id: string | number, text: string }
+export function runGoal(threadId: string, session: Snapshot, task: string, budget: number, resume = false) {
+  const proc = spawn('codex', ['app-server'], { cwd: session.cwd, stdio: ['pipe','pipe','inherit'] })
+  const info = { status: 'connecting', rounds: 0, used: 0, budget, task, error: '', approvals: [] as Approval[] }
+  let seq = 0, turn = '', stopped = false, submitted = false
+  const pending = new Map<number, {resolve: (r: any) => void, reject: (e: Error) => void}>()
+  const send = (obj: object) => proc.stdin.write(JSON.stringify(obj) + '\n')
+  function rpc(method: string, params: object) {
+    return new Promise<any>((resolve, reject) => {
+      pending.set(++seq, {resolve,reject})
+      send({ id: seq, method, params })
+    })
+  }
+  function close(error?: Error) {
+    if (stopped) return
+    stopped = true
+    if (error) { info.error = error.message; info.status = 'error' }
+    info.approvals = []
+    for (const p of pending.values()) p.reject(error ?? Error('连接已关闭'))
+    pending.clear()
+    proc.stdin.end()
+    proc.kill()
+  }
+  proc.on('error', close)
+  proc.stdin.on('error', close)
+  proc.on('exit', () => close(Error('Codex 已断开，请到原会话核对目标状态。')))
+  const terminal = () => !['active','connecting'].includes(info.status)
+  const lines = createInterface({input: proc.stdout})
+  lines.on('line', line => {
+    const {id, method, params: p, result, error} = JSON.parse(line)
+    if (!method) {
+      const ack = pending.get(id)
+      pending.delete(id)
+      if (error) ack?.reject(Error(error.message))
+      else ack?.resolve(result)
+      return
+    }
+    if (id != null) {
+      if (['item/commandExecution/requestApproval','item/fileChange/requestApproval'].includes(method))
+        info.approvals.push({id, text: [p.reason, p.command || p.grantRoot || p.itemId, p.cwd].filter(Boolean).join('\n')})
+      else send({id, error:{code:-32601, message:'请在原生 Codex 中处理 ' + method}})
+      return
+    }
+    if (!submitted || p?.threadId !== threadId) return
+    if (method === 'turn/started') { turn = p.turn.id; info.rounds++ }
+    if (method === 'thread/goal/updated') {
+      // resume 可能晚到一条旧目标快照，不能据此关闭新委托。
+      if (info.status === 'connecting' && !turn && p.goal.status !== 'active') return
+      info.status = p.goal.status
+      info.used = p.goal.tokensUsed
+      if (!turn && terminal()) close()
+    }
+    if (method === 'turn/completed' && turn === p.turn.id) {
+      turn = ''
+      info.approvals = []
+      if (p.turn.status === 'failed') close(Error(p.turn.error?.message || '回合失败'))
+      else if (p.turn.status === 'interrupted' && !terminal()) close(Error('回合已中断，请核对原生目标。'))
+      else if (terminal()) close()
+    }
+  })
+  async function begin() {
+    await rpc('initialize', {clientInfo:{name:'pmc_v4',version:'0.1'},capabilities:{experimentalApi:true}})
+    send({method:'initialized',params:{}})
+    const objective = task + '\n\n' + skill() + '\n按本次委托验收，完成后更新原生目标。无需用户处理时明确说明。公司环境只拉取，禁止 push。'
+    const {goal} = await rpc('thread/goal/get',{threadId})
+    if (resume && (goal?.status !== 'paused' || goal.objective !== objective))
+      throw Error('暂停的目标已改变，请到原会话核对。')
+    if (!resume && goal && goal.status !== 'complete') throw Error('已有目标（' + goal.status + '），请先在原会话处理。')
+    const r = await rpc('thread/resume',{threadId,excludeTurns:true})
+    if (r.thread.id !== threadId || r.thread.status.type !== 'idle' ||
+        (session.provider && session.provider !== r.modelProvider))
+      throw Error('原会话未空闲或提供方不一致，未提交。')
+    submitted = true
+    const params = resume ? {} : {objective,tokenBudget:budget}
+    const set = await rpc('thread/goal/set',{threadId,...params,status:'active',origin:'user'})
+    if (info.status === 'connecting') {
+      info.status = set.goal.status
+      info.used = set.goal.tokensUsed
+      if (terminal() && !turn) close()
+    }
+  }
+  begin().catch(close)
+  return {
+    info, get running() { return !stopped }, get inTurn() { return !!turn && !stopped },
+    approve(id: string | number, accept: boolean) {
+      if (!info.approvals.some(a=>a.id===id)) throw Error('请求已结束')
+      info.approvals = info.approvals.filter(a=>a.id!==id)
+      send({id,result:{decision:accept?'accept':'decline'}})
+    },
+    async pause() {
+      if (info.status === 'active') await rpc('thread/goal/set',{threadId,status:'paused',origin:'user'})
+      if (turn && !stopped) await rpc('turn/interrupt',{threadId,turnId:turn})
+    }
+  }
+}
