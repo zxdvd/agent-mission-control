@@ -76,7 +76,7 @@ async function observedGoal(id:string,s:Awaited<ReturnType<typeof snapshot>>) {
   if (s.busy || !s.checkGoal) return
   let entry=goals.get(id)
   if (!entry || entry.turn!==s.turn || entry.revision!==s.goalRevision || Date.now()-entry.at>=60000) {
-    entry={turn:s.turn,revision:s.goalRevision,at:Date.now(),read:nativeGoal(id).catch(()=>undefined)}
+    entry={turn:s.turn,revision:s.goalRevision,at:Date.now(),read:nativeGoal(id,s.result?undefined:s.turn).catch(()=>undefined)}
     goals.set(id,entry)
   }
   return entry.read
@@ -106,7 +106,7 @@ async function list() {
       const canResume = !process.env.PMC_CODEX_REMOTE && !local?.running && !last.busy &&
         !!p.managedGoal && goal?.key===p.managedGoal && (goal.status==='paused' || goal.status==='active') &&
         (last.phase==='aborted' || last.phase==='completed')
-      return {...project(), error:undefined, state:local, goal, last, canResume}
+      return {...project(), error:!last.result && !local?.error ? goal?.failure : undefined, state:local, goal, last, canResume}
     } catch (e) { return {...project(), canResume:false, state, goal:undefined, last:undefined, error:(e as Error).message} }
   }))
 }

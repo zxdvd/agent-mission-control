@@ -42,7 +42,7 @@ function status(p: ProjectView): Status {
   if (key === 'budgetLimited' || key === 'usageLimited') return key
   if (key === 'paused') return 'paused'
   if (p.canResume) return 'interrupted'
-  if (state?.status === 'error') return 'error'
+  if (p.error || state?.status === 'error') return 'error'
   if (last.handoff === 'action' && p.dismissedTurn === last.turn) return 'replied'
   if (last.result) return last.handoff
   return statusName(key) ? (key as Status) : 'unknown'

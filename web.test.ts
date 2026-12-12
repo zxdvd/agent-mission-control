@@ -418,3 +418,47 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.doesNotMatch(calls,/thread\/start|thread\/goal\/set|turn\/start|thread\/queue/)
   assert.equal(calls.match(/thread\/resume/g)?.length,1)
 })
+
+test('重启后原生目标阻塞且日志空白，显示同轮失败依据，不误用旧错误或重发委托', async t => {
+  const root = mkdtempSync(join(tmpdir(),'pmc-failed-'))
+  const id = '019f8888-5555-7711-b333-888899991111'
+  mkdirSync(join(root,'sessions'))
+  const log = join(root,'sessions','rollout-test-'+id+'.jsonl')
+  const turn = (turn_id:string, last_agent_message='')=>{
+    for (const type of ['task_started','task_complete']) appendFileSync(log, JSON.stringify({
+      type:'event_msg',payload:{turn_id,type,turn_attribution:{turn_trigger:'goal'},last_agent_message}
+    })+'\n')
+  }
+  turn('first','【无需你】已完成独立事项')
+  turn('failed')
+  appendFileSync(join(root,'projects.json'), JSON.stringify([{id,name:'试用'}]))
+  appendFileSync(join(root,'codex'),`#!${process.execPath}
+const fs=process.getBuiltinModule('node:fs')
+process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,params}=JSON.parse(line)
+  if(method==='initialized')return
+  const reply=result=>console.log(JSON.stringify({id,result}))
+  if(method==='initialize')return reply({})
+  if(method==='thread/goal/get')return reply({goal:{threadId:params.threadId,status:'blocked'}})
+  fs.appendFileSync(process.env.PMC_DIR+'/reads',method+' '+params.limit+'\\n')
+  reply({data:[{id:'failed',status:'failed',error:{message:'原生服务需要重新登录'}}]})
+})`,{mode:0o700})
+  const server = spawn(process.execPath,['web.ts'],{env:{PATH:root,PMC_DIR:root,CODEX_HOME:root,PORT:'0'}})
+  t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
+  const [line] = await once(server.stdout,'data')
+  const read = async()=>((await (await fetch(line.toString().trim().split(' ').at(-1)+'/api')).json()) as Projects)[0]
+  for(let i=0;i<2;i++){
+    const p=await read()
+    assert.equal(describe(p).kind,'error')
+    assert.match(p.error||'',/重新登录/)
+    assert.equal(p.last.result,'')
+  }
+  turn('other')
+  assert.equal((await read()).error,undefined)
+  turn('worked','【等待外部】等待场地确认')
+  const next=await read()
+  assert.equal(next.error,undefined)
+  assert.equal(describe(next).kind,'waiting')
+  const {readFileSync}=await import('node:fs')
+  assert.equal(readFileSync(join(root,'reads'),'utf8'),'thread/turns/list 1\n'.repeat(2))
+})

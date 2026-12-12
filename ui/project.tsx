@@ -231,8 +231,8 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
         <RecentDeliveries id={p.id} last={last} omitCurrent />
         <div id="result">
           <div class="row">
-            <h2 id="heading">{last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>
-            <small id="stamp">{when(last?.result ? last.time : last?.previousTime)}</small>
+            <h2 id="heading">{p.error ? '未能推进' : last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>
+            <small id="stamp">{when(p.error || last?.result ? last?.time : last?.previousTime)}</small>
           </div>
           <Copy id="output" value={result || '尚无已完成的回复。'} />
         </div>

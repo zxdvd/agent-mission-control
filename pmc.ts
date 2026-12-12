@@ -91,12 +91,19 @@ export function goalKey(goal?: {threadId: string, objective: string, createdAt: 
   return createHash('sha256').update(identity).digest('hex')
 }
 
-export function nativeGoal(id:string) {
+export function nativeGoal(id:string, emptyTurn?:string) {
   return readNative(async rpc=>{
     const {goal}=await rpc('thread/goal/get',{threadId:id})
     if (goal===null) return null
     if (goal?.threadId!==id || !goal.status) throw Error('无法核实原生目标。')
-    return {key:goalKey(goal),status:goal.status as string, used:goal.tokensUsed as number, budget:goal.tokenBudget as number|null}
+    // 服务重启后，日志里的 task_complete 可能只有结束时间。按同一回合核实原生失败，不能用空白推断失败。
+    let failure:string|undefined
+    if (emptyTurn && goal.status==='blocked') {
+      const page=await rpc('thread/turns/list',{threadId:id,itemsView:'summary',sortDirection:'desc',limit:1}).catch(()=>null)
+      const turn=page?.data?.[0]
+      if (turn?.id===emptyTurn && turn.status==='failed') failure=turn.error?.message || '本轮执行失败，请查看原会话。'
+    }
+    return {key:goalKey(goal),status:goal.status as string, used:goal.tokensUsed as number, budget:goal.tokenBudget as number|null, failure}
   })
 }
 
