@@ -8,6 +8,21 @@
 
 单轮工作直接做完。需要跨轮时，给同一会话一个能判断何时完成的阶段目标。例如「本次做到迁移结果可评审，或只剩需要外部解决的阻塞」。V3 台账按需使用，无需迁移数据或部署新服务。
 
-在 DSH 中试用时，把 `skills/pmc-owner` 目录放到工作项目的 `.agents/skills/` 下，在委托里点名 `pmc-owner`。让原会话保持运行。DSH 0.2.2-rc.5 进程重启后会保留目标，但自动接续会停。查看 `/goal`，需要继续时用 `/goal resume`。这次手动恢复计入人工接力。
+## 在已有会话里试用
+
+Codex 和 DSH 都能从工作项目的 `.agents/skills/` 读取 Skill。在项目根目录执行一次，把下面的路径换成 V4 的实际位置。链接会随本地 V4 更新。
+
+```sh
+mkdir -p .agents/skills
+ln -s /path/to/pmc-v4/skills/pmc-owner .agents/skills/
+```
+
+在 Codex 原会话里用 `$pmc-owner` 加上委托。也可以从命令行恢复本机指定会话，把这一轮的结果写到文件。先将 `SESSION_ID` 设为原会话 ID，选择一个新的输出文件名。
+
+```sh
+codex exec resume -o result.md "${SESSION_ID:?请指定原会话 ID}" '$pmc-owner 继续负责客户门户，优先处理影响账单迁移的事。交付可评审的结果，说明是否需要我接手。'
+```
+
+这条命令只发一次委托。DSH 里直接点名 `pmc-owner`。使用原生目标时让进程保持运行。DSH 0.2.2-rc.5 重启后会保留目标，但自动接续会停。查看 `/goal`，需要继续时用 `/goal resume`。手动恢复计入人工接力。
 
 [如何判断能否长期交托](TRIAL.md)
