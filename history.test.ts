@@ -66,3 +66,37 @@ test('桌面记录取实际进度时间，排除内部上下文和重复消息�
   assert.equal(last.result,'【无需你】已验证。')
   assert.equal(last.progress,'')
 })
+
+test('缺标准日志时只读原生分页历史，不能将元数据等同可恢复',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-native-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const id='019f8888-5555-7711-b333-888899991111'
+  const {spawnSync}=await import('node:child_process')
+  const cli=join(import.meta.dirname,'pmc.ts')
+  writeFileSync(join(root,'codex'),`#!/usr/bin/env node
+const lines=require('node:readline').createInterface({input:process.stdin})
+lines.on('line',line=>{
+  const {method,params,id}=JSON.parse(line)
+  if(method==='initialized')return
+  const reply=result=>console.log(JSON.stringify({id,result}))
+  if(method==='initialize')return reply({})
+  if(method==='thread/read')return reply({thread:{id:params.threadId,status:{type:'notLoaded'}}})
+  if(method!=='thread/turns/list'||params.sortDirection!=='asc')process.exit(1)
+  if(process.env.MISSING)return console.log(JSON.stringify({id,error:{message:'missing source rollout'}}))
+  const second=!!params.cursor
+  reply({data:[{id:second?'b':'a',status:'completed',items:[
+    {type:'agentMessage',text:second?'本轮已验证':'旧结果'},
+    {type:'commandExecution',output:'不应显示'}
+  ]}],nextCursor:second?null:'2'})
+})`,{mode:0o700})
+  const read=(missing='')=>spawnSync(process.execPath,[cli,id],{env:{
+    CODEX_HOME:root,PATH:root+':'+process.env.PATH,MISSING:missing
+  },encoding:'utf8',timeout:5000})
+  const ok=read()
+  assert.equal(ok.status,0,ok.stderr)
+  assert.equal(ok.stdout.trim(),'本轮已验证')
+  assert.match(ok.stderr,/原生历史/)
+  const lost=read('1')
+  assert.equal(lost.status,1)
+  assert.match(lost.stderr,/缺少原始记录/)
+})

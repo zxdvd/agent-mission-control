@@ -23,12 +23,13 @@ export const skill = () => readFileSync(new URL('./skills/pmc-owner/SKILL.md', i
 export function sessionFile(id: string) {
   const home = process.env.CODEX_HOME || join(homedir(), '.codex')
   const files = globSync(`sessions/**/rollout-*-${threadId(id)}.jsonl`, { cwd: home })
+  if (files.length === 0) return undefined
   if (files.length !== 1) throw Error('无法定位唯一的本机 Codex 会话，请检查当前账号和会话链接。')
   return join(home, files[0])
 }
 
 export async function latest(id: string, file = sessionFile(id)) {
-  return readSession(file)()
+  return file ? readSession(file)() : nativeSession(threadId(id))
 }
 
 // 会话可能很长。只追加解析已完整落盘的记录，不把工具上下文送到网页。
@@ -59,6 +60,64 @@ export function readSession(file: string) {
   }
   let reading: ReturnType<typeof update> | undefined
   return () => reading ??= update().finally(() => { reading = undefined })
+}
+
+// 桌面端、归档或分页存储可能没有标准路径。只读原生记录，不 resume 或另建项目。
+export async function nativeSession(id:string) {
+  const proc=spawn('codex',['app-server'],{stdio:['pipe','pipe','ignore']})
+  const output=createInterface({input:proc.stdout})[Symbol.asyncIterator]()
+  const timeout=setTimeout(()=>proc.kill(),30000)
+  proc.on('error',()=>proc.stdout.destroy())
+  proc.stdin.on('error',()=>{})
+  let seq=0
+  const send=(v:object)=>proc.stdin.write(JSON.stringify(v)+'\n')
+  async function rpc(method:string,params:object) {
+    send({id:++seq,method,params})
+    while(true) {
+      const {value,done}=await output.next()
+      if(done)throw Error('读取原会话失败，请核对本机 Codex CLI。')
+      const response=JSON.parse(value)
+      if(response.id!==seq || response.method)continue
+      if(response.error){
+        if (/missing source rollout/i.test(response.error.message)) throw Error('Codex 能看到会话，但缺少原始记录，无法读取历史。请在原设备核实或连接接续会话。')
+        throw Error('本机 Codex 无法读取该会话的历史，请核对账号、设备和链接。')
+      }
+      return response.result
+    }
+  }
+  try {
+    await rpc('initialize',{clientInfo:{name:'pmc_v4',version:'0.1'},capabilities:{experimentalApi:true}})
+    send({method:'initialized',params:{}})
+    const {thread}=await rpc('thread/read',{threadId:id,includeTurns:false})
+    if(thread.id!==id)throw Error('原会话标识不一致。')
+    const view=sessionView()
+    const log=(type:string,payload:object,ms?:number)=>view.consume(JSON.stringify({type,payload,timestamp:ms?new Date(ms).toISOString():''}))
+    log('session_meta',{cwd:thread.cwd,model_provider:thread.modelProvider})
+    let cursor=null
+    do {
+      const page=await rpc('thread/turns/list',{threadId:id,itemsView:'summary',sortDirection:'asc',limit:50,cursor})
+      for(const t of page.data){
+        const event=(type:string,data:object,ms:number)=>log('event_msg',{type,turn_id:t.id,...data},ms)
+        event('task_started',{},t.startedAt*1000)
+        let answer=''
+        for(const item of t.items){
+          if(item.type==='userMessage')event('item_completed',{item:{...item,type:'UserMessage'}},item.completedAtMs||t.startedAt*1000)
+          if(item.type==='agentMessage' && item.text){
+            event('item_completed',{item:{type:'AgentMessage',content:[{text:item.text}]}},item.completedAtMs)
+            if(item.phase!=='commentary')answer=item.text
+          }
+        }
+        if(t.status==='completed')event('task_complete',{last_agent_message:answer,duration_ms:t.durationMs},t.completedAt*1000)
+        else if(['interrupted','failed'].includes(t.status))event('turn_aborted',{},t.completedAt*1000)
+      }
+      cursor=page.nextCursor
+    }while(cursor)
+    const last=view.snapshot()
+    if(!last.turn)throw Error('本机 Codex 仅返回会话信息，未读到回合。')
+    last.summary='Codex 原生历史 · '+last.summary
+    last.busy=last.busy||thread.status?.type==='active'
+    return last
+  } finally {clearTimeout(timeout);proc.stdin.end();proc.kill()}
 }
 
 function sessionView() {

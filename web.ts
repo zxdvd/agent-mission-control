@@ -2,7 +2,7 @@ import { checkpoint, checkDue, checkReviews, choices, receipt, watch, type Proje
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { readSession, sessionFile, threadId } from './pmc.ts'
+import { nativeSession, readSession, sessionFile, threadId } from './pmc.ts'
 import { brief } from './brief.ts'
 import { runGoal } from './goal.ts'
 
@@ -18,7 +18,11 @@ const runs = new Map<string,ReturnType<typeof runGoal>>()
 const cache = new Map<string, ReturnType<typeof readSession>>()
 async function snapshot(id: string) {
   try {
-    if (!cache.has(id)) cache.set(id,readSession(sessionFile(id)))
+    if (!cache.has(id)) {
+      const file=sessionFile(id)
+      let pending:ReturnType<typeof nativeSession>|undefined
+      cache.set(id,file?readSession(file):()=>pending??=nativeSession(id).finally(()=>{pending=undefined}))
+    }
     return await cache.get(id)!()
   } catch (e) { cache.delete(id); throw e }
 }

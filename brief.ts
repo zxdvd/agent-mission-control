@@ -16,7 +16,13 @@ ${JSON.stringify(records)}`
     {cwd:tmpdir(),timeout:120000, encoding:'utf8'})
   job.child.stdin?.on('error', () => {})
   job.child.stdin?.end(prompt)
-  const {stdout} = await job.catch(() => { throw Error('排序失败，请检查本机 Codex 登录和可用额度。') })
+  const {stdout} = await job.catch(e => {
+    if (e.code==='ENOENT') throw Error('找不到本机 Codex CLI。')
+    if (e.killed) throw Error('排序超时，原项目未受影响。')
+    if (/401 Unauthorized|access token could not be refreshed|sign in again/i.test(e.stderr))
+      throw Error('本机 Codex 身份验证失败，请重新登录后排序。')
+    throw Error('排序失败，请检查本机 Codex 连接和可用额度。')
+  })
   if (!stdout.trim()) throw Error('本次未收到排序建议。')
   return stdout.trim()
 }

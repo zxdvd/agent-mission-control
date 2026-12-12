@@ -88,7 +88,7 @@ export async function checkReviews(project:Project, read:()=>Promise<Session>, b
   const session=await read()
   for (const w of project.reviews||[]) receipt(w,session)
   if (!batch.length || batch.some(b=>!project.reviews?.includes(b.w))) return
-  if (busy() || project.checkpoint?.marker || project.reviews?.some(w=>w.marker) || session.state!=='本轮已结束') {
+  if (busy() || session.busy || project.checkpoint?.marker || project.reviews?.some(w=>w.marker) || session.state!=='本轮已结束') {
     for (const {w,notes} of batch) w.status=notes[0].kind==='merged'?'已合入，等原会话空闲':notes.length+' 条新评论，等原会话空闲'
     return
   }
@@ -142,7 +142,7 @@ export async function checkDue(p:Project,read:()=>Promise<Session>,busy:()=>bool
   if(p.checkpoint!==c)return
   if(c.marker)return receipt(c,s)
   if(s.turn!==c.turn){delete p.checkpoint;return}
-  if(c.at>Date.now()||busy()||s.state!=='本轮已结束'||p.reviews?.some(w=>w.marker))return
+  if(c.at>Date.now()||s.busy||busy()||s.state!=='本轮已结束'||p.reviews?.some(w=>w.marker))return
   const marker='[PMC-check-'+digest(c.turn).slice(0,16)+']'
   const message=marker+' 到期复查 · '+c.reason+'\n先核对前提和最新进展。仍适用就执行并给出证据，若已解决就说明。只做本次复查，公司端禁止 push。首行写【需要你】【等待外部】或【无需你】。'
   c.sent=true
