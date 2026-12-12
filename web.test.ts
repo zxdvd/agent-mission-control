@@ -83,7 +83,8 @@ input.on('line',s=>{
   const {method,id,params}=JSON.parse(s)
   process.getBuiltinModule('node:fs').appendFileSync(process.env.PMC_DIR+'/calls',method+'\\n')
   if(method==='initialized')return
-  const result=method==='initialize'?{}:{goal:{threadId:params.threadId,status:'budgetLimited',tokenBudget:80000,tokensUsed:380400}}
+  const paused=process.getBuiltinModule('node:fs').existsSync(process.env.PMC_DIR+'/paused')
+  const result=method==='initialize'?{}:{goal:{threadId:params.threadId,status:paused?'paused':'budgetLimited',tokenBudget:80000,tokensUsed:380400}}
   console.log(JSON.stringify({id,result}))
 })`,{mode:0o700})
   const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
@@ -104,6 +105,14 @@ input.on('line',s=>{
   }
   const {readFileSync}=await import('node:fs')
   assert.equal(readFileSync(join(root,'calls'),'utf8'),'initialize\ninitialized\nthread/goal/get\n')
+  appendFileSync(join(root,'paused'),'')
+  add('event_msg',{type:'thread_goal_updated',goal:{status:'paused',objective:'复核稿件'}})
+  for(let i=0;i<2;i++){
+    const [p]=await (await fetch(url)).json() as Projects
+    assert.equal(describe(p).kind,'paused')
+    assert.equal(p.canResume,false)
+  }
+  assert.equal(readFileSync(join(root,'calls'),'utf8').match(/thread\/goal\/get/g)?.length,2)
 })
 
 test('短交接只在新线程设一次目标，保留原会话和检索入口',async t=>{

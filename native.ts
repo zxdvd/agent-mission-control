@@ -5,14 +5,19 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
+export function localSocket() {
+  const home = process.env.CODEX_HOME || join(homedir(), '.codex')
+  const socket = join(home, 'app-server-control', 'app-server-control.sock')
+  return existsSync(socket) ? socket : undefined
+}
+
 // 与 codex queue --resume 使用同一个本机服务。已连接时，关闭客户端不停止原会话。
 export function connectCodex(
   cwd?: string,
   notify?: (message: any) => void,
-  disconnected?: (error: Error) => void
+  disconnected?: (error: Error) => void,
+  socket = localSocket()
 ) {
-  const home = process.env.CODEX_HOME || join(homedir(), '.codex')
-  const socket = join(home, 'app-server-control', 'app-server-control.sock')
   let write: (line: string) => void, stop: () => void
   let seq = 0,
     closed = false
@@ -45,7 +50,7 @@ export function connectCodex(
     if (error) ack?.reject(Error(error.message))
     else ack?.resolve(result)
   }
-  if (existsSync(socket)) {
+  if (socket) {
     const WS: typeof WebSocket = createRequire(import.meta.url)('./vendor/ws.cjs')
     const client = new WS('ws+unix://' + socket + ':/')
     client.onmessage = (e) => receive(String(e.data))

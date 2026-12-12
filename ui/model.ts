@@ -39,7 +39,8 @@ function status(p: ProjectView): Status {
   if (last.busy) return 'external'
   const key = goal?.status || state?.status
   if (key === 'budgetLimited' || key === 'usageLimited') return key
-  if (p.canResume) return key === 'paused' ? 'paused' : 'interrupted'
+  if (key === 'paused') return 'paused'
+  if (p.canResume) return 'interrupted'
   if (state?.status === 'error') return 'error'
   if (last.handoff === 'action' && p.dismissedTurn === last.turn) return 'replied'
   if (last.result) return last.handoff

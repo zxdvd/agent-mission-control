@@ -296,6 +296,8 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
   const marker = '[PMC-check-abc]'
   const projects = ids.map((id) => {
     const events = [{ type: 'task_started' }, { type: 'task_complete', last_agent_message: '等待回执' }]
+    if (id === ids[2])
+      events.unshift({ type: 'thread_goal_updated', goal: { status: 'active', objective: '整理名单' } })
     writeFileSync(
       join(root, 'sessions', 'rollout-demo-' + id + '.jsonl'),
       events
@@ -327,6 +329,8 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
   writeFileSync(join(root, 'projects.json'), JSON.stringify(projects))
   const calls = []
   const checked = new Set()
+  let observed = 'blocked'
+  let reads = 0
   wss.on('connection', (client) =>
     client.on('message', (raw) => {
       const { id, method, params: p } = JSON.parse(raw.toString())
@@ -341,8 +345,13 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
           nextCursor: i === 3 ? 'more' : null
         })
       }
-      if (method === 'thread/goal/get')
+      if (method === 'thread/goal/get') {
+        if (i === 2) {
+          reads++
+          return reply({ goal: observed ? { threadId: p.threadId, status: observed } : null })
+        }
         return reply({ goal: { threadId: p.threadId, status: i === 1 ? 'paused' : 'blocked' } })
+      }
       if (method === 'thread/turns/list')
         return reply({ data: [{ id: i === 4 ? 'later' : 'before', status: 'completed' }] })
       calls.push([method, i])
@@ -368,5 +377,26 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
     await new Promise((r) => setTimeout(r, 30))
   }
   assert.equal(checked.size, 5)
+  // 原生入口暂停、清除目标，不产生新回合，日志也没有变化。
+  const project = async () => (await (await fetch(url + '/api')).json())[2]
+  assert.equal((await project()).goal.status, 'blocked')
+  assert.equal(reads, 1)
+  for (const status of ['paused', null]) {
+    observed = status
+    for (const client of wss.clients)
+      if (client.readyState === 1)
+        client.send(
+          JSON.stringify({
+            method: status ? 'thread/goal/updated' : 'thread/goal/cleared',
+            params: { threadId: ids[2], goal: status && { status } }
+          })
+        )
+    const view = await project()
+    assert.equal(view.goal?.status, status || undefined)
+    assert.equal(view.last.turn, 'before')
+    assert.equal(view.last.objective, status ? '整理名单' : '')
+    assert.equal(view.canResume, false)
+  }
+  assert.equal(reads, 3)
   assert.deepEqual(calls, [['thread/resume', 0]])
 })

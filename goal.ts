@@ -60,6 +60,11 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
       if (++info.rounds===1) options.onFirstTurn?.(turn)
       suggestWrap()
     }
+    // resume 在设置新目标前也可能通知没有旧目标。
+    if (!message && info.status==='active' && method === 'thread/goal/cleared') {
+      info.status='cleared'
+      if (!turn) close()
+    }
     if (!message && method === 'thread/goal/updated') {
       // resume 可能晚到一条旧目标快照，不能据此关闭新委托。
       if (info.status === 'connecting' && !turn && p.goal.status !== 'active') return

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from '
 import { join } from 'node:path'
 import { nativeGoal, nativeSession, queuedMarker, queueEmpty, readSession, sessionFile, threadId } from './pmc.ts'
 import { runGoal } from './goal.ts'
+import { connectCodex, localSocket } from './native.ts'
 
 import { dataDir as dir } from './workspace.ts'
 mkdirSync(dir, { recursive: true })
@@ -39,12 +40,30 @@ async function snapshot(id: string, display=false) {
 }
 
 // 原生目标独立于 Web 进程。只读计数，不恢复线程，也不让每次页面刷新都启动 CLI。
-const goals=new Map<string,{turn:string,at:number,read:ReturnType<typeof nativeGoal>}>()
+type Goal=Awaited<ReturnType<typeof nativeGoal>>
+const goals=new Map<string,{turn:string,revision:number,at:number,read:Promise<Goal|undefined>}>()
+
+// 暂停和清除不一定有新回合或落盘日志。共用一个只读通知连接，不恢复任何线程。
+let listener: ReturnType<typeof connectCodex> | undefined
+function observeChanges() {
+  if (!projects.length) return listener?.close()
+  if (listener) return
+  const socket=localSocket()
+  if (!socket) return
+  goals.clear()
+  const connection=connectCodex(undefined,({method,params})=>{
+    if (method==='thread/goal/updated' || method==='thread/goal/cleared') goals.delete(params.threadId)
+  },undefined,socket)
+  listener=connection
+  connection.ready.catch(()=>connection.close())
+  connection.finished.then(()=>{listener=undefined; goals.clear()})
+}
+
 async function observedGoal(id:string,s:Awaited<ReturnType<typeof snapshot>>) {
   if (s.busy || !s.checkGoal) return
   let entry=goals.get(id)
-  if (!entry || entry.turn!==s.turn || Date.now()-entry.at>=60000) {
-    entry={turn:s.turn,at:Date.now(),read:nativeGoal(id).catch(()=>undefined)}
+  if (!entry || entry.turn!==s.turn || entry.revision!==s.goalRevision || Date.now()-entry.at>=60000) {
+    entry={turn:s.turn,revision:s.goalRevision,at:Date.now(),read:nativeGoal(id).catch(()=>undefined)}
     goals.set(id,entry)
   }
   return entry.read
@@ -52,6 +71,7 @@ async function observedGoal(id:string,s:Awaited<ReturnType<typeof snapshot>>) {
 const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||status==='usageLimited'
 
 async function list() {
+  observeChanges()
   return Promise.all(projects.map(async p => {
     const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,followCI,afterMerge,marker,delivery})=>({id,title,uri,status,checked,followCI,afterMerge,marker,delivery}))})
     const run = runs.get(p.id)
@@ -63,10 +83,13 @@ async function list() {
         delete p.checkpoint
         save()
       }
-      const {history, ...last} = session
-      const stale = !state?.running && state?.turnId && state.turnId !== last.turn
-      const local=stale?undefined:state
-      const goal=local?.running?undefined:await observedGoal(p.id,session)
+      const {history, goalRevision, ...last} = session
+      const observed=state?.running ? undefined : await observedGoal(p.id,session)
+      const goal=observed ?? undefined
+      // 明确清除目标时只保留历史。读取失败时沿用已有状态。
+      if (observed===null) last.objective=''
+      const staleGoal=observed!==undefined && !state?.message && !state?.error && state?.status!==goal?.status
+      const local=!state?.running && (staleGoal || (state?.turnId && state.turnId!==last.turn)) ? undefined : state
       const canResume = !process.env.PMC_CODEX_REMOTE && !local?.running && !last.busy &&
         !!p.managedGoal && goal?.key===p.managedGoal && (goal.status==='paused' || goal.status==='active') &&
         (last.phase==='aborted' || last.phase==='completed')
@@ -194,10 +217,9 @@ async function check(p:Project, startup=false){
       if (!hold) {
         try {
           const goal=await nativeGoal(id)
-          goals.set(id,{turn:s.turn,at:Date.now(),read:Promise.resolve(goal)})
+          goals.set(id,{turn:s.turn,revision:s.goalRevision,at:Date.now(),read:Promise.resolve(goal)})
           if (!process.env.PMC_CODEX_REMOTE && goal?.status==='blocked' && goal.key===p.managedGoal) blockedGoal=goal.key
-          const local=runs.get(id)?.info
-          if (stopped(goal?.status ?? (local?.turnId===s.turn ? local.status : undefined))) hold='原目标已暂停或用量受限'
+          if (stopped(goal?.status)) hold='原目标已暂停或用量受限'
           else if (goal && !['complete','blocked'].includes(goal.status)) hold='等待原生目标空闲'
         } catch { hold='无法核实原生目标，暂缓投递' }
       }

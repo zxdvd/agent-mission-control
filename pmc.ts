@@ -94,7 +94,7 @@ export function goalKey(goal?: {threadId: string, objective: string, createdAt: 
 export function nativeGoal(id:string) {
   return readNative(async rpc=>{
     const {goal}=await rpc('thread/goal/get',{threadId:id})
-    if (goal===null) return
+    if (goal===null) return null
     if (goal?.threadId!==id || !goal.status) throw Error('无法核实原生目标。')
     return {key:goalKey(goal),status:goal.status as string, used:goal.tokensUsed as number, budget:goal.tokenBudget as number|null}
   })
@@ -186,6 +186,7 @@ function sessionView() {
   const recent: TurnRecord[] = []
   let current: TurnRecord | undefined
   // 只有读到目标激活记录，后续的连续 goal 回合才有归属依据。
+  let goalRevision=0
   let nextGoal: TurnRecord['goalStart']
   let activeGoal: {objective:string, created?:number, id?:string} | undefined
   let phase:keyof typeof phases='unknown'
@@ -206,6 +207,7 @@ function sessionView() {
     const log = (kind: string, text: string) => {
       if (text) history.push({kind, text, time:timestamp, turn, trigger})
     }
+    if (type === 'event_msg' && (p.type === 'thread_goal_updated' || p.type === 'thread_goal_cleared')) goalRevision++
     if (type === 'event_msg' && p.type === 'thread_goal_cleared') {
       objective = ''
       activeGoal = undefined
@@ -343,7 +345,7 @@ function sessionView() {
     const busy = phase === 'running'
     const state = phases[phase]
     const summary = busy ? [model,source,state] : [model, source, state, duration, count, usage || '本轮用量未知']
-    return { turn, result, objective, delivery, next, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!objective||trigger==='goal',
+    return { turn, result, goalRevision, objective, delivery, next, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!goalRevision||!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }

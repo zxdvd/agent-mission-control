@@ -48,6 +48,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
   let note = statusName(state?.status) || last?.state
   if (limited) note = statusName(kind) + '，已停止'
   else if (kind === 'interrupted') note = '打开项目可继续原目标'
+  else if (kind === 'paused') note = '暂停期间不自动唤醒'
   else if (kind === 'external') note = '仅观察，执行与等待状态未知'
   else if (state?.running) note = 'PMC 托管'
   else if (blocked) note = '原目标遇到阻塞'
