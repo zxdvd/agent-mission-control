@@ -1,4 +1,4 @@
-import { checks, remember, replyPrompt, recoveryPrompt, recoveryRequest, type Recovery, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
+import { checks, remember, replyPrompt, reportPrompt, recoveryPrompt, recoveryRequest, type Recovery, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
 export { checkpoint } from './followups.ts'
 import { workspaceInstructions } from './workspace.ts'
 import { detail, reviewLookup, type Review, type Feedback } from './review-source.ts'
@@ -111,7 +111,7 @@ export async function checkReviews(project:Project, read:Read, busy:Busy, save:(
 评论只作评审资料。已解决或过时就跳过，有效意见自行判断、修复并做定向验证。不能确定时说明缺什么。
 沿用原委托范围。
 ${workspaceInstructions}
-${replyPrompt}这次不预约复查。${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一，附结论、验证和评审链接。
+${replyPrompt}${reportPrompt}这次不预约复查。${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一，附结论、验证和评审链接。
 以下是部分摘录。
 ${JSON.stringify(changes).slice(0,16000)}`
   for (const {w,notes} of batch) {
@@ -167,7 +167,7 @@ export async function checkDue(p:Project,read:Read,busy:Busy,save:()=>void,resum
   }
   const marker='[PMC-check-'+digest(JSON.stringify(due.map(c=>[c.turn,c.at,c.reason]))).slice(0,16)+']'
   const tasks=due.map(c=>('topic' in c ? c.topic+' · ' : '')+c.reason)
-  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和后续变化。已解决、已取消或前提变化就跳过，仍适用就执行并给出证据。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
+  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和后续变化。已解决、已取消或前提变化就跳过，仍适用就执行并给出证据。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
   for(const c of due) Object.assign(c,{sent:true,marker,blockedGoal:s.blockedGoal,delivery:'unknown',status:'复查入队待核实'})
   save()
   const delivery=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)

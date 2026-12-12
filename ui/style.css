@@ -222,9 +222,6 @@ form {
   color: #904c05;
   background: #fff1d8;
 }
-#counts {
-  margin-top: 8px;
-}
 #sort {
   margin: 22px 0 28px;
   padding: 16px 20px;
@@ -557,4 +554,64 @@ nav button:focus-visible {
 }
 .deliveries summary {
   cursor: pointer;
+}
+#outcomes {
+  border: 1px solid var(--edge);
+  background: white;
+  color: var(--green);
+}
+#counts {
+  margin-top: 18px;
+  gap: 4px;
+}
+#counts button,
+.history-filters button {
+  padding: 6px 10px;
+}
+#counts span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: .8;
+}
+.history-filters {
+  margin: 16px 0 12px;
+  flex-wrap: wrap;
+}
+.outcome {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: #f1f7f3;
+}
+.outcome strong {
+  color: var(--green);
+  font-size: 13px;
+}
+.outcome .copy {
+  margin: 4px 0 0;
+}
+.next {
+  color: #385e53;
+  font-size: 14px;
+}
+#hits summary {
+  font-size: 13px;
+  margin-top: 8px;
+}
+@media (max-width: 480px) {
+  #counts button, .history-filters button {
+    padding: 5px 7px;
+    font-size: 13px;
+  }
+  #lookup {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  #lookup #query {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  #scope {
+    max-width: 100%;
+  }
 }

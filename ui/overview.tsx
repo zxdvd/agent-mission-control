@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks'
 import type { ProjectView } from '../web.ts'
 import { api } from './client'
 import { describe, statusName } from './model'
-import { Copy, ThreadLink, when } from './shared'
+import { Copy, ThreadLink, when, LatestDelivery } from './shared'
 
 function Priority() {
   const [direction, setDirection] = useState('')
@@ -70,6 +70,8 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
   const result = last?.result
     ?.split('\n')
     .filter((line) => {
+      if (/^【交付】/.test(line) && last.delivery?.turn === last.turn) return false
+      if (/^【下一步】/.test(line) && last.next) return false
       if (/^【等待外部】[^｜|]+[｜|]/.test(line) && p.followups) return false
       if (/^【已结】/.test(line)) return false
       if (/^【复查】/.test(line) && p.followups) return false
@@ -87,9 +89,10 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
     state?.error ||
     last?.progress ||
     (!state?.running && result) ||
-    last?.request ||
+    (last?.objective && '原目标 · ' + last.objective) ||
+    (!last?.result && last?.request) ||
     state?.task ||
-    '尚无可显示的进展'
+    (last?.result ? '' : '尚无可显示的进展')
   let note = statusName(state?.status) || last?.state
   if (limited) note = statusName(kind) + '，已停止'
   else if (kind === 'interrupted') note = '打开项目可继续原目标'
@@ -114,7 +117,16 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
         </div>
       ))}
       {recoveryIssue && <p class="decision">{recoveryNote}</p>}
-      <Copy value={content} />
+      {content && <Copy value={content} />}
+      {kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
+        <small>未记录这项等待的唤醒条件</small>
+      )}
+      <LatestDelivery last={last} />
+      {last?.next && (
+        <div class="next">
+          <Copy value={'下一步 · ' + last.next} />
+        </div>
+      )}
       {waiting.map((w) => (
         <div key={w.topic} class="waiting">
           <Copy value={'等待外部 · ' + w.topic + ' · ' + w.reason} />
@@ -146,21 +158,43 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
   )
 }
 
-export function Overview({ projects, select }: { projects: ProjectView[]; select: Select }) {
+export function Overview({
+  projects,
+  select,
+  review
+}: {
+  projects: ProjectView[]
+  select: Select
+  review: () => void
+}) {
+  const [filter, setFilter] = useState('全部')
   const rows = projects.map((p) => ({ project: p, ...describe(p) }))
-  const attention = rows.filter((r) => r.attention).length
-  const review = rows.filter((r) => r.kind === 'unmarked').length
-  const unknown = rows.filter((r) => r.kind === 'external').length
   rows.sort((a, b) => Number(b.attention) - Number(a.attention))
+  const groups: Record<string, typeof rows> = {
+    全部: rows,
+    需要你: rows.filter((r) => r.attention),
+    等待外部: rows.filter((r) => r.waiting.length || r.kind === 'waiting'),
+    待查看: rows.filter((r) => ['unmarked', 'external', 'missing', 'error'].includes(r.kind))
+  }
   return (
     <div id="overview">
-      <h1>工作台</h1>
-      <p class="meta" id="counts">
-        {rows.length} 个项目　·　{attention} 项明确需要你　·　{review} 项待查看　·　{unknown} 项仅有未结束日志
-      </p>
+      <div class="row">
+        <h1>工作台</h1>
+        <button id="outcomes" onClick={review}>
+          交付回顾 ↗
+        </button>
+      </div>
+      <div id="counts" class="row tabs">
+        {Object.entries(groups).map(([name, items]) => (
+          <button key={name} aria-pressed={name === filter} onClick={() => setFilter(name)}>
+            {name} <span>{items.length}</span>
+          </button>
+        ))}
+      </div>
       <Priority />
       <div id="cards">
-        {rows.map(({ project }) => (
+        {!groups[filter].length && <p class="meta">当前没有符合条件的项目。</p>}
+        {groups[filter].map(({ project }) => (
           <Card key={project.id} project={project} select={select} />
         ))}
       </div>

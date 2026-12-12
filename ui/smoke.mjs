@@ -53,7 +53,13 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
     writeFileSync(
       join(root, 'sessions', 'rollout-demo-' + id + '.jsonl'),
       events
-        .map((e) => JSON.stringify({ type: 'event_msg', payload: { ...e, turn_id: 'first' } }))
+        .map((e) =>
+          JSON.stringify({
+            type: 'event_msg',
+            timestamp: new Date().toISOString(),
+            payload: { ...e, turn_id: 'first' }
+          })
+        )
         .join('\n') + '\n'
     )
     await page.fill('#name', name)
@@ -63,14 +69,17 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
     assert.equal(await page.locator('#choose').count(), 0)
     return id
   }
-  const id = await bind('搬家计划', '【需要你】确认钥匙交接时间。')
+  const id = await bind(
+    '搬家计划',
+    '【需要你】确认钥匙交接时间。\n【交付】已核验装箱清单 https://example.org/boxes'
+  )
   await page.click('#once')
   await page.fill('#task', '周六上午可以交接。')
   await page.click('#add')
   const waiting = await bind('读书会', '【等待外部】等场地回复。')
   assert.equal(await page.inputValue('#task'), '')
   await page.click('nav button:text("工作台")')
-  assert.match(await page.innerText('#counts'), /1 项明确需要你/)
+  assert.match(await page.innerText('#counts'), /需要你\s*1/)
   await page.click('#find')
   await page.fill('#query', '钥匙')
   await page.press('#query', 'Enter')
@@ -150,8 +159,29 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.match(await page.innerText('.turns'), /等场地回复/)
   await page.setViewportSize({ width: 375, height: 812 })
   await page.click('nav button:text("工作台")')
-  assert.match(await page.innerText('#counts'), /1 项明确需要你/)
+  assert.match(await page.innerText('#counts'), /需要你\s*1/)
   assert.match(await page.innerText('#cards .decision'), /确认货车规格/)
+  await page.click('#counts button:text("需要你")')
+  assert.equal(await page.locator('#cards article').count(), 1)
+  assert.equal(await page.getAttribute('#cards .outcome a', 'href'), 'https://example.org/boxes')
+  await page.click('#counts button:text("全部")')
+  await page.click('#outcomes')
+  await page.locator('#total', { hasText: '共 1 条' }).waitFor()
+  assert.match(await page.innerText('#hits'), /装箱清单/)
+  await page.click('#hits summary')
+  assert.match(await page.innerText('#hits'), /钥匙交接/)
+  assert.equal(await page.getAttribute('#hits .copy a', 'href'), 'https://example.org/boxes')
+  await page.selectOption('#scope', waiting)
+  await page.locator('#total', { hasText: '共 0 条' }).waitFor()
+  await page.click('button:text("负责人回复")')
+  await page.selectOption('select[aria-label="时间范围"]', '0')
+  await page.locator('#hits', { hasText: '已确认场地' }).waitFor()
+  assert.ok(
+    await page.evaluate(
+      () => document.querySelector('#search').scrollWidth <= document.querySelector('#search').clientWidth + 1
+    )
+  )
+  await page.click('#close')
   await page.click('nav button:text("搬家计划")')
   assert.equal(await page.getAttribute('.pending a', 'href'), 'https://example.org/van')
   assert.match(await page.innerText('.scheduled'), /门禁/)
@@ -167,7 +197,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.reload()
   await page.locator('#title').waitFor()
   await page.click('nav button:text("工作台")')
-  assert.match(await page.innerText('#counts'), /0 项明确需要你/)
+  assert.match(await page.innerText('#counts'), /需要你\s*0/)
   assert.match(await page.innerText('#cards .waiting'), /等物业确认/)
   assert.doesNotMatch(await page.innerText('#cards'), /门禁|确认货车规格/)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))

@@ -29,6 +29,24 @@ function* lines(result: string) {
   }
 }
 
+// 只登记负责人在最终回复中明确指出的成果，避免把所有结束的回合都叫交付。
+export function report(text: string) {
+  const deliveries: string[] = []
+  let next = ''
+  for (const line of lines(text)) {
+    const match = /^【(交付|下一步)】(.+)$/.exec(line)
+    if (!match) continue
+    const value = match[2].trim()
+    if (!value) continue
+    if (match[1] === '下一步') next = value
+    else if (!deliveries.includes(value)) deliveries.push(value)
+  }
+  return { deliveries, next }
+}
+
+export const reportPrompt =
+  '有新增可使用的成果才另起一行写「【交付】成果、验证范围和原链接或路径」，多项分行。仍可推进时写「【下一步】具体行动」，能做就直接做。'
+
 export type Recovery = {
   turn: string
   source: '评审动态' | '到期复查' | '用户反馈'

@@ -46,7 +46,7 @@ function Connect({ run, close }: { run: Run; close: () => void }) {
 
 function App() {
   const [current, setCurrent] = useState(location.hash.slice(1))
-  const [dialog, setDialog] = useState<'history' | 'connect' | null>(null)
+  const [dialog, setDialog] = useState<'history' | 'deliveries' | 'connect' | null>(null)
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   function select(id: string) {
     if (id !== location.hash.slice(1)) location.hash = id
@@ -121,7 +121,7 @@ function App() {
             </div>
           )}
           <div hidden={!!project || !projects.length}>
-            <Overview projects={projects} select={select} />
+            <Overview projects={projects} select={select} review={() => setDialog('deliveries')} />
           </div>
           {project && (
             <Project
@@ -136,8 +136,14 @@ function App() {
         </section>
       </main>
       {dialog === 'connect' && <Connect run={run} close={close} />}
-      {dialog === 'history' && (
-        <History projects={projects} current={project?.id || ''} select={select} close={close} />
+      {(dialog === 'history' || dialog === 'deliveries') && (
+        <History
+          review={dialog === 'deliveries'}
+          projects={projects}
+          current={project?.id || ''}
+          select={select}
+          close={close}
+        />
       )}
     </>
   )

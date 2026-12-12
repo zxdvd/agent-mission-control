@@ -102,6 +102,8 @@ async function list() {
 async function search(params: URLSearchParams) {
   const query = (params.get('q') || '').trim().toLowerCase()
   const offset = Math.max(0,Number(params.get('offset')) || 0)
+  const filter=params.get('kind')
+  const since=Number(params.get('since'))
   const hits = [], missing = []
   for (const p of projects) {
     if (params.get('id') && params.get('id') !== p.id) continue
@@ -109,12 +111,19 @@ async function search(params: URLSearchParams) {
       try {
         const {history} = await snapshot(source)
         for (const item of history) {
-          if (item.text.toLowerCase().includes(query)) hits.push({...item,name:p.name,id:p.id,source})
+          if (since>0 && !(Date.parse(item.time)>=since)) continue
+          if (filter==='replies' && item.kind!=='回复') continue
+          const recoveredBy=p.recovery?.startedTurn===item.turn?p.recovery.source:undefined
+          if (filter==='deliveries') {
+            for(const text of item.deliveries?.toReversed()||[]) if (text.toLowerCase().includes(query))
+              hits.push({...item,kind:'交付',text,reply:item.text,name:p.name,id:p.id,source,recoveredBy})
+          } else if (item.text.toLowerCase().includes(query))
+            hits.push({...item,name:p.name,id:p.id,source,recoveredBy,reply:undefined})
         }
       } catch { missing.push(p.name) }
     }
   }
-  hits.reverse().sort((a,b)=>b.time.localeCompare(a.time))
+  hits.reverse().sort((a,b)=>(Date.parse(b.time)||0)-(Date.parse(a.time)||0))
   const limit=25
   return {total:hits.length, hits:hits.slice(offset,offset+limit), missing, limit}
 }
@@ -129,7 +138,11 @@ async function plan(direction: string) {
       approval:!!state?.approvals.length,
       status:goal?.status ?? state?.status ?? (last?.busy?'仅有日志，没有结束记录，当前状态未知':last?.state),
       time:last?.progress ? last.progressTime : last?.time,
-      request:last?.request.slice(0,400), progress:last?.progress.slice(0,500),
+      objective:last?.objective.slice(0,600), latestDelivery:last?.delivery && {
+        time:last.delivery.time, evidence:last.delivery.items.join('\n').slice(0,800)
+      },
+      next:last?.next.slice(0,350), progress:last?.progress.slice(0,500),
+      request:last && last.request!==last.objective ? last.request.replace(/^(\[PMC-(?:check|review)-[^\n]+)[\s\S]*/,'$1').slice(0,400) : undefined,
       result:last && dismissedTurn===last.turn ? '用户已处理本轮提醒' : last?.result?.slice(0,1400)
     }))
     if (!rows.length) throw Error('请先连接项目。')

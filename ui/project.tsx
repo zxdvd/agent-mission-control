@@ -3,8 +3,8 @@ import type { ProjectView } from '../web.ts'
 import { api, type Run } from './client'
 import { Delegate, Handoff, type Draft } from './delegate'
 import { Reviews } from './reviews'
-import { describe } from './model'
-import { Copy, ThreadLink, when } from './shared'
+import { describe, turnSource } from './model'
+import { Copy, ThreadLink, when, LatestDelivery } from './shared'
 
 interface Props {
   project: ProjectView
@@ -12,15 +12,6 @@ interface Props {
   run: Run
   draft: Draft
   change: (draft: Draft) => void
-}
-
-const sources: Record<string, string> = {
-  goal: '原生目标',
-  review: '评审动态',
-  check: '到期复查',
-  queue: '排队消息',
-  exec: '命令行',
-  message: '单次委托'
 }
 
 function RecentTurns({
@@ -45,14 +36,7 @@ function RecentTurns({
         <div key={row.turn}>
           <div class="row">
             <strong>
-              {row.turn === recovery?.startedTurn
-                ? recovery.source + '后恢复原目标'
-                : row.goalStart === 'activation'
-                  ? '目标设定或恢复后启动'
-                  : row.goalStart === 'continuation' && !row.feedback
-                    ? '自动续接'
-                    : sources[row.trigger] || '来源未标明'}
-              {row.feedback && ' · 轮内有补充'}
+              {turnSource(row, row.turn === recovery?.startedTurn ? recovery.source : undefined)}
             </strong>
             <small>{when(row.started)}</small>
           </div>
@@ -222,6 +206,12 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
       )}
       {kind === 'budgetLimited' && <Handoff key={last?.turn} project={p} run={run} />}
       <article class="timeline">
+        {last?.objective && last.objective !== request && (
+          <div>
+            <h2>原目标</h2>
+            <Copy value={last.objective} />
+          </div>
+        )}
         {request && (
           <div id="assignment">
             <h2>这次交代</h2>
@@ -237,6 +227,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <Copy id="progress" value={last.progress} />
           </div>
         )}
+        {last?.delivery && last.delivery.turn !== last.turn && <LatestDelivery last={last} />}
         <div id="result">
           <div class="row">
             <h2 id="heading">{last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>

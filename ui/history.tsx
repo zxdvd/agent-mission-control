@@ -1,17 +1,25 @@
 import { useEffect, useState } from 'preact/hooks'
 import type { HistoryPage, ProjectView } from '../web.ts'
+import { turnSource } from './model'
 import { api } from './client'
 import { Modal, Copy, ThreadLink, when } from './shared'
 
 interface Props {
+  review: boolean
   projects: ProjectView[]
   current: string
   select: (id: string) => void
   close: () => void
 }
-export function History({ projects, current, select, close }: Props) {
+export function History({ review, projects, current, select, close }: Props) {
   const [query, setQuery] = useState('')
-  const [params, setParams] = useState({ id: current, q: '', offset: 0 })
+  const [params, setParams] = useState({
+    id: current,
+    q: '',
+    offset: 0,
+    kind: review ? 'deliveries' : 'all',
+    days: review ? '7' : '0'
+  })
   const [page, setPage] = useState<HistoryPage>()
   const [error, setError] = useState('')
   const { offset, id } = params
@@ -20,7 +28,13 @@ export function History({ projects, current, select, close }: Props) {
     setPage(undefined)
     setError('')
     api
-      .history(new URLSearchParams({ ...params, offset: String(offset) }))
+      .history(
+        new URLSearchParams({
+          ...params,
+          offset: String(offset),
+          since: params.days === '0' ? '' : String(Date.now() - Number(params.days) * 86400000)
+        })
+      )
       .then((data) => {
         if (active) setPage(data)
       })
@@ -31,9 +45,10 @@ export function History({ projects, current, select, close }: Props) {
       active = false
     }
   }, [params])
-  const search = (scope: string) => setParams({ id: scope, q: query.trim(), offset: 0 })
+  const search = (scope: string, change: Partial<typeof params> = {}) =>
+    setParams({ ...params, id: scope, q: query.trim(), offset: 0, ...change })
   return (
-    <Modal id="search" title="搜索历史" close={close}>
+    <Modal id="search" title={review ? '交付回顾' : '搜索历史'} close={close}>
       <form
         id="lookup"
         class="row"
@@ -61,6 +76,27 @@ export function History({ projects, current, select, close }: Props) {
         </select>
         <button class="primary">搜索</button>
       </form>
+      <div class="row history-filters">
+        <div class="row tabs">
+          {Object.entries({ all: '全部记录', replies: '负责人回复', deliveries: '只看交付' }).map(
+            ([kind, title]) => (
+              <button key={kind} aria-pressed={params.kind === kind} onClick={() => search(id, { kind })}>
+                {title}
+              </button>
+            )
+          )}
+        </div>
+        <select
+          aria-label="时间范围"
+          value={params.days}
+          onChange={(e) => search(id, { days: e.currentTarget.value })}
+        >
+          <option value="0">不限时间</option>
+          <option value="1">最近 24 小时</option>
+          <option value="7">最近 7 天</option>
+          <option value="30">最近 30 天</option>
+        </select>
+      </div>
       {!page ? (
         <small role="status">{error || '正在查找…'}</small>
       ) : (
@@ -70,6 +106,9 @@ export function History({ projects, current, select, close }: Props) {
             {page.total > 0 && ' · 当前 ' + (offset + 1) + '–' + (offset + page.hits.length)}
             {!!page.missing.length && ' · 未读到 ' + page.missing.join('、')}
           </small>
+          {params.kind === 'deliveries' && (
+            <p class="meta">仅列出负责人在最终回复中标明的交付。未标记的结果可在「负责人回复」中查找。</p>
+          )}
           <div id="hits">
             {page.hits.map((hit, i) => (
               <article key={hit.source + hit.turn + i}>
@@ -83,13 +122,22 @@ export function History({ projects, current, select, close }: Props) {
                     {hit.name} · {hit.kind} ›
                   </button>
                   <small>
-                    {[hit.kind !== '目标' && hit.trigger && '触发 ' + hit.trigger, when(hit.time)]
+                    {[hit.kind !== '目标' && turnSource(hit, hit.recoveredBy), when(hit.time)]
                       .filter(Boolean)
                       .join(' · ')}
                   </small>
                 </div>
                 <Copy value={hit.text} />
-                <ThreadLink thread={hit.source} />
+                <div class="row">
+                  <ThreadLink thread={hit.source} />
+                  {hit.source !== hit.id && <small>交接前的会话</small>}
+                </div>
+                {hit.reply && (
+                  <details>
+                    <summary>查看本轮原文</summary>
+                    <Copy value={hit.reply} />
+                  </details>
+                )}
               </article>
             ))}
           </div>

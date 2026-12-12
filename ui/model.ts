@@ -141,3 +141,26 @@ export function describe(p: ProjectView) {
     recoveryIssue
   }
 }
+
+const sources: Record<string, string> = {
+  goal: '原生目标',
+  review: '评审动态',
+  check: '到期复查',
+  queue: '排队消息',
+  exec: '命令行',
+  message: '单次委托'
+}
+
+export function turnSource(
+  row: { trigger: string; goalStart?: string; feedback?: boolean },
+  recoveredBy?: string
+) {
+  const source = recoveredBy
+    ? recoveredBy + '后恢复原目标'
+    : row.goalStart === 'activation'
+      ? '目标设定或恢复后启动'
+      : row.goalStart === 'continuation' && !row.feedback
+        ? '自动续接'
+        : sources[row.trigger] || row.trigger || '来源未标明'
+  return row.feedback ? source + ' · 轮内有补充' : source
+}

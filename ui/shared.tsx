@@ -1,3 +1,4 @@
+import type { ProjectView } from '../web.ts'
 import type { ComponentChildren } from 'preact'
 import { useEffect, useRef } from 'preact/hooks'
 
@@ -36,6 +37,22 @@ export function Copy({ id, value = '' }: { id?: string; value?: string }) {
           part
         )
       )}
+    </div>
+  )
+}
+
+export function LatestDelivery({ last }: { last: ProjectView['last'] }) {
+  const entry = last?.delivery
+  if (!entry) return null
+  return (
+    <div class="outcome">
+      <div class="row">
+        <strong>最近交付</strong>
+        <small>{when(entry.time)}</small>
+      </div>
+      {entry.items.map((text, i) => (
+        <Copy key={i} value={text} />
+      ))}
     </div>
   )
 }

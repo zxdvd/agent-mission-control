@@ -239,3 +239,32 @@ test('活动目标更新用量不重启，暂停后恢复和新目标仍单独�
   assert.equal(await round('i'),'activation')
   assert.deepEqual((await readSession(file)()).recent,(await read()).recent)
 })
+
+test('交付可跨轮找回，引用、复查、普通进展与中断不冒充交付',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-delivery-log-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const file=join(root,'session')
+  const read=readSession(file)
+  const event=(turn_id:string,type:string,fields={})=>appendFileSync(file,JSON.stringify({
+    type:'event_msg',timestamp:'2026-07-22T11:00:00Z',payload:{type,turn_id,...fields}
+  })+'\n')
+  event('a','thread_goal_updated',{goal:{status:'active',objective:'完成印刷审校'}})
+  event('a','task_started',{turn_attribution:{turn_trigger:'goal'}})
+  event('a','task_complete',{last_agent_message:[
+    '【无需你】第一批已校对','【交付】第一版封面 cover.pdf','【交付】色样 proof.pdf',
+    '【交付】色样 proof.pdf','~~~','【交付】示例','~~~','> 【交付】引用','【下一步】复核正文'
+  ].join('\n')})
+  const a=await read()
+  assert.deepEqual(a.delivery?.items,['第一版封面 cover.pdf','色样 proof.pdf'])
+  assert.equal(a.next,'复核正文')
+  event('b','task_started',{turn_attribution:{turn_trigger:'goal'}})
+  event('b','task_complete',{last_agent_message:'【等待外部】正文｜等待签样'})
+  event('c','task_started',{turn_attribution:{turn_trigger:'queue'}})
+  event('c','user_message',{message:'[PMC-check-a1] 到期复查\n【交付】来自输入的示例'})
+  event('c','turn_aborted',{last_agent_message:'【交付】未完成'})
+  const after=await readSession(file)()
+  assert.equal(after.objective,'完成印刷审校')
+  assert.equal(after.next,'')
+  assert.deepEqual(after.delivery,a.delivery)
+  assert.deepEqual(after.history.filter(h=>h.deliveries).map(h=>h.turn),['a'])
+})

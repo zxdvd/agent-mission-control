@@ -162,10 +162,18 @@ export function Delegate({
 }
 
 export function Handoff({ project: p, run }: Props) {
-  const request = p.last?.request || p.state?.task
+  const request = p.last?.objective || p.last?.request || p.state?.task
+  const unfinished = p.followups
+    ?.filter((row) => !row.sent || row.marker)
+    .map((row) => row.topic + ' · ' + row.status + ' · ' + row.reason)
+    .join('\n')
+  const delivery = p.last?.delivery?.items.join('\n')
   const seed = [
     request && '原目标 · ' + request.slice(0, 650),
-    p.last?.result && '上轮记录 · ' + p.last.result.slice(0, 1050),
+    delivery && '最近交付 · ' + delivery.slice(0, 350),
+    unfinished && '未决事项（PMC 保留安排，勿重复预约）\n' + unfinished.slice(0, 400),
+    p.last?.result &&
+      '上轮记录 · ' + p.last.result.slice(0, 1050 - (delivery ? 350 : 0) - (unfinished ? 400 : 0)),
     '优先复用已准备的环境与证据，先完成一项可复现的验证，再继续。'
   ]
     .filter(Boolean)
@@ -189,7 +197,7 @@ export function Handoff({ project: p, run }: Props) {
         }}
       >
         <p class="meta">
-          下方是原目标和末轮回复的节选，可直接编辑。新会话在同一目录工作，沿用项目的评审跟进。旧线程保持停止，历史仍可搜索。
+          下方节选了原目标、交付、未决事项和末轮回复，可直接编辑。新会话在同一目录工作，沿用项目的评审跟进。旧线程保持停止，历史仍可搜索。
         </p>
         <textarea
           id="transfer"

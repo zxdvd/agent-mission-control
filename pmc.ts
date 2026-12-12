@@ -1,3 +1,4 @@
+import { report } from './followups.ts'
 import { workspaceInstructions } from './workspace.ts'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -189,7 +190,12 @@ function sessionView() {
   let nextGoal: TurnRecord['goalStart']
   let activeGoal: {objective:string, created?:number, id?:string} | undefined
   let phase:keyof typeof phases='unknown'
-  const history: {kind:string, text:string, time:string, turn:string, trigger:string}[] = []
+  const history: {
+    kind:string, text:string, time:string, turn:string, trigger:string,
+    deliveries?:string[], goalStart?:TurnRecord['goalStart'], feedback?:boolean
+  }[] = []
+  let delivery: {items:string[],turn:string,time:string}|undefined
+  let next=''
   let request = '', objective = '', updated = '', previousTime = ''
   let cwd = '', provider = '', time = ''
   let turn = '', modelId = '', model = '', result = '', usage = '', duration = ''
@@ -262,7 +268,7 @@ function sessionView() {
       recent.unshift(current)
       if (recent.length > 5) recent.pop()
       request = trigger === 'goal' ? objective : ''
-      progress = progressTime = final = ''
+      progress = progressTime = final = next = ''
       responses.clear()
       totals=undefined
       phase = 'running'
@@ -320,7 +326,14 @@ function sessionView() {
         current.phase = phase
         current.excerpt = result.length > 160 ? result.slice(0,160) + '…' : result
       }
-      if (result) log('回复', result)
+      if (result) {
+        const summary=report(result)
+        next=summary.next
+        const deliveries=summary.deliveries.length?summary.deliveries:undefined
+        if (deliveries) delivery={items:deliveries,turn,time}
+        history.push({kind:'回复',text:result,time,turn,trigger:current?.trigger || trigger,
+          goalStart:current?.goalStart,feedback:current?.feedback,deliveries})
+      }
       if (p.duration_ms != null) duration = `${p.duration_ms / 1000} 秒`
     }
   }
@@ -330,7 +343,7 @@ function sessionView() {
     const busy = phase === 'running'
     const state = phases[phase]
     const summary = busy ? [model,source,state] : [model, source, state, duration, count, usage || '本轮用量未知']
-    return { turn, result, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!objective||trigger==='goal',
+    return { turn, result, objective, delivery, next, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }
