@@ -22,16 +22,21 @@ const file = join(home, files[0])
 // CLI 的 turn.completed 可能是整个会话的累计量。只取本轮最后一条用量快照。
 async function latest() {
   let turn = '', model = '', state = '', result = '', usage = '', duration = ''
+  let trigger = ''
+  const responses = new Set<string>()
   for await (const line of createInterface({ input: createReadStream(file) })) {
     if (!line.trim()) continue
     const { type, payload: p } = JSON.parse(line)
     if (type === 'event_msg' && p.type === 'task_started') {
       turn = p.turn_id
+      trigger = p.turn_attribution?.turn_trigger ?? ''
+      responses.clear()
       state = '未完成'
       model = result = usage = duration = ''
     }
     if (!turn || p.turn_id !== turn) continue
     if (type === 'turn_context') model = [p.model, p.effort].filter(Boolean).join(' ')
+    if (type === 'token_usage_record' && p.response_id) responses.add(p.response_id)
     if (type === 'token_usage_record' && p.turn_token_usage) {
       const { input_tokens: i, cached_input_tokens: c, output_tokens: o } = p.turn_token_usage
       if ([i, c, o].every(Number.isFinite) && c <= i)
@@ -44,7 +49,10 @@ async function latest() {
     }
     if (type === 'event_msg' && p.type === 'turn_aborted') state = '已中断'
   }
-  return { turn, model, state, result, usage, duration }
+  const source = trigger && `触发 ${trigger}`
+  const count = responses.size ? `记录到 ${responses.size} 个响应` : ''
+  const summary = [model, source, state, duration, count, usage || '本轮用量未知']
+  return { turn, result, summary: summary.filter(Boolean).join(' · ') }
 }
 
 let last = await latest()
@@ -66,6 +74,6 @@ if (task) {
   last = next
 }
 if (!last.turn) stop('未找到回合记录。')
-console.error([last.model, last.state, last.duration, last.usage || '本轮用量未知'].filter(Boolean).join(' · '))
+console.error(last.summary)
 if (last.result) console.log(last.result)
 else if (task) stop('本轮没有可读取的最终回复，请核对原会话。')
