@@ -3,7 +3,7 @@ import type { HistoryPage, ProjectView } from '../web.ts'
 import { LedgerResults } from './ledger'
 import { turnSource } from './model'
 import { api } from './client'
-import { Modal, Copy, ThreadLink, when } from './shared'
+import { Modal, Copy, Reply, ThreadLink, when } from './shared'
 
 interface Props {
   review: boolean
@@ -18,7 +18,7 @@ export function History({ review, projects, current, select, close }: Props) {
     id: current,
     q: '',
     offset: 0,
-    kind: review ? 'deliveries' : 'all',
+    kind: review ? 'replies' : 'all',
     days: review ? '7' : '0'
   })
   const [page, setPage] = useState<HistoryPage>()
@@ -110,40 +110,51 @@ export function History({ review, projects, current, select, close }: Props) {
             {page.total > 0 && ' · 当前 ' + (offset + 1) + '–' + (offset + page.hits.length)}
             {!!page.missing.length && ' · 未读到 ' + page.missing.join('、')}
           </small>
-          {params.kind === 'deliveries' && (
-            <p class="meta">仅列出负责人在最终回复中标明的交付。未标记的结果可在「负责人回复」中查找。</p>
-          )}
+          {params.kind === 'deliveries' && <p class="meta">只检索明确标出的交付行。要查验收条件和限制，请选「负责人回复」。</p>}
+          {params.kind === 'replies' && <p class="meta">按当时的输入和完整回复查找。仅负责人明确标出的成果计入交付。</p>}
           <div id="hits">
-            {page.hits.map((hit, i) => (
-              <article key={hit.source + hit.turn + i}>
-                <div class="row">
-                  <button
-                    onClick={() => {
-                      close()
-                      select(hit.id)
-                    }}
-                  >
-                    {hit.name} · {hit.kind} ›
-                  </button>
-                  <small>
-                    {[hit.kind !== '目标' && turnSource(hit, hit.recoveredBy), when(hit.time)]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </small>
-                </div>
-                <Copy value={hit.text} />
-                <div class="row">
-                  <ThreadLink thread={hit.source} />
-                  {hit.source !== hit.id && <small>交接前的会话</small>}
-                </div>
-                {hit.reply && (
-                  <details>
-                    <summary>查看本轮原文</summary>
-                    <Copy value={hit.reply} />
-                  </details>
-                )}
-              </article>
-            ))}
+            {page.hits.map((hit, i) => {
+              const summary = hit.reply ? hit.text : !params.q && hit.deliveries?.join('\n')
+              const isReply = hit.kind === '回复'
+              return (
+                <article key={hit.source + hit.turn + i}>
+                  <div class="row">
+                    <button
+                      onClick={() => {
+                        close()
+                        select(hit.id)
+                      }}
+                    >
+                      {hit.name} · {summary ? '交付' : hit.kind} ›
+                    </button>
+                    <small>
+                      {[isReply && !hit.deliveries && '未标明交付', hit.kind !== '目标' && turnSource(hit, hit.recoveredBy), when(hit.time)]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </small>
+                  </div>
+                  {summary || (isReply && !params.q)
+                    ? <Copy value={summary || hit.text} origin={hit} />
+                    : isReply ? <Reply row={hit} /> : <Copy value={hit.text} />}
+                  <div class="row">
+                    <ThreadLink thread={hit.source} />
+                    {hit.source !== hit.id && <small>交接前的会话</small>}
+                  </div>
+                  {summary && (
+                    <details>
+                      <summary>查看本轮原文</summary>
+                      <Reply row={hit} />
+                    </details>
+                  )}
+                  {!summary && !params.q && hit.request && (
+                    <details>
+                      <summary>查看当时的输入</summary>
+                      <Copy value={hit.request} />
+                    </details>
+                  )}
+                </article>
+              )
+            })}
           </div>
           <footer>
             {offset > 0 && (

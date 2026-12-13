@@ -230,7 +230,8 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <h2 id="heading">{p.error ? '未能推进' : last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>
             <small id="stamp">{when(p.error || last?.result ? last?.time : last?.previousTime)}</small>
           </div>
-          <Copy id="output" value={result || '尚无已完成的回复。'} />
+          <Copy id="output" value={result || '尚无已完成的回复。'}
+            origin={last && !p.error ? { source: id, turn: last.result ? last.turn : last.previousTurn } : undefined} />
         </div>
         <RecentDeliveries project={p} omitCurrent />
         {(last?.objective || request) && (

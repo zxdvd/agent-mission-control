@@ -211,11 +211,11 @@ function sessionView() {
   let phase:keyof typeof phases='unknown'
   const history: {
     kind:string, text:string, time:string, turn:string, trigger:string,
-    deliveries?:string[], goalStart?:TurnRecord['goalStart'], continuedFrom?:string, feedback?:boolean
+    cwd?:string, request?:string, deliveries?:string[], goalStart?:TurnRecord['goalStart'], continuedFrom?:string, feedback?:boolean
   }[] = []
   const outcomes: {items:string[],turn:string,time:string,trigger:string}[] = []
   let next=''
-  let request = '', objective = '', updated = '', previousTime = ''
+  let request = '', objective = '', updated = '', previousTime = '', previousTurn = ''
   let cwd = '', provider = '', time = ''
   let turn = '', modelId = '', model = '', result = '', usage = '', duration = ''
   let trigger = '', progress = '', progressTime = '', previous = '', final = ''
@@ -277,8 +277,8 @@ function sessionView() {
     }
     if (type === 'event_msg' && p.type === 'task_started') {
       if (turn && turn === p.turn_id) return
+      if (result) { previous = result; previousTime = time; previousTurn = turn }
       turn = p.turn_id
-      if (result) { previous = result; previousTime = time }
       updated = time = timestamp
       trigger = p.turn_attribution?.turn_trigger ?? ''
       const eligible = nextGoal === 'activation' || (current?.phase === 'completed' && !current.feedback)
@@ -356,7 +356,9 @@ function sessionView() {
           outcomes.unshift({items:deliveries,turn,time,trigger:source})
           if (outcomes.length > 3) outcomes.pop()
         }
-        history.push({kind:'回复',text:result,time,turn,trigger:source,
+        // 保留当时的输入。后续回合可能已换题，不能拿当前目标解释以前的结论。
+        const input = /^\[PMC-(review|check)-/.test(request) ? request.split('\n')[0] : request
+        history.push({kind:'回复',text:result,time,turn,trigger:source,cwd,request:input || undefined,
           goalStart:current?.goalStart,continuedFrom:current?.continuedFrom,feedback:current?.feedback,deliveries})
       }
       if (p.duration_ms != null) duration = `${p.duration_ms / 1000} 秒`
@@ -370,7 +372,7 @@ function sessionView() {
     const state = phases[phase]
     const summary = busy ? [model,source,state] : [model, source, state, duration, count, usage || '本轮用量未知']
     return { turn, result, goalRevision, objective, delivery, earlierDeliveries, next, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!goalRevision||!!objective||trigger==='goal',
-      previous: result ? '' : previous, previousTime, progressTime, progress: busy ? progress : '',
+      previous: result ? '' : previous, previousTurn, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }
   return {consume, snapshot}

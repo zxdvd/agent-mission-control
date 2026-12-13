@@ -72,7 +72,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
         </div>
       ))}
       {recoveryIssue && <p class="decision">{recoveryNote}</p>}
-      {content && <Copy value={content} />}
+      {content && <Copy value={content} origin={last && content === result ? { source: p.id, turn: last.turn } : undefined} />}
       {kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
         <small>未记录这项等待的唤醒条件</small>
       )}

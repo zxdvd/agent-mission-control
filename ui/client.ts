@@ -42,6 +42,10 @@ export const api = {
   ledger: (q: string, cursor: string) => request<LedgerPage>('/ledger?' + new URLSearchParams({ q, cursor })),
   queue: (id: string) => request<{ busy: boolean; empty?: boolean }>('/api?queue=' + encodeURIComponent(id)),
   history: (params: URLSearchParams) => request<HistoryPage>('/history?' + params),
+  evidence: (source: string, turn: string, name: string) =>
+    request<Awaited<ReturnType<typeof import('../evidence.ts').evidence>>>(
+      '/evidence?' + new URLSearchParams({ source, turn, name })
+    ),
   reviews: () => request<ReviewOption[]>('/reviews')
 }
 

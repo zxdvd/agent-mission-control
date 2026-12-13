@@ -1,6 +1,7 @@
 import { ledgerAvailable as reviewAvailable, lookup } from './ledger.ts'
 import { choices, reviewInbox, reviewPrompt } from './review-source.ts'
 import { checks } from './followups.ts'
+import { evidence } from './evidence.ts'
 import { lastReply, checkDue, checkReviews, pending, reconcile, watch, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
@@ -134,7 +135,8 @@ async function search(params: URLSearchParams) {
           if (filter==='deliveries') {
             for(const text of item.deliveries?.toReversed()||[]) if (text.toLowerCase().includes(query))
               hits.push({...item,kind:'交付',text,reply:item.text,name:p.name,id:p.id,source,recoveredBy})
-          } else if (item.text.toLowerCase().includes(query))
+          } else if (item.text.toLowerCase().includes(query) ||
+            (filter==='replies' && item.request?.toLowerCase().includes(query)))
             hits.push({...item,name:p.name,id:p.id,source,recoveredBy,reply:undefined})
         }
       } catch { missing.push(p.name) }
@@ -143,6 +145,20 @@ async function search(params: URLSearchParams) {
   hits.reverse().sort((a,b)=>(Date.parse(b.time)||0)-(Date.parse(a.time)||0))
   const limit=25
   return {total:hits.length, hits:hits.slice(offset,offset+limit), missing, limit}
+}
+
+async function preview(params: URLSearchParams) {
+  const source = threadId(params.get('source') || '')
+  if (!projects.some(p => p.id === source || p.past?.includes(source))) throw Error('未连接这个会话。')
+  if (process.env.PMC_CODEX_REMOTE) throw Error('远端会话请在原设备查看文件。')
+  const { history } = await snapshot(source, true)
+  const reply = history.find(item => item.kind === '回复' && item.turn === params.get('turn'))
+  try {
+    return await evidence(reply, params.get('name') || '')
+  } catch (e) {
+    if (e instanceof Error && 'code' in e) throw Error('无法读取当前文件，请核对原工作目录和路径。')
+    throw e
+  }
 }
 
 const starting = new Set<string>()
@@ -482,7 +498,7 @@ const server = createServer(async (req,res) => {
   const url = new URL(req.url!, 'http://' + host)
   const page = assets.get(url.pathname)
   if (page) return res.writeHead(200,{'Content-Type':page.type}).end(page.body)
-  if (!['/api','/history','/reviews','/ledger'].includes(url.pathname)) return res.writeHead(404).end()
+  if (!['/api','/history','/evidence','/reviews','/ledger'].includes(url.pathname)) return res.writeHead(404).end()
   res.setHeader('Content-Type','application/json')
   try {
     if (url.pathname==='/api' && url.searchParams.has('queue')) {
@@ -493,6 +509,7 @@ const server = createServer(async (req,res) => {
       const busy=session.busy || runs.get(id)?.running
       return res.end(JSON.stringify({busy:!!busy,empty}))
     }
+    if (url.pathname === '/evidence') return res.end(JSON.stringify(await preview(url.searchParams)))
     if (url.pathname === '/ledger') return res.end(JSON.stringify(await lookup(url.searchParams.get('q') || '', url.searchParams.get('cursor') || '')))
     if (url.pathname === '/reviews') return res.end(JSON.stringify(url.searchParams.has('inbox') ? await reviewInbox() : await choices()))
     if (url.pathname === '/history') return res.end(JSON.stringify(await search(url.searchParams)))

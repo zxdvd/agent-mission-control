@@ -192,12 +192,13 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await proof.locator('summary').click()
   await page.click('#counts button:text("全部")')
   await page.click('#outcomes')
-  await page.locator('#total', { hasText: '共 1 条' }).waitFor()
-  assert.match(await page.innerText('#hits'), /装箱清单/)
+  await page.locator('#hits', { hasText: '装箱清单' }).waitFor()
+  assert.match(await page.innerText('#hits'), /等场地回复/)
   await page.click('#hits summary')
   assert.match(await page.innerText('#hits'), /钥匙交接/)
   assert.equal(await page.getAttribute('#hits .copy a', 'href'), 'https://example.org/boxes')
   await page.selectOption('#scope', waiting)
+  await page.click('button:text("只看交付")')
   await page.locator('#total', { hasText: '共 0 条' }).waitFor()
   await page.click('button:text("负责人回复")')
   await page.selectOption('select[aria-label="时间范围"]', '0')
@@ -558,4 +559,83 @@ console.log(JSON.stringify(result))`, { mode: 0o700 })
   assert.equal(await results.locator('a').last().getAttribute('href'), 'http://127.0.0.1:8080/#overview/update/U_2')
   assert.equal(existsSync(join(root, 'projects.json')), false)
   assert.equal(existsSync(join(root, 'called')), false)
+})
+
+test('离开后只读核实旧结论，普通回复和交付不混算，原会话仍能忙别的', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-return-'))
+  mkdirSync(join(root, 'sessions'))
+  const id = randomUUID()
+  const past = randomUUID()
+  const names = [{ id, past: [past], name: '展会' }]
+  writeFileSync(join(root, 'projects.json'), JSON.stringify(names))
+  const evidence = join(root, 'counts.json')
+  writeFileSync(evidence, '{"south":27}')
+  const write = (thread, events) => writeFileSync(join(root, 'sessions', 'rollout-demo-' + thread + '.jsonl'),
+    JSON.stringify({ type: 'session_meta', payload: { cwd: root } }) + '\n' +
+    events.map(payload => JSON.stringify({
+      type: 'event_msg', timestamp: new Date().toISOString(), payload
+    })).join('\n') + '\n')
+  write(past, [
+    { type: 'task_started', turn_id: 'old' },
+    { type: 'user_message', turn_id: 'old', message: '哪些入口的计数可以对外公布？' },
+    { type: 'task_complete', turn_id: 'old', last_agent_message: '只核对了南门两批样本，不能推算总人数。见 [样本](counts.json)' }
+  ])
+  write(id, [
+    { type: 'task_started', turn_id: 'checked' },
+    { type: 'user_message', turn_id: 'checked', message: '核实东门的设备。' },
+    { type: 'task_complete', turn_id: 'checked', last_agent_message: '尚缺夜间样本。\n【交付】东门手工记录已核实，见 east.csv' },
+    { type: 'task_started', turn_id: 'busy' },
+    { type: 'user_message', turn_id: 'busy', message: '整理明天的安排。' }
+  ])
+  const browser = await openBrowser()
+  const server = spawn(process.execPath, ['web.ts'], {
+    env: { PORT: '0', PMC_DIR: root, CODEX_HOME: root, PATH: root }
+  })
+  t.after(async () => {
+    server.kill()
+    await browser.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const [line] = await once(server.stdout, 'data')
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  page.setDefaultTimeout(4000)
+  const writes = []
+  page.on('request', req => { if (req.method() !== 'GET') writes.push(req.url()) })
+  await page.goto(line.toString().trim().split(' ').at(-1))
+  await page.click('#outcomes')
+  await page.locator('#total', { hasText: '共 2 条' }).waitFor()
+  const search = async query => {
+    await page.fill('#query', query)
+    await page.press('#query', 'Enter')
+    await page.locator('#hits', { hasText: query }).waitFor()
+  }
+  await search('夜间样本')
+  await page.locator('#total', { hasText: '共 1 条' }).waitFor()
+  assert.match(await page.innerText('#hits'), /东门手工记录/)
+  await search('对外公布')
+  assert.match(await page.innerText('#hits'), /南门两批样本，不能推算总人数/)
+  assert.match(await page.innerText('#hits'), /未标明交付/)
+  assert.doesNotMatch(await page.innerText('#hits'), /明天的安排|核实东门/)
+  assert.equal(await page.getAttribute('#hits a', 'href'), 'codex://threads/' + past)
+  const report = page.locator('#hits button', { hasText: 'counts.json' })
+  await report.click()
+  await page.locator('#evidence pre', { hasText: '"south":27' }).waitFor()
+  assert.match(await page.innerText('#evidence'), /当前文件/)
+  await page.keyboard.press('Escape')
+  writeFileSync(evidence, '{"south":31}')
+  await report.click()
+  await page.locator('#evidence pre', { hasText: '"south":31' }).waitFor()
+  assert.match(await page.innerText('#evidence'), /回复后有修改/)
+  assert.ok(await page.locator('#evidence').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  await page.keyboard.press('Escape')
+  await page.click('button:text("只看交付")')
+  await page.locator('#total', { hasText: '共 0 条' }).waitFor()
+  await page.click('#close')
+  await page.locator('.outcome button', { hasText: 'east.csv' }).click()
+  await page.locator('#evidence', { hasText: '无法读取' }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.outcome summary').click()
+  await page.locator('.outcome .original', { hasText: '核实东门的设备' }).waitFor()
+  assert.doesNotMatch(await page.innerText('.outcome .original'), /明天的安排/)
+  assert.deepEqual(writes, [])
 })
