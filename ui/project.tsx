@@ -180,10 +180,10 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
               </div>
               <Copy value={w.reason} reviews={p.reviews} />
               <small>{w.sent && when(w.at) + ' · '}{w.source}</small>
-              {w.checked && (
+              {w.checkTurn && (
                 <div class="meta">
-                  {!w.sent && <Copy value={'原复查 · ' + w.checked.reason} reviews={p.reviews} />}
-                  <Original key={w.checked.turn} id={id} turn={w.checked.turn} label="查看复查原文" />
+                  {!w.sent && w.checked && <Copy value={'原复查 · ' + w.checked.reason} reviews={p.reviews} />}
+                  <Original key={w.checkTurn} id={id} turn={w.checkTurn} label="查看复查原文" />
                 </div>
               )}
             </div>

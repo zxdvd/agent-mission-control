@@ -593,20 +593,24 @@ nav button:focus-visible {
   color: var(--green);
   font-size: 13px;
 }
+.outcome.previous {
+  background: #f6f7f6;
+}
+.outcome.previous strong {
+  color: var(--muted);
+}
 .outcome .copy {
   margin: 4px 0 0;
 }
-.delivery {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  column-gap: 12px;
+#cards .outcome .copy {
+  display: block;
 }
-.delivery > div {
-  min-width: 0;
+.older > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--green);
 }
-.delivery + .delivery {
+.older, .older .delivery {
   border-top: 1px solid var(--edge);
   margin-top: 8px;
   padding-top: 4px;

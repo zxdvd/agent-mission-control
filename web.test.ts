@@ -481,3 +481,26 @@ test('同一项验收跨两个评审，前一个合入后仍显示后一个实�
   assert.equal(describe(p).needsReview,true)
   assert.equal(describe(p).attention,false)
 })
+
+test('复查后仍等，页面给出该轮回复时间，不把后来的其他工作当作已检查', () => {
+  const time = '2026-12-12T19:03:58Z'
+  const wait = { topic: '交样', reason: '仍缺扫描件', turn: 'early', external: true, status: '等待外部' }
+  const p = {
+    id: 'samples', name: '交样', followups: [wait],
+    last: { time: '2026-12-12T20:00:00Z', turn: 'later', recent: [
+      { turn: 'later', trigger: 'message', ended: '2026-12-12T20:00:00Z' },
+      { turn: 'early', trigger: 'check', ended: time, phase: 'completed' }
+    ] }
+  } as ProjectView
+  const earlier = describe(p).waiting[0]
+  assert.equal(earlier.checkTurn, 'early')
+  assert.ok(earlier.source.includes('复查回复于 ' + new Date(time).toLocaleString('zh-CN', { hour12: false })))
+  assert.match(earlier.source, /尚无自动唤醒安排/)
+  assert.equal(describe(p).needsReview, true)
+  const uri = 'https://example.org/review/12'
+  wait.reason += ' ' + uri
+  p.reviews = [{ id: 'one', uri, title: '交样', status: '等待同步', warning: '暂无新数据' }] as ProjectView['reviews']
+  assert.match(describe(p).waiting[0].source, /未安排下次复查.*暂无新数据/)
+  wait.turn = 'later'
+  assert.equal(describe(p).waiting[0].checkTurn, undefined)
+})

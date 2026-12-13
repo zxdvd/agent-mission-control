@@ -128,28 +128,35 @@ export function RecentDeliveries({
 }) {
   const { id, last, reviews } = project
   if (!last?.delivery) return null
-  const entries = omitCurrent && last.delivery.turn === last.turn
+  const [first, ...older] = omitCurrent && last.delivery.turn === last.turn
     ? last.earlierDeliveries
     : [last.delivery, ...last.earlierDeliveries]
-  if (!entries.length) return null
-  return (
-    <div class="outcome">
-      <strong>{omitCurrent ? '此前交付' : '最近交付'}</strong>
-      {entries.map((entry) => (
-        <div class="delivery" key={entry.turn}>
-          <div>
-            {entry.items.map((text, i) => (
-              <Copy key={i} value={text} reviews={reviews} origin={{ source: id, turn: entry.turn }} />
-            ))}
-          </div>
-          <small>
-            {[entry.trigger === 'review' && '评审反馈', entry.trigger === 'check' && '到期复查', when(entry.time)]
-              .filter(Boolean)
-              .join(' · ')}
-          </small>
-          <Original id={id} turn={entry.turn} />
+  if (!first) return null
+  const row = (entry: typeof first) => {
+    const recovery = project.recovery
+    const source = turnSource(entry, entry.turn === recovery?.startedTurn ? recovery.source : undefined)
+    return (
+      <div class="delivery" key={entry.turn}>
+        <div class="row">
+          <strong>{entry.turn === last.turn ? '本轮交付' : '此前交付'}</strong>
+          <small>{[source, when(entry.time)].filter(Boolean).join(' · ')}</small>
         </div>
-      ))}
+        {entry.items.map((text, i) => (
+          <Copy key={i} value={text} reviews={reviews} origin={{ source: id, turn: entry.turn }} />
+        ))}
+        <Original id={id} turn={entry.turn} />
+      </div>
+    )
+  }
+  return (
+    <div class={first.turn === last.turn ? 'outcome' : 'outcome previous'}>
+      {row(first)}
+      {older.length > 0 && (
+        <details class="older">
+          <summary>更早 {older.length} 轮交付</summary>
+          {older.map(row)}
+        </details>
+      )}
     </div>
   )
 }

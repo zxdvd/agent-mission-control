@@ -272,6 +272,11 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.deepEqual(await page.locator('#cards .outcome a').allTextContents(), [
     'https://example.org/route', 'https://example.org/boxes'
   ])
+  const latest = page.locator('#cards .outcome', { hasText: '搬运路线' })
+  assert.match(await latest.innerText(), /命令行/)
+  assert.equal(await latest.getByText('已核验装箱清单', { exact: false }).first().isVisible(), false)
+  await latest.getByText('更早 1 轮交付').click()
+  assert.ok(await latest.getByText(/已核验装箱清单/).first().isVisible())
   assert.doesNotMatch(await page.innerText('#cards'), /等物业确认|确认货车规格/)
   // 模拟在队列返回前退出。核对操作不得引发投递。
   await page.click('nav button:text("搬家计划")')

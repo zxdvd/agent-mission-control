@@ -64,7 +64,7 @@ function wakeSource(p: ProjectView, row: NonNullable<ProjectView['followups']>[n
   if (ended && !request) sources.push('尚无自动唤醒安排，需要有人把进展带回原会话')
   const untracked = !!row.proposedAt || (ended && !request) || !!request?.error ||
     watches.some(w => !w.receipt?.merged && (w.warning || !p.reviewAvailable))
-  return { source: sources.join('，'), untracked }
+  return { source: sources.join('，'), untracked, hasReview: !ended || !!request }
 }
 
 export function describe(p: ProjectView) {
@@ -77,10 +77,17 @@ export function describe(p: ProjectView) {
   const waiting = (p.followups || [])
     .filter((row) => row.external || unresolved(row))
     .map((row) => {
-      if (unresolved(row)) return { ...row, source: row.status + '，未确认结案，没有后续安排', untracked: true }
+      if (unresolved(row)) return { ...row, checkTurn: row.checked?.turn, source: row.status + '，未确认结案，没有后续安排', untracked: true }
+      // 旧记录可能只有回复所在的回合。只引用对应复查，不能用项目最新活动时间代替。
+      const reply = p.last?.recent.find(r => r.turn === (row.checked?.turn || row.turn) && r.phase === 'completed')
+      const checkTurn = row.checked?.turn || (reply?.trigger === 'check' ? reply.turn : undefined)
+      const checked = checkTurn && reply?.ended
+        ? '复查回复于 ' + new Date(reply.ended).toLocaleString('zh-CN', { hour12: false }) + ' · '
+        : row.checked ? '已复查 · ' : ''
       const wake = wakeSource(p, row)
       const proposal = row.proposedAt ? '复查未登记 · 原回复提到 ' + new Date(row.proposedAt).toLocaleString('zh-CN', {hour12:false}) + ' · ' : ''
-      return { ...row, untracked: wake.untracked, source: (row.checked ? '已复查 · ' : '') + proposal + wake.source }
+      const once = checkTurn && wake.hasReview ? '本项未安排下次复查 · ' : ''
+      return { ...row, checkTurn, untracked: wake.untracked, source: checked + once + proposal + wake.source }
     })
   const needsReview = waiting.some(w => w.untracked) || !!p.reviewRequests?.some(r => r.error)
   const batches = new Map<string, { labels: string[]; status: string }>()

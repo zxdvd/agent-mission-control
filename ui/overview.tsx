@@ -21,6 +21,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
     recoveryIssue
   } = describe(p)
   const active = p.reviews?.filter(w => !w.receipt?.merged || w.marker) || []
+  const currentDelivery = last?.delivery && last.delivery.turn === last.turn
   const result = last?.result
     ?.split('\n')
     .filter((line) => {
@@ -43,7 +44,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
     state?.error ||
     last?.progress ||
     (!state?.running && result) ||
-    (last?.objective && '原目标 · ' + last.objective) ||
+    (!last?.result && last?.objective && '原目标 · ' + last.objective) ||
     (!last?.result && last?.request) ||
     state?.task ||
     (last?.result ? '' : '尚无可显示的进展')
@@ -76,17 +77,17 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       {kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
         <small>未记录这项等待的唤醒条件</small>
       )}
-      <RecentDeliveries project={p} />
+      {currentDelivery && <RecentDeliveries project={p} />}
       {last?.next && (
         <div class="next">
           <Copy value={'下一步 · ' + last.next} />
         </div>
       )}
-      {waiting.map((w) => (
+      {waiting.toSorted((a,b) => Number(b.turn === last?.turn) - Number(a.turn === last?.turn)).map((w) => (
         <div key={w.topic} class="waiting">
           <Copy value={(w.sent ? '复查 · ' : '等待外部 · ') + w.topic + ' · ' + w.reason} reviews={p.reviews} />
           <small>{w.source}</small>
-          {w.checked && <Original key={w.checked.turn} id={p.id} turn={w.checked.turn} label="查看复查原文" />}
+          {w.checkTurn && <Original key={w.checkTurn} id={p.id} turn={w.checkTurn} label="查看复查原文" />}
         </div>
       ))}
       {scheduled
@@ -112,6 +113,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
           跟进 {active.length} 个评审 · {[...new Set(active.flatMap((w) => [w.status, w.warning].filter(Boolean)))].join('、')}
         </small>
       )}
+      {!currentDelivery && <RecentDeliveries project={p} />}
       <div class="row">
         <small>{[note, stamp].filter(Boolean).join(' · ')}</small>
         <ThreadLink thread={p.id} />

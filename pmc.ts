@@ -222,6 +222,7 @@ type TurnRecord = {
   goalStart?: 'activation' | 'continuation'
   continuedFrom?: string
   started: string
+  ended?: string
   phase: keyof typeof phases
   feedback: boolean
   excerpt: string
@@ -239,7 +240,7 @@ function sessionView() {
     kind:string, text:string, time:string, turn:string, trigger:string,
     cwd?:string, request?:string, deliveries?:string[], goalStart?:TurnRecord['goalStart'], continuedFrom?:string, feedback?:boolean
   }[] = []
-  const outcomes: {items:string[],turn:string,time:string,trigger:string}[] = []
+  const outcomes: {items:string[],turn:string,time:string,trigger:string,goalStart?:TurnRecord['goalStart'],feedback?:boolean}[] = []
   let next=''
   let request = '', objective = '', updated = '', previousTime = '', previousTurn = ''
   const priorInputs: string[] = []
@@ -374,6 +375,7 @@ function sessionView() {
       result = aborted ? '' : p.last_agent_message || final
       if (current) {
         current.phase = phase
+        current.ended = timestamp
         current.excerpt = result.length > 160 ? result.slice(0,160) + '…' : result
       }
       if (result) {
@@ -382,7 +384,7 @@ function sessionView() {
         const deliveries=summary.deliveries.length?summary.deliveries:undefined
         const source = current?.trigger || trigger
         if (deliveries) {
-          outcomes.unshift({items:deliveries,turn,time,trigger:source})
+          outcomes.unshift({items:deliveries,turn,time,trigger:source,goalStart:current?.goalStart,feedback:current?.feedback})
           if (outcomes.length > 3) outcomes.pop()
         }
         // 保留当时的输入。后续回合可能已换题，不能拿当前目标解释以前的结论。
