@@ -77,6 +77,8 @@ test('原会话做完其他事再收到到期复查，重启合批一次，未�
   await check()
   const sent = readFileSync(calls, 'utf8')
   assert.match(sent, /queue --thread original/)
+  assert.match(sent, /最新分工/)
+  assert.match(sent, /仍列为待决定.*封面/)
   assert.match(sent, /查预订结果/)
   assert.match(sent, /查印刷回执/)
   assert.doesNotMatch(sent, /选定设计|远期任务/)
@@ -93,6 +95,39 @@ test('原会话做完其他事再收到到期复查，重启合批一次，未�
   assert.equal(p.followups!.length, 4)
   assert.equal(p.followups!.filter((f) => f.status === '原会话已回复').length, 2)
   assert.equal(readFileSync(calls, 'utf8'), sent)
+})
+
+test('原会话已用普通回复确认改分工，到期只交给负责人核对，按它的结论收回旧提醒', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'pmc-terms-'))
+  const path=process.env.PATH
+  process.env.PATH=dir+':'+path
+  t.after(()=>{process.env.PATH=path;rmSync(dir,{recursive:true,force:true})})
+  const out=join(dir,'message'), log=join(dir,'session')
+  writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$5" >> "'+out+'"\n',{mode:0o700})
+  const read=readSession(log)
+  const p: Project={id:'thread',name:'手册',observedReply:''}
+  remember(p,{turn:'first',result:[
+    '【需要你】封面｜选 A 或 B','【等待外部】插图｜等作者回复',
+    '【复查】2024-02-01T00:00:00Z 印样｜校样','【复查】2024-02-01T00:00:00Z 排期｜核对刊发时间'
+  ].join('\n')},0)
+  function turn(turn_id:string, message:string, last_agent_message:string, turn_trigger:string) {
+    for(const payload of [{type:'task_started',turn_attribution:{turn_trigger}},
+      {type:'user_message',message},{type:'task_complete',last_agent_message}])
+      appendFileSync(log,JSON.stringify({type:'event_msg',payload:{...payload,turn_id}})+'\n')
+  }
+  turn('approved','用 B。印样交还编辑，排期照旧。','已用 B，印样归编辑。','exec')
+  const due=()=>checkDue(p,read,()=>false,()=>{},()=>assert.fail('不能另启一轮'))
+  await due()
+  const sent=readFileSync(out,'utf8').trim()
+  assert.match(sent,/仍列为待决定.*封面/)
+  assert.match(sent,/已取消或交还他人的动作不再执行/)
+  assert.doesNotMatch(sent,/选 A 或 B|等作者回复/)
+  assert.equal(p.followups?.length,4)
+  turn('due',sent,'【无需你】已核对刊发时间\n【已结】封面\n【已结】印样\n【等待外部】印样｜编辑确认后归档\n【已结】排期','queue')
+  await due()
+  await due()
+  assert.deepEqual(p.followups?.map(w=>[w.topic,w.reason]),[['插图','等作者回复'],['印样','编辑确认后归档']])
+  assert.equal(readFileSync(out,'utf8').trim(),sent)
 })
 
 test('外部等待、用户决定和复查可按同一主题转换，自动回复不能自行续约', () => {

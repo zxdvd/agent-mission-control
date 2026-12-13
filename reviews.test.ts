@@ -39,6 +39,8 @@ test('两份评审合并唤起，旧评、投票、未结束回合和重复采�
   await check()
   const initial=calls()
   assert.match(initial,/queue --thread thread/)
+  assert.match(initial,/最新分工/)
+  assert.doesNotMatch(initial,/仍列为待决定/)
   assert.match(initial,/新行评/)
   assert.match(initial,/新总评/)
   assert.doesNotMatch(initial,/vote-|旧建议/)

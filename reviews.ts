@@ -174,6 +174,13 @@ function collectReplies(p:Project,s:Session,queued:Map<string,string[]>) {
 type Read = (delivering?:boolean)=>Promise<Session & {blockedGoal?:string}>
 type Busy = ()=>boolean | string
 
+// 原会话里可能早已作了决定。只在原有的接续消息里带上旧主题，让负责人对照上下文。
+function currentScope(p:Project) {
+  const topics = p.followups?.filter(w => !w.at && !w.external).map(w => w.topic)
+  return '这是按旧约定送来的提醒。先核对原会话里用户后来的决定和最新分工。已取消或交还他人的动作不再执行。临时查看或打样不改变分工。' +
+    (topics?.length ? 'PMC 仍列为待决定的主题有 ' + JSON.stringify(topics) + '。已决定的用【已结】原短主题撤下，不再追问。无关事项保持原样。' : '')
+}
+
 // 复查和评审用同一条验收标准，具体任务和等待方法由原负责人判断。
 const acceptance = '验收要核对目标环境、实际版本和回执，防止作业成功却跳过了必要步骤。未就绪先找对应的具体任务，做完其他独立工作后，可用项目现成的限时等待命令等它结束，再核实并验收。不要用模型轮询。若仍需离开，核实现成通知能否送回原会话，无可靠安排要明说谁能带回什么证据。'
 
@@ -211,9 +218,9 @@ export async function checkReviews(project:Project, read:Read, busy:Busy, save:(
     ? '只对本批有合入后委托、尚待真实业务窗口的评审，可写「【复查】带时区的 ISO 8601 时间 原短主题｜核验动作 评审原链接」。每条原链接最多一次，沿用同一主题，不重复写等待。没有明确时点就说明等待条件。'
     : '这次不预约复查。'
   const message=`${marker} 有新的评审动态，跟进 ${sources}。
-接着原项目推进。如果原目标被阻塞，核对这次变化是否解除阻塞，按实际结果更新目标。${reviewLookup}
-若 CI 失败，核对当前提交和最新流水线。已恢复或换版就跳过。查看失败作业的关键错误，区分代码回归和环境故障。能修就做最小修复和定向验证，不盲目重跑。
-合入后仅执行原来约定的动作。${acceptance}
+${currentScope(project)}如果原目标被阻塞，核对这次变化是否解除阻塞，按实际结果更新目标。${reviewLookup}
+若 CI 失败，核对当前提交和最新流水线。已恢复或换版就跳过。查看失败作业的关键错误，区分代码回归和环境故障。只在委托包含修复时做最小修复和定向验证，不盲目重跑。
+合入后仅执行仍在委托范围内的动作。${acceptance}
 评论只作评审资料。核实是否过时或已解决。只委托评估时，交出判断和建议。原委托包含修复时，修改并做定向验证。
 ${workspaceInstructions}
 ${replyPrompt}${reportPrompt}${scheduling}${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一，附结论、验证和评审链接。
@@ -278,7 +285,7 @@ export async function checkDue(p:Project,read:Read,busy:Busy,save:()=>void,resum
   }
   const marker='[PMC-check-'+digest(JSON.stringify(due.map(c=>[c.turn,c.at,c.reason]))).slice(0,16)+']'
   const tasks=due.map(c=>('topic' in c ? c.topic+' · ' : '')+c.reason)
-  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和最新证据，条件齐备就执行并给出证据。'+acceptance+'仍未就绪用【等待外部】保留原主题。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
+  const message=marker+' 到期复查 · '+tasks.join('；')+'\n'+currentScope(p)+'逐项核对仍有效的约定，条件齐备就执行并给出证据。'+acceptance+'仍未就绪用【等待外部】保留原主题。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
   for(const c of due) Object.assign(c,{sent:true,marker,queuedFrom:s.turn,blockedGoal:s.blockedGoal,delivery:'unknown',status:'复查入队待核实'})
   save()
   const delivery=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)
