@@ -166,13 +166,15 @@ async function preview(params: URLSearchParams) {
 const starting = new Set<string>()
 const checking=new Map<string, Promise<void>>()
 function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:Parameters<typeof runGoal>[4]) {
-  const reviewRegistration = options.mode === 'goal' && reviewAvailable && !process.env.PMC_CODEX_REMOTE
+  const reviewEnabled = reviewAvailable && !process.env.PMC_CODEX_REMOTE &&
+    (options.mode === 'goal' || options.mode === 'message')
   const run=runGoal(p.id,s,task,budget,{
     ...options, managedGoal:p.managedGoal,
-    reviewPrompt: reviewRegistration && !options.resume ? reviewPrompt : undefined,
+    reviewPrompt: reviewEnabled && !options.resume ? reviewPrompt : undefined,
     onTurnStart(turn,blockedGoal){
       p.awaiting??=[]
       if (!p.awaiting.some(item=>item.turn===turn)) {
+        const reviewRegistration = reviewEnabled && (options.mode === 'goal' || !!blockedGoal)
         p.awaiting.push({turn,blockedGoal,noSchedule:options.mode==='unblock'||undefined,reviewRegistration:reviewRegistration||undefined})
         save()
       }

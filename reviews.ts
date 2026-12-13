@@ -109,9 +109,15 @@ function requestReviews(p:Project, result:string) {
     const prefix='【跟进评审】'
     if (!line.startsWith(prefix)) continue
     const [uri,...options]=line.slice(prefix.length).split(/[｜|]/).map(value=>value.trim())
-    if (!/^https?:\/\/[^\s<>"]+$/.test(uri) || p.reviews?.some(row=>row.uri===uri)) continue
+    if (!/^https?:\/\/[^\s<>"]+$/.test(uri)) continue
     const mergePrefix='合入后 '
     const afterMerge=options.find(option=>option.startsWith(mergePrefix))?.slice(mergePrefix.length).trim()
+    const existing=p.reviews?.find(row=>row.uri===uri)
+    if (existing) {
+      // 原先只跟评论，用户后来才委托验收。保留原基线、已读记录和已有约定。
+      if (afterMerge && !existing.afterMerge && !existing.receipt?.merged) existing.afterMerge=afterMerge
+      continue
+    }
     p.reviewRequests = [
       ...(p.reviewRequests || []).filter(row=>row.uri!==uri),
       {uri, followCI:options.includes('CI')||undefined, afterMerge:afterMerge||undefined}

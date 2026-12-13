@@ -7,8 +7,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { ProjectView } from './web.ts'
 import { describe } from './ui/model.ts'
+import { goalKey } from './pmc.ts'
 
-test('负责人回复登记评审，后台保留原安排，之后的评论只回到原会话一次', async t => {
+test('原目标先跟评审，受阻后用户追加验收，旧意见不重发，后来的评论与合入各接续一次', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pmc-registration-'))
   const id = '019f8888-5555-7711-b333-888899991111'
   mkdirSync(join(dir, 'sessions'))
@@ -21,6 +22,7 @@ test('负责人回复登记评审，后台保留原安排，之后的评论只�
     event(id, {type: 'task_complete', last_agent_message: result})
   }
   const uri = (key: string) => 'https://example.org/review/' + key
+  const goal = { threadId:id, objective:'跟进手册评审', createdAt:1, status:'blocked' }
   const rows = ['existing', 'new', 'other'].map(key => ({
     id: key, kind: 'gitlab_mr', title: '同名评审', uri: uri(key), delivery: {freshness: 'fresh', merge: 'open'},
     snapshot: {feedback: [{key: 'prior', kind: 'comment', body: '登记前的意见'}]}
@@ -38,8 +40,21 @@ if (process.argv[2]==='queue'){
   fs.appendFileSync(process.env.PMC_DIR+'/sent',JSON.stringify(process.argv.slice(2))+'\\n')
 } else {
   process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
-    const {id,method}=JSON.parse(line)
-    if (id) console.log(JSON.stringify({id,result:method==='thread/goal/get'?{goal:null}:{}}))
+    const {id,method,params}=JSON.parse(line)
+    if (!id) return
+    const threadId='${id}'
+    const result=method==='thread/goal/get'?{goal:${JSON.stringify(goal)}}:
+      method==='thread/resume'?{thread:{id:threadId,status:{type:'idle'}}}:{}
+    console.log(JSON.stringify({id,result}))
+    if (method==='turn/start') {
+      const text=params.input[0].text
+      const notify=method=>console.log(JSON.stringify({method,params:{threadId,turn:{id:'more',status:'completed'}}}))
+      notify('turn/started')
+      const result='【等待外部】手册｜等合入 ${uri("new")}'+(text.includes('【跟进评审】')?'\\n【跟进评审】${uri("new")}｜合入后 核查发布稿':'')
+      for (const payload of [{type:'task_started'},{type:'user_message',message:text},{type:'task_complete',last_agent_message:result}])
+        fs.appendFileSync('${log}',JSON.stringify({type:'event_msg',payload:{turn_id:'more',...payload}})+'\\n')
+      notify('turn/completed')
+    }
   })
 }`, {mode: 0o700})
   const sent = join(dir, 'sent')
@@ -51,12 +66,12 @@ if (process.argv[2]==='queue'){
     '【等待外部】手册｜等评审回复，随后更新手册 '+uri('new'),
     '【等待外部】场地｜等主办方确认',
     '【跟进评审】'+uri('existing'),
-    '【跟进评审】'+uri('new')+'｜CI｜合入后 核查发布稿',
+    '【跟进评审】'+uri('new')+'｜CI',
     '【跟进评审】'+uri('missing'),
     '```text','【跟进评审】'+uri('other'),'```'
   ].join('\n'))
   writeFileSync(join(dir, 'projects.json'), JSON.stringify([{
-    id, name:'沙龙', observedReply:'first', awaiting:[{turn:'managed', reviewRegistration:true}],
+    id, name:'沙龙', managedGoal:goalKey(goal), observedReply:'first', awaiting:[{turn:'managed', reviewRegistration:true}],
     reviews:[{id:'existing', title:'同名评审', uri:uri('existing'), seen:[], status:'已登记', afterMerge:'保留既有动作'}]
   }]))
   const server = spawn(process.execPath, ['web.ts'], {env:{PATH:dir, CODEX_HOME:dir, PMC_DIR:dir, PORT:'0'}})
@@ -65,7 +80,8 @@ if (process.argv[2]==='queue'){
   const url = line.toString().trim().split(' ').at(-1)+'/api'
   const api = async (action?: string) => {
     const response = await fetch(url, action ? {
-      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action,id})
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(action==='message'?{action,id,turn:'managed',task:'合入后也请核查发布稿'}:{action,id})
     } : undefined)
     assert.equal(response.status,200)
     return (await response.json() as ProjectView[])[0]
@@ -75,10 +91,18 @@ if (process.argv[2]==='queue'){
     await new Promise(r=>setTimeout(r,20))
     project=await api()
   }
-  assert.deepEqual(project.reviews?.map(r=>[r.id,r.afterMerge]), [['existing','保留既有动作'],['new','核查发布稿']])
+  assert.deepEqual(project.reviews?.map(r=>[r.id,r.afterMerge]), [['existing','保留既有动作'],['new',undefined]])
   assert.equal(project.reviews?.[1].followCI,true)
   assert.match(project.reviewRequests?.[0].error||'',/未找到/)
   assert.equal(readFileSync(sent,'utf8'),'')
+  // 只跟评论和 CI 的目标已阻塞，用户后来才决定验收到合入后。不能重建基线。
+  project=await api('message')
+  for (let i=0;i<60&&!project.reviews?.[1].afterMerge;i++) {
+    await new Promise(r=>setTimeout(r,20))
+    project=await api()
+  }
+  assert.deepEqual(project.reviews?.map(r=>[r.id,r.afterMerge]), [['existing','保留既有动作'],['new','核查发布稿']])
+  assert.equal(project.reviews?.[1].followCI,true)
   Object.assign(rows[1].snapshot, {revision:'draft-2'})
   rows[1].snapshot.feedback.push({key:'new', kind:'comment', body:'请修改入场时间'})
   put()

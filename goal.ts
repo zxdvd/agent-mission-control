@@ -149,7 +149,8 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     if (message) {
       info.status = 'active'
       const context = feedback ? '\n原目标曾被阻塞。核实新信息是否解除了阻塞，能继续就直接做，按实际结果更新原目标。' : ''
-      const text = owner + context + (blockedGoal?recoveryPrompt:'') + '\n\n## 本次委托\n\n' + task
+      const continuation = blockedGoal ? recoveryPrompt + (options.reviewPrompt || '') : ''
+      const text = owner + context + continuation + '\n\n## 本次委托\n\n' + task
       await rpc('turn/start', {threadId, input:[{type:'text', text}]})
       return
     }
