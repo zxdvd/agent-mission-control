@@ -80,8 +80,7 @@ if (process.argv[2]==='queue'){
   const url = line.toString().trim().split(' ').at(-1)+'/api'
   const api = async (action?: string) => {
     const response = await fetch(url, action ? {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(action==='message'?{action,id,turn:'managed',task:'合入后也请核查发布稿'}:{action,id})
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action,id})
     } : undefined)
     assert.equal(response.status,200)
     return (await response.json() as ProjectView[])[0]
@@ -96,7 +95,12 @@ if (process.argv[2]==='queue'){
   assert.match(project.reviewRequests?.[0].error||'',/未找到/)
   assert.equal(readFileSync(sent,'utf8'),'')
   // 只跟评论和 CI 的目标已阻塞，用户后来才决定验收到合入后。不能重建基线。
-  project=await api('message')
+  const submitted=await fetch(url,{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:'message',id,turn:'managed',task:'合入后也请核查发布稿'})
+  })
+  assert.equal(submitted.status,200)
+  await submitted.text()
   for (let i=0;i<60&&!project.reviews?.[1].afterMerge;i++) {
     await new Promise(r=>setTimeout(r,20))
     project=await api()
