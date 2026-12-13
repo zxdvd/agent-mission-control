@@ -6,7 +6,7 @@ import { lastReply, checkDue, checkReviews, pending, reconcile, watch, type Proj
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
-import { nativeGoal, nativeSession, queuedMarker, queueEmpty, readSession, sessionFile, threadId } from './pmc.ts'
+import { nativeGoal, nativeSession, queuedMarker, queueEmpty, readSession, sessionFile, threadId, visibleInput } from './pmc.ts'
 import { runGoal } from './goal.ts'
 import { connectCodex, localSocket } from './native.ts'
 
@@ -135,9 +135,11 @@ async function search(params: URLSearchParams) {
           if (filter==='deliveries') {
             for(const text of item.deliveries?.toReversed()||[]) if (text.toLowerCase().includes(query))
               hits.push({...item,kind:'交付',text,reply:item.text,name:p.name,id:p.id,source,recoveredBy})
-          } else if (item.text.toLowerCase().includes(query) ||
-            (filter==='replies' && item.request?.toLowerCase().includes(query)))
-            hits.push({...item,name:p.name,id:p.id,source,recoveredBy,reply:undefined})
+          } else {
+            const text = item.kind === '委托' ? visibleInput(item.text) : item.text
+            if (text.toLowerCase().includes(query) || (filter==='replies' && item.request?.toLowerCase().includes(query)))
+              hits.push({...item,text,name:p.name,id:p.id,source,recoveredBy,reply:undefined})
+          }
         }
       } catch { missing.push(p.name) }
     }

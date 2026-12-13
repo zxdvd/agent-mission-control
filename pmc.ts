@@ -189,6 +189,32 @@ export function handoffKind(result:string):'action'|'waiting'|'done'|'unmarked' 
 
 const phases = { unknown:'', running:'未完成', aborted:'已中断', completed:'本轮已结束' }
 
+// 队列原消息留给核销。回看只展示当时送到负责人的材料，不用今天的评审详情覆盖旧版本。
+export function visibleInput(text: string) {
+  const match = /^\[PMC-(review|check)-[a-f0-9]+\] ([^\n]*)/.exec(text)
+  if (!match) return text
+  if (match[1] === 'check') return match[2]
+  const fallback = match[2] + '（回执摘录不完整）'
+  try {
+    const changes = JSON.parse(text.slice(text.lastIndexOf('\n') + 1))
+    if (!Array.isArray(changes) || !changes.length) return fallback
+    return changes.map(change => {
+      const { uri, revision, base_revision, patchset, 摘录: notes } = change
+      if (!uri || !Array.isArray(notes)) return fallback
+      const version = [revision && '提交 ' + revision, base_revision && '基线 ' + base_revision,
+        patchset && '补丁集 ' + patchset].filter(Boolean).join(' · ')
+      const kind = notes[0]?.key === 'merged' ? '合入后委托' : '评审摘录'
+      const quotes = notes.map(n => {
+        const location = n.path && (n.path + (n.line ? ':' + n.line : ''))
+        return [location, n.body, n.url].filter(Boolean).join(' ')
+      })
+      return [kind + ' · ' + quotes.join('\n'), change.提示, uri, version].filter(Boolean).join('\n')
+    }).join('\n\n')
+  } catch {
+    return fallback
+  }
+}
+
 // 会话重放时保留最近几轮的启动依据，不能把多轮执行直接算成自主交付。
 type TurnRecord = {
   turn: string
@@ -357,7 +383,7 @@ function sessionView() {
           if (outcomes.length > 3) outcomes.pop()
         }
         // 保留当时的输入。后续回合可能已换题，不能拿当前目标解释以前的结论。
-        const input = /^\[PMC-(review|check)-/.test(request) ? request.split('\n')[0] : request
+        const input = visibleInput(request)
         history.push({kind:'回复',text:result,time,turn,trigger:source,cwd,request:input || undefined,
           goalStart:current?.goalStart,continuedFrom:current?.continuedFrom,feedback:current?.feedback,deliveries})
       }
@@ -371,7 +397,7 @@ function sessionView() {
     const [delivery, ...earlierDeliveries] = outcomes
     const state = phases[phase]
     const summary = busy ? [model,source,state] : [model, source, state, duration, count, usage || '本轮用量未知']
-    return { turn, result, goalRevision, objective, delivery, earlierDeliveries, next, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request, history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!goalRevision||!!objective||trigger==='goal',
+    return { turn, result, goalRevision, objective, delivery, earlierDeliveries, next, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request:visibleInput(request), history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!goalRevision||!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTurn, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }

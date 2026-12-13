@@ -296,3 +296,33 @@ test('交付可跨轮找回，引用、复查、普通进展与中断不冒充�
   assert.deepEqual(latest.earlierDeliveries.map(item=>item.turn),['e','d'])
   assert.equal(latest.history.filter(item=>item.deliveries).length,4)
 })
+
+test('按评审原话复核处理结果，保留当时的版本、局限和讨论链接，核销仍用原消息', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-receipt-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const file = join(root, 'log')
+  const raw = '[PMC-review-ab12] 有新的评审动态，跟进 A_abc 2 条新评论。\n内部投递说明\n以下是部分摘录。\n' +
+    JSON.stringify([{
+      id: 'A_abc', uri: 'https://example.org/changes/20', revision: 'head2', base_revision: 'base1',
+      patchset: 3, 提示: '部分讨论未同步', 新增: 2,
+      摘录: [{ path: 'export.ts', line: 12, body: '核实空记录', url: 'https://example.org/note/8' }]
+    }])
+  const write = (input: string) => writeFileSync(file, [
+    {type:'task_started',turn_attribution:{turn_trigger:'queue'}},
+    {type:'user_message',message:input},
+    {type:'task_complete',last_agent_message:'已补齐样例'}
+  ].map(payload=>JSON.stringify({ type:'event_msg', payload:{...payload,turn_id:'check'} })).join('\n')+'\n')
+  write(raw)
+  const s = await readSession(file)()
+  assert.equal(s.history[0].text, raw)
+  assert.equal(s.history[1].trigger, 'review')
+  const source = s.history[1].request || ''
+  for (const term of ['changes/20','head2','base1','补丁集 3','部分讨论未同步','export.ts:12','核实空记录','note/8']) {
+    assert.ok(source.includes(term), term)
+  }
+  assert.doesNotMatch(source, /A_abc|内部投递说明/)
+  write(raw.slice(0, -1))
+  const cut = (await readSession(file)()).history[1].request || ''
+  assert.match(cut, /摘录不完整/)
+  assert.doesNotMatch(cut, /核实空记录|内部投递说明/)
+})
