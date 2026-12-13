@@ -104,7 +104,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
     if (!draft.text) change({ ...draft, mode: 'message', text: topic + '，', target: '' })
     input.current?.focus()
   }
-  const { kind, details, decisions, scheduled, waiting, batches, recoveryNote, recoveryIssue } = describe(p)
+  const { kind, details, decisions, scheduled, waiting, batches, recoveryNote, recoveryIssue, blockNotice } = describe(p)
   const canRespond = last && !['external', 'budgetLimited', 'usageLimited'].includes(kind) &&
     (state?.inTurn || (!state?.running && !['paused', 'active'].includes(p.goal?.status || state?.status || '')))
   const prior = p.past?.at(-1)
@@ -152,7 +152,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
           仅观察日志，无法确认正在执行、等待谁或是否需要你。请到原会话核对。
         </p>
       )}
-      {kind === 'unmarked' && (
+      {blockNotice ? <p id="owner" class="meta">{blockNotice}</p> : kind === 'unmarked' && (
         <p id="owner" class="meta">
           原回复未标明是否需要你，请查看结果。
         </p>

@@ -89,7 +89,6 @@ export function describe(p: ProjectView) {
       const once = checkTurn && wake.hasReview ? '本项未安排下次复查 · ' : ''
       return { ...row, checkTurn, untracked: wake.untracked, source: checked + once + proposal + wake.source }
     })
-  const needsReview = waiting.some(w => w.untracked) || !!p.reviewRequests?.some(r => r.error)
   const batches = new Map<string, { labels: string[]; status: string }>()
   let deliveryIssue = false
   for (const row of [...(p.followups || []), ...(p.reviews || []), ...(p.checkpoint ? [p.checkpoint] : [])]) {
@@ -128,6 +127,16 @@ export function describe(p: ProjectView) {
     (!busy && p.last?.handoff === 'action' && p.dismissedTurn !== p.last.turn)
   const blocked = !busy && (p.goal?.status || p.state?.status) === 'blocked'
   const attention = userAction || recoveryIssue || deliveryIssue
+  // 旧会话可能仅在普通回复中说明阻塞。不能把同项目里的评审当成这项等待的回执。
+  const hasCheck = scheduled.some(d => !d.sent || d.marker) || (p.checkpoint && (!p.checkpoint.sent || p.checkpoint.marker))
+  let blockNotice = ''
+  if (blocked && !attention && !waiting.length && !hasCheck && !batches.size &&
+      kind !== 'error' && kind !== 'missing' && recovery?.state !== 'pending') {
+    blockNotice = p.reviews?.some(w => !w.receipt?.merged) || p.reviewRequests?.length
+      ? '未确认已选评审的变化能解除当前阻塞。其他依赖需另有通知。'
+      : 'PMC 未登记后续复查，也没有正在跟进的评审。若项目没有直接通知，需要有人把新进展带回原会话。'
+  }
+  const needsReview = !!blockNotice || waiting.some(w => w.untracked) || !!p.reviewRequests?.some(r => r.error)
   let label = kind === 'unknown' ? p.last?.state || names.unknown : names[kind]
   if (kind !== 'approval') {
     if (userAction && (kind !== 'interrupted' || decisions.length > 0)) label = names.action
@@ -160,6 +169,7 @@ export function describe(p: ProjectView) {
     attention,
     limited,
     blocked,
+    blockNotice,
     busy,
     label,
     details,

@@ -459,6 +459,8 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   const next=await read()
   assert.equal(next.error,undefined)
   assert.equal(describe(next).kind,'waiting')
+  assert.equal(describe(next).needsReview,true)
+  assert.match(describe(next).blockNotice,/未登记/)
   const {readFileSync}=await import('node:fs')
   assert.equal(readFileSync(join(root,'reads'),'utf8'),'thread/turns/list 1\n'.repeat(2))
 })
@@ -507,4 +509,33 @@ test('复查后仍等，页面给出该轮回复时间，不把后来的其他�
   assert.match(describe(p).waiting[0].source, /未安排下次复查.*暂无新数据/)
   wait.turn = 'later'
   assert.equal(describe(p).waiting[0].checkTurn, 'early')
+})
+
+test('独立交付不掩盖阻塞，未核实接续不算用户决定，也不假定评审会解除阻塞', () => {
+  const p = { id:'room', name:'放映', goal:{status:'blocked'}, reviewAvailable:true,
+    last:{turn:'b',handoff:'done',result:'【无需你】剪辑已核对。',recent:[{turn:'b',phase:'completed'}]} } as ProjectView
+  const first=describe(p)
+  assert.equal(first.needsReview,true)
+  assert.equal(first.attention,false)
+  assert.match(first.label,/接续/)
+  assert.match(first.blockNotice,/未登记.*原会话/)
+  assert.equal(first.waiting.length,0)
+  const uri='https://example.org/review/11'
+  p.reviews=[{id:'11',uri,title:'分镜',status:'跟进中'}] as ProjectView['reviews']
+  assert.match(describe(p).blockNotice,/未确认.*评审/)
+  p.followups=[{topic:'放映',turn:'a',external:true,status:'等待外部',reason:'等场地确认'}]
+  const separate=describe(p)
+  assert.equal(separate.needsReview,true)
+  assert.match(separate.waiting[0].source,/尚无自动唤醒/)
+  assert.equal(separate.blockNotice,'')
+  p.followups[0].reason='收到修改意见后检查 '+uri
+  assert.equal(describe(p).needsReview,false)
+  p.followups=[{topic:'放映',turn:'b',reason:'开放时核对',at:Date.now()+10000,status:'已安排一次复查'}]
+  assert.equal(describe(p).blockNotice,'')
+  p.followups=[{topic:'放映',turn:'b',reason:'选哪一天',status:'需要你'}]
+  assert.equal(describe(p).attention,true)
+  assert.equal(describe(p).blockNotice,'')
+  p.followups=[]
+  p.goal!.status='complete'
+  assert.equal(describe(p).needsReview,false)
 })

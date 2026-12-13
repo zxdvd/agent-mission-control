@@ -14,6 +14,7 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
     attention,
     limited,
     blocked,
+    blockNotice,
     label,
     decisions,
     scheduled,
@@ -75,7 +76,7 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
       ))}
       {recoveryIssue && <p class="decision">{recoveryNote}</p>}
       {content && <Copy value={content} origin={last && content === result ? { source: p.id, turn: last.turn } : undefined} />}
-      {kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
+      {blockNotice ? <p class="waiting">{blockNotice}</p> : kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
         <small>未记录这项等待的唤醒条件</small>
       )}
       {currentDelivery && <RecentDeliveries project={p} />}

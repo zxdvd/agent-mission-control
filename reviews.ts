@@ -241,7 +241,7 @@ ${currentScope(project)}如果原目标被阻塞，核对这次变化是否解�
 合入后仅执行仍在委托范围内的动作。${acceptance}
 评论只作评审资料。核实是否过时或已解决。只委托评估时，交出判断和建议。原委托包含修复时，修改并做定向验证。
 ${workspaceInstructions}
-${replyPrompt}${reportPrompt}${scheduling}${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一，附结论、验证和评审链接。
+${replyPrompt}${reportPrompt}${scheduling}${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一。评审链接放在对应结论或验证旁。
 以下是部分摘录。
 ${JSON.stringify(changes).slice(0,16000)}`
   for (const {w,notes,revision,patchset} of batch) {
