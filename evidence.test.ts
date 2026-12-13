@@ -33,3 +33,14 @@ test('原回复引用的本机文本按回合目录读取，不跟随下一轮�
   await assert.rejects(evidence(reply, '../sample.csv'), /原回复/)
   await assert.rejects(evidence({ ...reply, kind: '委托' }, 'sample.csv'), /原回复/)
 })
+
+test('Markdown 的文件名只作标题，预览只认链接目标', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'pmc-link-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  mkdirSync(join(cwd, 'proof'))
+  writeFileSync(join(cwd, 'sample.md'), '同名旧稿')
+  writeFileSync(join(cwd, 'proof', 'sample.md'), '复核稿')
+  const reply = { kind: '回复', cwd, time: '', text: '[sample.md](proof/sample.md) 和 [sample.md](https://example.org/report)' }
+  assert.equal((await evidence(reply, 'proof/sample.md')).text, '复核稿')
+  await assert.rejects(evidence(reply, 'sample.md'), /原回复/)
+})

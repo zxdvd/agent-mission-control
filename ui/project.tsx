@@ -88,6 +88,8 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
   const approval = state?.approvals[0]
   const request = last?.request || state?.task
   const result = p.error || last?.result || last?.previous
+  const previous = !p.error && last?.result && last.previousTurn
+  const shownAsDelivery = previous && [last.delivery, ...last.earlierDeliveries].some(d => d?.turn === previous)
   function remove() {
     if (confirm('仅移除项目连接，保留 Codex 原会话。')) run({ id, action: 'remove' })
   }
@@ -232,6 +234,9 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
           </div>
           <Copy id="output" value={result || '尚无已完成的回复。'}
             origin={last && !p.error ? { source: id, turn: last.result ? last.turn : last.previousTurn } : undefined} />
+          {previous && !shownAsDelivery && (
+            <Original key={previous} id={id} turn={previous} label="查看上一条回复" />
+          )}
         </div>
         <RecentDeliveries project={p} omitCurrent />
         {(last?.objective || request) && (

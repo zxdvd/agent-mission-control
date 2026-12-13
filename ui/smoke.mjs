@@ -635,7 +635,8 @@ test('离开后只读核实旧结论，普通回复和交付不混算，原会�
   assert.match(await page.innerText('#hits'), /未标明交付/)
   assert.doesNotMatch(await page.innerText('#hits'), /明天的安排|核实东门/)
   assert.equal(await page.getAttribute('#hits a', 'href'), 'codex://threads/' + past)
-  const report = page.locator('#hits button', { hasText: 'counts.json' })
+  const report = page.locator('#hits .file-link', { hasText: '样本' })
+  assert.equal(await report.getAttribute('title'), 'counts.json')
   await report.click()
   await page.locator('#evidence pre', { hasText: '"south":27' }).waitFor()
   assert.match(await page.innerText('#evidence'), /当前文件/)
@@ -655,5 +656,29 @@ test('离开后只读核实旧结论，普通回复和交付不混算，原会�
   await page.locator('.outcome summary').click()
   await page.locator('.outcome .original', { hasText: '核实东门的设备' }).waitFor()
   assert.doesNotMatch(await page.innerText('.outcome .original'), /明天的安排/)
+
+  // 日常结论和补样分散在两轮普通回复中。全程不用搜关键词或另开会话。
+  mkdirSync(join(root, 'proof'))
+  const reportPath = join(root, 'proof', 'sample.md')
+  writeFileSync(reportPath, '只计白天入场')
+  writeFileSync(join(root, 'sample.md'), '旧版全天统计')
+  appendFileSync(join(root, 'sessions', 'rollout-demo-' + id + '.jsonl'), [
+    { type: 'task_complete', turn_id: 'busy', last_agent_message: '已对照分时段的入场记录。'.repeat(18) + '补了九个边界样本，明细见 counts.json' },
+    { type: 'task_started', turn_id: 'summary' },
+    { type: 'user_message', turn_id: 'summary', message: '是否可以合计？' },
+    { type: 'task_complete', turn_id: 'summary', last_agent_message: '【无需你】建议先分开，见 [sample.md](' + reportPath + ')' }
+  ].map(payload => JSON.stringify({ type: 'event_msg', timestamp: new Date().toISOString(), payload }) + '\n').join(''))
+  await page.reload()
+  await page.locator('#cards', { hasText: '建议先分开' }).waitFor()
+  const link = page.locator('#cards .file-link', { hasText: 'sample.md' })
+  assert.equal(await link.count(), 1)
+  await link.click()
+  await page.locator('#evidence pre', { hasText: '只计白天入场' }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.click('#cards button:text("展会")')
+  await page.click('#result summary:text("上一条回复")')
+  await page.locator('#result .original', { hasText: '九个边界样本' }).waitFor()
+  await page.locator('#result .original .file-link').click()
+  await page.locator('#evidence pre', { hasText: '"south":31' }).waitFor()
   assert.deepEqual(writes, [])
 })

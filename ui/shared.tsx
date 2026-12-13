@@ -65,13 +65,13 @@ export function Copy({ id, value = '', reviews, origin }: {
     <>
       <div class="copy" id={id}>
         {parts.map((part, i) =>
-          !(i % 2) ? part : /^https?:/.test(part) ? (
-            <a key={i} href={part} target="_blank" rel="noreferrer" title={part}>
-              {linkLabel(part)}
+          typeof part === 'string' ? part : part.url !== undefined ? (
+            <a key={i} href={part.url} target="_blank" rel="noreferrer" title={part.url}>
+              {part.label || linkLabel(part.url)}
             </a>
           ) : origin ? (
-            <button key={i} class="file-link" onClick={() => setOpened({ origin, name: part })} title="查看当前文件">{part}</button>
-          ) : part
+            <button key={i} class="file-link" onClick={() => setOpened({ origin, name: part.file })} title={part.file}>{part.label}</button>
+          ) : part.raw
         )}
       </div>
       {opened && <Evidence {...opened} close={() => setOpened(undefined)} />}

@@ -6,8 +6,8 @@ type Reply = { kind: string; text: string; cwd?: string; time: string }
 
 // 点击时才读取原回合目录中的当前文件。保留原回复，不从文件内容推断当时是否通过验收。
 export async function evidence(reply: Reply | undefined, name: string) {
-  const quoted = reply?.kind === '回复' && references(reply.text).some((part, i) =>
-    i % 2 && part === name && !part.startsWith('http:') && !part.startsWith('https:'))
+  const quoted = reply?.kind === '回复' && references(reply.text).some(part =>
+    typeof part !== 'string' && part.file === name)
   if (!quoted || !reply?.cwd || !isAbsolute(reply.cwd)) throw Error('无法核对原回复中的文件和工作目录。')
   const root = await realpath(reply.cwd)
   const path = await realpath(resolve(reply.cwd, name))
