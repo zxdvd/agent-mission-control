@@ -539,6 +539,12 @@ nav button:focus-visible {
   margin-top: 4px;
   overflow-wrap: anywhere;
 }
+.turns > div > .copy,
+.turns > div > .meta .copy {
+  line-height: 1.55;
+  margin: 4px 0;
+  white-space: normal;
+}
 
 .decision {
   padding: 6px 14px;

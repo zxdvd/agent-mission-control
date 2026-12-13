@@ -215,7 +215,7 @@ export function visibleInput(text: string) {
   }
 }
 
-// 会话重放时保留最近几轮的启动依据，不能把多轮执行直接算成自主交付。
+// 轮次保留启动依据，包括没有最终回复的中断。工作台常规刷新只取最后五轮。
 type TurnRecord = {
   turn: string
   trigger: string
@@ -225,11 +225,16 @@ type TurnRecord = {
   ended?: string
   phase: keyof typeof phases
   feedback: boolean
+  input?: string
   excerpt: string
 }
 
+function excerpt(text: string) {
+  return text.length > 160 ? text.slice(0,160) + '…' : text
+}
+
 function sessionView() {
-  const recent: TurnRecord[] = []
+  const turns: TurnRecord[] = []
   let current: TurnRecord | undefined
   // 只有读到目标激活记录，后续的连续 goal 回合才有归属依据。
   let goalRevision=0
@@ -295,7 +300,10 @@ function sessionView() {
           log('目标', task)
         }
         objective = task
-        if (trigger === 'goal' && phase === 'running') request = task
+        if (trigger === 'goal' && phase === 'running') {
+          request = task
+          if (current && !current.feedback && current.goalStart !== 'continuation') current.input = excerpt(task)
+        }
       }
     }
     if (type === 'session_meta') {
@@ -314,9 +322,9 @@ function sessionView() {
       const continuedFrom=goalStart==='continuation'?current?.turn:undefined
       current = {turn, trigger, goalStart, continuedFrom, started:timestamp, phase:'running', feedback:false, excerpt:''}
       nextGoal = goalStart ? 'continuation' : undefined
-      recent.unshift(current)
-      if (recent.length > 5) recent.pop()
+      turns.push(current)
       request = trigger === 'goal' ? objective : ''
+      if (request && goalStart !== 'continuation') current.input = excerpt(request)
       priorInputs.length = 0
       progress = progressTime = final = next = ''
       responses.clear()
@@ -343,6 +351,8 @@ function sessionView() {
             if (/^\[PMC-review-[a-f0-9]+\] /.test(raw)) current.trigger = 'review'
             if (/^\[PMC-check-[a-f0-9]+\] /.test(raw)) current.trigger = 'check'
           }
+          // 多次补充时突出最后一条，完整输入仍在该轮原文中。
+          current.input = excerpt(visibleInput(text))
         }
         if (request && phase === 'running') priorInputs.push(visibleInput(request))
         request = text
@@ -376,7 +386,7 @@ function sessionView() {
       if (current) {
         current.phase = phase
         current.ended = timestamp
-        current.excerpt = result.length > 160 ? result.slice(0,160) + '…' : result
+        current.excerpt = excerpt(result)
       }
       if (result) {
         const summary=report(result)
@@ -402,7 +412,8 @@ function sessionView() {
     const [delivery, ...earlierDeliveries] = outcomes
     const state = phases[phase]
     const summary = busy ? [model,source,state] : [model, source, state, duration, count, usage || '本轮用量未知']
-    return { turn, result, goalRevision, objective, delivery, earlierDeliveries, next, recent:recent.map(r=>({...r})), handoff:handoffKind(result), request:visibleInput(request), history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!goalRevision||!!objective||trigger==='goal',
+    return { turn, result, goalRevision, objective, delivery, earlierDeliveries, next, turns, turnCount:turns.length,
+      recent:turns.slice(-5).reverse().map(r=>({...r})), handoff:handoffKind(result), request:visibleInput(request), history, time, updated, cwd, provider, busy, phase, state, model, modelId, checkGoal:!!goalRevision||!!objective||trigger==='goal',
       previous: result ? '' : previous, previousTurn, previousTime, progressTime, progress: busy ? progress : '',
       summary: summary.filter(Boolean).join(' · ') }
   }

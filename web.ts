@@ -100,7 +100,7 @@ async function list() {
         delete p.checkpoint
         save()
       }
-      const {history, goalRevision, ...last} = session
+      const {history, turns, goalRevision, ...last} = session
       const observed=state?.running ? undefined : await observedGoal(p.id,session)
       const goal=observed ?? undefined
       // 明确清除目标时只保留历史。读取失败时沿用已有状态。
@@ -113,6 +113,17 @@ async function list() {
       return {...project(), error:!last.result && !local?.error ? goal?.failure : undefined, state:local, goal, last, canResume}
     } catch (e) { return {...project(), canResume:false, state, goal:undefined, last:undefined, error:(e as Error).message} }
   }))
+}
+
+// 以已显示的最早一轮为界。读回期间原会话仍可继续，不按页码猜测位置。
+async function earlierTurns(params: URLSearchParams) {
+  const id = threadId(params.get('id') || '')
+  if (!projects.some(p=>p.id === id)) throw Error('未连接这个会话。')
+  const {turns} = await snapshot(id, true)
+  const before = params.get('before')
+  const end = turns.findLastIndex(row => row.turn === before)
+  if (end < 0) throw Error('原会话记录已变化，请刷新后重试。')
+  return turns.slice(Math.max(0,end-20),end).reverse()
 }
 
 async function search(params: URLSearchParams) {
@@ -516,7 +527,10 @@ const server = createServer(async (req,res) => {
     if (url.pathname === '/evidence') return res.end(JSON.stringify(await preview(url.searchParams)))
     if (url.pathname === '/ledger') return res.end(JSON.stringify(await lookup(url.searchParams.get('q') || '', url.searchParams.get('cursor') || '')))
     if (url.pathname === '/reviews') return res.end(JSON.stringify(url.searchParams.has('inbox') ? await reviewInbox() : await choices()))
-    if (url.pathname === '/history') return res.end(JSON.stringify(await search(url.searchParams)))
+    if (url.pathname === '/history') {
+      const read = url.searchParams.has('before') ? earlierTurns : search
+      return res.end(JSON.stringify(await read(url.searchParams)))
+    }
     if (req.method === 'POST' && req.headers['content-type'] === 'application/json') {
       let raw = ''
       for await (const c of req.setEncoding('utf8')) raw += c

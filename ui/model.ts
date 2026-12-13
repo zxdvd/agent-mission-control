@@ -78,9 +78,9 @@ export function describe(p: ProjectView) {
     .filter((row) => row.external || unresolved(row))
     .map((row) => {
       if (unresolved(row)) return { ...row, checkTurn: row.checked?.turn, source: row.status + '，未确认结案，没有后续安排', untracked: true }
-      // 旧记录可能只有回复所在的回合。只引用对应复查，不能用项目最新活动时间代替。
-      const reply = p.last?.recent.find(r => r.turn === (row.checked?.turn || row.turn) && r.phase === 'completed')
-      const checkTurn = row.checked?.turn || (reply?.trigger === 'check' ? reply.turn : undefined)
+      // 复查答复也会顺带更新其他等待。只认该主题对应的复查，不能用整轮来源推断。
+      const checkTurn = row.checked?.turn
+      const reply = p.last?.recent.find(r => r.turn === checkTurn && r.phase === 'completed')
       const checked = checkTurn && reply?.ended
         ? '复查回复于 ' + new Date(reply.ended).toLocaleString('zh-CN', { hour12: false }) + ' · '
         : row.checked ? '已复查 · ' : ''

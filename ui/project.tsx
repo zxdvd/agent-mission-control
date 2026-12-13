@@ -14,24 +14,44 @@ interface Props {
   change: (draft: Draft) => void
 }
 
-function RecentTurns({
-  rows,
-  recovery
-}: {
-  rows: NonNullable<ProjectView['last']>['recent']
-  recovery: ProjectView['recovery']
-}) {
-  if (rows.length < 2) return null
+function RecentTurns({ project: { id, last, recovery, reviews } }: { project: ProjectView }) {
+  type View = { rows: NonNullable<ProjectView['last']>['recent']; total: number; loading?: boolean; error?: string }
+  const [opened, setOpened] = useState<View>()
+  if (!last || last.recent.length < 2) return null
+  // 展开时固定阅读位置。原会话可以继续工作，不能把正在读的旧回合顶走。
+  const latest = { rows: last.recent, total: last.turnCount }
+  const { rows, total, loading, error }: View = opened || latest
+  const changed = opened && (last.turn !== rows[0].turn || last.phase !== rows[0].phase)
+  const more = rows.length < total
+  async function load(view: View) {
+    if (view.rows.length >= view.total) return setOpened(view)
+    const pending = { ...view, loading: true, error: '' }
+    setOpened(pending)
+    try {
+      const batch = await api.earlier(id, view.rows.at(-1)!.turn)
+      if (!batch.length) throw Error('原会话记录已变化，请重新展开。')
+      setOpened(current => current === pending ? { rows: [...view.rows, ...batch], total: view.total } : current)
+    } catch (e) {
+      const error = e instanceof Error ? e.message : '读取失败'
+      setOpened(current => current === pending ? { ...view, error } : current)
+    }
+  }
   const starts = rows.filter((row) => row.goalStart === 'activation').length
   const continuations = rows.filter((row) => row.goalStart === 'continuation' && !row.feedback).length
   const other = rows.filter((row) => row.trigger === 'goal').length - starts - continuations
   return (
-    <details class="turns">
+    <details class="turns" onToggle={event => {
+      if (event.target !== event.currentTarget) return
+      if (event.currentTarget.open) void load(latest)
+      else setOpened(undefined)
+    }}>
       <summary>
-        最近 {rows.length} 轮{starts > 0 && ' · 目标启动 ' + starts + ' 轮'}
+        回看推进经过 · {more ? '最近 ' + rows.length + ' / ' + total : '共 ' + rows.length} 轮{starts > 0 && ' · 目标启动 ' + starts + ' 轮'}
         {continuations > 0 && ' · 自动续接 ' + continuations + ' 轮'}
         {other > 0 && ' · 仅知目标触发 ' + other + ' 轮'}
       </summary>
+      {changed && <button onClick={() => load(latest)}>有新进展，更新经过</button>}
+      <p class="meta">原会话从新到旧。记录能看出收到过什么，未必知道是谁发送的。</p>
       {rows.map((row) => (
         <div key={row.turn}>
           <div class="row">
@@ -40,15 +60,17 @@ function RecentTurns({
             </strong>
             <small>{when(row.started)}</small>
           </div>
-          <p>
-            {row.phase === 'running'
-              ? '未见结束记录'
-              : row.phase === 'aborted'
-                ? '已中断'
-                : row.excerpt || '未记录回复'}
-          </p>
+          {row.input && <div class="meta">
+            <Copy reviews={reviews} value={(row.feedback ? '最后补充' : '当时输入') + ' · ' +
+              (row.trigger === 'review' && !row.feedback ? row.input.split('\n')[0] : row.input)} />
+          </div>}
+          <Copy reviews={reviews} value={row.phase === 'running' ? '未见结束记录'
+            : row.phase === 'aborted' ? '已中断' : row.excerpt || '未记录回复'} />
+          {row.excerpt && <Original id={id} turn={row.turn} />}
         </div>
       ))}
+      {error && <p role="alert">{error}</p>}
+      {more && <button disabled={loading} onClick={() => load({ rows, total })}>{loading ? '读取中…' : '查看更早的经过'}</button>}
     </details>
   )
 }
@@ -157,7 +179,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
                     )}
                 </div>
               </div>
-              <Copy value={d.reason} reviews={p.reviews} />
+              <Copy value={d.reason} reviews={p.reviews} origin={{source:id,turn:d.turn}} />
               <Original key={d.turn} id={id} turn={d.turn} />
             </div>
           ))}
@@ -180,7 +202,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
                   )}
                 </div>
               </div>
-              <Copy value={w.reason} reviews={p.reviews} />
+              <Copy value={w.reason} reviews={p.reviews} origin={{source:id,turn:w.turn}} />
               <small>{w.sent && when(w.at) + ' · '}{w.source}</small>
               {w.checkTurn && (
                 <div class="meta">
@@ -251,7 +273,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             {last.summary}
           </div>
         )}
-        {last && <RecentTurns rows={last.recent} recovery={p.recovery} />}
+        {last && <RecentTurns key={id} project={p} />}
       </article>
       <Delegate input={input} project={p} run={run} draft={draft} change={change} />
       {scheduled.length > 0 && (

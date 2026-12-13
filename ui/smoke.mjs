@@ -351,7 +351,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.match(await page.innerText('.scheduled'), /未重发/)
   assert.equal(await page.locator('#detail .pending, #detail .waiting').count(), 0)
   await page.click('nav button:text("读书会")')
-  await page.locator('.turns summary').click()
+  await page.locator('.turns > summary').click()
   assert.match(await page.innerText('.turns'), /用户反馈后恢复原目标/)
   assert.match(await page.innerText('#detail'), /场地已开放 · 核实人数/)
   assert.match(await page.innerText('#detail'), /书目[\s\S]*未确认结案/)
@@ -700,4 +700,68 @@ test('离开后只读核实旧结论，普通回复和交付不混算，原会�
   await page.locator('#result .original .file-link').click()
   await page.locator('#evidence pre', { hasText: '"south":31' }).waitFor()
   assert.deepEqual(writes, [])
+})
+
+test('从交付回看七轮经过，能区分中途补充、评审和复查，查看不发消息', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-path-'))
+  const id = randomUUID()
+  mkdirSync(join(root, 'sessions'))
+  writeFileSync(join(root, 'projects.json'),JSON.stringify([{ id, name: '编校', observedReply:'' }]))
+  writeFileSync(join(root,'proof.md'),'彩样还缺封底')
+  const events=[{type:'thread_goal_updated',goal:{status:'active',objective:'核对内页和封面，等排版回执'}}]
+  for (const [turn_id, trigger, inputs, answer] of [
+    ['a','goal',[],'原稿收齐。'],
+    ['b','goal',['改用二版样张'],'【交付】改动已标注。'],
+    ['c','exec',['等校对意见'],null],
+    ['d','queue',['[PMC-review-abc] 有排版意见\n内部提示\n[]'],'【交付】校对完成。'],
+    ['e','queue',['[PMC-check-f01] 到期复查 · 印样\n内部提示'],'【等待外部】印样｜排版仍未完成'],
+    ['f','queue',['印样已发出。'],'印样已核对。'],
+    ['g','exec',['确认格式'],'【无需你】已核对。\n【交付】定稿可用。\n【已结】导言｜修订仍由编辑负责。\n【等待外部】印样｜等封底，见 [校对记录](proof.md)']
+  ]) {
+    events.push({type:'task_started',turn_id,turn_attribution:{turn_trigger:trigger}},
+      ...inputs.map(message=>({type:'user_message',turn_id,message})),
+      {type:answer?'task_complete':'turn_aborted',turn_id,last_agent_message:answer})
+  }
+  const file = join(root, 'sessions', 'rollout-test-' + id + '.jsonl')
+  writeFileSync(file,JSON.stringify({type:'session_meta',payload:{cwd:root}})+'\n'+
+    events.map(payload=>JSON.stringify({type:'event_msg',timestamp:new Date().toISOString(),payload})).join('\n')+'\n')
+  const browser=await openBrowser()
+  const server=spawn(process.execPath,['web.ts'],{env:{PORT:'0',PMC_DIR:root,CODEX_HOME:root,PATH:root}})
+  t.after(async()=>{server.kill();await browser.close();rmSync(root,{recursive:true,force:true})})
+  const base=(await once(server.stdout,'data'))[0].toString().trim().split(' ').at(-1)
+  const page=await browser.newPage({viewport:{width:390,height:810}})
+  let writes=0
+  page.on('request', r=>{if(r.method()!=='GET')writes++})
+  page.setDefaultTimeout(3000)
+  await page.goto(base)
+  await page.locator('#cards').getByText(/修订仍由编辑负责/).waitFor()
+  await page.locator('#cards .waiting .file-link').click()
+  assert.equal(await page.locator('#evidence pre').innerText(),'彩样还缺封底')
+  await page.keyboard.press('Escape')
+  await page.click('#cards button:text("编校")')
+  const turns=page.locator('.turns')
+  await turns.locator(':scope > summary').click()
+  await turns.getByText(/改用二版样张/).first().waitFor()
+  const text=await turns.innerText()
+  for(const item of ['核对内页和封面','轮内有补充','已中断','有排版意见','到期复查 · 印样','印样已发出'])assert.ok(text.includes(item),item)
+  assert.doesNotMatch(text,/内部提示|自动续接|人工催/)
+  await turns.locator('div').filter({hasText:'改用二版样张'}).first().locator('.original summary').click()
+  await turns.getByText('当时的输入').waitFor()
+  assert.equal(writes,0)
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)
+  const last=(await (await fetch(base+'/api')).json())[0].last
+  assert.equal(last.recent.length,5)
+  assert.equal(last.turns,undefined)
+  assert.equal(last.turnCount,7)
+  const earlier = base+'/history?id='+id+'&before=c'
+  // 翻页时负责人又有进展，不能把新回复挤入正在回看的那一段。
+  appendFileSync(file,JSON.stringify({type:'event_msg',payload:{type:'task_started',turn_id:'h'}})+'\n')
+  assert.deepEqual((await (await fetch(earlier)).json()).map(r=>r.turn),['b','a'])
+  assert.equal((await fetch(earlier.replace(id,randomUUID()))).status,400)
+  const refresh=turns.getByText('有新进展，更新经过')
+  await refresh.waitFor({timeout:7000})
+  assert.equal(await turns.getByText('当时的输入').isVisible(),true)
+  await refresh.click()
+  await turns.getByText('未见结束记录').waitFor()
+  assert.equal(writes,0)
 })

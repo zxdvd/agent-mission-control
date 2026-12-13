@@ -42,6 +42,8 @@ export const api = {
   ledger: (q: string, cursor: string) => request<LedgerPage>('/ledger?' + new URLSearchParams({ q, cursor })),
   queue: (id: string) => request<{ busy: boolean; empty?: boolean }>('/api?queue=' + encodeURIComponent(id)),
   history: (params: URLSearchParams) => request<HistoryPage>('/history?' + params),
+  earlier: (id:string, before:string) =>
+    request<NonNullable<ProjectView['last']>['recent']>('/history?' + new URLSearchParams({ id, before })),
   evidence: (source: string, turn: string, name: string) =>
     request<Awaited<ReturnType<typeof import('../evidence.ts').evidence>>>(
       '/evidence?' + new URLSearchParams({ source, turn, name })

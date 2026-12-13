@@ -29,7 +29,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       if (/^【交付】/.test(line) && last.delivery?.turn === last.turn) return false
       if (/^【下一步】/.test(line) && last.next) return false
       if (/^【等待外部】[^｜|]+[｜|]/.test(line) && p.followups) return false
-      if (/^【(?:已结|跟进评审)】/.test(line)) return false
+      if (/^【跟进评审】|^【已结】[^｜|]+$/.test(line)) return false
       if (/^【复查】/.test(line) && p.followups) return false
       return !(
         /^【需要你】[^｜|]+[｜|]/.test(line) &&
@@ -70,7 +70,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       </div>
       {decisions.map((d) => (
         <div key={d.topic} class="decision">
-          <Copy value={d.topic + ' · ' + d.reason} reviews={p.reviews} />
+          <Copy value={d.topic + ' · ' + d.reason} reviews={p.reviews} origin={{source:p.id,turn:d.turn}} />
         </div>
       ))}
       {recoveryIssue && <p class="decision">{recoveryNote}</p>}
@@ -86,7 +86,8 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       )}
       {waiting.toSorted((a,b) => Number(b.turn === last?.turn) - Number(a.turn === last?.turn)).map((w) => (
         <div key={w.topic} class="waiting" id={waitId(p.id, w.topic)} tabIndex={-1}>
-          <Copy value={(w.sent ? '复查 · ' : '等待外部 · ') + w.topic + ' · ' + w.reason} reviews={p.reviews} />
+          <Copy value={(w.sent ? '复查 · ' : '等待外部 · ') + w.topic + ' · ' + w.reason}
+            reviews={p.reviews} origin={{source:p.id,turn:w.turn}} />
           <small>{w.source}</small>
           {w.checkTurn && <Original key={w.checkTurn} id={p.id} turn={w.checkTurn} label="查看复查原文" />}
         </div>
