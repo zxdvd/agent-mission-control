@@ -1,7 +1,7 @@
 import { render } from 'preact'
-import { useState, useEffect } from 'preact/hooks'
+import { useState, useEffect, useMemo } from 'preact/hooks'
 import { useProjects, type Run } from './client'
-import { Modal } from './shared'
+import { Modal, when } from './shared'
 import { describe } from './model'
 import { ReviewActions } from './ledger'
 import { Overview } from './overview'
@@ -59,13 +59,14 @@ function App() {
     window.addEventListener('hashchange', back)
     return () => window.removeEventListener('hashchange', back)
   }, [])
-  const { projects, error, loaded, run } = useProjects(select)
+  const { projects, error, loaded, offline, run } = useProjects(select)
+  const lastRead = useMemo(() => when(Date.now()), [projects])
   const project = projects.find((p) => p.id === current)
-  const count = projects.filter((p) => describe(p).attention).length
+  const count = offline ? 0 : projects.filter((p) => describe(p).attention).length
   const close = () => setDialog(null)
   useEffect(() => {
-    document.title = (count ? '(' + count + ') ' : '') + 'PMC · ' + (project?.name || '工作台')
-  }, [count, project?.name])
+    document.title = (offline ? '离线 · ' : count ? '(' + count + ') ' : '') + 'PMC · ' + (project?.name || '工作台')
+  }, [count, offline, project?.name])
   return (
     <>
       <header>
@@ -78,10 +79,10 @@ function App() {
           PMC <small>V4</small>
         </div>
         <div>
-          <button id="find" onClick={() => setDialog('history')}>
+          <button id="find" disabled={offline} onClick={() => setDialog('history')}>
             搜索历史
           </button>
-          <button id="add" onClick={() => setDialog('connect')}>
+          <button id="add" disabled={offline} onClick={() => setDialog('connect')}>
             ＋ 连接项目
           </button>
         </div>
@@ -99,20 +100,25 @@ function App() {
               return (
                 <button key={p.id} class={p.id === current ? 'selected' : ''} onClick={() => select(p.id)}>
                   {p.name}
-                  <small class={'dot ' + tone}>{label}</small>
+                  {!offline && <small class={'dot ' + tone}>{label}</small>}
                 </button>
               )
             })}
           </nav>
         </aside>
         <section>
-          {error && (
+          {offline ? (
+            <div id="error" role="alert">
+              本地服务未连接。{loaded && '上次读取于 ' + lastRead + '。'}
+              原会话可能仍在工作，请先打开原会话核对，避免重复交代。重连后自动刷新。
+            </div>
+          ) : error && (
             <div id="error" role="alert">
               {error}
             </div>
           )}
-          {!loaded && !error && <p role="status">正在读取本机记录…</p>}
-          {loaded && !projects.length && (
+          {!loaded && !error && !offline && <p role="status">正在读取本机记录…</p>}
+          {loaded && !projects.length && !offline && (
             <div id="empty">
               <h1>从一个已有会话开始</h1>
               <p>贴入本机 Codex 会话链接，就能看到最近进展。连接时只读，不会启动新任务。</p>
@@ -123,12 +129,13 @@ function App() {
             </div>
           )}
           <div hidden={!!project || !projects.length}>
-            <Overview active={!project && !!projects.length} projects={projects} select={select} review={() => setDialog('deliveries')} />
+            <Overview active={!project && !!projects.length} offline={offline} projects={projects} select={select} review={() => setDialog('deliveries')} />
           </div>
           {project && (
             <Project
               key={project.id}
               project={project}
+              offline={offline}
               projects={projects}
               run={run}
               draft={drafts[project.id] || { text: '', mode: 'start', target: '' }}

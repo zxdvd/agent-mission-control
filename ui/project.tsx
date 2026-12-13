@@ -8,6 +8,7 @@ import { Copy, Original, ThreadLink, when, RecentDeliveries } from './shared'
 
 interface Props {
   project: ProjectView
+  offline: boolean
   projects: ProjectView[]
   run: Run
   draft: Draft
@@ -96,7 +97,7 @@ function QueueCheck({ id }: { id: string }) {
   )
 }
 
-export function Project({ project: p, projects, run, draft, change }: Props) {
+export function Project({ project: p, offline, projects, run, draft, change }: Props) {
   const { state, last, id, checkpoint } = p
   const input = useRef<HTMLTextAreaElement>(null)
   function respond(topic: string) {
@@ -122,10 +123,10 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
         <ThreadLink id="thread" thread={id} />
       </div>
       <div id="status" role="status">
-        {details}
+        {offline ? '上次记录 · 当前状态未知' : details}
       </div>
       {recoveryNote && <p class={recoveryIssue ? 'decision' : 'meta'}>{recoveryNote}</p>}
-      {approval && (
+      {approval && !offline && (
         <div id="ask">
           <h2>Codex 需要确认</h2>
           <p id="question">{approval.text}</p>
@@ -168,7 +169,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <div key={d.topic} class="decision">
               <div class="row">
                 <strong>{d.topic}</strong>
-                <div>
+                <div hidden={offline}>
                   <button onClick={() => run({ id, action: 'dismiss', turn: d.turn, topic: d.topic })}>
                     已处理
                   </button>
@@ -193,7 +194,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <div key={w.topic}>
               <div class="row">
                 <strong>{w.topic}</strong>
-                <div>
+                <div hidden={offline}>
                   <button onClick={() => run({ id, action: 'dismiss', turn: w.turn, topic: w.topic })}>
                     {w.sent ? '收起记录' : '收起等待'}
                   </button>
@@ -221,7 +222,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <div key={marker}>
               <strong>{batch.labels.join('、')}</strong>
               <p>{batch.status}</p>
-              <details>
+              <details hidden={offline}>
                 <summary>核对投递</summary>
                 <small>在原会话和 Codex 队列中查找 {marker}。结束跟踪只保留记录，不撤销、不重发。</small>
                 <QueueCheck id={id} />
@@ -275,7 +276,9 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
         )}
         {last && <RecentTurns key={id} project={p} />}
       </article>
-      <Delegate input={input} project={p} run={run} draft={draft} change={change} />
+      <div hidden={offline}>
+        <Delegate input={input} project={p} run={run} draft={draft} change={change} />
+      </div>
       {scheduled.length > 0 && (
         <article class="scheduled">
           <h2>复查安排</h2>
@@ -283,7 +286,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
             <div key={d.topic}>
               <div class="row">
                 <strong>{d.topic}</strong>
-                {!d.marker && (
+                {!offline && !d.marker && (
                   <button onClick={() => run({ id, action: 'dismiss', turn: d.turn, topic: d.topic })}>
                     {d.sent ? '收起记录' : '取消复查'}
                   </button>
@@ -302,7 +305,7 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
         <article id="scheduled">
           <div class="row">
             <h2>到期复查</h2>
-            {!checkpoint.sent && (
+            {!offline && !checkpoint.sent && (
               <button id="cancelCheck" onClick={() => run({ id, action: 'cancelCheck' })}>
                 取消复查
               </button>
@@ -316,8 +319,8 @@ export function Project({ project: p, projects, run, draft, change }: Props) {
       )}
       {(p.reviewAvailable || !!p.reviews?.length || !!p.reviewRequests?.length) && <Reviews project={p} projects={projects} run={run} />}
       <footer>
-        <small>仅本机 · 关闭页面后，本地服务继续运行</small>
-        <button id="remove" disabled={state?.running} onClick={remove}>
+        <small>评审跟进和到期复查需要本地服务运行</small>
+        <button id="remove" disabled={offline || state?.running} onClick={remove}>
           移除连接
         </button>
       </footer>

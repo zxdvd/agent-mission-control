@@ -7,7 +7,7 @@ import { Copy, ThreadLink, when, RecentDeliveries, Original } from './shared'
 type Select = (id: string) => void
 const waitId = (project: string, topic: string) => 'wait-' + project + '-' + encodeURIComponent(topic)
 
-function Card({ project: p, select }: { project: ProjectView; select: Select }) {
+function Card({ project: p, select, offline }: { project: ProjectView; select: Select; offline: boolean }) {
   const { state, last } = p
   const {
     kind,
@@ -66,7 +66,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
     <article>
       <div class="row">
         <button onClick={() => select(p.id)}>{p.name} ›</button>
-        <span class={attention || limited ? 'tag attention' : 'tag'}>{label}</span>
+        {!offline && <span class={attention || limited ? 'tag attention' : 'tag'}>{label}</span>}
       </div>
       {decisions.map((d) => (
         <div key={d.topic} class="decision">
@@ -117,7 +117,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
       )}
       {!currentDelivery && <RecentDeliveries project={p} />}
       <div class="row">
-        <small>{[note, stamp].filter(Boolean).join(' · ')}</small>
+        <small>{offline ? stamp : [note, stamp].filter(Boolean).join(' · ')}</small>
         <ThreadLink thread={p.id} />
       </div>
     </article>
@@ -127,11 +127,13 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
 export function Overview({
   projects,
   active,
+  offline,
   select,
   review
 }: {
   projects: ProjectView[]
   active: boolean
+  offline: boolean
   select: Select
   review: () => void
 }) {
@@ -144,19 +146,20 @@ export function Overview({
     等待外部: rows.filter((r) => r.waiting.length || r.scheduled.some(d => !d.sent || d.marker) || r.kind === 'waiting'),
     待查看: rows.filter((r) => r.needsReview || ['unmarked', 'external', 'missing', 'error'].includes(r.kind))
   }
-  const gaps = groups[filter].flatMap(({ project, waiting }) => waiting
+  const shown = offline ? rows : groups[filter]
+  const gaps = shown.flatMap(({ project, waiting }) => waiting
     .filter(w => w.untracked && (w.checkTurn || w.sent))
     .map(w => ({ id: waitId(project.id, w.topic), name: project.name + ' · ' + w.topic })))
   return (
     <div id="overview">
       <div class="row">
         <h1>工作台</h1>
-        <button id="outcomes" onClick={review}>
+        <button id="outcomes" disabled={offline} onClick={review}>
           交付回顾 ↗
         </button>
       </div>
-      {active && <ReviewActions projects={projects} select={select} />}
-      <div id="counts" class="row tabs">
+      {active && !offline && <ReviewActions projects={projects} select={select} />}
+      <div id="counts" class="row tabs" hidden={offline}>
         {Object.entries(groups).map(([name, items]) => (
           <button key={name} aria-pressed={name === filter} onClick={() => setFilter(name)}>
             {name} <span>{items.length}</span>
@@ -172,9 +175,9 @@ export function Overview({
         </div>
       )}
       <div id="cards">
-        {!groups[filter].length && <p class="meta">当前没有符合条件的项目。</p>}
-        {groups[filter].map(({ project }) => (
-          <Card key={project.id} project={project} select={select} />
+        {!shown.length && <p class="meta">当前没有符合条件的项目。</p>}
+        {shown.map(({ project }) => (
+          <Card key={project.id} project={project} select={select} offline={offline} />
         ))}
       </div>
     </div>

@@ -89,6 +89,10 @@ export function useProjects(select: (id: string) => void) {
   }, [])
 
   const run: Run = async (cmd, onError = setError) => {
+    if (offline) {
+      onError('本地服务未连接，操作未发出。')
+      return false
+    }
     if (writing.current) {
       onError('正在提交上一项操作，请稍后再试。')
       return false
@@ -121,5 +125,5 @@ export function useProjects(select: (id: string) => void) {
       writing.current = false
     }
   }
-  return { projects, run, loaded, error: offline ? '本地服务未连接，当前信息可能过期。' : error }
+  return { projects, run, loaded, offline, error }
 }

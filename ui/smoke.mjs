@@ -765,3 +765,45 @@ test('从交付回看七轮经过，能区分中途补充、评审和复查，�
   await turns.getByText('未见结束记录').waitFor()
   assert.equal(writes,0)
 })
+
+test('工作台失联时能回原会话，重连后只读回交付和待办，不补发草稿', async t => {
+  const browser = await openBrowser()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 390, height: 810 } })
+  page.setDefaultTimeout(7000)
+  const id = randomUUID()
+  const project = { id, name: '名册核验', state: { running: true, inTurn: true, turnId: 'a', status: 'active', approvals: [] },
+    last: { turn: 'a', busy: true, recent: [], objective: '核实人数', earlierDeliveries: [] } }
+  let offline = false, writes = 0
+  await page.route('http://127.0.0.1/**', route => {
+    const req = route.request()
+    if (req.method() !== 'GET') writes++
+    if (offline) return route.abort('connectionrefused')
+    const path = new URL(req.url()).pathname
+    if (path === '/api') return route.fulfill({ json: [project] })
+    if (path === '/reviews') return route.fulfill({ body: 'null', contentType: 'application/json' })
+    const files = { '/': 'index.html', '/app.js': 'public/app.js', '/style.css': 'ui/style.css' }
+    return files[path] ? route.fulfill({ path: files[path] }) : route.abort()
+  })
+  await page.goto('http://127.0.0.1/')
+  await page.locator('#cards').getByText('目标推进中').waitFor()
+  await page.locator('#cards button').first().click()
+  await page.fill('#task', '核实后再归档')
+  offline = true
+  await page.locator('#error').waitFor()
+  assert.match(await page.innerText('#error'), /原会话/)
+  assert.doesNotMatch(await page.innerText('body'), /目标推进中|PMC 托管|本地服务继续运行/)
+  assert.equal(await page.getAttribute('#thread', 'href'), 'codex://threads/' + id)
+  await page.click('nav button:text("工作台")')
+  assert.doesNotMatch(await page.innerText('body'), /目标推进中|PMC 托管|待你回应\s*0/)
+  assert.match(await page.innerText('#cards'), /核实人数/)
+  delete project.state
+  Object.assign(project.last, { busy: false, handoff: 'action', result: '【需要你】请确认四人名单。' })
+  offline = false
+  await page.locator('#cards').getByText(/请确认四人名单/).waitFor()
+  await page.getByText(/本机未接入评审台账/).waitFor()
+  assert.match(await page.innerText('#counts'), /待你回应\s*1/)
+  await page.locator('#cards button').first().click()
+  assert.equal(await page.inputValue('#task'), '核实后再归档')
+  assert.equal(writes, 0)
+})
