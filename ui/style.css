@@ -194,12 +194,6 @@ form {
   padding: 18px 22px;
   margin-top: 14px;
 }
-#cards .copy {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
-}
 #cards button {
   font-size: 17px;
   margin-left: -10px;
@@ -602,9 +596,6 @@ nav button:focus-visible {
 .outcome .copy {
   margin: 4px 0 0;
 }
-#cards .outcome .copy {
-  display: block;
-}
 .older > summary {
   cursor: pointer;
   font-size: 13px;
@@ -709,12 +700,6 @@ nav button:focus-visible {
   cursor: pointer;
   color: var(--green);
 }
-#cards .decision .copy,
-#cards .original .copy {
-  display: block;
-  overflow: auto;
-}
-
 .copy button.file-link,
 #cards .copy button.file-link {
   display: inline;

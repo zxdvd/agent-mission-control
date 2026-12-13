@@ -666,12 +666,14 @@ test('离开后只读核实旧结论，普通回复和交付不混算，原会�
     { type: 'task_complete', turn_id: 'busy', last_agent_message: '已对照分时段的入场记录。'.repeat(18) + '补了九个边界样本，明细见 counts.json' },
     { type: 'task_started', turn_id: 'summary' },
     { type: 'user_message', turn_id: 'summary', message: '是否可以合计？' },
-    { type: 'task_complete', turn_id: 'summary', last_agent_message: '【无需你】建议先分开，见 [sample.md](' + reportPath + ')' }
+    { type: 'task_complete', turn_id: 'summary', last_agent_message: '【无需你】建议先分开。东门已经完成两批样本的复核，南门只有部分手工数据。白天的入场数可用，夜间仍缺记录。不能公布全天总数。见 [sample.md](' + reportPath + ')' }
   ].map(payload => JSON.stringify({ type: 'event_msg', timestamp: new Date().toISOString(), payload }) + '\n').join(''))
   await page.reload()
   await page.locator('#cards', { hasText: '建议先分开' }).waitFor()
   const link = page.locator('#cards .file-link', { hasText: 'sample.md' })
   assert.equal(await link.count(), 1)
+  assert.ok(await link.evaluate(el => el.getBoundingClientRect().bottom <= el.parentElement.getBoundingClientRect().bottom + 1),
+    '窄屏不能截去结论的适用范围和报告入口')
   await link.click()
   await page.locator('#evidence pre', { hasText: '只计白天入场' }).waitFor()
   await page.keyboard.press('Escape')
