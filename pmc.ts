@@ -245,6 +245,7 @@ function sessionView() {
     kind:string, text:string, time:string, turn:string, trigger:string,
     cwd?:string, request?:string, deliveries?:string[], goalStart?:TurnRecord['goalStart'], continuedFrom?:string, feedback?:boolean
   }[] = []
+  let pendingGoal: typeof history[number] | undefined
   const outcomes: {items:string[],turn:string,time:string,trigger:string,goalStart?:TurnRecord['goalStart'],feedback?:boolean}[] = []
   let next=''
   let request = '', objective = '', updated = '', previousTime = '', previousTurn = ''
@@ -256,12 +257,10 @@ function sessionView() {
   let totals:{input_tokens:number,cached_input_tokens:number,output_tokens:number}|undefined
   function consume(line: string) {
     const { type, payload: p, timestamp = '' } = JSON.parse(line)
-    const log = (kind: string, text: string) => {
-      if (text) history.push({kind, text, time:timestamp, turn, trigger})
-    }
     if (type === 'event_msg' && (p.type === 'thread_goal_updated' || p.type === 'thread_goal_cleared')) goalRevision++
     if (type === 'event_msg' && p.type === 'thread_goal_cleared') {
       objective = ''
+      pendingGoal = undefined
       activeGoal = undefined
       nextGoal = undefined
     }
@@ -297,12 +296,16 @@ function sessionView() {
             nextGoal = undefined
             if (current && phase === 'running') current.goalStart = undefined
           }
-          log('目标', task)
+          // 目标可以在两轮之间设定。保留设定时间，等下一轮真正启动再确定归属。
+          const running = phase === 'running'
+          const entry = {kind:'目标', text:task, time:timestamp, turn:running ? turn : '', trigger:running ? trigger : ''}
+          if (task) history.push(entry)
+          pendingGoal = running || !task ? undefined : entry
         }
         objective = task
-        if (trigger === 'goal' && phase === 'running') {
+        if (trigger === 'goal' && phase === 'running' && !current?.feedback) {
           request = task
-          if (current && !current.feedback && current.goalStart !== 'continuation') current.input = excerpt(task)
+          if (current && current.goalStart !== 'continuation') current.input = excerpt(task)
         }
       }
     }
@@ -317,6 +320,9 @@ function sessionView() {
       turn = p.turn_id
       updated = time = timestamp
       trigger = p.turn_attribution?.turn_trigger ?? ''
+      if (pendingGoal && trigger === 'goal' && pendingGoal.text === objective)
+        Object.assign(pendingGoal, {turn, trigger})
+      pendingGoal = undefined
       const eligible = nextGoal === 'activation' || (current?.phase === 'completed' && !current.feedback)
       const goalStart: TurnRecord['goalStart'] = trigger === 'goal' && eligible ? nextGoal : undefined
       const continuedFrom=goalStart==='continuation'?current?.turn:undefined
@@ -356,7 +362,7 @@ function sessionView() {
         }
         if (request && phase === 'running') priorInputs.push(visibleInput(request))
         request = text
-        log('委托', text)
+        history.push({kind:'委托', text, time:timestamp, turn, trigger})
       }
     }
     if ((message && p.role === 'assistant') || (completed && p.item?.type === 'AgentMessage')) {

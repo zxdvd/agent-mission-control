@@ -148,7 +148,7 @@ async function search(params: URLSearchParams) {
               hits.push({...item,kind:'交付',text,reply:item.text,name:p.name,id:p.id,source,recoveredBy})
           } else {
             const text = item.kind === '委托' ? visibleInput(item.text) : item.text
-            if (text.toLowerCase().includes(query) || (filter==='replies' && item.request?.toLowerCase().includes(query)))
+            if (text.toLowerCase().includes(query) || item.request?.toLowerCase().includes(query))
               hits.push({...item,text,name:p.name,id:p.id,source,recoveredBy,reply:undefined})
           }
         }

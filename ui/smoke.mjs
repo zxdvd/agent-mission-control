@@ -763,6 +763,14 @@ test('从交付回看七轮经过，能区分中途补充、评审和复查，�
   assert.equal(await turns.getByText('当时的输入').isVisible(),true)
   await refresh.click()
   await turns.getByText('未见结束记录').waitFor()
+
+  // 只记得当初目标中的词，也能在默认搜索里找到当时的回复。
+  await page.click('#find')
+  await page.fill('#query','核对内页')
+  await page.press('#query','Enter')
+  await page.locator('#hits', {hasText:'核对内页'}).waitFor()
+  assert.match(await page.innerText('#hits'),/原稿收齐/)
+  assert.doesNotMatch(await page.innerText('#hits'),/定稿可用|内部提示/)
   assert.equal(writes,0)
 })
 
