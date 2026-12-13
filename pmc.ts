@@ -242,6 +242,7 @@ function sessionView() {
   const outcomes: {items:string[],turn:string,time:string,trigger:string}[] = []
   let next=''
   let request = '', objective = '', updated = '', previousTime = '', previousTurn = ''
+  const priorInputs: string[] = []
   let cwd = '', provider = '', time = ''
   let turn = '', modelId = '', model = '', result = '', usage = '', duration = ''
   let trigger = '', progress = '', progressTime = '', previous = '', final = ''
@@ -315,6 +316,7 @@ function sessionView() {
       recent.unshift(current)
       if (recent.length > 5) recent.pop()
       request = trigger === 'goal' ? objective : ''
+      priorInputs.length = 0
       progress = progressTime = final = next = ''
       responses.clear()
       totals=undefined
@@ -333,7 +335,7 @@ function sessionView() {
       if (phase !== 'running') nextGoal = undefined
       if (text && text !== request) {
         if (current && phase === 'running') {
-          if (trigger === 'goal') current.feedback = true
+          if (trigger === 'goal' || request) current.feedback = true
           if (!current.trigger && raw.startsWith('---\nname: pmc-owner') && raw.includes('\n## 本次委托\n'))
             current.trigger = 'message'
           if (current.trigger === 'queue' && !request) {
@@ -341,6 +343,7 @@ function sessionView() {
             if (/^\[PMC-check-[a-f0-9]+\] /.test(raw)) current.trigger = 'check'
           }
         }
+        if (request && phase === 'running') priorInputs.push(visibleInput(request))
         request = text
         log('委托', text)
       }
@@ -383,7 +386,7 @@ function sessionView() {
           if (outcomes.length > 3) outcomes.pop()
         }
         // 保留当时的输入。后续回合可能已换题，不能拿当前目标解释以前的结论。
-        const input = visibleInput(request)
+        const input = [...priorInputs, visibleInput(request)].filter(Boolean).join('\n\n本轮补充 · ')
         history.push({kind:'回复',text:result,time,turn,trigger:source,cwd,request:input || undefined,
           goalStart:current?.goalStart,continuedFrom:current?.continuedFrom,feedback:current?.feedback,deliveries})
       }

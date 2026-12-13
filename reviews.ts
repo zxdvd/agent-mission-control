@@ -150,7 +150,8 @@ function collectReplies(p:Project,s:Session,queued:Map<string,string[]>) {
       /^【(?:需要你|等待外部|无需你|已结)】/.test(item.text.trimStart())
     if (!managed && !queued.has(turn) && !direct) continue
     const reply={turn,result:item.text}
-    remember(p,reply,Date.parse(item.time)||Date.now(),managed ? !managed.noSchedule : queued.get(turn) || false)
+    const scheduling = managed ? !managed.noSchedule : queued.get(turn) ?? (direct ? 'observe' : false)
+    remember(p, reply, Date.parse(item.time) || Date.now(), scheduling)
     if (!managed) continue
     received.add(turn)
     if (managed.reviewRegistration) requestReviews(p,reply.result)

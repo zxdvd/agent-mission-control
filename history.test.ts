@@ -310,19 +310,22 @@ test('按评审原话复核处理结果，保留当时的版本、局限和讨�
   const write = (input: string) => writeFileSync(file, [
     {type:'task_started',turn_attribution:{turn_trigger:'queue'}},
     {type:'user_message',message:input},
+    {type:'user_message',message:'这次只核实，不提交'},
     {type:'task_complete',last_agent_message:'已补齐样例'}
   ].map(payload=>JSON.stringify({ type:'event_msg', payload:{...payload,turn_id:'check'} })).join('\n')+'\n')
   write(raw)
   const s = await readSession(file)()
   assert.equal(s.history[0].text, raw)
-  assert.equal(s.history[1].trigger, 'review')
-  const source = s.history[1].request || ''
+  assert.equal(s.history[2].trigger, 'review')
+  assert.equal(s.history[2].feedback, true)
+  const source = s.history[2].request || ''
   for (const term of ['changes/20','head2','base1','补丁集 3','部分讨论未同步','export.ts:12','核实空记录','note/8']) {
     assert.ok(source.includes(term), term)
   }
   assert.doesNotMatch(source, /A_abc|内部投递说明/)
+  assert.match(source, /核实空记录[\s\S]*本轮补充[\s\S]*这次只核实，不提交/)
   write(raw.slice(0, -1))
-  const cut = (await readSession(file)()).history[1].request || ''
+  const cut = (await readSession(file)()).history[2].request || ''
   assert.match(cut, /摘录不完整/)
   assert.doesNotMatch(cut, /核实空记录|内部投递说明/)
 })

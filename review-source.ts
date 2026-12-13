@@ -57,7 +57,7 @@ async function delivery(scope: Scope) {
     if (cursor && page.next_cursor === cursor) throw Error('台账分页未前进')
     cursor = page.next_cursor
   } while (cursor)
-  return { items: [...rows.values()], complete: confirmed && (!!rows.size || empty), failed: false }
+  return { items: [...rows.values()], complete: confirmed && (!!rows.size || empty), confirmedZero: confirmed && empty, failed: false }
 }
 
 export async function choices(): Promise<Review[]> {
@@ -86,12 +86,12 @@ async function discovery() {
 // 沿用 V3 当前账号、评审资格和合入资格。两项分别读取，缺失覆盖时不能声称为零。
 export async function reviewInbox() {
   if (!ledgerAvailable) return null
-  const read = (scope: Scope) => delivery(scope).catch(() => ({ items: [], complete: false, failed: true }))
+  const read = (scope: Scope) => delivery(scope).catch(() => ({ items: [], complete: false, confirmedZero: false, failed: true }))
   const [review, ready, sources] = await Promise.all([
     read('review'), read('ready'), discovery().catch(() => undefined)
   ])
   // 读取列表与来源之间可能恰逢同步失败。来源状态只能收窄结论，不能替列表确认空白。
-  if (sources && (!sources.length || sources.some(s => s.coverage !== 'confirmed'))) {
+  if (!sources?.length || sources.some(s => s.disabled || s.coverage !== 'confirmed')) {
     review.complete = ready.complete = false
   }
   return { review, ready, sources, readAt: Date.now() }

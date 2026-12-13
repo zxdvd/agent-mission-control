@@ -12,6 +12,7 @@ export type FollowUp = Delivery & {
   turn: string
   reason: string
   at?: number
+  proposedAt?: number
   sent?: boolean
   external?: boolean
   wait?: { turn: string; reason: string }
@@ -84,8 +85,8 @@ export function links(text: string): string[] {
 }
 
 // 合入回执只接受本批已约定的原链接。普通评论、复查和恢复回合都不能续约。
-export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule: boolean | readonly string[] = true) {
-  const merges = typeof allowSchedule === 'boolean' ? undefined : new Set(allowSchedule)
+export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule: boolean | 'observe' | readonly string[] = true) {
+  const merges = typeof allowSchedule === 'object' ? new Set(allowSchedule) : undefined
   for (const line of replyLines(reply.result)) {
     const clear = /^【已结】([^｜|]+)$/.exec(line)
     const due = allowSchedule ? dated.exec(line) : null
@@ -103,6 +104,14 @@ export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule:
     const reason = fields?.[2].trim()
     const at = due ? Date.parse(due[1]) : undefined
     if (!reason || (at !== undefined && !(at > now))) continue
+    // 直接在原会话提到的时间只留作等待。没有 at 就永远不会进入 checks()。
+    if (at && allowSchedule === 'observe') {
+      if (old?.external) old.proposedAt = at
+      else if (!old) (p.followups ??= []).push({
+        topic, reason, turn: reply.turn, external: true, proposedAt: at, status: '复查未登记'
+      })
+      continue
+    }
     // 复查前收到新证据，更新等待原因，保留原先约定的核验动作和时间。
     if (external && old?.at && !old.sent) {
       if (old.turn !== reply.turn) old.wait = { turn: reply.turn, reason }

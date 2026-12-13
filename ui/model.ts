@@ -62,7 +62,7 @@ function wakeSource(p: ProjectView, row: NonNullable<ProjectView['followups']>[n
   if (request) sources.push(request.error ? '尚未登记 · ' + request.error : 'PMC 正在登记评审')
   const ended = watches.every(w => w.receipt?.merged && !w.marker)
   if (ended && !request) sources.push('尚无自动唤醒安排，需要有人把进展带回原会话')
-  const untracked = (ended && !request) || !!request?.error ||
+  const untracked = !!row.proposedAt || (ended && !request) || !!request?.error ||
     watches.some(w => !w.receipt?.merged && (w.warning || !p.reviewAvailable))
   return { source: sources.join('，'), untracked }
 }
@@ -79,7 +79,8 @@ export function describe(p: ProjectView) {
     .map((row) => {
       if (unresolved(row)) return { ...row, source: row.status + '，未确认结案，没有后续安排', untracked: true }
       const wake = wakeSource(p, row)
-      return { ...row, untracked: wake.untracked, source: (row.checked ? '已复查 · ' : '') + wake.source }
+      const proposal = row.proposedAt ? '复查未登记 · 原回复提到 ' + new Date(row.proposedAt).toLocaleString('zh-CN', {hour12:false}) + ' · ' : ''
+      return { ...row, untracked: wake.untracked, source: (row.checked ? '已复查 · ' : '') + proposal + wake.source }
     })
   const needsReview = waiting.some(w => w.untracked) || !!p.reviewRequests?.some(r => r.error)
   const batches = new Map<string, { labels: string[]; status: string }>()

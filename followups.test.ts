@@ -4,7 +4,7 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readSession } from './pmc.ts'
-import { checkpoint, remember } from './followups.ts'
+import { checkpoint, checks, remember } from './followups.ts'
 import { checkDue, reconcile, type Project } from './reviews.ts'
 
 test('独立事项按主题更新，普通进展不清除等待，同名解决不影响其他事项', () => {
@@ -187,8 +187,12 @@ test('直接回原会话作决定，离线回复按顺序结清旧事项，不�
   reconcile(p, first)
   assert.deepEqual(
     p.followups?.map((x) => x.topic),
-    ['讲义', '人数', '印数']
+    ['讲义', '人数', '印数', '另约']
   )
+  assert.deepEqual(checks(p).map(item => item.reason), ['核实报名'])
+  const proposal = p.followups?.find(row => row.topic === '另约')
+  assert.ok(proposal?.external && !proposal.at)
+  assert.equal(proposal.proposedAt, Date.parse('2099-05-02T10:00:00Z'))
   assert.equal(p.recovery, undefined)
   assert.equal(p.awaiting, undefined)
   p.followups = p.followups?.filter((x) => x.topic !== '印数')
@@ -196,12 +200,12 @@ test('直接回原会话作决定，离线回复按顺序结清旧事项，不�
   assert.equal(reconcile(reload, await readSession(file)()), false)
   assert.deepEqual(
     reload.followups?.map((x) => x.topic),
-    ['讲义', '人数']
+    ['讲义', '人数', '另约']
   )
 
   // 已在 Codex 确认人数，即使没有打开网页，下一次投递前也要撤掉复查。
   reload.followups!.find((x) => x.topic === '人数')!.at = 1
-  reply('later', '最终按 70 人准备', '【已结】人数\n【等待外部】回单｜等印厂确认', '')
+  reply('later', '最终按 70 人准备', '【已结】人数\n【已结】另约\n【等待外部】回单｜等印厂确认', '')
   await checkDue(
     reload,
     read,

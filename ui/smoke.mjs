@@ -254,7 +254,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
       [
         'native',
         '物业确认预约，按约处理',
-        '【无需你】已通知搬运人员。\n【已结】电梯\n【需要你】停车｜确认车辆入口'
+        '【无需你】已通知搬运人员。\n【已结】电梯\n【需要你】停车｜确认车辆入口\n【复查】2099-05-02T10:00:00Z 仓库｜核对仓库开放时间'
       ],
       ['later', '确认清单', '【无需你】搬家安排已更新。\n【交付】搬运路线 https://example.org/route']
     ]
@@ -268,6 +268,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   )
   await page.reload()
   await page.locator('#cards .decision', { hasText: '确认车辆入口' }).waitFor()
+  await page.locator('#cards .waiting', { hasText: '核对仓库开放时间' }).getByText(/复查未登记/).waitFor()
   assert.deepEqual(await page.locator('#cards .outcome a').allTextContents(), [
     'https://example.org/route', 'https://example.org/boxes'
   ])
@@ -283,6 +284,10 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.match(await page.innerText('#request'), /确认清单/)
   await page.click('.pending button:text("已处理")')
   await page.locator('.pending').waitFor({ state: 'detached' })
+  assert.match(await page.innerText('#status'), /接续待查看/)
+  assert.equal(await page.locator('.scheduled').count(), 0)
+  await page.locator('#detail .waiting', { hasText: '核对仓库开放时间' }).getByText('收起等待').click()
+  await page.locator('#detail .waiting').waitFor({ state: 'detached' })
   await page.goto('about:blank')
   server.kill()
   await once(server, 'exit')
@@ -541,11 +546,16 @@ console.log(JSON.stringify(result))`, { mode: 0o700 })
   writeFileSync(fixture, JSON.stringify({ ...data, discovery: null, ready: empty, review: null }))
   await inbox.getByText('刷新评审').click()
   await inbox.getByText('读取失败').waitFor()
-  assert.match(await inbox.innerText(), /可合入\s*0/)
+  assert.match(await inbox.innerText(), /可合入\s*台账 0.*来源待核实/)
   assert.doesNotMatch(await inbox.innerText(), /Gerrit/)
   writeFileSync(fixture, JSON.stringify({ ...data, review: empty, ready: empty }))
   await inbox.getByText('刷新评审').click()
   await inbox.getByText(/Gerrit.*同步失败/).waitFor()
+  assert.doesNotMatch(await inbox.innerText(), /待我评审\s*0|可合入\s*0/)
+  writeFileSync(fixture, JSON.stringify({ ...data, review: empty, ready: empty,
+    discovery: { items: [{ ...data.discovery.items[0], status: 'disabled' }] } }))
+  await inbox.getByText('刷新评审').click()
+  await inbox.getByText(/GitLab.*自动同步已停/).waitFor()
   assert.doesNotMatch(await inbox.innerText(), /待我评审\s*0|可合入\s*0/)
   writeFileSync(fixture, JSON.stringify({ ...data, review: empty, ready: empty,
     discovery: { items: [data.discovery.items[0]] } }))

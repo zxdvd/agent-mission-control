@@ -26,12 +26,6 @@ export function ThreadLink({
 
 type Origin = { source: string; turn: string }
 
-function shortenVersions(text: string) {
-  return text.split(/\b([a-f0-9]{40}|[a-f0-9]{64})\b/gi).map((part, i) =>
-    i % 2 ? <abbr key={i} title={part}>{part.slice(0, 10)}</abbr> : part
-  )
-}
-
 function Evidence({ origin, name, close }: { origin: Origin; name: string; close: () => void }) {
   const [file, setFile] = useState<Awaited<ReturnType<typeof api.evidence>>>()
   const [error, setError] = useState('')
@@ -55,8 +49,8 @@ function Evidence({ origin, name, close }: { origin: Origin; name: string; close
   )
 }
 
-export function Copy({ id, value = '', reviews, origin, compact }: {
-  id?: string; value?: string; reviews?: ProjectView['reviews']; origin?: Origin; compact?: boolean
+export function Copy({ id, value = '', reviews, origin }: {
+  id?: string; value?: string; reviews?: ProjectView['reviews']; origin?: Origin
 }) {
   const [opened, setOpened] = useState<{ origin: Origin; name: string }>()
   const text = /^\[PMC-(review|check)-/.test(value)
@@ -71,7 +65,7 @@ export function Copy({ id, value = '', reviews, origin, compact }: {
     <>
       <div class="copy" id={id}>
         {parts.map((part, i) =>
-          !(i % 2) ? (compact ? shortenVersions(part) : part) : /^https?:/.test(part) ? (
+          !(i % 2) ? part : /^https?:/.test(part) ? (
             <a key={i} href={part} target="_blank" rel="noreferrer" title={part}>
               {linkLabel(part)}
             </a>
@@ -91,7 +85,7 @@ export function Reply({ row }: { row: Hit }) {
   return (
     <>
       <Copy value={row.reply || row.text} origin={row} />
-      {row.request && <div class="prompt"><small>当时的输入</small><Copy value={row.request} compact={row.trigger === 'review'} /></div>}
+      {row.request && <div class="prompt"><small>当时的输入</small><Copy value={row.request} /></div>}
     </>
   )
 }

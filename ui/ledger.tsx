@@ -36,7 +36,8 @@ export function ReviewActions({ projects, select }: Props) {
   if (!inbox && !error) return <small role="status">正在核对评审来源…</small>
   function group(title: string, list: Inbox['review']) {
     const count = list.items.length
-    const label = list.failed ? '读取失败' : list.complete ? count : count ? '已知 ' + count : '待核实'
+    const label = list.failed ? '读取失败' : list.complete ? count : count ? '已知 ' + count
+      : list.confirmedZero ? '台账 0 · 来源待核实' : '待核实'
     return (
       <div class="action-group">
         <h2>{title} <span class={list.complete ? '' : 'uncertain'}>{label}</span></h2>
