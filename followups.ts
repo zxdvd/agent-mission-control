@@ -48,7 +48,7 @@ export function report(text: string) {
 }
 
 export const reportPrompt =
-  '有新增可使用的成果才另起一行写「【交付】成果、验证范围和原链接或路径」，多项分行。仍可推进时写「【下一步】具体行动」，能做就直接做。'
+  '交代本次变化能确认什么、还缺什么。新增可用成果才另起一行写「【交付】成果、验证范围和原链接或工作目录内的报告路径」，多项分行。仍可推进时写「【下一步】具体行动」，能做就直接做。'
 
 export type Recovery = {
   turn: string

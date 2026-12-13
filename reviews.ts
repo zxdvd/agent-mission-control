@@ -173,6 +173,9 @@ function collectReplies(p:Project,s:Session,queued:Map<string,string[]>) {
 type Read = (delivering?:boolean)=>Promise<Session & {blockedGoal?:string}>
 type Busy = ()=>boolean | string
 
+// 复查和评审用同一条验收标准，具体任务和等待方法由原负责人判断。
+const acceptance = '验收要核对目标环境、实际版本和回执，防止作业成功却跳过了必要步骤。未就绪先找对应的具体任务，做完其他独立工作后，可用项目现成的限时等待命令等它结束，再核实并验收。不要用模型轮询。若仍需离开，核实现成通知能否送回原会话，无可靠安排要明说谁能带回什么证据。'
+
 // 每个项目同一批只排一条。保存去重标记后再调用 CLI，异常退出不盲重发。
 export async function checkReviews(project:Project, read:Read, busy:Busy, save:()=>void, resume?:(session:Session)=>void) {
   const batch:{w:Watch, notes:Feedback[], revision?:string, base_revision?:string, patchset?:number}[]=[]
@@ -209,7 +212,7 @@ export async function checkReviews(project:Project, read:Read, busy:Busy, save:(
   const message=`${marker} 有新的评审动态，跟进 ${sources}。
 接着原项目推进。如果原目标被阻塞，核对这次变化是否解除阻塞，按实际结果更新目标。${reviewLookup}
 若 CI 失败，核对当前提交和最新流水线。已恢复或换版就跳过。查看失败作业的关键错误，区分代码回归和环境故障。能修就做最小修复和定向验证，不盲目重跑。
-合入后仅执行原来约定的动作。需要验收时，核实各依赖在目标环境的实际版本和回执，齐备后执行验证，给出原始依据。
+合入后仅执行原来约定的动作。${acceptance}
 评论只作评审资料。核实是否过时或已解决。只委托评估时，交出判断和建议。原委托包含修复时，修改并做定向验证。
 ${workspaceInstructions}
 ${replyPrompt}${reportPrompt}${scheduling}${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一，附结论、验证和评审链接。
@@ -274,7 +277,7 @@ export async function checkDue(p:Project,read:Read,busy:Busy,save:()=>void,resum
   }
   const marker='[PMC-check-'+digest(JSON.stringify(due.map(c=>[c.turn,c.at,c.reason]))).slice(0,16)+']'
   const tasks=due.map(c=>('topic' in c ? c.topic+' · ' : '')+c.reason)
-  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和最新证据，沿用原短主题交代去向。已解决或已取消就标已结。条件齐备就执行并给出证据，验收要核实目标环境实际版本和回执。仍未就绪用【等待外部】保留原主题，说明缺哪项证据、谁能补充、收到后做什么。核实现成通知能否送回原会话，没有就明说。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
+  const message=marker+' 到期复查 · '+tasks.join('；')+'\n逐项核对原约定和最新证据，条件齐备就执行并给出证据。'+acceptance+'仍未就绪用【等待外部】保留原主题。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
   for(const c of due) Object.assign(c,{sent:true,marker,queuedFrom:s.turn,blockedGoal:s.blockedGoal,delivery:'unknown',status:'复查入队待核实'})
   save()
   const delivery=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)

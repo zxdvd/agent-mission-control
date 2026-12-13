@@ -61,8 +61,8 @@ function wakeSource(p: ProjectView, row: NonNullable<ProjectView['followups']>[n
   const request = p.reviewRequests?.find(r => urls.includes(r.uri))
   if (request) sources.push(request.error ? '尚未登记 · ' + request.error : 'PMC 正在登记评审')
   const ended = watches.every(w => w.receipt?.merged && !w.marker)
-  if (ended && !request) sources.push('尚无自动唤醒安排')
-  const untracked = (ended && (!!row.checked || watches.length > 0)) ||
+  if (ended && !request) sources.push('尚无自动唤醒安排，需要有人把进展带回原会话')
+  const untracked = (ended && !request) || !!request?.error ||
     watches.some(w => !w.receipt?.merged && (w.warning || !p.reviewAvailable))
   return { source: sources.join('，'), untracked }
 }
@@ -125,7 +125,7 @@ export function describe(p: ProjectView) {
     if (userAction && (kind !== 'interrupted' || decisions.length > 0)) label = names.action
     else if (recoveryIssue) label = '恢复待核实'
     else if (deliveryIssue) label = '投递待核实'
-    else if (needsReview && !busy) label = '接续待查看'
+    else if (needsReview && !busy && !['paused', 'error', 'missing'].includes(kind) && !limited) label = '接续待查看'
     else if (['done', 'replied', 'complete'].includes(kind)) {
       if (waiting.length) label = '仍有等待'
       else if (scheduled.some(d => !d.sent || d.marker)) label = '仍有复查'
