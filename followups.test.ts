@@ -252,6 +252,14 @@ test('直接回原会话作决定，离线回复按顺序结清旧事项，不�
     reload.followups?.map((x) => x.topic),
     ['讲义', '回单']
   )
+
+  // 印厂从已有的通知渠道直接送到原会话。只采纳回执后的明确结果，不代它登记新动作。
+  reply('notice', '印厂已发回单', '【无需你】份数已核实\n【已结】回单\n【需要你】取件｜确认时间\n【跟进评审】https://example.org/1\n【复查】2099-05-03T10:00:00Z 收件｜核实签收\n【恢复目标】收到回单｜不应启动', 'queue')
+  reconcile(reload, await readSession(file)())
+  assert.deepEqual(reload.followups?.map((x) => x.topic), ['讲义', '取件', '收件'])
+  assert.deepEqual(checks(reload), [])
+  assert.equal(reload.reviewRequests, undefined)
+  assert.equal(reload.recovery, undefined)
 })
 
 test('同一主题经过排队回执和原会话补充，以最后的明确回复为准', async (t) => {

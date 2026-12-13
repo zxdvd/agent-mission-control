@@ -142,7 +142,7 @@ if (process.argv[2]==='queue'){
   const view=describe(project)
   assert.equal(project.reviews?.[1].receipt?.turn,'merged')
   assert.equal(project.reviews?.[1].receipt?.revision,'draft-3')
-  assert.match(view.waiting.find(w=>w.topic==='发布稿')!.source,/合入.*尚无自动唤醒/)
+  assert.match(view.waiting.find(w=>w.topic==='发布稿')!.source,/合入.*PMC 尚无自动唤醒.*项目.*通知/)
   assert.match(view.label,/等待|接续/)
   assert.equal(view.decisions.length,0)
   assert.equal(readFileSync(sent,'utf8').trim().split('\n').length,2)

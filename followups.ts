@@ -3,6 +3,7 @@ export type Delivery = {
   status: string
   marker?: string
   queuedFrom?: string
+  queuedHash?: string
   blockedGoal?: string
   received?: boolean
   delivery?: 'unknown' | 'failed' | 'queued' | 'received' | 'replied' | 'retired'
@@ -88,7 +89,7 @@ export function links(text: string): string[] {
 export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule: boolean | 'observe' | readonly string[] = true) {
   const merges = typeof allowSchedule === 'object' ? new Set(allowSchedule) : undefined
   for (const line of replyLines(reply.result)) {
-    const clear = /^【已结】([^｜|]+)$/.exec(line)
+    const clear = /^【已结】([^｜|]+)/.exec(line)
     const due = allowSchedule ? dated.exec(line) : null
     const action = /^【(需要你|等待外部)】(.+)$/.exec(line)
     const external = action?.[1] === '等待外部'

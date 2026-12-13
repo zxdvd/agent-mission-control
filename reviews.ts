@@ -1,4 +1,4 @@
-import { checks, checkpoint, remember, replyPrompt, reportPrompt, recoveryPrompt, recoveryRequest, replyLines, type Recovery, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
+import { checks, checkpoint, links, remember, replyPrompt, reportPrompt, recoveryPrompt, recoveryRequest, replyLines, type Recovery, type Checkpoint, type Delivery, type FollowUp } from './followups.ts'
 export { checkpoint }
 import { workspaceInstructions } from './workspace.ts'
 import { detail, reviewLookup, type Review, type Feedback } from './review-source.ts'
@@ -11,7 +11,6 @@ const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
 export type Watch = Review & Delivery & {
   seen: string[]
-  queuedHash?: string
   since?: string
   warning?: string
   followCI?: boolean
@@ -57,10 +56,12 @@ export function pending(p:Project) {
   return [...checks(p),...p.reviews||[]].filter(row=>row.marker)
 }
 
+type Receipt = { merges: string[]; check: boolean }
+
 // 同一批可能对应多个事项。先核销整批，再应用同轮的最终回复，避免清除同名事项时漏项。
 export function reconcile(p:Project, session:Session) {
   let changed=false
-  const replies=new Map<string,string[]>()
+  const replies=new Map<string,Receipt>()
   for (const row of pending(p)) {
     const input=session.history.find(h=>h.kind==='委托' && h.text.startsWith(row.marker+' ') &&
       (!h.trigger || h.trigger==='queue'))
@@ -75,26 +76,29 @@ export function reconcile(p:Project, session:Session) {
       const request=recoveryRequest({turn:reply.turn,result:reply.text}, 'at' in row?'到期复查':'评审动态')
       if (request) p.recovery=request
     }
-    // 分页可能没有触发来源。只为本机已入队且全文吻合的合入委托核实这一次预约。
-    const matched=!input.trigger && 'queuedHash' in row && row.queuedHash===digest(input.text) &&
-      !!row.queuedFrom && input.turn!==row.queuedFrom
+    // 分页可能没有触发来源。此时只接受本机确认入队、全文吻合且确实进入新回合的消息。
+    const verified=input.trigger==='queue' || (!input.trigger && !!row.queuedHash &&
+      row.queuedHash===digest(input.text) && !!row.queuedFrom && input.turn!==row.queuedFrom)
     if (reply || !running) {
-      if ('queuedHash' in row) delete row.queuedHash
+      delete row.queuedHash
       delete row.marker
       delete row.queuedFrom
       delete row.blockedGoal
     }
     if (reply) {
-      if ('at' in row) row.checked={turn:reply.turn,reason:row.reason}
-      const merges=replies.get(reply.turn) || []
+      const source:Receipt=replies.get(reply.turn) || {merges:[],check:false}
+      if ('at' in row) {
+        row.checked={turn:reply.turn,reason:row.reason}
+        source.check ||= verified
+      }
       if ('receipt' in row && row.receipt) {
         row.receipt.turn=reply.turn
         if (row.receipt.merged && row.afterMerge) {
-          if (input.trigger==='queue' || matched) merges.push(row.uri)
+          if (verified) source.merges.push(row.uri)
           else if (reply.text.includes('【复查】')) row.status='原会话已回复，无法核对投递来源，复查未登记'
         }
       }
-      replies.set(reply.turn,merges)
+      replies.set(reply.turn,source)
     }
   }
   return collectReplies(p,session,replies) || changed
@@ -104,15 +108,18 @@ export function lastReply(session:Session) {
   return session.history.findLast(item=>item.kind==='回复')?.turn || ''
 }
 
-function requestReviews(p:Project, result:string) {
+function requestReviews(p:Project, result:string, checkTurn?:string) {
   for (const line of replyLines(result)) {
     const prefix='【跟进评审】'
     if (!line.startsWith(prefix)) continue
     const [uri,...options]=line.slice(prefix.length).split(/[｜|]/).map(value=>value.trim())
     if (!/^https?:\/\/[^\s<>"]+$/.test(uri)) continue
-    const mergePrefix='合入后 '
+    const mergePrefix='合入后'
     const afterMerge=options.find(option=>option.startsWith(mergePrefix))?.slice(mergePrefix.length).trim()
     const existing=p.reviews?.find(row=>row.uri===uri)
+    // 到期才发现依赖时，只补上本次仍在等待、且已经跟进的那条评审的合入动作。
+    if (checkTurn && (!existing || !p.followups?.some(w=>
+      w.external && w.checked?.turn===checkTurn && links(w.reason).includes(uri)))) continue
     if (existing) {
       // 原先只跟评论，用户后来才委托验收。保留原基线、已读记录和已有约定。
       if (afterMerge && !existing.afterMerge && !existing.receipt?.merged) existing.afterMerge=afterMerge
@@ -126,7 +133,7 @@ function requestReviews(p:Project, result:string) {
 }
 
 // 所有来源按原会话顺序更新同一组事项。连接前的历史仅用于查询。
-function collectReplies(p:Project,s:Session,queued:Map<string,string[]>) {
+function collectReplies(p:Project,s:Session,queued:Map<string,Receipt>) {
   const latest=lastReply(s)
   const cursor=p.observedReply
   const advanced=!!latest && cursor!==latest
@@ -146,7 +153,8 @@ function collectReplies(p:Project,s:Session,queued:Map<string,string[]>) {
   const start=waiting.size || queued.size ? 0 : from
   for (let i=start; i<s.history.length; i++) {
     const item=s.history[i]
-    if (item.kind==='委托' && item.trigger!=='queue' && !/^\[PMC-(review|check)-/.test(item.text))
+    // 项目也可以直接通知原会话。只有 PMC 自己的投递必须匹配未结的消息标记。
+    if (item.kind==='委托' && !/^\[PMC-(review|check)-/.test(item.text))
       directTurn=item.turn
     if (item.kind!=='回复') continue
     inherit(item)
@@ -156,8 +164,10 @@ function collectReplies(p:Project,s:Session,queued:Map<string,string[]>) {
       /^【(?:需要你|等待外部|无需你|已结)】/.test(item.text.trimStart())
     if (!managed && !queued.has(turn) && !direct) continue
     const reply={turn,result:item.text}
-    const scheduling = managed ? !managed.noSchedule : queued.get(turn) ?? (direct ? 'observe' : false)
+    const source=queued.get(turn)
+    const scheduling = managed ? !managed.noSchedule : source?.merges ?? (direct ? 'observe' : false)
     remember(p, reply, Date.parse(item.time) || Date.now(), scheduling)
+    if (source?.check) requestReviews(p,reply.result,turn)
     if (!managed) continue
     received.add(turn)
     if (managed.reviewRegistration) requestReviews(p,reply.result)
@@ -192,6 +202,8 @@ const acceptance = '验收要核对目标环境、实际版本和回执，防止
 
 // 每个项目同一批只排一条。保存去重标记后再调用 CLI，异常退出不盲重发。
 export async function checkReviews(project:Project, read:Read, busy:Busy, save:()=>void, resume?:(session:Session)=>void) {
+  // 先收回上一条答复。合入可能紧跟在评论之后，复查也可能刚指出另一条评审是依赖。
+  if (project.reviews?.length && pending(project).length && reconcile(project,await read())) save()
   const batch:{w:Watch, notes:Feedback[], revision?:string, base_revision?:string, patchset?:number}[]=[]
   for (const w of project.reviews||[]) {
     if (w.marker || w.receipt?.merged) continue
@@ -205,23 +217,23 @@ export async function checkReviews(project:Project, read:Read, busy:Busy, save:(
       else if (!w.received && w.delivery!=='retired') w.status=w.followCI?'等待新评论或 CI 失败':'等待新评论'
     } catch(e) { delete w.received; w.warning=w.status=(e as Error).message }
   }
-  if (!batch.length && !project.reviews?.some(w=>w.marker)) return
-  const session=await read(!!batch.length)
+  if (!batch.length) return
+  const session=await read(true)
   if (reconcile(project,session)) save()
-  if (!batch.length || batch.some(b=>!project.reviews?.includes(b.w))) return
+  if (batch.some(b=>!project.reviews?.includes(b.w))) return
   const hold=busy()
   if (hold || session.busy || session.phase!=='completed') {
     for (const {w,notes} of batch) {delete w.received; w.status=describe(notes)+'，'+(typeof hold==='string'?hold:'等原会话空闲')}
     return
   }
   const marker='[PMC-review-'+digest(JSON.stringify(batch.map(b=>[b.w.id,b.notes.map(identity)]))).slice(0,16)+']'
-  const sources=batch.map(({w,notes})=>w.id+' '+describe(notes)+(notes[0].kind==='merged'?'，用户交代「'+w.afterMerge+'」':'')).join('、')
+  const sources=batch.map(({w,notes})=>w.id+' '+describe(notes)+(notes[0].kind==='merged'?'，已记录的合入后动作「'+w.afterMerge+'」':'')).join('、')
   const changes=batch.map(({w,notes,revision,base_revision,patchset})=>({
     id:w.id,uri:w.uri,revision,base_revision,patchset,提示:w.warning,新增:notes.length,
     摘录:notes.slice(0,5).map(({key,body,url,path,line,patchset})=>({key,url,path,line,patchset,body:body.slice(0,600)}))
   }))
   const scheduling=batch.some(({notes})=>notes[0].kind==='merged')
-    ? '只对本批有合入后委托、尚待真实业务窗口的评审，可写「【复查】带时区的 ISO 8601 时间 原短主题｜核验动作 评审原链接」。每条原链接最多一次，沿用同一主题，不重复写等待。没有明确时点就说明等待条件。'
+    ? '约定时点已过就现在核验。只对本批有合入后委托、尚待真实业务窗口的评审，可写「【复查】带时区的 ISO 8601 时间 原短主题｜核验动作 评审原链接」。每条原链接最多一次，沿用同一主题，不重复写等待。没有明确时点就说明等待条件。'
     : '这次不预约复查。'
   const message=`${marker} 有新的评审动态，跟进 ${sources}。
 ${currentScope(project)}如果原目标被阻塞，核对这次变化是否解除阻塞，按实际结果更新目标。${reviewLookup}
@@ -291,10 +303,15 @@ export async function checkDue(p:Project,read:Read,busy:Busy,save:()=>void,resum
   }
   const marker='[PMC-check-'+digest(JSON.stringify(due.map(c=>[c.turn,c.at,c.reason]))).slice(0,16)+']'
   const tasks=due.map(c=>('topic' in c ? c.topic+' · ' : '')+c.reason)
-  const message=marker+' 到期复查 · '+tasks.join('；')+'\n'+currentScope(p)+'逐项核对仍有效的约定，条件齐备就执行并给出证据。'+acceptance+'仍未就绪用【等待外部】保留原主题。按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
+  const watched=p.reviews?.filter(w=>!w.afterMerge && !w.receipt?.merged).map(w=>w.uri)
+  const dependency=watched?.length ? '原委托的验收若确实还依赖以下已跟进评审的合入，在原主题等待中附对应原链接，另写「【跟进评审】原链接｜合入后 具体核验动作」。只选必要项，合入不代表部署就绪。'+JSON.stringify(watched)+'。' : ''
+  const message=marker+' 到期复查 · '+tasks.join('；')+'\n'+currentScope(p)+'逐项核对仍有效的约定，条件齐备就执行并给出证据。'+acceptance+'仍未就绪用【等待外部】保留原主题。'+dependency+'按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
   for(const c of due) Object.assign(c,{sent:true,marker,queuedFrom:s.turn,blockedGoal:s.blockedGoal,delivery:'unknown',status:'复查入队待核实'})
   save()
   const delivery=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)
-  for(const c of due) if(c.marker===marker && !c.received) Object.assign(c,delivery)
+  for(const c of due) if(c.marker===marker) {
+    if (!c.received) Object.assign(c,delivery)
+    if (delivery.delivery==='queued' && !process.env.PMC_CODEX_REMOTE) c.queuedHash=digest(message.trim())
+  }
   save()
 }

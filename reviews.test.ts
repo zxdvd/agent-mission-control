@@ -211,6 +211,92 @@ test('V3 部分同步时只唤醒当前版本的新意见，保留可信回执�
   assert.equal(calls().split('queue --thread original').length,2)
 })
 
+test('第一次复查才确认另一条已跟评审是依赖，保留原基线，等真实合入再接续', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'pmc-dependency-'))
+  const path=process.env.PATH
+  t.after(()=>{process.env.PATH=path;rmSync(dir,{recursive:true,force:true})})
+  process.env.PATH=dir+':'+path
+  const log=join(dir,'session'), sent=join(dir,'sent')
+  writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$5" >> "'+sent+'"\n',{mode:0o700})
+  writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/$3"\n',{mode:0o700})
+  const uri='https://example.org/reviews/13'
+  const save=(merge:string,comment=false)=>writeFileSync(join(dir,'back'),JSON.stringify({
+    id:'back',uri,kind:'gitlab_mr',title:'接口',delivery:{freshness:'fresh',merge,merge_source:'detail'},
+    snapshot:{revision:'r2',feedback:[{key:'a',kind:'comment',body:'登记前的意见'},
+      ...(comment?[{key:'b',kind:'comment',body:'再核对空行'}]:[])]}
+  }))
+  const turn=(turn_id:string,message:string,last_agent_message:string,turn_trigger='queue')=>{
+    for(const payload of [{type:'task_started',turn_attribution:{turn_trigger}},{type:'user_message',message},
+      {type:'task_complete',last_agent_message}])
+      appendFileSync(log,JSON.stringify({type:'event_msg',payload:{...payload,turn_id}})+'\n')
+  }
+  const read=readSession(log)
+  save('open')
+  turn('task','验收导出','【无需你】已完成独立样例','exec')
+  const back=await watch('back',undefined,true)
+  let p:Project={id:'owner',name:'导出',reviews:[back],followups:[
+    {topic:'导出',turn:'task',at:1,status:'已安排一次复查',reason:'核对上线版本并验收样例'},
+    {topic:'指南',turn:'task',at:1,status:'已安排一次复查',reason:'核对指南'},
+    {topic:'译稿',turn:'task',external:true,status:'等待外部',reason:'等回信'}
+  ]}
+  const check=async()=>{
+    await checkReviews(p,read,()=>false,()=>{})
+    await checkDue(p,read,()=>false,()=>{},()=>{})
+  }
+  await check()
+  const first=readFileSync(sent,'utf8').trim()
+  const queued=JSON.stringify(p)
+  turn('late',first,[
+    '【等待外部】导出｜接口仍是旧版，等 [依赖评审]('+uri+') 合入',
+    '【跟进评审】'+uri+'｜合入后复验导出',
+    '【跟进评审】'+uri+'0｜合入后 其他工作',
+    '【已结】指南｜按最新分工交还编辑。',
+    '【复查】2099-01-01T12:00:00Z 导出｜不得自行续约'
+  ].join('\n'))
+  const snapshot=await read()
+  // 分页历史没有触发来源时，核对本次投递和主题，保留已有约定。
+  const replay=(text=first,topic='导出',existing?:string)=>{
+    const copy:Project=JSON.parse(queued)
+    copy.reviews![0].afterMerge=existing
+    const history=structuredClone(snapshot)
+    for(const item of history.history) if (item.turn==='late') {
+      item.trigger=''
+      item.text=item.kind==='委托'?text:item.text.replace('【等待外部】导出','【等待外部】'+topic)
+    }
+    reconcile(copy,history)
+    return copy.reviews![0].afterMerge
+  }
+  assert.equal(replay(),'复验导出')
+  assert.equal(replay(first+' 转述'),undefined)
+  assert.equal(replay(first,'其他事项'),undefined)
+  assert.equal(replay(first,'导出','按先前约定'),'按先前约定')
+  p=JSON.parse(queued)
+  reconcile(p,snapshot)
+  assert.equal(p.reviews?.[0].afterMerge,'复验导出')
+  assert.deepEqual(p.reviews?.[0].seen,back.seen)
+  assert.equal(p.reviews?.[0].followCI,true)
+  assert.equal(p.reviewRequests,undefined)
+  assert.deepEqual(p.followups?.map(w=>w.topic),['译稿','导出'])
+  assert.ok(p.followups?.every(w=>w.external && !w.at))
+  assert.match(first,/【跟进评审】/)
+  assert.ok(first.includes(uri))
+  p=JSON.parse(JSON.stringify(p))
+  await check()
+  assert.equal(readFileSync(sent,'utf8').trim(),first)
+  save('open',true)
+  await check()
+  const note=readFileSync(sent,'utf8').slice(first.length).trim()
+  assert.match(note,/再核对空行/)
+  turn('note',note,'【无需你】已核实空行。')
+  save('merged')
+  await check()
+  assert.match(readFileSync(sent,'utf8'),/已合入.*复验导出/,'收到前一条答复的本次检查就能接到合入')
+  await check()
+  const all=readFileSync(sent,'utf8')
+  assert.equal(all.match(/^\[PMC-/gm)?.length,3)
+  assert.doesNotMatch(all,/登记前的意见/)
+})
+
 test('核实合入后，原负责人可就已交代的评审约一次验收，复查不自行续约', async t => {
   const dir = mkdtempSync(join(tmpdir(),'pmc-merge-'))
   const path=process.env.PATH

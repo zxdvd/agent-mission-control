@@ -61,7 +61,7 @@ function wakeSource(p: ProjectView, row: NonNullable<ProjectView['followups']>[n
   const request = p.reviewRequests?.find(r => urls.includes(r.uri))
   if (request) sources.push(request.error ? '尚未登记 · ' + request.error : 'PMC 正在登记评审')
   const ended = watches.every(w => w.receipt?.merged && !w.marker)
-  if (ended && !request) sources.push('尚无自动唤醒安排，需要有人把进展带回原会话')
+  if (ended && !request) sources.push('PMC 尚无自动唤醒安排。若项目不直接通知原会话，需要有人把进展带回原会话')
   const untracked = !!row.proposedAt || (ended && !request) || !!request?.error ||
     watches.some(w => !w.receipt?.merged && (w.warning || !p.reviewAvailable))
   return { source: sources.join('，'), untracked, hasReview: !ended || !!request }
