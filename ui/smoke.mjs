@@ -659,24 +659,34 @@ test('离开后只读核实旧结论，普通回复和交付不混算，原会�
 
   // 日常结论和补样分散在两轮普通回复中。全程不用搜关键词或另开会话。
   mkdirSync(join(root, 'proof'))
+  const repo = join(root, 'repo')
+  mkdirSync(repo)
   const reportPath = join(root, 'proof', 'sample.md')
+  const dataPath = join(root, 'proof', 'sample.json')
   writeFileSync(reportPath, '只计白天入场')
+  writeFileSync(dataPath, '{"window":"day"}')
   writeFileSync(join(root, 'sample.md'), '旧版全天统计')
+  writeFileSync(join(repo, 'sample.json'), '{"window":"other"}')
+  const sources = '[sample.md](<' + reportPath + '>) · [分时结果](<' + dataPath + '>)'
   appendFileSync(join(root, 'sessions', 'rollout-demo-' + id + '.jsonl'), [
     { type: 'task_complete', turn_id: 'busy', last_agent_message: '已对照分时段的入场记录。'.repeat(18) + '补了九个边界样本，明细见 counts.json' },
     { type: 'task_started', turn_id: 'summary' },
     { type: 'user_message', turn_id: 'summary', message: '是否可以合计？' },
-    { type: 'task_complete', turn_id: 'summary', last_agent_message: '【无需你】建议先分开。东门已经完成两批样本的复核，南门只有部分手工数据。白天的入场数可用，夜间仍缺记录。不能公布全天总数。见 [sample.md](' + reportPath + ')' }
+    // 命令在项目子目录执行，两份材料仍按会话工作目录核对。
+    { type: 'exec_command_end', turn_id: 'summary', cwd: repo, exit_code: 0 },
+    { type: 'task_complete', turn_id: 'summary', last_agent_message: '【无需你】建议先分开。东门已经完成两批样本的复核，南门只有部分手工数据。白天的入场数可用，夜间仍缺记录。不能公布全天总数。\n\n' + sources }
   ].map(payload => JSON.stringify({ type: 'event_msg', timestamp: new Date().toISOString(), payload }) + '\n').join(''))
   await page.reload()
   await page.locator('#cards', { hasText: '建议先分开' }).waitFor()
-  const link = page.locator('#cards .file-link', { hasText: 'sample.md' })
-  assert.equal(await link.count(), 1)
-  assert.ok(await link.evaluate(el => el.getBoundingClientRect().bottom <= el.parentElement.getBoundingClientRect().bottom + 1),
+  const links = page.locator('#cards article > .copy .file-link')
+  assert.deepEqual(await links.allTextContents(), ['sample.md', '分时结果'])
+  assert.ok(await links.last().evaluate(el => el.getBoundingClientRect().bottom <= el.parentElement.getBoundingClientRect().bottom + 1),
     '窄屏不能截去结论的适用范围和报告入口')
-  await link.click()
-  await page.locator('#evidence pre', { hasText: '只计白天入场' }).waitFor()
-  await page.keyboard.press('Escape')
+  for (const [link, file] of [[links.first(), reportPath], [links.last(), dataPath]]) {
+    await link.click()
+    assert.equal(await page.locator('#evidence pre').textContent(), readFileSync(file, 'utf8'))
+    await page.keyboard.press('Escape')
+  }
   await page.click('#cards button:text("展会")')
   await page.click('#result summary:text("上一条回复")')
   await page.locator('#result .original', { hasText: '九个边界样本' }).waitFor()
