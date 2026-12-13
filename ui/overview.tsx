@@ -5,6 +5,7 @@ import { describe, statusName } from './model'
 import { Copy, ThreadLink, when, RecentDeliveries, Original } from './shared'
 
 type Select = (id: string) => void
+const waitId = (project: string, topic: string) => 'wait-' + project + '-' + encodeURIComponent(topic)
 
 function Card({ project: p, select }: { project: ProjectView; select: Select }) {
   const { state, last } = p
@@ -84,7 +85,7 @@ function Card({ project: p, select }: { project: ProjectView; select: Select }) 
         </div>
       )}
       {waiting.toSorted((a,b) => Number(b.turn === last?.turn) - Number(a.turn === last?.turn)).map((w) => (
-        <div key={w.topic} class="waiting">
+        <div key={w.topic} class="waiting" id={waitId(p.id, w.topic)} tabIndex={-1}>
           <Copy value={(w.sent ? '复查 · ' : '等待外部 · ') + w.topic + ' · ' + w.reason} reviews={p.reviews} />
           <small>{w.source}</small>
           {w.checkTurn && <Original key={w.checkTurn} id={p.id} turn={w.checkTurn} label="查看复查原文" />}
@@ -142,6 +143,9 @@ export function Overview({
     等待外部: rows.filter((r) => r.waiting.length || r.scheduled.some(d => !d.sent || d.marker) || r.kind === 'waiting'),
     待查看: rows.filter((r) => r.needsReview || ['unmarked', 'external', 'missing', 'error'].includes(r.kind))
   }
+  const gaps = groups[filter].flatMap(({ project, waiting }) => waiting
+    .filter(w => w.untracked && (w.checkTurn || w.sent))
+    .map(w => ({ id: waitId(project.id, w.topic), name: project.name + ' · ' + w.topic })))
   return (
     <div id="overview">
       <div class="row">
@@ -158,6 +162,14 @@ export function Overview({
           </button>
         ))}
       </div>
+      {gaps.length > 0 && (
+        <div id="check-gaps">
+          <span>复查后接续待核实</span>
+          {gaps.map(({ id, name }) => (
+            <button key={id} onClick={() => document.getElementById(id)?.focus()}>{name}</button>
+          ))}
+        </div>
+      )}
       <div id="cards">
         {!groups[filter].length && <p class="meta">当前没有符合条件的项目。</p>}
         {groups[filter].map(({ project }) => (

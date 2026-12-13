@@ -333,6 +333,25 @@ summary {
 #summary {
   margin-top: 12px;
 }
+#check-gaps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 10px 0;
+  font-size: 14px;
+}
+#check-gaps button {
+  padding: 4px;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  color: var(--green);
+}
+#cards .waiting:focus {
+  outline: 2px solid var(--green);
+  outline-offset: 4px;
+}
 #cards .row:first-child {
   flex-wrap: nowrap;
 }
