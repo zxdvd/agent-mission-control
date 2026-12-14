@@ -1,3 +1,4 @@
+import {readProjects,writeProjects} from './test-state.ts'
 import {configure, fixtureURI, putReview} from './test-platform.ts'
 import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
@@ -34,7 +35,7 @@ test('粘贴链接只读绑定，已有目标运行中不插话，原会话交�
     assert.equal(asset.headers.get('content-type')?.split(';')[0],type)
     assert.ok((await asset.text()).length)
   }
-  for (const path of ['/web.ts','/.pmc/projects.json','/ui/client.ts'])
+  for (const path of ['/web.ts','/.pmc/workspace.sqlite','/ui/client.ts'])
     assert.equal((await fetch(new URL(path,url))).status,404)
   const bind = {action:'bind',id:'codex://threads/'+id,name:'示例'}
   assert.equal((await post(bind, 'https://example.org')).status,403)
@@ -77,7 +78,7 @@ test('服务重启后只读一次原生目标，收尾展示整轮用量',async 
   add('event_msg',{type:'token_count',info:{last_token_usage:{input_tokens:360000,cached_input_tokens:350000}}})
   add('token_usage_record',{turn_token_usage:{input_tokens:730000,cached_input_tokens:350000,output_tokens:400}})
   add('event_msg',{type:'task_complete',last_agent_message:'本轮结束'})
-  appendFileSync(join(root,'projects.json'),JSON.stringify([{id,name:'示例'}]))
+  writeProjects(root,JSON.stringify([{id,name:'示例'}]))
   appendFileSync(join(root,'codex'),`#!/usr/bin/env node
 const input=process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
 input.on('line',s=>{
@@ -127,7 +128,7 @@ test('短交接只在新线程设一次目标，保留原会话和检索入口',
     {type:'event_msg',payload:{type:'task_started',turn_id:'a',turn_attribution:{turn_trigger:'goal'}}},
     {type:'event_msg',payload:{type:'task_complete',turn_id:'a',last_agent_message:'过去的整段记录'}}
   ].map(e=>JSON.stringify(e)).join('\n')+'\n')
-  appendFileSync(join(root,'projects.json'),JSON.stringify([{id,name:'例子'}]))
+  writeProjects(root,JSON.stringify([{id,name:'例子'}]))
   appendFileSync(join(root,'codex'),`#!/usr/bin/env node
 const fs=process.getBuiltinModule('node:fs')
 const next='${next}'
@@ -193,7 +194,7 @@ test('已阻塞的原目标只接受新一轮反馈，不覆盖目标，明确�
     {type:'task_started',turn_attribution:{turn_trigger:'goal'}},
     {type:'task_complete',last_agent_message:'【等待外部】等复核窗口'}
   ].map(e=>JSON.stringify({type:'event_msg',payload:{turn_id:'first',...e}})).join('\n')+'\n')
-  appendFileSync(join(root,'projects.json'),JSON.stringify([{id,name:'复核材料'}]))
+  writeProjects(root,JSON.stringify([{id,name:'复核材料'}]))
   appendFileSync(join(root,'codex'),`#!/usr/bin/env node
 const fs=process.getBuiltinModule('node:fs'),root=process.env.PMC_DIR
 process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',s=>{
@@ -250,13 +251,12 @@ test('投递中断重启后，先核对队列和最新暂停状态，独立评�
   event('a','task_started',{turn_attribution:{turn_trigger:'goal'}})
   event('a','task_complete',{last_agent_message:'已交付另一事项'})
   const {readFileSync,writeFileSync,existsSync}=await import('node:fs')
-  const file=join(root,'projects.json')
   const sent=join(root,'sent')
-  const read=()=>JSON.parse(readFileSync(file,'utf8'))[0]
+  const read=()=>JSON.parse(readProjects(root))[0]
   const put=(name:string,value:string)=>writeFileSync(join(root,name),value)
   put('goal','blocked')
   put('queue','empty')
-  put('projects.json',JSON.stringify([{id,name:'活动',followups:[
+  writeProjects(root,JSON.stringify([{id,name:'活动',followups:[
     {topic:'合同',reason:'等场地方回签',external:true,turn:'a',status:'等待外部'},
     {topic:'报价',reason:'等供应商报价',external:true,turn:'a',status:'等待外部'},
     {topic:'配色',reason:'选定封面',turn:'a',status:'需要你'},
@@ -431,7 +431,7 @@ test('重启后原生目标阻塞且日志空白，显示同轮失败依据，�
   }
   turn('first','【无需你】已完成独立事项')
   turn('failed')
-  appendFileSync(join(root,'projects.json'), JSON.stringify([{id,name:'试用'}]))
+  writeProjects(root, JSON.stringify([{id,name:'试用'}]))
   appendFileSync(join(root,'codex'),`#!${process.execPath}
 const fs=process.getBuiltinModule('node:fs')
 process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -578,7 +578,7 @@ test('跨会话核对找回只出现在工具中的原链接与编号，不编�
   record(id,'response_item',{type:'function_call_output',output:'https://another.example.org/c/site/+/635412 同号不同站点'})
   record(id,'response_item',{type:'function_call_output',output:'PRIVATE-TOKEN: never-forward-me '+uri})
   event(id,'task_complete','now',{last_agent_message:'独立检查完成。'})
-  appendFileSync(join(root,'projects.json'),JSON.stringify([{name:'会场',id,past:[past],observedReply:'now'}]))
+  writeProjects(root,JSON.stringify([{name:'会场',id,past:[past],observedReply:'now'}]))
   const svc=spawn(process.execPath,['web.ts'],{env:{CODEX_HOME:root,PMC_DIR:root,PORT:'0',PATH:root}})
   t.after(()=>{svc.kill();rmSync(root,{recursive:true,force:true})})
   const [line]=await once(svc.stdout,'data')

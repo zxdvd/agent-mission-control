@@ -1,3 +1,4 @@
+import {readProjects,writeProjects} from './test-state.ts'
 import {changeId} from './changes.ts'
 import {configure, fixtureURI, putReview} from './test-platform.ts'
 import { strict as assert } from 'node:assert'
@@ -69,7 +70,7 @@ if (process.argv[2]==='queue'){
     '【跟进评审】'+uri('missing'),
     '```text','【跟进评审】'+uri('other'),'```'
   ].join('\n'))
-  writeFileSync(join(dir, 'projects.json'), JSON.stringify([{
+  writeProjects(dir, JSON.stringify([{
     id, name:'沙龙', managedGoal:goalKey(goal), observedReply:'first', awaiting:[{turn:'managed', reviewRegistration:true}],
     reviews:[{id:changeId(uri('existing')), title:'同名评审', uri:uri('existing'), seen:[], status:'已登记', afterMerge:'保留既有动作'}]
   }]))
@@ -189,7 +190,7 @@ test('首轮正在写入时临时的中断摘要不撤销登记，关页后仍�
   const dir = mkdtempSync(join(tmpdir(), 'pmc-start-'))
   const id = '019f8888-5555-7711-b333-888899991111'
   mkdirSync(join(dir,'sessions'))
-  writeFileSync(join(dir,'projects.json'),JSON.stringify([{id,name:'试用',observedReply:''}]))
+  writeProjects(dir,JSON.stringify([{id,name:'试用',observedReply:''}]))
   writeFileSync(join(dir,'codex'),'#!'+process.execPath+`
 const fs=process.getBuiltinModule('node:fs'),root=process.env.PMC_DIR,threadId='${id}'
 const file=root+'/sessions/rollout-demo-'+threadId+'.jsonl'
@@ -221,7 +222,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   const api=line.toString().trim().split(' ').at(-1)+'/api'
   const response=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,action:'start',task:'确认场地'})})
   assert.equal(response.status,200)
-  const project=()=>JSON.parse(readFileSync(join(dir,'projects.json'),'utf8'))[0]
+  const project=()=>JSON.parse(readProjects(dir))[0]
   assert.equal(project().awaiting?.[0].turn,'one')
   writeFileSync(join(dir,'finish'),'')
   for (let i=0;i<100 && !project().followups;i++) await new Promise(resolve=>setTimeout(resolve,20))

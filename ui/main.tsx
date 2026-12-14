@@ -1,6 +1,6 @@
 import { render } from 'preact'
 import { useState, useEffect, useMemo } from 'preact/hooks'
-import { useProjects, type Run } from './client'
+import { api, useProjects, type Run } from './client'
 import { Modal, when } from './shared'
 import { describe } from './model'
 import { ReviewActions } from './inbox'
@@ -12,9 +12,11 @@ import type { Draft } from './delegate'
 
 function Connect({ run, close }: { run: Run; close: () => void }) {
   const [error, setError] = useState('')
+  const [devices,setDevices] = useState(['server'])
+  useEffect(()=>{api.workspace().then(r=>setDevices(r.devices)).catch(e=>setError(e.message))},[])
   async function submit(form: FormData) {
     const success = await run(
-      { action: 'bind', id: String(form.get('link')).trim(), name: String(form.get('name')).trim() },
+      { action: 'bind', id: String(form.get('link')).trim(), name: String(form.get('name')).trim(), device:String(form.get('device')||'server') },
       setError
     )
     if (success) close()
@@ -30,7 +32,11 @@ function Connect({ run, close }: { run: Run; close: () => void }) {
       >
         <label for="name">项目名称</label>
         <input id="name" name="name" autoFocus required placeholder="项目名" maxLength={60} />
-        <label for="link">本机 Codex 会话链接或 UUID</label>
+        <label for="device">原会话所在设备</label>
+        <select name="device" id="device">{devices.map(name=>
+          <option key={name} value={name}>{name==='server'?'中心服务器':name}</option>)}</select>
+        <small>仅列出在线设备。其他设备先接通工作区，再运行 <code>node cli.ts device 设备名</code>。</small>
+        <label for="link">Codex 会话链接或 UUID</label>
         <input id="link" name="link" required placeholder="codex://threads/…" autoComplete="off" />
         <p id="problem" role="alert">
           {error}
@@ -112,7 +118,7 @@ function App() {
         <section>
           {offline ? (
             <div id="error" role="alert">
-              本地服务未连接。{loaded && '上次读取于 ' + lastRead + '。'}
+              工作区服务未连接。{loaded && '上次读取于 ' + lastRead + '。'}
               原会话可能仍在工作，请先打开原会话核对，避免重复交代。重连后自动刷新。
             </div>
           ) : error && (
@@ -120,11 +126,11 @@ function App() {
               {error}
             </div>
           )}
-          {!loaded && !error && !offline && <p role="status">正在读取本机记录…</p>}
+          {!loaded && !error && !offline && <p role="status">正在读取工作区记录…</p>}
           {loaded && !projects.length && !offline && !changes && (
             <div id="empty">
               <h1>从一个已有会话开始</h1>
-              <p>贴入本机 Codex 会话链接，就能看到最近进展。连接时只读，不会启动新任务。</p>
+              <p>选择原设备，贴入 Codex 会话链接，就能看到最近进展。连接时只读，不会启动新任务。</p>
               <button class="primary" id="connect" onClick={() => setDialog('connect')}>
                 连接第一个项目
               </button>

@@ -5,7 +5,7 @@
   "scripts": {
     "build": "tsc --noEmit && node ui/build.mjs",
     "test": "node --test *.test.ts",
-    "test:ui": "node --test --test-concurrency=1 ui/smoke.mjs ui/changes-smoke.mjs"
+    "test:ui": "node --test --test-concurrency=1 ui/smoke.mjs ui/changes-smoke.mjs ui/workspace-smoke.mjs"
   },
   "dependencies": {
     "preact": "10.29.8"

@@ -1,9 +1,9 @@
 import { connectCodex } from './native.ts'
 import { report } from './followups.ts'
-import { workspaceInstructions } from './workspace.ts'
+import { ownerGuide, workspaceInstructions } from './workspace.ts'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream, globSync, readFileSync, statSync } from 'node:fs'
+import { createReadStream, globSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -23,7 +23,7 @@ export function threadId(link: string) {
 
 export const wrapUp='请就当前进展收尾，做完最关键的验证，交付结果、证据与未完成项，并如实更新目标状态，不再扩展范围。'
 
-export const skill = () => readFileSync(new URL('./skills/pmc-owner/SKILL.md', import.meta.url), 'utf8') + '\n' + workspaceInstructions
+export const skill = () => ownerGuide + '\n' + workspaceInstructions
 
 // 只读取原会话，缺少记录时不自动换人或另开会话。
 export function sessionFile(id: string) {
@@ -244,7 +244,7 @@ function sessionView() {
   let phase:keyof typeof phases='unknown'
   const history: {
     kind:string, text:string, time:string, turn:string, trigger:string,
-    cwd?:string, request?:string, deliveries?:string[], goalStart?:TurnRecord['goalStart'], continuedFrom?:string, feedback?:boolean
+    queuedDigest?:string, cwd?:string, request?:string, deliveries?:string[], goalStart?:TurnRecord['goalStart'], continuedFrom?:string, feedback?:boolean
   }[] = []
   let pendingGoal: typeof history[number] | undefined
   const outcomes: {items:string[],turn:string,time:string,trigger:string,goalStart?:TurnRecord['goalStart'],feedback?:boolean}[] = []

@@ -1,3 +1,4 @@
+import {readProjects,writeProjects} from './test-state.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -68,8 +69,7 @@ test('离线回执只恢复同一托管目标一次，保留暂停、已换目�
       }]
     }
   })
-  const file = join(root, 'projects.json')
-  writeFileSync(file, JSON.stringify(projects))
+  writeProjects(root, JSON.stringify(projects))
   writeFileSync(join(root, 'calls'), '')
   writeFileSync(
     join(root, 'codex'),
@@ -103,7 +103,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
     { mode: 0o700 }
   )
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const read = () => JSON.parse(readFileSync(file, 'utf8')) as Project[]
+  const read = () => JSON.parse(readProjects(root)) as Project[]
   for (let attempt = 0; attempt < 2; attempt++) {
     const proc = spawn(process.execPath, [join(import.meta.dirname, 'web.ts')], {
       env: { PATH: root, CODEX_HOME: root, PMC_DIR: root, PORT: '0' }

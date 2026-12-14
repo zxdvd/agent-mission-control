@@ -1,3 +1,4 @@
+import {writeProjects} from '../test-state.ts'
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
@@ -24,7 +25,7 @@ test('分次整理，复核末项影响，保留原问题决定，用同一份�
     payload:{type:'function_call_output',output:'确认调用方 https://review.example.org/c/demo/export/+/19'}})+'\n'+
     entry({type:'task_complete',turn_id:'evidence',last_agent_message:'这次仅查配套条件，接单仍由原团队处理。'})
   writeFileSync(oldLog,old)
-  writeFileSync(join(root,'projects.json'),JSON.stringify([{id:owner,name:'展会筹备',observedReply:'initial'},
+  writeProjects(root,JSON.stringify([{id:owner,name:'展会筹备',observedReply:'initial'},
     {id:prior,name:'早期报名方案',observedReply:'initial'}]))
   writeFileSync(join(root,'codex'),'#!'+process.execPath+'\n'+String.raw`
 const fs=process.getBuiltinModule('node:fs')
@@ -197,7 +198,7 @@ test('空目录从网页设置平台，界面同时展示成功来源、登录�
   const initial=['task_started','task_complete'].map(type=>JSON.stringify({type:'event_msg',payload:{
     type,turn_id:'first',last_agent_message:'【无需你】已核对日期。'}})).join('\n')+'\n'
   writeFileSync(log,initial)
-  writeFileSync(join(root,'projects.json'),JSON.stringify([{id:owner,name:'会场安排',observedReply:'first'}]))
+  writeProjects(root,JSON.stringify([{id:owner,name:'会场安排',observedReply:'first'}]))
   const svc=spawn(process.execPath,['web.ts'],{env:{HOME:root,CODEX_HOME:root,PMC_DIR:root,PATH:root,PORT:'0'}})
   const started=once(svc.stdout,"data")
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||

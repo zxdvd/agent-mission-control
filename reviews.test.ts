@@ -71,7 +71,7 @@ test('两份评审合并唤起，旧评、投票、未结束回合和重复采�
   event('user_message','scope',{message:'合入后也交给你验收'})
   event('task_complete','scope',{last_agent_message:action})
   reconcile(project,await read())
-  assert.deepEqual(project.reviews![0],{...prior,afterMerge:'核验迁移结果'})
+  assert.deepEqual(project.reviews![0],{...prior,afterMerge:'核验迁移结果',scopeVersion:1})
   assert.equal(project.reviews?.length,2)
   assert.equal(project.reviews?.[1].afterMerge,undefined)
   data('mr','旧反馈','merged',true)
@@ -459,4 +459,43 @@ test('约定复查只看到旧版，重启后由指定作业终态接回一次�
   assert.deepEqual(project.followups?.map(f=>f.topic),['三折页'])
   assert.equal((await read()).recent[0].trigger,'job')
   assert.equal(readFileSync(sent,'utf8').match(/^\[PMC-/gm)?.length,2)
+})
+
+test('一次决定仅撤回合入验收，新评论照常送达，迟到回复不恢复已撤的验收',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'scope-')),path=process.env.PATH
+  t.after(()=>{process.env.PATH=path;rmSync(dir,{recursive:true,force:true})})
+  configure(dir,t)
+  process.env.PATH=dir+':'+path
+  const uri=fixtureURI('mr'),log=join(dir,'history'),sent=join(dir,'sent')
+  writeFileSync(sent,'')
+  writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$5" >> "'+sent+'"\n',{mode:0o700})
+  putReview(dir,'mr',{comments:['前次已处理']})
+  let p:Project={id:'owner',name:'报名',observedReply:'',reviews:[await watch(uri,'验证测试站',true)]}
+  const read=readSession(log)
+  const turn=(id:string,message:string,last_agent_message:string,trigger='exec')=>{
+    for(const payload of [{type:'task_started',turn_attribution:{turn_trigger:trigger}},{type:'user_message',message},{type:'task_complete',last_agent_message}])
+      appendFileSync(log,JSON.stringify({type:'event_msg',payload:{turn_id:id,...payload}})+'\n')
+  }
+  remember(p,{turn:'first',result:'【复查】2099-01-01T12:00:00Z 上线｜验证 '+uri+'\n【复查】2099-01-01T12:00:00Z 性能｜对照原样本'})
+  turn('change','评论继续跟，合入后不用验了','【无需你】保留评论\n【取消合入后】'+uri+'｜验收已交还')
+  reconcile(p,await read())
+  assert.equal(p.reviews![0].afterMerge,undefined)
+  assert.equal(p.reviews![0].followCI,true)
+  assert.deepEqual(p.followups!.map(x=>x.topic),['性能'])
+  p=structuredClone(p)
+  turn('late','先前安排','【无需你】原约定\n【跟进评审】'+uri+'｜合入后 恢复验收')
+  p.awaiting=[{turn:'late',reviewRegistration:true}]
+  const check=()=>checkReviews(p,read,()=>false,()=>{})
+  putReview(dir,'mr',{comments:['前次已处理','新问题']})
+  await check()
+  const msg=readFileSync(sent,'utf8')
+  assert.match(msg,/新问题/)
+  assert.doesNotMatch(msg,/前次已处理/)
+  assert.equal(p.reviews![0].afterMerge,undefined)
+  turn('reply',msg,'【无需你】问题已解答','queue')
+  putReview(dir,'mr',{state:'merged'})
+  await check()
+  await check()
+  assert.equal(readFileSync(sent,'utf8'),msg)
+  assert.match(p.reviews![0].status,/已合入/)
 })

@@ -21,6 +21,7 @@ const names = {
   waiting: '等待外部',
   done: '本轮无需回应',
   unmarked: '待查看',
+  offline: '原设备离线 · 当前未知',
   unknown: '状态未知'
 }
 
@@ -31,6 +32,7 @@ export function statusName(key?: string) {
 
 function status(p: ProjectView): Status {
   const { state, goal, last } = p
+  if(p.offline)return 'offline'
   if (state?.approvals.length) return 'approval'
   if (state?.running) {
     if (state.status === 'active') return state.message ? 'message' : 'active'
@@ -77,7 +79,7 @@ function wakeSource(p: ProjectView, row: NonNullable<ProjectView['followups']>[n
 export function describe(p: ProjectView) {
   const kind = status(p)
   const limited = kind === 'budgetLimited' || kind === 'usageLimited'
-  const busy = !!(p.state?.running || p.last?.busy)
+  const busy = !p.offline && !!(p.state?.running || p.last?.busy)
   const decisions = (p.followups || []).filter((row) => !row.at && !row.external)
   const unresolved = (row: NonNullable<ProjectView['followups']>[number]) =>
     row.at && row.sent && !row.marker && row.delivery !== 'retired'
@@ -131,7 +133,7 @@ export function describe(p: ProjectView) {
     kind === 'interrupted' ||
     decisions.length > 0 ||
     kind === 'approval' ||
-    (!busy && p.last?.handoff === 'action' && p.dismissedTurn !== p.last.turn)
+    (!p.offline && !busy && p.last?.handoff === 'action' && p.dismissedTurn !== p.last.turn)
   const blocked = !busy && (p.goal?.status || p.state?.status) === 'blocked'
   const attention = userAction || recoveryIssue || deliveryIssue
   // 旧会话可能仅在普通回复中说明阻塞。不能把同项目里的评审当成这项等待的回执。
@@ -145,7 +147,7 @@ export function describe(p: ProjectView) {
   }
   const needsReview = !!blockNotice || waiting.some(w => w.untracked) || !!p.reviewRequests?.some(r => r.error)
   let label = kind === 'unknown' ? p.last?.state || names.unknown : names[kind]
-  if (kind !== 'approval') {
+  if (kind !== 'approval' && kind!=='offline') {
     if (userAction && (kind !== 'interrupted' || decisions.length > 0)) label = names.action
     else if (recoveryIssue) label = '恢复待核实'
     else if (deliveryIssue) label = '投递待核实'

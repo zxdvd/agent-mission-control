@@ -1029,3 +1029,16 @@ a.change-link {
 .tool-clues .copy {margin:5px 0;font-size:14px;line-height:1.6}
 .tool-clues .row {align-items:baseline;justify-content:space-between;font-size:13px}
 .tool-clues details[open] {width:100%}
+
+.origin {margin:0 0 4px;overflow-wrap:anywhere}
+.common {margin:10px 0 18px;font-size:14px;overflow-wrap:anywhere}
+.common summary {cursor:pointer;color:var(--green);padding:4px 0}
+.common details>div,.last-operation {padding:7px 12px;background:#edf5ef;border-left:3px solid #83b6a1;margin-bottom:6px}
+.common form {display:grid;gap:8px;max-width:560px;padding:10px 0}
+.common form>* {min-width:0}
+.common textarea {min-height:80px}
+#bind select {width:100%;margin-bottom:5px}
+#bind small,.common small,.scope small {display:block;color:var(--muted)}
+.file-link::after {content:"原机在线可读";font-size:.76em;margin-left:.35em;color:var(--muted)}
+.scope {display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding-top:5px}
+.scope button {font-size:13px;padding:3px 8px}

@@ -104,7 +104,7 @@ export function History({ review, projects, current, select, close }: Props) {
       ) : (
         <>
           <small id="total">
-            {page.clues.length?'委托、目标和回复':'原会话共'} {page.total} 条
+            {page.clues.length?'记录共':'共'} {page.total} 条
             {page.total > 0 && ' · 当前 ' + (offset + 1) + '–' + (offset + page.hits.length)}
             {!!page.missing.length && ' · 未读到 ' + page.missing.join('、')}
           </small>
@@ -127,7 +127,7 @@ export function History({ review, projects, current, select, close }: Props) {
                       {hit.name} · {summary ? '交付' : hit.kind} ›
                     </button>
                     <small>
-                      {[isReply && !hit.deliveries && '未标明交付', hit.kind !== '目标' && turnSource(hit, hit.recoveredBy), when(hit.time)]
+                      {[isReply && !hit.deliveries && '未标明交付', hit.trigger==='workspace'?'工作区留存':hit.kind !== '目标' && turnSource(hit, hit.recoveredBy), when(hit.time)]
                         .filter(Boolean)
                         .join(' · ')}
                     </small>

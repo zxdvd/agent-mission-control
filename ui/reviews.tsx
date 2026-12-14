@@ -89,6 +89,19 @@ function ReviewPicker({ project, projects, run, close }: Props & { close: () => 
 export function Reviews(props: Props) {
   const { project: p, run } = props
   const [open, setOpen] = useState(false)
+  function scope(w:{uri:string;scopeVersion?:number;afterMerge?:string;cancelled?:boolean},merged=false) {
+    const update=(afterMerge:string|null)=>run({action:'scope',id:p.id,uri:w.uri,afterMerge,
+      reason:afterMerge?'工作台更新约定':'仅撤回验收，保留评审跟进',version:w.scopeVersion||0})
+    return <div class="scope">
+      {!!w.scopeVersion&&<small>跟进范围第 {w.scopeVersion} 版</small>}
+      {w.afterMerge && <button onClick={()=>update(null)}>取消合入后验收</button>}
+      {w.cancelled && <small>{merged?'验收已取消':'status' in w?'验收已取消，评论跟进保留':'验收已取消，评论尚待登记'}</small>}
+      {!merged && <button onClick={()=>{
+        const text=prompt('合入后请原负责人做什么',w.afterMerge||'')?.trim()
+        if(text&&text!==w.afterMerge)void update(text)
+      }}>{w.afterMerge?'更改约定':'约定合入后动作'}</button>}
+    </div>
+  }
   return (
     <article>
       <div class="row">
@@ -120,6 +133,7 @@ export function Reviews(props: Props) {
               <small>
                 {w.status} · {when(w.checked)}
               </small>
+              {scope(w,w.receipt?.merged)}
               {w.receipt?.turn && <Original key={w.receipt.turn} id={p.id} turn={w.receipt.turn} />}
             </div>
             <button disabled={!!w.marker} onClick={() => run({ id: p.id, action: 'unwatch', review: w.id })}>
@@ -134,6 +148,7 @@ export function Reviews(props: Props) {
             <div class="review-item row" key={row.uri}>
               <div>
                 <a href={row.uri} target="_blank" rel="noreferrer">{row.uri}</a>
+                {scope(row)}
                 <small>{row.error ? '尚未登记 · ' + row.error : '负责人已交给 PMC 登记'}</small>
               </div>
               <button onClick={() => run({ id: p.id, action: 'dismissReviewRequest', uri: row.uri })}>

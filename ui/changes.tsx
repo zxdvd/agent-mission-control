@@ -49,7 +49,7 @@ function SourceSettings({write,busy,close}:{write:Write;busy:boolean;close:()=>v
   const [config,setConfig]=useState<Sources>()
   const [error,setError]=useState('')
   useEffect(()=>{api.sources().then(setConfig).catch(()=>setError('来源设置未能读取。'))},[])
-  if(!config)return <small>{error||'读取本机设置…'}</small>
+  if(!config)return <small>{error||'读取工作区设置…'}</small>
   async function submit(form:FormData){
     const settings:Sources['saved']={}
     for(const name of ['gitlab','gerrit'] as const){
@@ -59,7 +59,7 @@ function SourceSettings({write,busy,close}:{write:Write;busy:boolean;close:()=>v
     if(await write({action:'sources',settings}))close()
   }
   return <form id="source-settings" onSubmit={e=>{e.preventDefault();void submit(new FormData(e.currentTarget))}}>
-    <h2>本机评审来源</h2>
+    <h2>工作区评审来源</h2>
     <p class="meta">使用 glab 已登录的账号和 SSH 别名。只需设置使用的平台，留空网址即可停用该来源。</p>
     {Object.entries(config.overrides).map(([name,c])=>
       <p class="caution" key={name}>{name==='gitlab'?'GitLab':'Gerrit'} 当前由环境变量指定为 {c.url}。移除变量后才使用下方设置。</p>)}
@@ -205,9 +205,14 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
     }
   },[db?.position,tab,db?.notice,q])
   useEffect(()=>{
-    if(offline||writing.current)return
-    const id=++reading.current
-    api.changes().then(d=>{if(id===reading.current)setDb(d)}).catch(e=>{if(id===reading.current)setError(e.message)})
+    const refresh=()=>{
+      if(offline||writing.current||document.hidden)return
+      const id=++reading.current
+      api.changes().then(d=>{if(id===reading.current)setDb(d)}).catch(e=>{if(id===reading.current)setError(e.message)})
+    }
+    refresh()
+    document.addEventListener('visibilitychange',refresh)
+    return ()=>document.removeEventListener('visibilitychange',refresh)
   },[viewKey,offline])
   async function write(body:{action:string;[key:string]:unknown}){
     if(writing.current||offline)return false
@@ -252,7 +257,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
   const item=rows.find(r=>r.id===db.position)||rows[0]
   const watches=projects.flatMap(p=>p.reviews?.filter(w=>item&&w.id===item.id).map(w=>({p,w}))||[])
   const index=rows.indexOf(item)
-  const inProgress=!!selected?.state?.running||!!selected?.last?.busy||!selected?.last
+  const inProgress=!!selected?.offline||!!selected?.state?.running||!!selected?.last?.busy||!selected?.last
   const inspect=(rows:Change[],release=false)=>write({action:'inspect',owner,turn:selected?.last?.turn,ids:rows.map(r=>r.id),release})
   function jump(r:Change){
     if(!rows.includes(r)){setTab('全部');setQ('');setExpanded(true)}
@@ -287,7 +292,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
       {missing.map(s=><p key={s.name}><strong>{s.name} · {countLabel(s)}</strong>　{s.warning}</p>)}
     </div>}
     <details class="coverage">
-      <summary>{items.length?'本机已记 '+items.length+' 条 · 上次开放或草稿 '+open+' 条 · '+new Set(items.map(r=>r.repo)).size+' 个仓库':'还没有本地记录'}
+      <summary>{items.length?'工作区已记 '+items.length+' 条 · 上次开放或草稿 '+open+' 条 · '+new Set(items.map(r=>r.repo)).size+' 个仓库':'工作区暂无记录'}
         {' · 来源与时间'}</summary>
       {db.sources.map(s=><p key={s.name}>{s.name} · {s.scope} · {countLabel(s)} · {when(s.at)}</p>)}
       <p>读取本人全部开放项及近 30 天更新的合入、关闭与撤回。按原链接合并，先前记录仍保留。</p>
@@ -295,7 +300,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
     {message}
     {!items.length?<article class="start-review">
       <h2>从本人已经提出的 MR 和 CR 开始</h2>
-      <p>使用本机 GitLab 和 Gerrit 账号读取本人全部开放项，并核对近 30 天更新的合入、关闭和撤回。更早的配套项可按原链接补入。</p>
+      <p>使用中心配置的 GitLab 和 Gerrit 账号读取本人全部开放项，并核对近 30 天更新的合入、关闭和撤回。更早的配套项可按原链接补入。</p>
       <p>也可导入 JSON 数组，每项包含 uri、repo、title、state。建议一并提供 branch 和 revision。</p>
       <small>浏览和导入不会给原会话发消息，也不会订阅评审。</small>
     </article>:<>

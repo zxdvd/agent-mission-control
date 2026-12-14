@@ -1,0 +1,93 @@
+import {test} from 'node:test'
+import {strict as assert} from 'node:assert'
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {existsSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
+import {chromium} from 'playwright-core'
+import {fixtureURI,configure,putReview} from '../test-platform.ts'
+
+test('从两个独立浏览器接入原机，改接续范围，离线看证据，继续同一份取舍与发布批次',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-workspace-ui-'))
+  const book=join(root,'book'),id=crypto.randomUUID()
+  mkdirSync(join(book,'sessions'),{recursive:true})
+  configure(root)
+  putReview(root,'sample',{title:'徽章打印'})
+  const uri=fixtureURI('sample')
+  const log=[{type:'session_meta',payload:{cwd:book}},...[
+    {type:'task_started'},{type:'task_complete',last_agent_message:'【无需你】已核实\n【交付】[入口样本](proof.md)'}
+  ].map(r=>({type:'event_msg',payload:{turn_id:'first',...r},timestamp:new Date().toISOString()}))]
+  writeFileSync(join(book,'sessions','rollout-demo-'+id+'.jsonl'),log.map(r=>JSON.stringify(r)+'\n').join(''))
+  writeFileSync(join(book,'proof.md'),'通过预览环境的 8 组样本')
+  const svc=spawn(process.execPath,['web.ts'],{env:{PORT:'0',HOME:root,PMC_DIR:root,CODEX_HOME:root,PATH:root}})
+  let device,browser
+  t.after(async()=>{device?.kill();svc.kill();await browser?.close();rmSync(root,{recursive:true,force:true})})
+  const url=(await once(svc.stdout,'data'))[0].toString().trim().split(' ').at(-1)
+  device=spawn(process.execPath,['cli.ts','device','随身电脑'],{env:{PMC_URL:url,HOME:book,PMC_DIR:book,CODEX_HOME:book,PATH:book}})
+  await once(device.stdout,'data')
+  browser=await chromium.launch({executablePath:process.env.CHROME_BIN||
+    ['/usr/bin/chromium','/usr/bin/google-chrome','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)})
+  const first=await browser.newPage(),second=await browser.newPage({viewport:{width:390,height:844}})
+  const errors=[]
+  for(const page of [first,second]){
+    page.setDefaultTimeout(12000)
+    page.on('pageerror',e=>errors.push(e.message))
+  }
+  await first.goto(url)
+  await first.click('#add')
+  await first.selectOption('#device','随身电脑')
+  await first.fill('#name','现场入口')
+  await first.fill('#link',id)
+  await first.click('#bind .primary')
+  await first.locator('.origin',{hasText:'随身电脑'}).waitFor()
+  const write=async(path,body)=>{
+    const r=await fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    const result=await r.json()
+    assert.equal(r.status,200,result.error)
+    return result
+  }
+  await write('/api',{id,action:'watch',reviews:[uri],followCI:true,afterMerge:'验收正式站'})
+  await second.goto(url+'/#'+id)
+  await second.locator('#result .file-link').first().click()
+  await second.locator('#evidence pre',{hasText:'8 组样本'}).waitFor()
+  await second.keyboard.press('Escape')
+  await second.getByRole('button',{name:'取消合入后验收'}).click()
+  await second.locator('#watches',{hasText:'验收已取消，评论跟进保留'}).waitFor()
+  await second.getByText('记录决定或保存短报告').click()
+  await second.selectOption('.common select','report')
+  await second.fill('.common [name=title]','核对结果')
+  await second.fill('.common [name=text]','8 组样本通过，留存短报告')
+  await second.fill('.common [name=version]','v2')
+  await second.getByRole('button',{name:'保存记录'}).click()
+  await second.locator('.common summary',{hasText:'1 份短报告'}).waitFor()
+  await first.reload()
+  await first.locator('#watches',{hasText:'验收已取消'}).waitFor()
+  assert.match(await first.innerText('#watches'),/跟进评论和 CI 失败/)
+  const exit=once(device,'exit')
+  device.kill()
+  await exit
+  await second.reload()
+  await second.locator('#status',{hasText:'原设备离线'}).waitFor()
+  assert.match(await second.innerText('.origin'),/上次确认/)
+  await second.locator('.common summary',{hasText:'1 份短报告'}).click()
+  assert.match(await second.innerText('.common'),/8 组样本通过/)
+  assert.match(await second.innerText('.common'),/原约定 验收正式站/)
+  assert.equal(await second.locator('#start').isVisible(),false)
+  assert.equal(await second.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true)
+  await write('/changes',{action:'import',rows:[
+    {repo:'events/other',uri:fixtureURI('other'),title:'独立确认',state:'open'},
+    {repo:'events/sample',uri,title:'徽章打印',state:'open',revision:'v2'}]})
+  await first.goto(url+'/#changes')
+  await first.locator('.panes button',{hasText:'徽章打印'}).first().click()
+  await first.getByLabel('取舍理由').fill('仍需单独核实')
+  await first.getByText('保留现状',{exact:true}).click()
+  await first.locator('.pick [aria-pressed=true]').waitFor()
+  await first.getByText('加入发布',{exact:true}).click()
+  await first.locator('.batch-add[aria-pressed=true]').waitFor()
+  await second.goto(url+'/#changes')
+  await second.locator('.change-title',{hasText:'徽章打印'}).waitFor()
+  assert.equal(await second.getByLabel('取舍理由').inputValue(),'仍需单独核实')
+  assert.equal(await second.innerText('.batch-add'),'移出发布')
+  assert.deepEqual(errors,[])
+})

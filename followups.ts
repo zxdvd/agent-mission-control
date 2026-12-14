@@ -10,6 +10,8 @@ export type Delivery = {
 }
 export type FollowUp = Delivery & {
   topic: string
+  review?: string
+  cancelled?: boolean
   turn: string
   reason: string
   at?: number
@@ -48,9 +50,6 @@ export function report(text: string) {
   }
   return { deliveries, next }
 }
-
-export const reportPrompt =
-  '交代本次变化能确认什么、还缺什么。新增可用成果才另起一行写「【交付】成果、验证范围和依据」，多项分行。给原链接或从本轮工作目录核实可打开的报告路径。举例或描述界面时用用途说明，避免出现无关文件名。仍可推进时写「【下一步】具体行动」，能做就直接做。'
 
 export type Recovery = {
   turn: string
@@ -123,6 +122,7 @@ export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule:
       at,
       external: external || undefined,
       job: url?{url}:undefined,
+      review: url ? old?.review : undefined,
       checked: external ? old?.checked : undefined,
       status: due ? scheduled : url ? '待核实作业' : external ? '等待外部' : '需要你'
     }
@@ -135,9 +135,6 @@ export function checks(p: Plan) {
 }
 
 export const jobPrompt='若验收卡在一个确定的 GitLab 作业，且本轮未等到终态，可用「【等待作业】原短主题｜作业原链接 目标版本、环境和到时要验的行为」替代同名等待。只写仍在运行或排队的具体 /-/jobs/数字 地址。PMC 只读这项作业，终态时交回一次。不能将流水线、分支或合入当作就绪证据。'
-
-export const replyPrompt =
-  '一项等待时继续其他工作。每个待决定或外部等待事项（含首行）在最终回复各写一行「【需要你】短主题｜用户动作和链接」或「【等待外部】短主题｜等谁、满足什么条件能继续、谁会通知原会话」。不同依赖分开写。等待行只附能推进该项的评审原链接。同名等待保留已有复查。完成、取消或明确交还他人时写「【已结】原短主题」。若还要等对方回信，再写一行同名等待。'
 
 export const followUpPrompt =
   '只有真实业务时点才改用「【复查】带时区的 ISO 8601 时间 短主题｜业务原因和核验动作」，每次只触发一次。收到自动回执后恢复原目标时不再安排复查。'

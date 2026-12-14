@@ -30,7 +30,7 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
       if (/^【交付】/.test(line) && last.delivery?.turn === last.turn) return false
       if (/^【下一步】/.test(line) && last.next) return false
       if (/^【等待(?:外部|作业)】[^｜|]+[｜|]/.test(line) && p.followups) return false
-      if (/^【跟进评审】|^【已结】[^｜|]+$/.test(line)) return false
+      if (/^【(?:跟进评审|取消合入后|决定)】|^【已结】[^｜|]+$/.test(line)) return false
       if (/^【复查】/.test(line) && p.followups) return false
       return !(
         /^【需要你】[^｜|]+[｜|]/.test(line) &&
@@ -57,6 +57,8 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
   else if (kind === 'external') note = '仅观察，执行与等待状态未知'
   else if (state?.running) note = 'PMC 托管'
   else if (blocked) note = '原目标遇到阻塞'
+  if (p.offline) note = '上次确认 '+when(p.lastSeen)
+  if (p.device && p.device!=='server') note=[p.device,note].filter(Boolean).join(' · ')
   const stamp =
     last?.progressTime && last.progress
       ? '进展 ' + when(last.progressTime)
@@ -69,6 +71,8 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
         <button onClick={() => select(p.id)}>{p.name} ›</button>
         {!offline && <span class={attention || limited ? 'tag attention' : 'tag'}>{label}</span>}
       </div>
+      {p.messages?.at(-1)?.state && p.messages.at(-1)?.state!=='已有回复' &&
+        <small>最近交代 · {p.messages.at(-1)?.state} · {p.messages.at(-1)?.title}</small>}
       {decisions.map((d) => (
         <div key={d.topic} class="decision">
           <Copy value={d.topic + ' · ' + d.reason} reviews={p.reviews} origin={{source:p.id,turn:d.turn}} />

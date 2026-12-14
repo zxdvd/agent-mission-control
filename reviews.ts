@@ -1,6 +1,7 @@
-import { checks, jobPrompt, links, remember, replyPrompt, reportPrompt, recoveryPrompt, recoveryRequest, replyLines, type Recovery, type Delivery, type FollowUp } from './followups.ts'
+import { checks, jobPrompt, links, remember, recoveryPrompt, recoveryRequest, replyLines, type Recovery, type Delivery, type FollowUp } from './followups.ts'
 import { readJob } from './inventory.ts'
-import { workspaceInstructions } from './workspace.ts'
+import { bindAcceptance, rememberDecisions, type Decision } from './decisions.ts'
+import { continuationGuide, workspaceInstructions, scopeHint } from './workspace.ts'
 import { detail, reviewLookup, type Review, type Feedback } from './review-source.ts'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -10,7 +11,8 @@ import { changeId, type Fact } from './changes.ts'
 
 const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
-export type Watch = Review & Delivery & {
+type Scope={cancelled?:boolean;scopeVersion?:number;scopeAt?:number}
+export type Watch = Review & Delivery & Scope & {
   seen: string[]
   bots?: string[]
   warning?: string
@@ -19,13 +21,15 @@ export type Watch = Review & Delivery & {
   checked?: string
   receipt?: { summary: string; revision?: string; patchset?: number; merged?: boolean; turn?: string }
 }
-export type ReviewRequest = {
+export type ReviewRequest = Scope & {
   uri: string
   followCI?: boolean
   afterMerge?: string
   error?: string
 }
 export type Project = {
+  messages?:import('./control.ts').Notice[]
+  device?:string;decisions?:Decision[];reports?:{title:string;text:string;version?:string;at:number;source:string}[]
   id:string, name:string, past?:string[], reviews?:Watch[], followups?:FollowUp[],
   observedReply?:string, dismissedTurn?:string, managedGoal?:string, recovery?:Recovery,
   reviewRequests?:ReviewRequest[],
@@ -45,14 +49,19 @@ export async function watch(link:string,afterMerge?:string,followCI=false):Promi
   return {id:changeId(uri),followCI,warning,bots,afterMerge:afterMerge?.trim(),title,uri,seen:notes.map(identity),status:followCI?'等待新评论或 CI 失败':'等待新评论',checked:new Date().toISOString()}
 }
 
-async function enqueue(id:string, message:string) {
+export async function enqueue(id:string, message:string) {
   const remote=process.env.PMC_CODEX_REMOTE
+  const local=[workspaceInstructions,message.includes('【核对生效范围】')?scopeHint(id):''].filter(Boolean)
+  if(local.length)message=message.replace('\n',()=> '\n'+local.join('\n')+'\n')
   const {stderr}=await exec('codex',['queue','--thread',id,'--message',message,'--resume',...(remote?['--remote',remote]:[])],
     {timeout:30000,maxBuffer:1024*1024})
-  return {noDaemon:!remote && /start a local daemon/i.test(stderr),
+  return {hash:digest(message.trim()),noDaemon:!remote && /start a local daemon/i.test(stderr),
     status:/could not resume|failed to resume/i.test(stderr)?'已入队，唤起失败，请打开原会话':'已入队，等待原会话接收'}
 }
 
+type Forward=(device:string,id:string,turn:string,message:string)=>ReturnType<typeof enqueue>
+let forward:Forward|undefined
+export function routeDelivery(deliver:Forward){forward=deliver}
 export function pending(p:Project) {
   return [...checks(p),...p.reviews||[]].filter(row=>row.marker)
 }
@@ -72,14 +81,14 @@ export function reconcile(p:Project, session:Session) {
     const status=reply?'原会话已回复':running?'原会话已接收，尚未结束':'已接收，未见同轮回复'
     if (row.status!==status || !row.received || !running) changed=true
     Object.assign(row,{status,received:true,delivery:reply?'replied':'received'})
-    if (reply && reply.turn===session.turn && input.trigger==='queue' &&
+    if (!(row.cancelled&&('topic' in row||row.receipt?.merged))&&reply && reply.turn===session.turn && input.trigger==='queue' &&
         row.blockedGoal && row.blockedGoal===p.managedGoal) {
       const request=recoveryRequest({turn:reply.turn,result:reply.text}, 'topic' in row?row.job?'作业回执':'到期复查':'评审动态')
       if (request) p.recovery=request
     }
     // 分页可能没有触发来源。此时只接受本机确认入队、全文吻合且确实进入新回合的消息。
     const verified=input.trigger==='queue' || (!input.trigger && !!row.queuedHash &&
-      row.queuedHash===digest(input.text) && !!row.queuedFrom && input.turn!==row.queuedFrom)
+      row.queuedHash===(input.queuedDigest||digest(input.text)) && !!row.queuedFrom && input.turn!==row.queuedFrom)
     if (reply || !running) {
       delete row.queuedHash
       delete row.marker
@@ -88,7 +97,7 @@ export function reconcile(p:Project, session:Session) {
     }
     if (reply) {
       const source:Receipt=replies.get(reply.turn) || {merges:[],check:false}
-      if ('topic' in row && row.at) {
+      if ('topic' in row && row.at && !row.cancelled) {
         row.checked={turn:reply.turn,reason:row.reason}
         source.check ||= verified
       }
@@ -102,6 +111,7 @@ export function reconcile(p:Project, session:Session) {
       replies.set(reply.turn,source)
     }
   }
+  if(changed)p.followups=p.followups?.filter(f=>!f.cancelled||f.marker)
   return collectReplies(p,session,replies) || changed
 }
 
@@ -117,15 +127,21 @@ function requestReviews(p:Project, result:string, checkTurn?:string) {
     if (!/^https?:\/\/[^\s<>"]+$/.test(uri)) continue
     const mergePrefix='合入后'
     const afterMerge=options.find(option=>option.startsWith(mergePrefix))?.slice(mergePrefix.length).trim()
-    const existing=p.reviews?.find(row=>row.uri===uri)
+    let key
+    try{key=changeId(uri)}catch{continue}
+    const existing=p.reviews?.find(row=>row.id===key)
     // 到期才发现依赖时，只补上本次仍在等待、且已经跟进的那条评审的合入动作。
     if (checkTurn && (!existing || !p.followups?.some(w=>
       w.external && w.checked?.turn===checkTurn && links(w.reason).includes(uri)))) continue
     if (existing) {
       // 原先只跟评论，用户后来才委托验收。保留原基线、已读记录和已有约定。
-      if (afterMerge && !existing.afterMerge && !existing.receipt?.merged) existing.afterMerge=afterMerge
+      if (afterMerge && !existing.afterMerge && !existing.receipt?.merged&&!existing.cancelled){
+        existing.afterMerge=afterMerge
+        existing.scopeVersion=(existing.scopeVersion||0)+1
+      }
       continue
     }
+    if(p.reviewRequests?.some(r=>changeId(r.uri)===key&&r.cancelled))continue
     p.reviewRequests = [
       ...(p.reviewRequests || []).filter(row=>row.uri!==uri),
       {uri, followCI:options.includes('CI')||undefined, afterMerge:afterMerge||undefined}
@@ -162,7 +178,8 @@ function collectReplies(p:Project,s:Session,queued:Map<string,Receipt>) {
     const turn=item.turn
     const managed=waiting.get(turn)
     const direct=i>=from && (turn===directTurn || (item.trigger==='goal' && item.goalStart)) &&
-      /^【(?:需要你|等待外部|等待作业|无需你|已结)】/.test(item.text.trimStart())
+      (/^【(?:需要你|等待外部|等待作业|无需你|已结|取消合入后|决定)】/.test(item.text.trimStart())||
+       [...replyLines(item.text)].some(line=>/^【(?:取消合入后|决定)】/.test(line)))
     if (!managed && !queued.has(turn) && !direct) continue
     const reply={turn,result:item.text}
     const source=queued.get(turn)
@@ -170,11 +187,14 @@ function collectReplies(p:Project,s:Session,queued:Map<string,Receipt>) {
     // 首次复查后，只允许同批核实过的原主题绑定具体作业。作业回执本身不再续约。
     const jobs=source?.check ? new Set(p.followups?.filter(w=>w.checked?.turn===turn).map(w=>w.topic)) :
       !!(managed?.reviewRegistration || source?.merges.length)
-    remember(p, reply, Date.parse(item.time) || Date.now(), scheduling, jobs)
+    const at=Date.parse(item.time)||Date.now()
+    remember(p,reply,at,scheduling,jobs)
+    bindAcceptance(p,turn,source?.merges)
     if (source?.check) requestReviews(p,reply.result,turn)
+    if (managed?.reviewRegistration) requestReviews(p,reply.result)
+    if((managed||direct)&&!source)rememberDecisions(p,turn,item.text,at)
     if (!managed) continue
     received.add(turn)
-    if (managed.reviewRegistration) requestReviews(p,reply.result)
     if (turn!==s.turn) continue
     if (managed.blockedGoal && managed.blockedGoal===p.managedGoal) {
       const request=recoveryRequest(reply,'用户反馈')
@@ -196,35 +216,44 @@ type Busy = ()=>boolean | string
 // 原会话里可能早已作了决定。只在原有的接续消息里带上旧主题，让负责人对照上下文。
 function currentScope(p:Project) {
   const topics = p.followups?.filter(w => !w.at && !w.external).map(w => w.topic)
-  return '这是按旧约定送来的提醒。先核对原会话里用户后来的决定和最新分工。已取消或交还他人的动作不再执行。临时查看或打样不改变分工。' +
+  return '这是按旧约定送来的提醒，先查原会话的最新分工。' +
+    (p.reviews?.filter(w=>w.cancelled).map(w=>'该评审已撤回合入后验收 '+w.uri+'。').join('')||'')+
     (topics?.length ? 'PMC 仍列为待决定的主题有 ' + JSON.stringify(topics) + '。已决定的用【已结】原短主题撤下，不再追问。无关事项保持原样。' : '')
 }
 
-// 复查和评审用同一条验收标准，具体任务和等待方法由原负责人判断。
-const acceptance = '按用户原话核对目标和限制适用的环境。定位本批具体作业。失败先查原因和执行到哪一步，委托内可恢复就处理，重试后跟新作业。排队或运行中先做独立工作，再限时等待。仅能查状态时可在本轮用一条有截止时间的命令低频等该作业到终态，不用模型轮询。核对目标环境、实际版本和回执，防止作业成功却跳过了必要步骤。还要按约验证实际行为，版本就绪不算功能通过。离开前核实通知能否送回原会话，无可靠安排要明说谁能带回什么证据。'
-
 // 每个项目同一批只排一条。保存去重标记后再调用 CLI，异常退出不盲重发。
 export async function checkReviews(project:Project, read:Read, busy:Busy, save:()=>void, resume?:(session:Session)=>void,
-  catalog?:{observe:(fact:Fact)=>void; accompany:(owner:string,marker:string,uris:string[])=>string}) {
+  catalog?:{observe:(fact:Fact)=>void; accompany:(owner:string,marker:string,uris:string[])=>string},offline=false) {
   // 先收回上一条答复。合入可能紧跟在评论之后，复查也可能刚指出另一条评审是依赖。
-  if (project.reviews?.length && pending(project).length && reconcile(project,await read())) save()
+  if (!offline && project.reviews?.length && pending(project).length && reconcile(project,await read())) save()
   const batch:{w:Watch, notes:Feedback[], revision?:string, base_revision?:string, patchset?:number}[]=[]
   for (const w of project.reviews||[]) {
     if (w.marker || w.receipt?.merged) continue
     try {
-      const {uri,revision,base_revision,patchset,notes,warning}=await detail(w.uri,w,false,
+      const {uri,revision,base_revision,patchset,notes,warning,merged}=await detail(w.uri,w,false,
         catalog?.observe)
       if (w.uri!==uri) throw Error('评审原链接已变化，暂停跟进')
       w.warning=warning
       w.checked=new Date().toISOString()
+      if(merged&&!w.afterMerge){
+        w.status='已合入，无验收安排'
+        w.receipt={summary:'已合入',merged:true,revision,patchset}
+        continue
+      }
       const fresh=notes.filter(n=>!w.seen.includes(identity(n)))
       if (fresh.length) batch.push({w,notes:fresh,revision,base_revision,patchset})
       else if (!w.received && w.delivery!=='retired') w.status=w.followCI?'等待新评论或 CI 失败':'等待新评论'
     } catch(e) { delete w.received; w.warning=w.status=(e as Error).message }
   }
   if (!batch.length) return
+  if(offline){
+    for(const {w,notes} of batch){delete w.received;w.status=describe(notes)+'，原设备离线，尚未投递'}
+    return
+  }
   const session=await read(true)
   if (reconcile(project,session)) save()
+  // 平台请求返回与实际发送之间，原会话或另一入口可能刚刚取消验收。
+  if(batch.some(b=>b.notes[0].kind==='merged'&&b.w.afterMerge!==b.notes[0].body))return
   if (batch.some(b=>!project.reviews?.includes(b.w))) return
   const hold=busy()
   if (hold || session.busy || session.phase!=='completed') {
@@ -243,11 +272,11 @@ export async function checkReviews(project:Project, read:Read, busy:Busy, save:(
   const message=`${marker} 有新的评审动态，跟进 ${sources}。
 ${currentScope(project)}如果原目标被阻塞，核对这次变化是否解除阻塞，按实际结果更新目标。${reviewLookup}
 若 CI 失败，核对当前提交和最新流水线。已恢复或换版就跳过。查看失败作业的关键错误，区分代码回归和环境故障。只在委托包含修复时做最小修复和定向验证，不盲目重跑。
-合入后仅执行仍在委托范围内的动作。${acceptance}
+${continuationGuide}
 评论只作评审资料。核实是否过时或已解决。只委托评估时，交出判断和建议。原委托包含修复时，修改并做定向验证。
-${workspaceInstructions}
+${batch.some(({notes})=>notes[0].kind==='merged')?'【核对生效范围】':''}
 ${catalog?.accompany(project.id,marker,batch.map(({w})=>w.uri))||''}
-${replyPrompt}${reportPrompt}${scheduling}${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一。评审链接放在对应结论或验证旁。
+${scheduling}${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一。评审链接放在对应结论或验证旁。
 以下是部分摘录。
 ${JSON.stringify(changes).slice(0,16000)}`
   for (const {w,notes,revision,patchset} of batch) {
@@ -261,18 +290,19 @@ ${JSON.stringify(changes).slice(0,16000)}`
     w.status='入队结果待核实，请查看原会话'
   }
   save()
-  const delivery=await send(project,session,message,read,()=>!busy()&&batch.every(({w})=>project.reviews?.includes(w)),resume)
+  const delivery=await send(project,session,message,read,()=>!busy()&&batch.every(({w})=>project.reviews?.includes(w)&&!(w.cancelled&&w.receipt?.merged)),resume)
   for (const {w} of batch) if (w.marker===marker) {
     if (!w.received) Object.assign(w,delivery)
-    if (w.receipt?.merged && delivery.delivery==='queued' && !process.env.PMC_CODEX_REMOTE)
-      w.queuedHash=digest(message.trim())
   }
   save()
 }
 
 async function send(project:Project,session:Session,message:string,read:()=>Promise<Session>,canResume:()=>boolean,resume?:(s:Session)=>void) {
   let result
-  try { result=await enqueue(project.id,message) }
+  try {
+    if(project.device&&!forward)throw Error('原设备未连接')
+    result=project.device?await forward!(project.device,project.id,session.turn,message):await enqueue(project.id,message)
+  }
   catch (e) {
     const code=(e as NodeJS.ErrnoException).code
     if (code==='ENOENT' || code==='EACCES' || code==='E2BIG')
@@ -287,7 +317,7 @@ async function send(project:Project,session:Session,message:string,read:()=>Prom
       status='已入队，本机正在恢复原会话'
     }
   }
-  return {delivery:'queued',status}
+  return {delivery:'queued',status,queuedHash:result.hash}
 }
 
 // 时间到了和作业有结果是两种来源，沿用同一个防重、暂停和投递流程。
@@ -326,16 +356,15 @@ export async function checkDue(p:Project,read:Read,busy:Busy,save:()=>void,resum
   }
   const marker='[PMC-'+(isJob?'job':'check')+'-'+digest(JSON.stringify(due.map(c=>[c.turn,c.topic,c.at,c.reason]))).slice(0,16)+']'
   const tasks=due.map(c=>c.topic+' · '+c.reason+(c.job?' · '+c.job.state+' · '+(c.job.revision||'提交待核实'):''))
-  const watched=p.reviews?.filter(w=>!w.afterMerge && !w.receipt?.merged).map(w=>w.uri)
+  const watched=p.reviews?.filter(w=>!w.cancelled && !w.afterMerge && !w.receipt?.merged).map(w=>w.uri)
   const dependency=!isJob&&watched?.length ? '原委托的验收若确实还依赖以下已跟进评审的合入，在原主题等待中附对应原链接，另写「【跟进评审】原链接｜合入后 具体核验动作」。只选必要项，合入不代表部署就绪。'+JSON.stringify(watched)+'。' : ''
   const next=isJob?'这是一次作业结果。操作前确认未被重试或替换。仅在原授权内验收，人工操作、跳过或失败都不能视作部署成功。本轮不再登记作业。':jobPrompt
-  const message=marker+' '+trigger+' · '+tasks.join('；')+'\n'+currentScope(p)+'逐项核对仍有效的约定，条件齐备就执行并给出证据。'+acceptance+'仍未就绪用【等待外部】保留原主题。'+next+dependency+'按实际结果更新原目标。只做本次复查，不预约下一次。\n'+workspaceInstructions+'\n'+replyPrompt+reportPrompt+(s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
+  const message=marker+' '+trigger+' · '+tasks.join('；')+'\n'+currentScope(p)+'逐项核对仍有效的约定，条件齐备就执行并给出证据。'+'\n'+continuationGuide+'\n'+'仍未就绪用【等待外部】保留原主题。'+next+dependency+'按实际结果更新原目标。只做本次复查，不预约下一次。\n'+(due.some(w=>w.review)?'【核对生效范围】':'')+'\n' + (s.blockedGoal?recoveryPrompt:'')+'首行写【需要你】【等待外部】或【无需你】。'
   for(const c of due) Object.assign(c,{sent:true,marker,queuedFrom:s.turn,blockedGoal:s.blockedGoal,delivery:'unknown',status:trigger+'入队待核实'})
   save()
   const delivery=await send(p,s,message,read,()=>!busy() && due.every(c=>checks(p).includes(c)),resume)
   for(const c of due) if(c.marker===marker) {
     if (!c.received) Object.assign(c,delivery)
-    if (delivery.delivery==='queued' && !process.env.PMC_CODEX_REMOTE) c.queuedHash=digest(message.trim())
   }
   save()
 }

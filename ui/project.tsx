@@ -15,6 +15,60 @@ interface Props {
   change: (draft: Draft) => void
 }
 
+function Shared({project:p,run}:Pick<Props,'project'|'run'>){
+  const latest=p.messages?.at(-1)
+  const decision=p.decisions?.at(-1)
+  const report=p.reports?.at(-1)
+  const pending=p.messages?.filter(m=>m.state==='待确认'&&m!==latest)||[]
+  return <section class="common">
+    {latest&&<div class="last-operation">
+      <strong>最近交代 · {latest.state}</strong> {latest.title}
+      {latest.error&&<small>{latest.error} · {latest.state==='未执行'?'未发出，可重新提交':'核对原会话，勿换入口重发'}</small>}
+      {p.reviews?.some(w=>w.afterMerge&&!w.receipt?.merged)&&
+        !p.decisions?.some(d=>d.uri&&d.at>=latest.at)&&
+        <small>合入后验收仍按下方登记执行。若本次要求更改，变更待确认。</small>}
+      {latest.turn&&<Original id={p.id} turn={latest.turn}/>}
+    </div>}
+    {pending.map(m=><small key={m.key}>此前交代待确认 · {m.title} · {when(m.at)}</small>)}
+    {(report||decision)&&<details>
+      <summary>{decision?.topic||report?.title} · {p.decisions?.length||0} 项决定 · {p.reports?.length||0} 份短报告</summary>
+      {p.decisions?.toReversed().map((d,i)=><div key={i}>
+        <strong>{d.topic}</strong> · {d.reason}
+        <small>{d.source} · {when(d.at)}{d.prior&&' · 原约定 '+d.prior}</small>
+        {d.uri&&<Copy value={d.uri} reviews={p.reviews}/>}
+        {d.turn&&<Original id={p.id} turn={d.turn}/>}
+        {d.inFlight&&<small>此前消息可能已经发出，无法撤回。请按最新范围核实原会话。</small>}
+      </div>)}
+      {p.reports?.toReversed().map((r,i)=><div key={i}>
+        <strong>{r.title}</strong> · {r.version} <small>{r.source} · {when(r.at)}</small>
+        <Copy value={r.text} />
+      </div>)}
+    </details>}
+    {!!p.findings?.length&&<details>
+      <summary>调查线索 · {p.findings.length} 条，未改变原约定</summary>
+      {p.findings.toReversed().map((r,i)=><div key={i}><Copy value={r.note}/><small>出处 · {r.source} · {when(r.at)}</small></div>)}
+    </details>}
+    <details>
+      <summary>记录决定或保存短报告</summary>
+      <form onSubmit={async e=>{
+        e.preventDefault()
+        const form=e.currentTarget, data=new FormData(form)
+        const title=String(data.get('title')).trim(),text=String(data.get('text')).trim()
+        const ok=data.get('kind')==='report'?await run({id:p.id,action:'report',title,text,version:String(data.get('version')||'')}):
+          await run({id:p.id,action:'decide',topic:title,reason:text})
+        if(ok)form.reset()
+      }}>
+        <select name="kind" aria-label="记录类型"><option value="decide">决定</option><option value="report">短报告</option></select>
+        <input name="title" required maxLength={120} placeholder="决定或报告标题"/>
+        <textarea name="text" required placeholder="理由和依据，或短报告正文" maxLength={12000}/>
+        <input name="version" placeholder="报告适用版本（可选）"/>
+        <small>仅保存到工作区。更改评审安排请在「评审跟进」中操作。</small>
+        <button>保存记录</button>
+      </form>
+    </details>
+  </section>
+}
+
 function RecentTurns({ project: { id, last, recovery, reviews } }: { project: ProjectView }) {
   type View = { rows: NonNullable<ProjectView['last']>['recent']; total: number; loading?: boolean; error?: string }
   const [opened, setOpened] = useState<View>()
@@ -105,7 +159,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
     input.current?.focus()
   }
   const { kind, details, decisions, scheduled, waiting, batches, recoveryNote, recoveryIssue, blockNotice } = describe(p)
-  const canRespond = last && !['external', 'budgetLimited', 'usageLimited'].includes(kind) &&
+  const canRespond = !p.offline && last && !['external', 'budgetLimited', 'usageLimited'].includes(kind) &&
     (state?.inTurn || (!state?.running && !['paused', 'active'].includes(p.goal?.status || state?.status || '')))
   const prior = p.past?.at(-1)
   const approval = state?.approvals[0]
@@ -122,10 +176,14 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
         <h1 id="title">{p.name}</h1>
         <ThreadLink id="thread" thread={id} />
       </div>
+      <div class="meta origin">{p.device==='server'?'中心服务器':p.device} · 原会话负责
+        {p.offline && <> · 上次确认 {when(p.lastSeen)}，上线后核对变化</>}
+      </div>
       <div id="status" role="status">
         {offline ? '上次记录 · 当前状态未知' : details}
         {!!p.changeIds?.length&&<a class="change-link" href={'#changes/'+p.id}>本项目变更 {p.changeIds.length}{p.stale?' · '+p.stale+' 条变化':''} ›</a>}
       </div>
+      <Shared project={p} run={run} />
       {recoveryNote && <p class={recoveryIssue ? 'decision' : 'meta'}>{recoveryNote}</p>}
       {approval && !offline && (
         <div id="ask">
@@ -170,7 +228,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
             <div key={d.topic} class="decision">
               <div class="row">
                 <strong>{d.topic}</strong>
-                <div hidden={offline}>
+                <div hidden={offline || p.offline}>
                   <button onClick={() => run({ id, action: 'dismiss', turn: d.turn, topic: d.topic })}>
                     已处理
                   </button>
@@ -195,7 +253,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
             <div key={w.topic}>
               <div class="row">
                 <strong>{w.topic}</strong>
-                <div hidden={offline}>
+                <div hidden={offline || p.offline}>
                   <button disabled={!!w.marker} onClick={() => run({ id, action: 'dismiss', turn: w.turn, topic: w.topic })}>
                     {w.job && !w.sent ? '停止跟进作业' : w.sent ? '收起记录' : '收起等待'}
                   </button>
@@ -275,9 +333,9 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
             {last.summary}
           </div>
         )}
-        {last && <RecentTurns key={id} project={p} />}
+        {last && !p.offline && <RecentTurns key={id} project={p} />}
       </article>
-      <div hidden={offline}>
+      <div hidden={offline || p.offline}>
         <Delegate input={input} project={p} run={run} draft={draft} change={change} />
       </div>
       {scheduled.length > 0 && (

@@ -13,6 +13,7 @@ type Options = {
   queueMarkers?:string[]
   resume?: 'active' | 'paused'
   reminded?: boolean
+  onNotSent?: ()=>void
   onFirstTurn?: (turn:string)=>void
   onTurnStart?: (turn:string, blockedGoal?:string)=>void
   onTurnEnd?: (id:string,turn:string,ok:boolean)=>void
@@ -165,7 +166,10 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     }
   }
   const ready=begin().then(()=>threadId)
-  ready.catch(close)
+  ready.catch(error=>{
+    if(!submitted)options.onNotSent?.()
+    close(error)
+  })
   return {
     ready, get key(){return key},
     info, finished, get running() { return !stopped }, get inTurn() { return !!turn && !stopped },

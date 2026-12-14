@@ -4,7 +4,10 @@ import type { ProjectView, HistoryPage, ReviewOption } from '../web.ts'
 type Action =
   | { action: 'retire'; marker: string; verified: boolean }
   | { action: 'dismiss'; topic: string; turn: string }
-  | { action: 'bind'; name: string }
+  | { action: 'bind'; name: string; device?: string }
+  | { action: 'scope'; uri: string; afterMerge: string|null; reason: string; version: number }
+  | { action: 'decide'; topic: string; reason: string }
+  | { action: 'report'; title: string; text: string; version?: string }
   | { action: 'resume'; status: 'active' | 'paused'; turn: string }
   | { action: 'remove' | 'pause' | 'check' }
   | { action: 'message' | 'start'; task: string; turn: string }
@@ -39,6 +42,8 @@ export type ReviewChoices = {items:ReviewOption[];warnings:string[]}
 export type Sources = ReturnType<typeof import('../inventory.ts').sourceSettings>
 
 export const api = {
+  receipt: (key:string) => request<{receipt:{state:string}}>('/workspace?receipt='+encodeURIComponent(key)),
+  workspace: () => request<{devices:string[]}>('/workspace'),
   changes: (body?:object) => request<import('../changes.ts').ChangeView>('/changes',body),
   priorReplies: (id:string) => request<import('../changes.ts').ReviewHistory>('/changes?evidence='+encodeURIComponent(id)),
   inbox: () => request<ReviewInbox>('/reviews?inbox'),
@@ -93,7 +98,7 @@ export function useProjects(select: (id: string) => void) {
 
   const run: Run = async (cmd, onError = setError) => {
     if (offline) {
-      onError('本地服务未连接，操作未发出。')
+      onError('工作区服务未连接，操作未发出。')
       return false
     }
     if (writing.current) {
@@ -101,6 +106,24 @@ export function useProjects(select: (id: string) => void) {
       return false
     }
     writing.current = true
+    try {
+      if (['start','message','steer'].includes(cmd.action)) {
+        // 网络中断后只查这次意图。只有已确认没发出的操作，才允许用户用新请求再次提交。
+        const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(cmd)))
+        const key='pmc:'+Array.from(new Uint8Array(bytes)).join('.')
+        let request=sessionStorage.getItem(key)
+        if(request && (await api.receipt(request)).receipt.state==='未执行')request=null
+        request ||= crypto.randomUUID()
+        sessionStorage.setItem(key,request)
+        cmd=Object.assign({},cmd,{request,entry:'web'})
+      } else if (['scope','decide','report'].includes(cmd.action)) {
+        cmd=Object.assign({},cmd,{request:crypto.randomUUID(),entry:'web'})
+      }
+    } catch (e) {
+      writing.current=false
+      onError('未能核实请求，未再次提交。'+(e as Error).message)
+      return false
+    }
     revision.current++
     try {
       const rows = await request<ProjectView[]>('/api', cmd)

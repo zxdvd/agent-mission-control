@@ -1,3 +1,4 @@
+import {readProjects,writeProjects} from './test-state.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -30,8 +31,7 @@ test('服务中断后只补收托管回合一次，暂停和中断均可继续�
   add('other', 'task_complete', { last_agent_message: '【已结】日期\n【需要你】未托管｜不应导入' })
   add('last', 'task_started', { turn_attribution: { turn_trigger: 'goal' } })
   add('last', 'turn_aborted')
-  put(
-    'projects.json',
+  writeProjects(root,
     JSON.stringify([
       { id, name: '筹备', managedGoal: goalKey(goal), awaiting: [{ turn: 'first' }, { turn: 'last' }] }
     ])
@@ -89,7 +89,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
         state.followups?.map((f) => f.topic),
         status === 'paused' ? ['日期', '报名', '材料'] : ['报名', '材料']
       )
-      assert.equal(JSON.parse(readFileSync(join(root, 'projects.json'), 'utf8'))[0].awaiting, undefined)
+      assert.equal(JSON.parse(readProjects(root))[0].awaiting, undefined)
       if (status === 'paused') assert.ok((await post({ action: 'dismiss', topic: '日期', turn: 'first' })).ok)
       assert.equal((await post({ action: 'resume', turn: 'old', status })).status, 400)
       put('status', 'changed')

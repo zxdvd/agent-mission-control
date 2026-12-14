@@ -69,7 +69,9 @@ export async function detail(uri:string,options:Subscription,baseline=false,obse
   observe?.(row)
   const bots=discussions?(process.env.PMC_GITLAB_REVIEW_BOTS||'').split(',').map(v=>v.trim())
     .filter(name=>name&&(baseline||options.bots?.includes(name))):[]
-  const common={uri,revision,patchset,title,base_revision:row.base,bots:bots.length?bots:undefined}
+  const common={uri,revision,patchset,title,base_revision:row.base,bots:bots.length?bots:undefined,merged:row.state==='merged'}
+  if(!baseline&&row.state==='merged'&&!options.afterMerge&&'cancelled' in options&&options.cancelled)
+    return {...common,warning:undefined,notes:[] as Feedback[]}
   if(!baseline&&options.afterMerge&&row.state==='merged')return {...common,warning:undefined,
     notes:[{kind:'merged',key:'merged',body:options.afterMerge}] as Feedback[]}
   if(!['open','draft'].includes(row.state))throw Error('评审未处于开放状态，暂停跟进')

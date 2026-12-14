@@ -17,7 +17,7 @@ export function ReviewActions({ projects, select }: Props) {
       setInbox(await api.inbox())
     } catch {
       setInbox(undefined)
-      setError('无法刷新评审，请检查本机连接。')
+      setError('无法刷新评审，请检查工作区连接。')
     } finally {
       setBusy(false)
     }

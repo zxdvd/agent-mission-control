@@ -1,3 +1,4 @@
+import {readProjects,writeProjects} from '../test-state.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -297,7 +298,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.goto('about:blank')
   server.kill()
   await once(server, 'exit')
-  const projects = JSON.parse(readFileSync(join(root, 'projects.json'), 'utf8'))
+  const projects = JSON.parse(readProjects(root))
   projects
     .find((p) => p.id === id)
     .followups.push({
@@ -338,7 +339,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
       .map((payload) => JSON.stringify({ type: 'event_msg', payload }))
       .join('\n') + '\n'
   )
-  writeFileSync(join(root, 'projects.json'), JSON.stringify(projects))
+  writeProjects(root, JSON.stringify(projects))
   server = launch()
   const [restarted] = await once(server.stdout, 'data')
   await page.goto(restarted.toString().trim().split(' ').at(-1) + '/#' + id)
@@ -427,7 +428,7 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
       ]
     }
   })
-  writeFileSync(join(root, 'projects.json'), JSON.stringify(projects))
+  writeProjects(root, JSON.stringify(projects))
   const calls = []
   const checked = new Set()
   let observed = 'blocked'
@@ -550,7 +551,7 @@ test('首页直接读平台，明确哪些需要我处理，来源不全时只�
   await inbox.getByText('刷新评审').click()
   await inbox.getByText(/指定我评审\s*0/).waitFor()
   assert.match(await inbox.innerText(), /平台显示可合入\s*0/)
-  assert.equal(existsSync(join(root, 'projects.json')), false)
+  assert.equal(readProjects(root), '[]')
   assert.equal(existsSync(join(root, 'called')), false)
 })
 
@@ -560,7 +561,7 @@ test('离开后只读核实旧结论，普通回复和交付不混算，原会�
   const id = randomUUID()
   const past = randomUUID()
   const names = [{ id, past: [past], name: '展会' }]
-  writeFileSync(join(root, 'projects.json'), JSON.stringify(names))
+  writeProjects(root, JSON.stringify(names))
   const evidence = join(root, 'counts.json')
   writeFileSync(evidence, '{"south":27}')
   const write = (thread, events) => writeFileSync(join(root, 'sessions', 'rollout-demo-' + thread + '.jsonl'),
@@ -674,7 +675,7 @@ test('从交付回看七轮经过，能区分中途补充、评审和复查，�
   const root = mkdtempSync(join(tmpdir(), 'pmc-path-'))
   const id = randomUUID()
   mkdirSync(join(root, 'sessions'))
-  writeFileSync(join(root, 'projects.json'),JSON.stringify([{ id, name: '编校', observedReply:'' }]))
+  writeProjects(root,JSON.stringify([{ id, name: '编校', observedReply:'' }]))
   writeFileSync(join(root,'proof.md'),'彩样还缺封底')
   const events=[{type:'thread_goal_updated',goal:{status:'active',objective:'核对内页和封面，等排版回执'}}]
   for (const [turn_id, trigger, inputs, answer] of [
