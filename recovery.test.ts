@@ -57,7 +57,7 @@ test('离线回执只恢复同一托管目标一次，保留暂停、已换目�
       id,
       name,
       managedGoal: name === 'unmanaged' ? undefined : key,
-      checkpoint: {
+      followups: [{topic:name,
         turn: 'first',
         reason: '核对',
         at: 1,
@@ -65,7 +65,7 @@ test('离线回执只恢复同一托管目标一次，保留暂停、已换目�
         status: '已入队',
         marker,
         blockedGoal: key
-      }
+      }]
     }
   })
   const file = join(root, 'projects.json')
@@ -113,7 +113,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
       for (let i = 0; i < 200; i++) {
         const rows = read()
         if (
-          rows.every((p) => !p.checkpoint?.marker) &&
+          rows.every((p) => !p.followups?.some(w=>w.marker)) &&
           rows.filter((p) => p.recovery?.state === 'failed').length === 4 &&
           rows[0].recovery?.startedTurn
         )

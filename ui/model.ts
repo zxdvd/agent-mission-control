@@ -49,6 +49,13 @@ function status(p: ProjectView): Status {
 }
 
 function wakeSource(p: ProjectView, row: NonNullable<ProjectView['followups']>[number]) {
+  if(row.job){
+    const {state,revision,warning,readAt}=row.job
+    const label=[state,revision?.slice(0,10),readAt&&new Date(readAt).toLocaleString('zh-CN',{hour12:false})].filter(Boolean).join(' · ')
+    const text=warning?'作业读取失败 · '+warning:row.sent?
+      row.status+(row.marker?'':'，未确认结案，没有后续安排'):state?row.status:'作业尚未核实'
+    return {source:[text,label].filter(Boolean).join(' · '),untracked:!!warning||!state||!!row.sent&&!row.marker,hasReview:false}
+  }
   const urls = links(row.reason)
   const watches = p.reviews?.filter(w => urls.includes(w.uri)) || []
   const sources = watches.map(w => {
@@ -91,11 +98,11 @@ export function describe(p: ProjectView) {
     })
   const batches = new Map<string, { labels: string[]; status: string }>()
   let deliveryIssue = false
-  for (const row of [...(p.followups || []), ...(p.reviews || []), ...(p.checkpoint ? [p.checkpoint] : [])]) {
+  for (const row of [...(p.followups || []), ...(p.reviews || [])]) {
     if (!row.marker || row.delivery === 'received') continue
     if (row.delivery === 'failed' || row.delivery === 'unknown') deliveryIssue = true
     const batch = batches.get(row.marker) || { labels: [] as string[], status: row.status }
-    batch.labels.push('title' in row ? row.title || row.uri : 'topic' in row ? row.topic : row.reason)
+    batch.labels.push('title' in row ? row.title || row.uri : row.topic)
     batches.set(row.marker, batch)
   }
   const scheduled = (p.followups || []).filter((row) => row.at && !unresolved(row)).sort((a, b) => a.at! - b.at!)
@@ -128,7 +135,7 @@ export function describe(p: ProjectView) {
   const blocked = !busy && (p.goal?.status || p.state?.status) === 'blocked'
   const attention = userAction || recoveryIssue || deliveryIssue
   // 旧会话可能仅在普通回复中说明阻塞。不能把同项目里的评审当成这项等待的回执。
-  const hasCheck = scheduled.some(d => !d.sent || d.marker) || (p.checkpoint && (!p.checkpoint.sent || p.checkpoint.marker))
+  const hasCheck = scheduled.some(d => !d.sent || d.marker)
   let blockNotice = ''
   if (blocked && !attention && !waiting.length && !hasCheck && !batches.size &&
       kind !== 'error' && kind !== 'missing' && recovery?.state !== 'pending') {
@@ -187,6 +194,7 @@ const sources: Record<string, string> = {
   goal: '原生目标',
   review: '评审动态',
   check: '到期复查',
+  job: '作业回执',
   queue: '排队消息',
   exec: '命令行',
   message: '单次委托'

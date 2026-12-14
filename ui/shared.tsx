@@ -53,8 +53,8 @@ export function Copy({ id, value = '', reviews, origin }: {
   id?: string; value?: string; reviews?: ProjectView['reviews']; origin?: Origin
 }) {
   const [opened, setOpened] = useState<{ origin: Origin; name: string }>()
-  const text = /^\[PMC-(review|check)-/.test(value)
-    ? value.split('\n')[0].replace(/^\[PMC-(review|check)-[a-f0-9]+\] /, '')
+  const text = /^\[PMC-(review|check|job)-/.test(value)
+    ? value.split('\n')[0].replace(/^\[PMC-(review|check|job)-[a-f0-9]+\] /, '')
     : value
   function linkLabel(url: string) {
     const title = reviews?.find(w => w.uri === url)?.title

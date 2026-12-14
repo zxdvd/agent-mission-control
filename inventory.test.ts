@@ -126,3 +126,33 @@ test('从独立目录读取平台。身份失败标成未知，另一来源照�
   writeFileSync(join(dir,'sources.json'),'{}')
   assert.deepEqual(read({}),{coverage:[],rows:[]})
 })
+
+test('集中整理同时查开放、合入和撤回，按原链接可以补入同事的配套项，不登记跟进',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'review-batch-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  writeFileSync(join(dir,'glab'),'#!'+process.execPath+'\n'+`
+    const target=process.argv.at(-1)
+    const row=(iid,state,user='me')=>({iid,web_url:'https://lab.example/team/export/-/merge_requests/'+iid,title:'导出'+iid,
+      author:{username:user},state,sha:'abc1234',target_branch:'develop',has_conflicts:iid===1})
+    if(target==='user')console.log(JSON.stringify({id:1,username:'me'}))
+    else if(target.includes('updated_after='))console.log(JSON.stringify([row(1,'opened'),row(2,'merged'),row(3,'closed')]))
+    else if(target.includes('scope=created_by_me'))console.log(JSON.stringify([row(1,'opened')]))
+    else if(target==='projects/team%2Fexport/merge_requests/8')console.log(JSON.stringify(row(8,'closed','peer')))
+    else process.exit(1)
+  `,{mode:0o700})
+  const result=JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',`
+    import {collectChanges,lookupChange} from './inventory.ts'
+    const batch=await collectChanges([])
+    const linked=await lookupChange('https://lab.example/team/export/-/merge_requests/8?tab=changes')
+    const refreshed=await collectChanges([{...linked,state:'open'}])
+    console.log(JSON.stringify({batch,linked,refreshed}))
+  `],{encoding:'utf8',env:{PATH:dir,PMC_DIR:dir,PMC_GITLAB_URL:'https://lab.example'}}))
+  assert.deepEqual(result.batch.rows.map((r:any)=>r.state),['open','merged','closed'])
+  assert.equal(result.batch.rows[0].conflict,true)
+  assert.deepEqual(result.batch.coverage.map((r:any)=>r.count),[1,2])
+  assert.equal(result.linked.author,'peer')
+  assert.equal(result.linked.state,'closed')
+  assert.equal(result.refreshed.coverage[0].count,1)
+  assert.ok(!result.refreshed.coverage[0].warning)
+  assert.equal(result.refreshed.rows.find((r:any)=>r.author==='peer')?.state,'closed')
+})

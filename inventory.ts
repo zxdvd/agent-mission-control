@@ -11,8 +11,7 @@ const limit={timeout:25000,maxBuffer:16*1024*1024}
 type Platform='gitlab'|'gerrit'
 type Config={url:string;user?:string;alias?:string;projects?:string}
 type Settings=Partial<Record<Platform,Config>>
-type Scope='open'|'merged'|'review'
-type Candidate=Fact & {ready?:boolean}
+type Scope='open'|'history'|'review'
 const platforms=['gitlab','gerrit'] as const
 const settingsFile=()=>join(process.env.PMC_DIR||dataDir,'sources.json')
 export function sourceSettings(){
@@ -80,10 +79,10 @@ function gitlab(c:Config) {
     if(!match||new URL(uri).origin!==base.origin)throw Error('请核对 GitLab 原链接')
     return 'projects/'+encodeURIComponent(repository(uri))+'/merge_requests/'+match[1]
   }
-  function fact(m:any):Candidate{
+  function fact(m:any):Fact{
     if(new URL(m.web_url).origin!==base.origin||!m.iid)throw Error('无法确认 GitLab 来源')
     const revision=m.sha||m.diff_refs?.head_sha
-    return {uri:m.web_url,title:m.title,repo:repository(m.web_url),branch:m.target_branch,revision,
+    return {uri:m.web_url,title:m.title,author:m.author?.username,conflict:m.has_conflicts||m.detailed_merge_status==='conflict'?true:m.has_conflicts,repo:repository(m.web_url),branch:m.target_branch,revision,
       base:m.diff_refs?.base_sha,observed:m.updated_at,
       ci:revision&&revision===m.head_pipeline?.sha?m.head_pipeline.status:undefined,
       ready:m.detailed_merge_status?m.detailed_merge_status==='mergeable'&&!m.draft&&!m.has_conflicts:undefined,
@@ -109,11 +108,11 @@ function gitlab(c:Config) {
       if(data.length<100)return rows
     }
   }
-  async function collect(scope:Scope,add:(f:Candidate)=>void){
+  async function collect(scope:Scope,add:(f:Fact)=>void){
     const me=await account()
     if(scope==='review'&&!me.id)throw Error('账号未核实')
-    const filter=scope==='review'?'state=opened&scope=all&reviewer_id='+me.id:scope==='merged'?
-      'state=merged&scope=created_by_me&updated_after='+encodeURIComponent(new Date(Date.now()-30*86400000).toISOString()):
+    const filter=scope==='review'?'state=opened&scope=all&reviewer_id='+me.id:scope==='history'?
+      'state=all&scope=created_by_me&updated_after='+encodeURIComponent(new Date(Date.now()-30*86400000).toISOString()):
       'state=opened&scope=created_by_me'
     for(let page=1;;page++){
       const items=await api('merge_requests?'+filter+'&per_page=100&page='+page)
@@ -127,7 +126,26 @@ function gitlab(c:Config) {
     }
     return me.username
   }
-  return {collect,get,discussions}
+  return {collect,get,discussions,api}
+}
+
+// 只读受托的这一次作业。分支最近一次成功或同名重跑都不能替它交回结果。
+export async function readJob(uri:string){
+  const c=sources().gitlab
+  const url=new URL(uri)
+  const match=url.pathname.match(/^\/(.+)\/-\/jobs\/(\d+)$/)
+  if(!match||url.username||url.password||!c||url.origin!==new URL(c.url).origin)
+    throw Error('需要已设置的 GitLab 作业原链接')
+  const repo=decodeURIComponent(match[1])
+  if(c.projects&&!c.projects.split(',').some(p=>p.trim()===repo))throw Error('作业不在已设置的仓库范围内')
+  const row=await gitlab(c).api('projects/'+encodeURIComponent(repo)+'/jobs/'+match[2])
+  if(String(row.id)!==match[2]||row.web_url!==url.origin+url.pathname||!row.status)
+    throw Error('无法核实作业身份或状态')
+  const state=String(row.status),revision=row.commit?.id||row.pipeline?.sha
+  const finished=['success','failed','canceled','skipped','manual'].includes(state)
+  if(!finished&&!['created','waiting_for_resource','preparing','pending','running','scheduled','canceling'].includes(state))
+    throw Error('无法核实作业状态')
+  return {state,revision,finished}
 }
 
 function gerrit(c:Config) {
@@ -143,11 +161,11 @@ function gerrit(c:Config) {
     if(stats?.type!=='stats'||stats.rowCount!==rows.length||(!rows.length&&stats.moreChanges))throw Error('分页不完整')
     return {rows,more:stats.moreChanges??!!rows.length}
   }
-  function fact(r:any):Candidate{
+  function fact(r:any):Fact{
     if(!Number.isSafeInteger(+r.number)||+r.number<=0||!r.project)throw Error('无效 CR')
     const uri=r.url&&new URL(r.url).origin===new URL(base).origin?r.url:base+'/c/'+r.project+'/+/'+r.number
     const votes=(r.currentPatchSet?.approvals||[]).filter((a:any)=>a.type==='Verified')
-    return {uri,title:r.subject,repo:r.project,branch:r.branch,patchset:Number(r.currentPatchSet?.number)||undefined,
+    return {uri,title:r.subject,author:r.owner?.username||r.owner?.email,conflict:typeof r.mergeable==='boolean'?!r.mergeable:undefined,repo:r.project,branch:r.branch,patchset:Number(r.currentPatchSet?.number)||undefined,
       revision:r.currentPatchSet?.revision,observed:r.lastUpdated?new Date(+r.lastUpdated*1000).toISOString():undefined,
       ci:votes.some((a:any)=>+a.value<0)?'failed':votes.some((a:any)=>+a.value>0)?'success':undefined,
       ready:r.submitRecords?.length&&r.mergeable!=null?r.mergeable&&!r.wip&&r.submitRecords.every((s:any)=>s.status==='OK'):undefined,
@@ -156,19 +174,19 @@ function gerrit(c:Config) {
   function verify(r:any){
     if(c.user&&![r.owner?.username,r.owner?.email,String(r.owner?._account_id)].includes(c.user))throw new SourceProblem('当前 SSH 账号与来源配置不匹配')
   }
-  async function get(uri:string,_baseline=false,detail=false){
+  async function get(uri:string,mine=true,detail=false){
     const n=uri.match(/\/(?:\+|c)\/(\d+)(?:\/\d+)?\/?$/)?.[1]??uri.match(/\/(\d+)\/?$/)?.[1]
     if(!n||new URL(uri).origin!==new URL(base).origin)throw Error('请核对 Gerrit 原链接')
-    const {rows}=await query('owner:self change:'+n,0,detail)
-    if(rows.length!==1)throw Error('未找到对应的本人评审')
-    verify(rows[0])
+    const {rows}=await query((mine?'owner:self ':'')+'change:'+n,0,detail)
+    if(rows.length!==1)throw Error('未找到对应评审')
+    if(mine) verify(rows[0])
     const row=fact(rows[0])
     if(changeId(row.uri)!==changeId(uri)||!matches(c,row))throw Error('原评审与来源范围不匹配')
     return {row,raw:rows[0]}
   }
-  async function collect(scope:Scope,add:(f:Candidate)=>void){
-    const filter=scope==='review'?'reviewer:self -owner:self status:open':scope==='merged'?
-      'owner:self status:merged -age:30d':'owner:self status:open'
+  async function collect(scope:Scope,add:(f:Fact)=>void){
+    const filter=scope==='review'?'reviewer:self -owner:self status:open':scope==='history'?
+      'owner:self status:closed -age:30d':'owner:self status:open'
     let start=0,user=''
     do{
       const {rows,more}=await query(filter,start)
@@ -191,7 +209,7 @@ export async function readReview(uri:string,baseline=false){
   const name=uri.includes('/-/merge_requests/')?'gitlab':'gerrit'
   const c=sources()[name]
   if(!c?.url)throw Error('请先在「我的变更」中设置对应平台')
-  if(name==='gerrit')return {...await gerrit(c).get(uri,baseline,true),discussions:undefined}
+  if(name==='gerrit')return {...await gerrit(c).get(uri,true,true),discussions:undefined}
   const provider=gitlab(c)
   return {...await provider.get(uri,baseline),discussions:()=>provider.discussions(uri)}
 }
@@ -219,18 +237,19 @@ export async function checkTargets(rows:Fact[],dir=dataDir) {
 
 export async function inventory(previous:Fact[],scope:Scope='open'){
   const at=Date.now(),coverage:Source[]=[]
-  const seen=new Map<string,Candidate>()
+  const seen=new Map<string,Fact>()
   const configured=sources()
   for(const name of platforms){
     const c=configured[name]
     if(!c?.url)continue
-    const info:Source={name:(name==='gitlab'?'GitLab':'Gerrit')+(scope==='merged'?' 已合入':''),
-      at,count:null,scope:scope==='merged'?'近 30 天更新的已合入项':scope==='review'?'指定我评审':'本人开放项 · 不限活动时间'}
+    const info:Source={name:(name==='gitlab'?'GitLab':'Gerrit')+(scope==='history'?' 近期完结':''),
+      at,count:null,scope:scope==='history'?'近 30 天更新的本人合入、关闭与撤回项':scope==='review'?'指定我评审':'本人开放项 · 不限活动时间'}
     coverage.push(info)
     try{
       const provider=name==='gitlab'?gitlab(c):gerrit(c)
       const ids=new Set<string>()
       const account=await provider.collect(scope,f=>{
+        if(scope==='history'&&!['merged','closed','abandoned'].includes(f.state))return
         const id=changeId(f.uri)
         if(ids.has(id))throw Error('分页出现重复')
         ids.add(id)
@@ -246,7 +265,8 @@ export async function inventory(previous:Fact[],scope:Scope='open'){
         if(ids.has(id)||!matches(c,old)||!['open','draft','unknown'].includes(old.state)||
           new URL(old.uri).origin!==new URL(c.url).origin||old.uri.includes('/-/merge_requests/')!==(name==='gitlab'))continue
         try{
-          const {row}=await provider.get(old.uri,true)
+          // 补入的配套项可能来自其他账号。仍按原链接核对，不计入本人的开放数。
+          const {row}=await provider.get(old.uri,!old.author||old.author===account)
           seen.set(id,row)
         }catch(e){info.warning=e instanceof SourceProblem?e.message:'部分旧项状态待核实'}
       }
@@ -262,4 +282,28 @@ export async function inventory(previous:Fact[],scope:Scope='open'){
     local.forEach((r,i)=>{if(r.tip!==refs[i].tip||r.warning!==refs[i].warning)rows.push(r)})
   }else if(scope!=='review')await checkTargets(rows)
   return {rows,coverage}
+}
+
+// 集中整理才补齐近期完结的变更。首页和已选评审不做这次查询。
+export async function collectChanges(previous:Fact[]){
+  const [open,history]=await Promise.all([inventory(previous),inventory([],'history')])
+  const all=new Map(open.rows.map(r=>[changeId(r.uri),r]))
+  for(const row of history.rows){
+    const key=changeId(row.uri),prior=all.get(key)
+    if(!prior||row.observed&&(!prior.observed||Date.parse(row.observed)>Date.parse(prior.observed)))all.set(key,row)
+  }
+  return {rows:[...all.values()],coverage:[...open.coverage,...history.coverage]}
+}
+
+export async function lookupChange(raw:string){
+  const url=new URL(raw.trim())
+  if(url.username||url.password)throw Error('请提供不含账号凭据的原链接。')
+  const uri=(url.origin+(url.hash.startsWith('#/c/')?url.hash.slice(1):url.pathname)).replace(/\/$/,'')
+  const config=sources()
+  const name=uri.includes('/-/merge_requests/')?'gitlab':'gerrit'
+  const source=config[name]
+  if(!source||url.origin!==new URL(source.url).origin)throw Error('请先设置原链接对应的平台。')
+  const {row}=await (name==='gitlab'?gitlab(source):gerrit(source)).get(uri,false)
+  await checkTargets([row])
+  return row
 }

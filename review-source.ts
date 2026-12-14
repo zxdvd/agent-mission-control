@@ -1,5 +1,6 @@
 import {hasSources,inventory,readReview} from './inventory.ts'
 import {changeId, type Fact} from './changes.ts'
+import {jobPrompt} from './followups.ts'
 
 export type Review={id:string;title:string;uri:string}
 export type Feedback={
@@ -87,6 +88,7 @@ export async function detail(uri:string,options:Subscription,baseline=false,obse
 
 export const reviewLookup='从评审原链接核对当前提交、基线或补丁集、完整讨论与本地改动。读取不完整和历史快照不能证明已解决。'
 export const reviewPrompt = `
+${jobPrompt}
 按委托的终点判断。只问当前评审意见就交出判断。已交代持续跟进，或受托做到合入后的验收，就从项目材料核实本项目负责的评审，主动安排接续，无需用户再列一遍步骤。
 已有意见现在核实。未来要跟进的评审，在最终回复中逐条写「【跟进评审】https://评审原链接」。按原委托范围追加「｜CI」跟进当前提交的 CI 失败，或「｜合入后 具体动作」接回合入，两项可并用。普通链接或等待不会登记。
 原先只跟评论，后来受托验收，也要用原链接写明合入后的动作。已合入就直接核实。先做独立工作。只剩外部回执就把原目标标记 blocked，说明条件和链接。PMC 读到最终回复后登记并展示结果，已有安排保留。无需另起一轮确认登记。`

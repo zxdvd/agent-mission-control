@@ -111,7 +111,7 @@ export function nativeGoal(id:string, emptyTurn?:string) {
 export function soleMarker(page: {data?:{input?:{type:string,text?:string}[]}[],nextCursor?:string|null}) {
   if (page.nextCursor!==null || page.data?.length!==1) return
   const input=page.data[0].input
-  if (input?.length===1 && input[0].type==='text') return input[0].text?.match(/^(\[PMC-(?:review|check)-[a-f0-9]+\]) /)?.[1]
+  if (input?.length===1 && input[0].type==='text') return input[0].text?.match(/^(\[PMC-(?:review|check|job)-[a-f0-9]+\]) /)?.[1]
 }
 
 export async function queuedMarker(id:string) {
@@ -182,7 +182,7 @@ export function nativeSession(id:string) {
 export function handoffKind(result:string):'action'|'waiting'|'done'|'unmarked' {
   result=result.trimStart()
   if (result.startsWith('【需要你】')) return 'action'
-  if (result.startsWith('【等待外部】')) return 'waiting'
+  if (/^【等待(?:外部|作业)】/.test(result)) return 'waiting'
   if (result.startsWith('【无需你】')) return 'done'
   return 'unmarked'
 }
@@ -192,9 +192,9 @@ const phases = { unknown:'', running:'未完成', aborted:'已中断', completed
 // 队列原消息留给核销。回看只展示当时送到负责人的材料，不用今天的评审详情覆盖旧版本。
 export function visibleInput(text: string) {
   if (text.startsWith('---\nname: pmc-review-changes\n')) return text.split('\n## 本次盘点\n').at(-1)?.split('\n')[0]||'只读核对变更'
-  const match = /^\[PMC-(review|check)-[a-f0-9]+\] ([^\n]*)/.exec(text)
+  const match = /^\[PMC-(review|check|job)-[a-f0-9]+\] ([^\n]*)/.exec(text)
   if (!match) return text
-  if (match[1] === 'check') return match[2]
+  if (match[1] !== 'review') return match[2]
   const fallback = match[2] + '（回执摘录不完整）'
   try {
     const changes = JSON.parse(text.slice(text.lastIndexOf('\n') + 1))
@@ -279,7 +279,7 @@ function sessionView() {
             (id != null && activeGoal.id != null && activeGoal.id !== id)
           // CLI 有时只落盘恢复时的 active 快照，没有之前的 blocked 快照。
           // 回执打断了原生续轮。它结束后重新激活相同目标，也要从一次启动算起。
-          const afterFeedback = current?.phase==='completed' && ['review','check','message','queue'].includes(current.trigger)
+          const afterFeedback = current?.phase==='completed' && ['review','check','job','message','queue'].includes(current.trigger)
           if (changed || afterFeedback) nextGoal = 'activation'
           activeGoal = changed ? {objective:raw, created, id}
             : {objective:raw, created:created ?? activeGoal?.created, id:id ?? activeGoal?.id}
@@ -357,6 +357,7 @@ function sessionView() {
           if (current.trigger === 'queue' && !request) {
             if (/^\[PMC-review-[a-f0-9]+\] /.test(raw)) current.trigger = 'review'
             if (/^\[PMC-check-[a-f0-9]+\] /.test(raw)) current.trigger = 'check'
+            if (/^\[PMC-job-[a-f0-9]+\] /.test(raw)) current.trigger = 'job'
           }
           // 多次补充时突出最后一条，完整输入仍在该轮原文中。
           current.input = excerpt(visibleInput(text))

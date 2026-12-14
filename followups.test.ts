@@ -4,7 +4,7 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readSession } from './pmc.ts'
-import { checkpoint, checks, remember } from './followups.ts'
+import { checks, remember } from './followups.ts'
 import { checkDue, reconcile, type Project } from './reviews.ts'
 
 test('独立事项按主题更新，普通进展不清除等待，同名解决不影响其他事项', () => {
@@ -19,7 +19,7 @@ test('独立事项按主题更新，普通进展不清除等待，同名解决�
   assert.equal(p.followups?.find((x) => x.topic === '报名')?.reason, '汇总人数')
   const example = '~~~\n【已结】场地\n【复查】2099-02-01T00:00:00Z 不采纳\n~~~'
   update('e', example)
-  assert.equal(checkpoint({ turn: 'e', result: example }), undefined)
+  assert.equal(checks(p).length,1)
   update('f', '【已结】报名')
   assert.deepEqual(
     p.followups?.map((x) => x.topic),
@@ -168,7 +168,7 @@ test('命令无法启动时明确记为未发送，不反复重试', async (t) =
   const p: Project = {
     id: 'local',
     name: '项目',
-    checkpoint: { at: 1, turn: 't', reason: '核实', status: '' }
+    followups: [{topic:'交付', at: 1, turn: 't', reason: '核实', status: '' }]
   }
   const check = () =>
     checkDue(
@@ -179,11 +179,11 @@ test('命令无法启动时明确记为未发送，不反复重试', async (t) =
       () => assert.fail('不应恢复')
     )
   await check()
-  assert.equal(p.checkpoint?.delivery, 'failed')
-  assert.match(p.checkpoint!.status, /未发送/)
+  assert.equal(p.followups?.[0].delivery, 'failed')
+  assert.match(p.followups![0].status, /未发送/)
   writeFileSync(join(dir, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
   await check()
-  assert.equal(p.checkpoint?.delivery, 'failed')
+  assert.equal(p.followups?.[0].delivery, 'failed')
 })
 
 test('直接回原会话作决定，离线回复按顺序结清旧事项，不会激活新复查或恢复目标', async (t) => {
@@ -320,4 +320,24 @@ test('复查前的同题进展保留原窗口和最新等待，已结或改期�
   assert.equal(restored.followups![0].at, undefined)
   remember(p, { turn: 'done', result: '【已结】导出' })
   assert.equal(p.followups!.length, 0)
+})
+
+test('原会话直接说在等作业，保留等待却不自动接管，也不覆盖已登记的复查',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pmc-manual-job-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const log=join(dir,'session')
+  const message='【等待作业】彩排｜https://git.example.org/hall/-/jobs/17 到时验证'
+  const rows=[{type:'task_started'},{type:'user_message',message:'核对展会信息'},{type:'task_complete',last_agent_message:message}]
+  writeFileSync(log,rows.map(payload=>JSON.stringify({type:'event_msg',payload:{turn_id:'one',...payload}})).join('\n')+'\n')
+  const s=await readSession(log)()
+  const p:Project={id:'one',name:'展会',observedReply:''}
+  reconcile(p,s)
+  assert.equal(s.handoff,'waiting')
+  assert.equal(p.followups?.[0].topic,'彩排')
+  assert.ok(p.followups?.[0].external)
+  assert.deepEqual(checks(p),[])
+  remember(p,{turn:'two',result:'【复查】2099-02-01T12:00:00+08:00 彩排｜核对环境'})
+  remember(p,{turn:'three',result:message},Date.now(),'observe')
+  assert.equal(checks(p)[0].turn,'two')
+  assert.ok(!checks(p)[0].job)
 })

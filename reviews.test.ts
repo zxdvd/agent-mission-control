@@ -4,7 +4,8 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, appendFileSync } from
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
-import { reconcile, checkpoint, checkDue, watch, checkReviews, type Project } from './reviews.ts'
+import { reconcile, checkDue, watch, checkReviews, type Project } from './reviews.ts'
+import { remember } from './followups.ts'
 import { readSession } from './pmc.ts'
 
 test('两份评审合并唤起，旧评、投票、未结束回合和重复采集不触发，重启后认同轮回复',async t=>{
@@ -84,28 +85,15 @@ test('两份评审合并唤起，旧评、投票、未结束回合和重复采�
   assert.doesNotMatch(calls().slice(initial.length),/旧反馈/)
 })
 
-test('只接受明确的未来时间和原因，有新回合时撤下旧复查',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'due-'))
-  t.after(()=>rmSync(dir,{recursive:true,force:true}))
-  const log=join(dir,'session')
-  writeFileSync(log,'')
-  const s=await readSession(log)()
-  s.turn='original'
-  s.phase='completed'
-  s.state='已完成（自定义显示名称）'
-  for(const text of ['过会再看','2099-01-01T10:00 没有时区','2099-01-01T12:00:00Z','2020-01-01T12:00:00Z 已过期']){
-    s.result='【复查】'+text
-    assert.equal(checkpoint(s),undefined)
+test('复查只接受有主题、未来时间和明确时区的约定，不能因为另一件事有进展就丢失',()=>{
+  const p:Project={name:'示例',id:'thread'}
+  for(const text of ['过会再看','2099-01-01T10:00 导出｜没有时区','2099-01-01T12:00:00Z 没有主题','2020-01-01T12:00:00Z 导出｜已过期']){
+    remember(p,{turn:'a',result:'【复查】'+text})
+    assert.equal(p.followups,undefined)
   }
-  s.result='【等待外部】已约好采样窗口。\n【复查】2099-01-01T12:00:00+08:00 核验报告'
-  const p:Project={name:'示例',id:'thread',checkpoint:checkpoint(s)}
-  assert.equal(p.checkpoint?.reason,'核验报告')
-  const check=()=>checkDue(p,async()=>s,()=>false,()=>assert.fail('不应发送'),()=>assert.fail('不应唤起'))
-  await check()
-  assert.equal(p.checkpoint?.sent,undefined)
-  s.turn='new'
-  await check()
-  assert.equal(p.checkpoint,undefined)
+  remember(p,{turn:'a',result:'【复查】2099-01-01T12:00:00+08:00 导出｜核验报告'})
+  remember(p,{turn:'b',result:'【交付】完成其他事项'})
+  assert.equal(p.followups?.[0].reason,'核验报告')
 })
 
 test('只跟进已选评审的当前提交失败，等候中恢复则跳过，同一提交不重复',async t=>{
@@ -400,4 +388,75 @@ test('只补回明确选定的 GitLab 自动评审账号在当前版本的新行
   const result=readFileSync(sent,'utf8')
   assert.match(result,/新核对请求/)
   assert.doesNotMatch(result,/旧意见|旧版意见|已解决行评|未知账号|没有版本/)
+})
+
+test('约定复查只看到旧版，重启后由指定作业终态接回一次，验收另行结案',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pmc-job-'))
+  const path=process.env.PATH
+  t.after(()=>{process.env.PATH=path;rmSync(dir,{recursive:true,force:true})})
+  process.env.PATH=dir+':'+path
+  configure(dir,t)
+  const url='https://git.example.org/events/site/-/jobs/725'
+  const state=join(dir,'state'),sent=join(dir,'sent'),log=join(dir,'history')
+  writeFileSync(join(dir,'glab'),'#!'+process.execPath+'\n'+`
+    if(process.argv.at(-1)!=='projects/events%2Fsite/jobs/725')process.exit(1)
+    const status=require('node:fs').readFileSync(process.env.PMC_DIR+'/state','utf8')
+    if(status==='outage'){console.error('HTTP 401 private-data');process.exit(1)}
+    if(status==='replaced'){console.log(JSON.stringify({id:726,web_url:'https://git.example.org/events/site/-/jobs/726',status:'success'}));process.exit(0)}
+    console.log(JSON.stringify({id:725,web_url:'https://git.example.org/events/site/-/jobs/725',status,commit:{id:'abc8123'}}))
+  `,{mode:0o700})
+  writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$5" >> "'+sent+'"\n',{mode:0o700})
+  const read=readSession(log)
+  const turn=(turn_id:string,message:string,result:string,trigger='queue')=>{
+    for(const payload of [{type:'task_started',turn_attribution:{turn_trigger:trigger}},{type:'user_message',message},
+      {type:'task_complete',last_agent_message:result}])
+      appendFileSync(log,JSON.stringify({type:'event_msg',payload:{turn_id,...payload}})+'\n')
+  }
+  turn('start','核实彩排站点','【交付】人员名单','exec')
+  let project:Project={id:'owner',name:'彩排',observedReply:'start',followups:[
+    {topic:'站点',at:1,turn:'start',reason:'确认上线后的导出行为',status:'已安排一次复查'},
+    {topic:'三折页',turn:'start',reason:'等印刷方回信',status:'等待外部',external:true}]}
+  let paused=false
+  const check=()=>checkDue(project,read,()=>paused?'原目标已暂停':false,()=>{},()=>{})
+  await check()
+  const first=readFileSync(sent,'utf8').trim()
+  turn('early',first,'【等待外部】站点｜仍是旧版\n【等待作业】站点｜'+url+' 实测样例\n【等待作业】其他｜'+url+' 未委托')
+  writeFileSync(state,'running')
+  await check()
+  const site=()=>project.followups?.find(x=>x.topic==='站点')
+  assert.equal(site()?.job?.url,url)
+  assert.equal(site()?.checked?.turn,'early')
+  assert.ok(!project.followups?.find(x=>x.topic==='其他')?.job)
+  project=JSON.parse(JSON.stringify(project))
+  writeFileSync(state,'outage')
+  await check()
+  assert.match(site()?.job?.warning||'',/401/)
+  assert.doesNotMatch(JSON.stringify(project),/private-data/)
+  writeFileSync(state,'replaced')
+  await check()
+  assert.match(site()?.job?.warning||'',/身份/)
+  assert.equal(readFileSync(sent,'utf8').trim(),first)
+  writeFileSync(state,'running')
+  await check()
+  assert.equal(site()?.job?.warning,undefined)
+  assert.equal(site()?.job?.state,'running')
+  writeFileSync(state,'success')
+  paused=true
+  await check()
+  assert.equal(readFileSync(sent,'utf8').trim(),first)
+  paused=false
+  await check()
+  const message=readFileSync(sent,'utf8').slice(first.length).trim()
+  assert.match(message,/^\[PMC-job-/)
+  assert.match(message,/725.*success.*abc8123/)
+  assert.match(message,/实测样例/)
+  assert.ok(site()?.marker)
+  project=JSON.parse(JSON.stringify(project))
+  await check()
+  turn('returned',message,'【交付】从实际站点导出 3 行，校验通过\n【已结】站点\n【等待作业】站点｜'+url+' 不循环')
+  await check()
+  await check()
+  assert.deepEqual(project.followups?.map(f=>f.topic),['三折页'])
+  assert.equal((await read()).recent[0].trigger,'job')
+  assert.equal(readFileSync(sent,'utf8').match(/^\[PMC-/gm)?.length,2)
 })

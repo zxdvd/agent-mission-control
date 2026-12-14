@@ -14,13 +14,13 @@ export type FollowUp = Delivery & {
   reason: string
   at?: number
   proposedAt?: number
+  job?: {url:string; state?:string; revision?:string; warning?:string; readAt?:number}
   sent?: boolean
   external?: boolean
   wait?: { turn: string; reason: string }
   checked?: { turn: string; reason: string }
 }
-export type Checkpoint = Omit<FollowUp, 'topic'> & { at: number }
-type Plan = { followups?: FollowUp[]; checkpoint?: Checkpoint }
+type Plan = { followups?: FollowUp[] }
 type Reply = { turn: string; result: string }
 
 const dated = /^【复查】[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d))[ \t]+(.+)$/
@@ -54,7 +54,7 @@ export const reportPrompt =
 
 export type Recovery = {
   turn: string
-  source: '评审动态' | '到期复查' | '用户反馈'
+  source: '评审动态' | '作业回执' | '到期复查' | '用户反馈'
   reason: string
   startedTurn?: string
   state: 'pending' | 'submitted' | 'started' | 'failed'
@@ -71,28 +71,19 @@ export function recoveryRequest(reply: Reply, source: Recovery['source']): Recov
   return { turn: reply.turn, source, reason: match[1].trim() + ' · ' + match[2].trim(), state: 'pending' }
 }
 
-// 旧式无主题复查仍然仅对最后一轮有效。
-export function checkpoint(s: Reply): Checkpoint | undefined {
-  for (const line of replyLines(s.result)) {
-    const m = dated.exec(line)
-    if (!m || /[｜|]/.test(m[2]) || !m[2].trim()) continue
-    const at = Date.parse(m[1])
-    if (at > Date.now()) return { turn: s.turn, at, reason: m[2].trim(), status: scheduled }
-  }
-}
-
 export function links(text: string): string[] {
   return text.match(/https?:\/\/[^\s<>"'）)\]，。；、]+/g) || []
 }
 
 // 合入回执只接受本批已约定的原链接。普通评论、复查和恢复回合都不能续约。
-export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule: boolean | 'observe' | readonly string[] = true) {
+export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule: boolean | 'observe' | readonly string[] = true, jobs:boolean|Set<string>=false) {
   const merges = typeof allowSchedule === 'object' ? new Set(allowSchedule) : undefined
   for (const line of replyLines(reply.result)) {
     const clear = /^【已结】([^｜|]+)/.exec(line)
     const due = allowSchedule ? dated.exec(line) : null
-    const action = /^【(需要你|等待外部)】(.+)$/.exec(line)
-    const external = action?.[1] === '等待外部'
+    const action = /^【(需要你|等待外部|等待作业)】(.+)$/.exec(line)
+    const task = action?.[1] === '等待作业'
+    const external = task || action?.[1] === '等待外部'
     const fields = /^([^｜|]+)[｜|](.+)$/.exec(due?.[2] || action?.[2] || '')
     const topic = (clear?.[1] || fields?.[1])?.trim()
     if (!topic) continue
@@ -105,6 +96,11 @@ export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule:
     const reason = fields?.[2].trim()
     const at = due ? Date.parse(due[1]) : undefined
     if (!reason || (at !== undefined && !(at > now))) continue
+    // 在原会话直接写的作业只保留为等待。自动回执不能扩大范围或自行续约。
+    const track = task && (jobs === true || jobs && jobs.has(topic))
+    if (task && !track && allowSchedule !== 'observe' && allowSchedule !== true) continue
+    const url = track ? links(reason)[0] : undefined
+    if (external && !url && old?.job && !old.sent) continue
     // 直接在原会话提到的时间只留作等待。没有 at 就永远不会进入 checks()。
     if (at && allowSchedule === 'observe') {
       if (old?.external) old.proposedAt = at
@@ -114,29 +110,31 @@ export function remember(p: Plan, reply: Reply, now = Date.now(), allowSchedule:
       continue
     }
     // 复查前收到新证据，更新等待原因，保留原先约定的核验动作和时间。
-    if (external && old?.at && !old.sent) {
+    if (external && !url && old?.at && !old.sent) {
       if (old.turn !== reply.turn) old.wait = { turn: reply.turn, reason }
       continue
     }
     if (due && merges && !links(reason).some(url => merges.delete(url))) continue
-    if (old?.at === at && old?.reason === reason && !!old.external === external) continue
+    if (old?.at === at && old?.job?.url===url && old?.reason === reason && !!old.external === external) continue
     const row: FollowUp = {
       topic,
       reason,
       turn: reply.turn,
       at,
       external: external || undefined,
+      job: url?{url}:undefined,
       checked: external ? old?.checked : undefined,
-      status: due ? scheduled : external ? '等待外部' : '需要你'
+      status: due ? scheduled : url ? '待核实作业' : external ? '等待外部' : '需要你'
     }
     p.followups = [...(p.followups || []).filter((x) => x !== old), row]
   }
 }
 
-export function checks(p: Plan): Checkpoint[] {
-  const named = (p.followups || []).filter((row): row is FollowUp & { at: number } => row.at !== undefined)
-  return p.checkpoint ? [p.checkpoint, ...named] : named
+export function checks(p: Plan) {
+  return (p.followups || []).filter(row => row.at !== undefined || row.job)
 }
+
+export const jobPrompt='若验收卡在一个确定的 GitLab 作业，且本轮未等到终态，可用「【等待作业】原短主题｜作业原链接 目标版本、环境和到时要验的行为」替代同名等待。只写仍在运行或排队的具体 /-/jobs/数字 地址。PMC 只读这项作业，终态时交回一次。不能将流水线、分支或合入当作就绪证据。'
 
 export const replyPrompt =
   '一项等待时继续其他工作。每个待决定或外部等待事项（含首行）在最终回复各写一行「【需要你】短主题｜用户动作和链接」或「【等待外部】短主题｜等谁、满足什么条件能继续、谁会通知原会话」。不同依赖分开写。等待行只附能推进该项的评审原链接。同名等待保留已有复查。完成、取消或明确交还他人时写「【已结】原短主题」。若还要等对方回信，再写一行同名等待。'

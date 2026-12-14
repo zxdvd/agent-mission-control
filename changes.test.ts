@@ -245,3 +245,56 @@ test('同一长回复里相隔很远的评审各自带回链接附近的依据',
   assert.doesNotMatch(hit.excerpt,/仅改入口/)
   assert.equal(matches.filter(m=>m.ids.includes(first.id)).length,1)
 })
+
+test('接力关系穿过中间项，仍独立有效的项留在原处，发布判断和旧回复同时失效',t=>{
+  const {store}=setup(t)
+  const rows=['web','service','data','unrelated'].map((r,i)=>sample(i+1,r))
+  store.ingest(rows,'导入')
+  const [a,b,c,d]=store.view().items
+  const answer=(id:string,peer:string,kind='依赖或配套')=>'【盘点】'+JSON.stringify({id,group:'名单',
+    question:'能否单独发版',answer:'依赖已核实',evidence:'核对响应',next:'按顺序更新',revisit:'接口变化',
+    links:[{id:peer,kind,why:'检查实际字段'}]})
+  store.expect(store.prepare([a.id,b.id,d.id]),'owner','one')
+  store.receive('owner','one',[answer(a.id,b.id),answer(b.id,c.id),answer(d.id,c.id,'仍独立有效')].join('\n'))
+  store.edit({action:'batch',id:a.id})
+  store.expect(store.prepare([],true),'owner','release')
+  store.receive('owner','release',answer(a.id,b.id)+'\n【发布复核】依赖已核对')
+  store.expect(store.prepare([a.id]),'owner','old')
+  store.ingest([{...rows[2],state:'merged'}],'读取')
+  assert.ok(a.stale && b.stale)
+  assert.ok(store.view().report?.stale)
+  assert.ok(!d.stale)
+  store.receive('owner','old',answer(a.id,b.id))
+  assert.ok(a.stale)
+  const follow=store.accompany('owner','[PMC-review-9]',[c.uri])
+  assert.ok(follow.includes(a.id)&&follow.includes(b.id)&&!follow.includes(d.id))
+})
+
+test('开发分支合入不能自动折叠正式分支，部分替代和未核实项要保留',t=>{
+  const {store}=setup(t)
+  store.ingest([sample(61,'hall','stable'),{...sample(62),state:'merged'}],'导入')
+  const [first,last]=store.view().items
+  store.expect(store.prepare([first.id]),'owner','wrong')
+  store.receive('owner','wrong','【盘点】'+JSON.stringify({id:first.id,group:'名单',question:'已解决？',answer:'解决',
+    evidence:'只在开发分支验过',targetRevision:'1234567',next:'跳过',revisit:'回退',links:[{id:last.id,kind:'已替代',why:'已合入'}]}))
+  assert.ok(!first.assessment)
+  assert.match(store.view().notice!,/目标|分支/)
+})
+
+test('单独复核末项发现新配套，跨仓首项和发布依据同步撤下，确认独立的一项不受影响',t=>{
+  const {store}=setup(t)
+  store.ingest(['ui','api','base','misc'].map((repo,i)=>sample(i+1,repo)),'导入')
+  const [a,b,c,d]=store.view().items
+  const line=(id:string,peer?:string,kind='依赖或配套')=>'【盘点】'+JSON.stringify({
+    id,group:'导出',question:'能否单独启用',answer:'按证据核实',evidence:'接口样本',next:'核对环境',revisit:'字段变化',
+    links:peer?[{id:peer,kind,why:'读取同一字段'}]:[]})
+  store.expect(store.prepare([a.id,b.id,c.id,d.id]),'owner','init')
+  store.receive('owner','init',[line(a.id,b.id),line(b.id),line(c.id),line(d.id,b.id,'仍独立有效')].join('\n'))
+  store.edit({action:'batch',id:a.id})
+  store.expect(store.prepare([],true),'owner','release')
+  store.receive('owner','release',line(a.id,b.id)+'\n【发布复核】已核对')
+  store.expect(store.prepare([c.id]),'owner','new')
+  store.receive('owner','new',line(c.id,b.id))
+  assert.ok(a.stale && b.stale && store.view().report?.stale)
+  assert.ok(!c.stale && !d.stale)
+})

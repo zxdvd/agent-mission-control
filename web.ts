@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import { nativeGoal, nativeSession, queuedMarker, queueEmpty, readSession, sessionFile, threadId, visibleInput } from './pmc.ts'
 import { runGoal } from './goal.ts'
 import { connectCodex, localSocket } from './native.ts'
-import { changeId, openChanges, reviewHistory } from './changes.ts'
-import { inventory, checkTargets, hasSources, saveSources, sourceSettings } from './inventory.ts'
+import { changeId, affectedBy, openChanges, reviewHistory } from './changes.ts'
+import { collectChanges, lookupChange, checkTargets, hasSources, saveSources, sourceSettings } from './inventory.ts'
 
 import { dataDir as dir } from './workspace.ts'
 mkdirSync(dir, { recursive: true })
@@ -109,16 +109,12 @@ async function list() {
       p.reviews?.some(w=>w.id===r.id))
     const changeIds=linked.map(r=>r.id)
     const stale=linked.filter(r=>r.stale||r.changed).length
-    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,bots,followCI,afterMerge,marker,delivery,receipt})=>({id,title,uri,status,checked,warning,bots,followCI,afterMerge,marker,delivery,receipt}))})
+    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,bots,followCI,afterMerge,marker,delivery,receipt})=>({id,title,uri,status,checked,warning,bots,followCI,afterMerge,marker,delivery,receipt}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
       const session = await snapshot(p.id,!state?.running)
       if (reconcile(p,session)) save()
-      if (p.checkpoint && !p.checkpoint.sent && p.checkpoint.turn!==session.turn) {
-        delete p.checkpoint
-        save()
-      }
       const {history, turns, goalRevision, ...last} = session
       const observed=state?.running ? undefined : await observedGoal(p.id,session)
       const goal=observed ?? undefined
@@ -364,9 +360,9 @@ async function checkProject(p:Project, startup:boolean, retry:boolean) {
     await recover(p)
   } catch (e) { console.error('评审跟进未完成', (e as Error).message) }
 }
-// 只检查已选评审和待复查时间。无事时不调用模型。
+// 只检查已选评审、到期事项和指明的作业。无事时不调用模型。
 function scan(startup=false){
-  for (const p of projects) if ((p.awaiting?.length && !runs.get(p.id)?.running) || p.recovery?.state==='pending' || p.reviewRequests?.some(row=>!row.error) || p.reviews?.some(w=>w.marker || !w.receipt?.merged) || checks(p).some(c=>c.marker || !c.sent && c.at <= Date.now())) void check(p,startup)
+  for (const p of projects) if ((p.awaiting?.length && !runs.get(p.id)?.running) || p.recovery?.state==='pending' || p.reviewRequests?.some(row=>!row.error) || p.reviews?.some(w=>w.marker || !w.receipt?.merged) || checks(p).some(c=>c.marker || !c.sent && (c.job || c.at! <= Date.now()))) void check(p,startup)
 }
 setInterval(scan,60000).unref()
 scan(true)
@@ -419,7 +415,6 @@ async function action(body: any) {
     save()
     return
   }
-  if(body.action==='cancelCheck'){if(project.checkpoint?.marker)throw Error('已在投递中。');delete project.checkpoint;save();return}
   if(body.action==='watch'){
     if(!Array.isArray(body.reviews)||!body.reviews.length)throw Error('请选择要跟进的评审。')
     // 清单、工作台和负责人用同一份变更身份。Gerrit 长短链接共享基线。
@@ -501,7 +496,6 @@ async function action(body: any) {
       project.past=[...project.past||[],id]
       project.id=next
       project.observedReply=''
-      delete project.checkpoint
       runs.delete(id)
       save()
     }
@@ -521,9 +515,10 @@ export type ProjectView = Awaited<ReturnType<typeof list>>[number]
 export type HistoryPage = Awaited<ReturnType<typeof search>>
 export type ReviewOption = Awaited<ReturnType<typeof choices>>['items'][number]
 
-async function priorReplies(ids:string[]){
+async function priorReplies(ids:string[],includeRelated=false){
   if(!Array.isArray(ids)||!ids.length||ids.some(id=>!changes.view().items.some(r=>r.id===id)))
     throw Error('请选择要核对的变更。')
+  if(includeRelated)ids=[...affectedBy(changes.view().items,ids)]
   return reviewHistory(ids,projects,id=>snapshot(id,true))
 }
 
@@ -534,16 +529,19 @@ async function changeAction(body:any){
     return
   }
   if(body.action==='refresh'){
-    const merged=body.merged===true
-    const {rows,coverage}=await inventory(changes.view().items,merged?'merged':'open')
+    const {rows,coverage}=await collectChanges(changes.view().items)
     if(!coverage.length)throw Error('请先设置 GitLab 或 Gerrit 来源，也可以直接导入清单。')
-    changes.ingest(rows,merged?'平台已合入':'平台开放项',coverage,version)
+    changes.ingest(rows,'本人变更',coverage,version)
+  }else if(body.action==='lookup'){
+    const row=await lookupChange(body.uri)
+    changes.ingest([row],'按原链接核对',[],version)
+    changes.edit({action:'position',id:changeId(row.uri)})
   }else if(body.action==='import'){
     if(!Array.isArray(body.rows)||!body.rows.length)throw Error('请选择包含评审记录的 JSON 数组。')
     await checkTargets(body.rows)
     changes.ingest(body.rows,'导入清单',undefined,version)
   }else if(body.action==='inspect'){
-    const archive=await priorReplies(body.release===true?changes.view().batch:body.ids)
+    const archive=await priorReplies(body.release===true?changes.view().batch:body.ids,true)
     const review=changes.prepare(body.ids,body.release===true,archive)
     await action({action:'message',id:body.owner,turn:body.turn,[inspectionKey]:review,
       task:review.batch?'只读核对发布依据':'只读整理 '+review.ids.length+' 条变更'})

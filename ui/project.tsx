@@ -98,7 +98,7 @@ function QueueCheck({ id }: { id: string }) {
 }
 
 export function Project({ project: p, offline, projects, run, draft, change }: Props) {
-  const { state, last, id, checkpoint } = p
+  const { state, last, id } = p
   const input = useRef<HTMLTextAreaElement>(null)
   function respond(topic: string) {
     if (!draft.text) change({ ...draft, mode: 'message', text: topic + '，', target: '' })
@@ -196,8 +196,8 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
               <div class="row">
                 <strong>{w.topic}</strong>
                 <div hidden={offline}>
-                  <button onClick={() => run({ id, action: 'dismiss', turn: w.turn, topic: w.topic })}>
-                    {w.sent ? '收起记录' : '收起等待'}
+                  <button disabled={!!w.marker} onClick={() => run({ id, action: 'dismiss', turn: w.turn, topic: w.topic })}>
+                    {w.job && !w.sent ? '停止跟进作业' : w.sent ? '收起记录' : '收起等待'}
                   </button>
                   {canRespond && w.untracked && (
                     <button onClick={() => respond(w.topic)}>{draft.text ? '继续编辑' : '补充进展'}</button>
@@ -205,7 +205,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
                 </div>
               </div>
               <Copy value={w.reason} reviews={p.reviews} origin={{source:id,turn:w.turn}} />
-              <small>{w.sent && when(w.at) + ' · '}{w.source}</small>
+              <small>{w.sent && w.at && when(w.at) + ' · '}{w.source}</small>
               {w.checkTurn && (
                 <div class="meta">
                   {!w.sent && w.checked && <Copy value={'原复查 · ' + w.checked.reason} reviews={p.reviews} />}
@@ -302,25 +302,9 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
           ))}
         </article>
       )}
-      {checkpoint && (
-        <article id="scheduled">
-          <div class="row">
-            <h2>到期复查</h2>
-            {!offline && !checkpoint.sent && (
-              <button id="cancelCheck" onClick={() => run({ id, action: 'cancelCheck' })}>
-                取消复查
-              </button>
-            )}
-          </div>
-          <Copy id="reason" value={checkpoint.reason} />
-          <small id="due">
-            {when(checkpoint.at)} · {checkpoint.status}
-          </small>
-        </article>
-      )}
       {(p.reviewAvailable || !!p.reviews?.length || !!p.reviewRequests?.length) && <Reviews project={p} projects={projects} run={run} />}
       <footer>
-        <small>评审跟进和到期复查需要本地服务运行</small>
+        <small>评审、作业和到期复查需要本地服务运行</small>
         <button id="remove" disabled={offline || state?.running} onClick={remove}>
           移除连接
         </button>

@@ -209,7 +209,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   fs.appendFileSync(root+'/sent','1')
   reply({})
   for(const type of ['task_started','task_complete']){
-    const last_agent_message='【等待外部】已确认复核窗口。\\n【复查】2099-01-01T12:00:00+08:00 核对最终结果'
+    const last_agent_message='【等待外部】已确认复核窗口。\\n【复查】2099-01-01T12:00:00+08:00 验收｜核对最终结果'
     fs.appendFileSync('${log}',JSON.stringify({type:'event_msg',payload:{turn_id:'new',type,last_agent_message}})+'\\n')
     const method=type==='task_started'?'turn/started':'turn/completed'
     console.log(JSON.stringify({method,params:{threadId,turn:{id:'new',status:'completed'}}}))
@@ -227,13 +227,13 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.equal((await send('first')).status,200)
   const read=async()=>((await (await fetch(url)).json()) as Projects)[0]
   let p=await read()
-  for(let retry=0;!p.checkpoint && retry<30;retry++){
+  for(let retry=0;!p.followups?.length && retry<30;retry++){
     await new Promise(resolve=>setTimeout(resolve,30))
     p=await read()
   }
   assert.equal(p.id,id)
-  assert.equal(p.checkpoint?.turn,'new')
-  assert.equal(p.checkpoint?.reason,'核对最终结果')
+  assert.equal(p.followups?.[0].turn,'new')
+  assert.equal(p.followups?.[0].reason,'核对最终结果')
   assert.equal(p.state?.rounds,1)
   assert.equal((await send('first')).status,400)
   const {readFileSync}=await import('node:fs')
@@ -538,4 +538,24 @@ test('独立交付不掩盖阻塞，未核实接续不算用户决定，也不�
   p.followups=[]
   p.goal!.status='complete'
   assert.equal(describe(p).needsReview,false)
+})
+
+test('作业读不到或回执后仍未结案时显示接续缺口，与独立用户决定分开',()=>{
+  const p={id:'room',name:'放映',reviewAvailable:true,goal:{status:'blocked'},
+    last:{turn:'early',handoff:'waiting',result:'等待',recent:[{turn:'early',phase:'completed'}]}} as ProjectView
+  p.followups=[
+    {topic:'放映',turn:'early',external:true,status:'PMC 正在跟进',reason:'到时核实版本',checked:{turn:'early',reason:'核对场地'},
+      job:{url:'https://git.example.org/site/-/jobs/12',state:'running',revision:'abc8123'}},
+    {topic:'海报',turn:'first',status:'需要你',reason:'确认标题'}]
+  const row=p.followups[0]
+  assert.match(describe(p).waiting[0].source,/已复查.*正在跟进.*running.*abc8123/)
+  assert.equal(describe(p).needsReview,false)
+  row.job!.warning='HTTP 401'
+  assert.equal(describe(p).needsReview,true)
+  assert.match(describe(p).waiting[0].source,/读取失败.*401/)
+  delete row.job!.warning
+  Object.assign(row,{sent:true,delivery:'replied',status:'原会话已回复'})
+  assert.match(describe(p).waiting[0].source,/未确认结案/)
+  assert.equal(describe(p).needsReview,true)
+  assert.deepEqual(describe(p).decisions.map(d=>d.topic),['海报'])
 })

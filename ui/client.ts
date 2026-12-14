@@ -6,7 +6,7 @@ type Action =
   | { action: 'dismiss'; topic: string; turn: string }
   | { action: 'bind'; name: string }
   | { action: 'resume'; status: 'active' | 'paused'; turn: string }
-  | { action: 'remove' | 'pause' | 'check' | 'cancelCheck' }
+  | { action: 'remove' | 'pause' | 'check' }
   | { action: 'message' | 'start'; task: string; turn: string }
   | { action: 'steer'; task: string; turnId: string }
   | { action: 'handoff'; task: string; turn: string }

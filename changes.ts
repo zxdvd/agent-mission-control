@@ -6,7 +6,7 @@ import {links} from './followups.ts'
 
 export type Fact = {
   uri:string; title:string; repo:string; branch?:string; revision?:string; base?:string; tip?:string
-  state:string; patchset?:number; ci?:string; observed?:string; warning?:string
+  state:string; author?:string; ready?:boolean; conflict?:boolean; patchset?:number; ci?:string; observed?:string; warning?:string
 }
 export type Source = {name:string; at:number; count:number|null; scope:string; warning?:string}
 type Link = {id:string; kind:string; why:string; uri?:string}
@@ -109,8 +109,10 @@ function required(v:unknown) {
 function normalize(row:Fact):Fact {
   const fact:Fact={uri:link(row.uri),repo:required(row.repo),title:required(row.title),state:required(row.state)}
   if(!['open','draft','closed','merged','abandoned','unknown'].includes(fact.state)) throw Error('未知评审状态')
-  for(const field of ['branch','revision','base','tip','ci','observed','warning'] as const)
+  for(const field of ['author','branch','revision','base','tip','ci','observed','warning'] as const)
     if(row[field]!=null && row[field]!=='') fact[field]=required(row[field])
+  if(typeof row.conflict==='boolean')fact.conflict=row.conflict
+  if(typeof row.ready==='boolean')fact.ready=row.ready
   if (row.patchset!=null) {
     if (!Number.isSafeInteger(row.patchset) || row.patchset<1) throw Error('无效补丁集')
     fact.patchset=row.patchset
@@ -129,8 +131,13 @@ function parse(row:any,byId:Map<string,Change>,owner:string,turn:string):Assessm
   if(links.some(l=>l.kind==='已替代')) {
     if(!self.branch || self.warning || !targetRevision || !/^[0-9a-f]{7,64}$/i.test(targetRevision) ||
       self.tip && !self.tip.startsWith(targetRevision) ||
-      links.some(l=>l.kind==='已替代' && byId.has(l.id) && byId.get(l.id)?.state!=='merged'))
-      throw Error('已替代缺少已核实的目标版本或合入证据')
+      links.some(l=>{
+        if(l.kind!=='已替代')return false
+        const other=byId.get(l.id)
+        if(!other)return !self.tip
+        return other.state!=='merged'||!other.branch||other.branch!==self.branch
+      }))
+      throw Error('已替代缺少对应目标分支、验证版本或合入证据')
   }
   return {owner,turn,at:Date.now(),links,targetRevision,pending:row.pending===true,group:required(row.group),question:required(row.question),
     answer:required(row.answer),next:required(row.next),revisit:required(row.revisit),evidence:required(row.evidence)}
@@ -140,18 +147,30 @@ function verdict(ci?:string){
   if(['failed','failure','error'].includes(ci||''))return 'failed'
 }
 function signature(r:Fact & {verdict?:string}) {
-  return JSON.stringify([r.repo,r.branch,r.revision,r.base,r.tip,r.patchset,r.state,verdict(r.ci)||r.verdict,r.warning])
+  return JSON.stringify([r.repo,r.branch,r.revision,r.base,r.tip,r.patchset,r.state,!!r.conflict,verdict(r.ci)||r.verdict,r.warning])
 }
 function packed(r:Change) {
   const {id,uri,repo,branch,revision,base,tip,patchset,state,ci,title,warning,mark,assessment:a,stale}=r
-  return {id,uri,repo,branch,revision,base,tip,patchset,state,ci,title,warning,mark,stale,source:r.source,checked:r.checked,
+  return {id,uri,repo,branch,revision,base,tip,patchset,state,ci,title,author:r.author,conflict:r.conflict,ready:r.ready,warning,mark,stale,source:r.source,checked:r.checked,
     prior:a && {group:a.group,answer:a.answer,links:a.links,revisit:a.revisit,evidence:a.evidence,
       targetRevision:a.targetRevision,at:a.at,next:a.next}}
 }
 
-function relatedTo(r:Change,changed:Change){
-  return r.id===changed.id || r.assessment?.links.some(l=>l.id===changed.id) ||
-    changed.assessment?.links.some(l=>l.id===r.id)
+// 只沿原负责人已经核实的影响关系找回依据。明确独立的同组变更无需跟着重看。
+export function affectedBy(items:Change[],ids:string[]){
+  const adjacent=new Map<string,Set<string>>()
+  const connect=(a:string,b:string)=>{
+    if(!adjacent.has(a))adjacent.set(a,new Set())
+    adjacent.get(a)!.add(b)
+  }
+  for(const r of items)for(const l of r.assessment?.links||[]){
+    if(l.kind==='仍独立有效')continue
+    connect(r.id,l.id)
+    connect(l.id,r.id)
+  }
+  const set=new Set(ids)
+  for(const id of set)for(const peer of adjacent.get(id)||[])set.add(peer)
+  return set
 }
 
 export function openChanges(dir:string) {
@@ -169,9 +188,11 @@ export function openChanges(dir:string) {
     return item
   }
   function batchKey(){return digest(JSON.stringify([db.scope,db.batch.map(id=>[id,get(id).mark])]))}
-  function invalidate(changed:Change,reason:string,added=false) {
+  function invalidate(changed:Change,reason:string,added=false,examined?:Map<string,Assessment|undefined>) {
+    const impacted=affectedBy(db.items,[changed.id])
     for(const r of db.items){
-      const direct=relatedTo(r,changed)
+      if(examined?.has(r.id))continue
+      const direct=impacted.has(r.id)
       // 新增候选尚无反向引用。只提示补查可能有关的同仓目标，不由路径或标题推断替代。
       const gap=added && r.repo===changed.repo && (!r.branch||!changed.branch||r.branch===changed.branch)
       if(!direct&&!gap) continue
@@ -206,7 +227,7 @@ export function openChanges(dir:string) {
       const before=signature(old)
       const targetChanged=!!(f.branch&&old.branch!==f.branch)
       if (targetChanged) {delete old.tip;delete old.base}
-      if (f.revision&&old.revision!==f.revision) {delete old.ci;delete old.verdict;delete old.base;delete old.patchset}
+      if (f.revision&&old.revision!==f.revision) {delete old.ci;delete old.verdict;delete old.ready;delete old.conflict;delete old.base;delete old.patchset}
       delete old.warning
       Object.assign(old,f,{source,checked:now})
       old.verdict=verdict(old.ci)||old.verdict
@@ -219,7 +240,7 @@ export function openChanges(dir:string) {
       db.sources=[c,...db.sources.filter(o=>o.name!==c.name)]
     save()
   }
-  function edit(body:{action:string;id?:string;choice?:string;note?:string}){
+  function edit(body:{action:string;id?:string;ids?:string[];choice?:string;note?:string}){
     if(body.action==='dismiss'){
       db.jobs=db.jobs.filter(j=>j.turn!==body.id)
       db.notice='已停止等待这次整理，原会话和评审跟进保持不变。'
@@ -231,6 +252,15 @@ export function openChanges(dir:string) {
     } else {
       const item=get(body.id||'')
       if(body.action==='position') db.position=item.id
+      else if(body.action==='defer'){
+        const items=body.ids?.map(get)
+        if(!items?.length||!item.assessment||items.some(r=>r.assessment?.group!==item.assessment?.group||r.mark))
+          throw Error('同组条目或已有取舍发生变化，请刷新。')
+        const at=Date.now()
+        for(const r of items)r.mark={choice:'暂放',note:String(body.note||'').trim(),at,branch:r.branch}
+        db.position=item.id
+        if(db.report&&items.some(r=>db.batch.includes(r.id))) db.report.stale='本批取舍已更新'
+      }
       else if (body.action==='ack') delete item.changed
       else if (body.action==='batch'){
         db.batch=db.batch.includes(item.id)?db.batch.filter(id=>id!==item.id):[...db.batch,item.id]
@@ -249,7 +279,7 @@ export function openChanges(dir:string) {
     if(release) ids=[...db.batch]
     if(!Array.isArray(ids)||!ids.length) throw Error('没有可核实的变更。')
     ids.forEach(get)
-    if(db.jobs.some(j=>!j.turn.startsWith('[PMC-')&&j.ids.some(id=>ids.includes(id)))) throw Error('其中的变更已交给原会话核实，请先查看原回复。')
+    if(db.jobs.some(j=>j.ids.some(id=>ids.includes(id)))) throw Error('其中的变更已交给原会话核实，请先查看原回复。')
     const text=[instructions,workspaceInstructions,'## 本次盘点',release?'核对本批发布。范围与基线 '+(db.scope||'未指定，请明确列为缺口'):'只读盘点 '+ids.length+' 条变更，不执行合入、关闭或发布。',
       '逐条核实这些 id '+JSON.stringify(ids),
       '本机最近读取范围（时间为毫秒时间戳）。失败和缺项不能证明变更不存在，留存记录可能过期。'+JSON.stringify(db.sources),
@@ -269,7 +299,7 @@ export function openChanges(dir:string) {
     const job=db.jobs.find(j=>j.turn===key&&j.owner===owner)
     if(!job) return
     const remaining=new Set(job.ids)
-    const examined=new Set<string>()
+    const examined=new Map<string,Assessment|undefined>()
     let summary='',error=''
     for (const line of text.split(/\r?\n/).map(l=>l.trim())){
       if(line.startsWith('【发布复核】')) summary=line.slice(6).trim()
@@ -278,7 +308,8 @@ export function openChanges(dir:string) {
         const row=JSON.parse(line.slice(4))
         if(!remaining.has(row.id))continue
         const item=get(row.id), result=parse(row,byId,owner,turn)
-        const newer=db.items.some(r=>r.version>job.version && (relatedTo(item,r)||result.links.some(l=>l.id===r.id)||
+        const relevant=affectedBy(db.items,[item.id,...result.links.filter(l=>l.kind!=='仍独立有效').map(l=>l.id)])
+        const newer=db.items.some(r=>r.version>job.version && (relevant.has(r.id)||
           (r.repo===item.repo&&(!item.branch||!r.branch||r.branch===item.branch))))
         if(newer){error='盘点期间依据已变化，旧回复没有覆盖现状。';continue}
         const prior=item.assessment
@@ -289,21 +320,26 @@ export function openChanges(dir:string) {
         item.owners=[...new Set([...(item.owners||[]),owner])]
         item.assessment=result
         delete item.stale
-        examined.add(item.id)
+        examined.set(item.id,prior)
         if(db.report && db.batch.includes(item.id)) db.report.stale='批内判断已更新，需复核整批结论'
         remaining.delete(row.id)
       }catch(e){error=e instanceof SyntaxError?'盘点格式不完整。':(e as Error).message}
     }
-    // 分两次核对时，新发现的反向关联也会改变先前结论。相同关系不反复提醒。
-    for(const id of examined){
+    // 从任一端补查或撤销配套关系，沿同一条影响路径撤下旧结论，保留本批刚核对过的项。
+    for(const [id,prior] of examined){
       const current=get(id)
-      for(const link of current.assessment!.links){
+      const links=current.assessment!.links
+      for(const link of links){
         const peer=byId.get(link.id)
-        if(!peer?.assessment||examined.has(peer.id)||link.kind==='仍独立有效')continue
-        if(peer.assessment.links.some(l=>l.id===id) ||
-          current.previous?.links.some(l=>l.id===peer.id&&l.kind===link.kind&&l.why===link.why))continue
-        peer.stale='新发现关联 · '+current.title+' · '+link.why
-        if(db.report&&db.batch.includes(peer.id))db.report.stale=peer.stale
+        if(!peer||link.kind==='仍独立有效')continue
+        if(peer.assessment?.links.some(l=>l.id===id&&l.kind===link.kind) ||
+          prior?.links.some(l=>l.id===peer.id&&l.kind===link.kind&&l.why===link.why))continue
+        invalidate(peer,'新发现关联 · '+current.title+' · '+link.why,false,examined)
+      }
+      for(const link of prior?.links||[]){
+        if(link.kind==='仍独立有效'||links.some(l=>l.id===link.id&&l.kind!=='仍独立有效'))continue
+        const peer=byId.get(link.id)
+        if(peer)invalidate(peer,'原关联已变化 · '+current.title,false,examined)
       }
     }
     const published=job.batch && job.batch===batchKey() && summary && !remaining.size
@@ -330,7 +366,8 @@ export function openChanges(dir:string) {
       item.version=++db.version
       invalidate(item,'收到新评审动态 · '+item.title)
     }
-    const related=db.items.filter(r=>r.owners?.includes(owner)&&changes.some(c=>relatedTo(r,c)))
+    const impacted=affectedBy(db.items,changes.map(c=>c.id))
+    const related=db.items.filter(r=>r.owners?.includes(owner)&&impacted.has(r.id))
     if(!related.length){save();return ''}
     const ids=related.map(r=>r.id)
     expect({ids,text:'',version:db.version,batch:undefined},owner,marker)

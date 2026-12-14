@@ -29,7 +29,7 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
     .filter((line) => {
       if (/^【交付】/.test(line) && last.delivery?.turn === last.turn) return false
       if (/^【下一步】/.test(line) && last.next) return false
-      if (/^【等待外部】[^｜|]+[｜|]/.test(line) && p.followups) return false
+      if (/^【等待(?:外部|作业)】[^｜|]+[｜|]/.test(line) && p.followups) return false
       if (/^【跟进评审】|^【已结】[^｜|]+$/.test(line)) return false
       if (/^【复查】/.test(line) && p.followups) return false
       return !(
@@ -38,7 +38,7 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
       )
     })
     .join('\n')
-    .replace(/^\s*【(?:需要你|等待外部|无需你)】\s*/, '')
+    .replace(/^\s*【(?:需要你|等待外部|等待作业|无需你)】\s*/, '')
     .trim()
   const content =
     state?.approvals[0]?.text ||
@@ -77,7 +77,7 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
       {recoveryIssue && <p class="decision">{recoveryNote}</p>}
       {content && <Copy value={content.replace(/^【盘点】.*$/gm,'').trim()} origin={last && content === result ? { source: p.id, turn: last.turn } : undefined} />}
       {!!p.changeIds?.length&&<a class="change-link" href={'#changes/'+p.id}>本项目变更 {p.changeIds.length}{p.stale?' · '+p.stale+' 条变化':''} ›</a>}
-      {blockNotice ? <p class="waiting">{blockNotice}</p> : kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
+      {blockNotice ? <p class="waiting">{blockNotice}</p> : kind === 'waiting' && !waiting.length && !scheduled.length && (
         <small>未记录这项等待的唤醒条件</small>
       )}
       {currentDelivery && <RecentDeliveries project={p} />}
@@ -88,7 +88,7 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
       )}
       {waiting.toSorted((a,b) => Number(b.turn === last?.turn) - Number(a.turn === last?.turn)).map((w) => (
         <div key={w.topic} class="waiting" id={waitId(p.id, w.topic)} tabIndex={-1}>
-          <Copy value={(w.sent ? '复查 · ' : '等待外部 · ') + w.topic + ' · ' + w.reason}
+          <Copy value={(w.job ? '作业 · ' : w.sent ? '复查 · ' : '等待外部 · ') + w.topic + ' · ' + w.reason}
             reviews={p.reviews} origin={{source:p.id,turn:w.turn}} />
           <small>{w.source}</small>
           {w.checkTurn && <Original key={w.checkTurn} id={p.id} turn={w.checkTurn} label="查看复查原文" />}
@@ -102,11 +102,6 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
             {d.wait && <Copy value={d.wait.reason} reviews={p.reviews} />}
           </div>
         ))}
-      {p.checkpoint && (
-        <p class="meta">
-          {p.checkpoint.status} · {when(p.checkpoint.at)}
-        </p>
-      )}
       {p.reviewRequests?.filter(r => r.error).map(r => (
         <div key={r.uri} class="waiting">
           <Copy value={'评审尚未登记 · ' + r.error + ' ' + r.uri} />
