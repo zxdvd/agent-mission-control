@@ -1,14 +1,42 @@
 import {useEffect, useRef, useState} from 'preact/hooks'
 import type {ProjectView} from '../web.ts'
-import type {Change, ChangeView} from '../changes.ts'
+import type {Change, ChangeView, ReviewHistory} from '../changes.ts'
 import {Copy, Original, when} from './shared'
-import {api} from './client'
+import {api, type Sources} from './client'
 
 type Write = (body:{action:string;[key:string]:unknown})=>Promise<boolean>
 const states:Record<string,string>={open:'开放',draft:'草稿',merged:'已合入',closed:'已关闭',abandoned:'已撤回',unknown:'状态待核'}
 const short=(r:Change)=>(r.uri.includes('/-/merge_requests/')?'!':'CR ')+r.uri.split('/').at(-1)
 const group=(r:Change)=>r.assessment?.group||r.repo
 const target=(r:Change)=>r.branch||'目标待核'
+
+function SourceSettings({write,busy,close}:{write:Write;busy:boolean;close:()=>void}){
+  const [config,setConfig]=useState<Sources>()
+  const [error,setError]=useState('')
+  useEffect(()=>{api.sources().then(setConfig).catch(()=>setError('来源设置未能读取。'))},[])
+  if(!config)return <small>{error||'读取本机设置…'}</small>
+  async function submit(form:FormData){
+    const settings:Sources['saved']={}
+    for(const name of ['gitlab','gerrit'] as const){
+      const value=(key:string)=>String(form.get(name+key)||'').trim()
+      if(value('url'))settings[name]={url:value('url'),user:value('user'),alias:value('alias'),projects:value('projects')}
+    }
+    if(await write({action:'sources',settings}))close()
+  }
+  return <form id="source-settings" onSubmit={e=>{e.preventDefault();void submit(new FormData(e.currentTarget))}}>
+    <h2>本机评审来源</h2>
+    <p class="meta">使用 glab 已登录的账号和 SSH 别名。只需设置使用的平台，留空网址即可停用该来源。</p>
+    {Object.entries(config.overrides).map(([name,c])=>
+      <p class="caution" key={name}>{name==='gitlab'?'GitLab':'Gerrit'} 当前由环境变量指定为 {c.url}。移除变量后才使用下方设置。</p>)}
+    {(['gitlab','gerrit'] as const).map(name=><div key={name} class="line">
+      <label>{name==='gitlab'?'GitLab':'Gerrit'} 网址<input type="url" name={name+'url'} defaultValue={config.saved[name]?.url} placeholder="https://…"/></label>
+      {name==='gerrit'&&<label>SSH 别名<input name="gerritalias" defaultValue={config.saved[name]?.alias}/></label>}
+      <label>核对账号（可选）<input name={name+'user'} defaultValue={config.saved[name]?.user}/></label>
+      <label>限定仓库（可选）<input name={name+'projects'} defaultValue={config.saved[name]?.projects} placeholder="用逗号分隔"/></label>
+    </div>)}
+    <div class="line"><button class="primary" disabled={busy}>保存来源</button><button type="button" onClick={close}>取消</button></div>
+  </form>
+}
 
 function Decision({item,write,busy}:{item:Change;write:Write;busy:boolean}){
   const [note,setNote]=useState(item.mark?.note||'')
@@ -25,6 +53,28 @@ function Decision({item,write,busy}:{item:Change;write:Write;busy:boolean}){
       {mark&&<button disabled={busy} onClick={()=>save('')}>撤销取舍</button>}
     </div>
   </div>
+}
+
+function PriorReplies({id}:{id:string}){
+  const [archive,setArchive]=useState<ReviewHistory>()
+  const [error,setError]=useState('')
+  async function read(){
+    setError('')
+    try{setArchive(await api.priorReplies(id))}
+    catch{setError('暂时无法读取，重新展开可重试。')}
+  }
+  return <details class="prior-replies" onToggle={e=>{if(e.currentTarget.open)void read()}}>
+    <summary>按原链接查找跨会话依据</summary>
+    {error?<small>{error}</small>:!archive?<small>正在查找…</small>:<>
+      <p class="meta">{archive.matches.length?'按此链接找到的近期回复，仅作历史依据。':'可读的记录中没有找到这条原链接。'}</p>
+      {!!archive.missing.length&&<p class="caution">未能读取 · {archive.missing.join('、')}</p>}
+      {archive.matches.map(hit=><div key={hit.source+hit.turn} class="relation">
+        <small>{hit.name} · {when(hit.time)} · {hit.inRequest?'提问包含原链接':'回复引用原链接'}</small>
+        <Copy value={hit.excerpt} origin={{source:hit.source,turn:hit.turn}}/>
+        <Original id={hit.project} turn={hit.turn} label="打开当时的完整回复"/>
+      </div>)}
+    </>}
+  </details>
 }
 
 function Finding({item,db,jump,projects}:{item:Change;db:ChangeView;jump:(r:Change)=>void;projects:ProjectView[]}){
@@ -75,7 +125,7 @@ function Release({db,write,busy}:{db:ChangeView;write:Write;busy:boolean}){
   return <div class="release">
     <div class="line"><h2>发布准备 · {db.batch.length} 项</h2>
       <small>复用同一批变更，只核实依据，不执行发布。</small>
-      <button disabled={busy} onClick={()=>write({action:'refresh',merged:true})}>补读台账已合入项</button>
+      <button disabled={busy} onClick={()=>write({action:'refresh',merged:true})}>读取近 30 天已合入项</button>
       {!!db.batch.length&&<button disabled={busy} onClick={()=>write({action:'clearBatch'})}>清空批次</button>}
     </div>
     <div class="line">
@@ -100,6 +150,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
   const [tab,setTab]=useState(projectId?'本项目':'全部')
   const [q,setQ]=useState('')
   const [owner,setOwner]=useState(projectId||'')
+  const [settings,setSettings]=useState(false)
   const list=useRef<HTMLDivElement>(null)
   const file=useRef<HTMLInputElement>(null)
   const reading=useRef(0)
@@ -139,8 +190,8 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
   const header=<div class="line inventory-head">
     <h1>我的变更</h1>
     <div class="line">
-      <button disabled={disabled} onClick={()=>write({action:'refresh'})}>读活动窗口</button>
-      <button class="primary" disabled={disabled} onClick={()=>write({action:'refresh',full:true})}>补查全部开放项</button>
+      <button disabled={disabled} onClick={()=>setSettings(!settings)}>设置来源</button>
+      <button class="primary" disabled={disabled} onClick={()=>write({action:'refresh'})}>读取全部开放项</button>
       <button disabled={disabled} onClick={()=>file.current?.click()}>导入清单</button>
       <input hidden ref={file} type="file" accept=".json,application/json" aria-label="导入 JSON" onChange={e=>{
         void loadFile(e.currentTarget.files?.[0]);e.currentTarget.value=''
@@ -158,7 +209,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
   const topics=Map.groupBy(filtered,group)
   const rows=[...topics.values()].flat()
   const item=rows.find(r=>r.id===db.position)||rows[0]
-  const watches=projects.flatMap(p=>p.reviews?.filter(w=>item&&(w.uri===item.uri||w.id===item.ledgerId)).map(w=>({p,w}))||[])
+  const watches=projects.flatMap(p=>p.reviews?.filter(w=>item&&w.id===item.id).map(w=>({p,w}))||[])
   const index=rows.indexOf(item)
   const inProgress=!!selected?.state?.running||!!selected?.last?.busy||!selected?.last
   const inspect=(rows:Change[],release=false)=>write({action:'inspect',owner,turn:selected?.last?.turn,ids:rows.map(r=>r.id),release})
@@ -167,22 +218,26 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
     void write({action:'position',id:r.id})
   }
   const missing=db.sources.filter(s=>s.warning)
+  const countLabel=(s:ChangeView['sources'][number])=>s.count==null||s.count===0&&s.warning?'数量未知':'读回 '+s.count+' 条'
   const open=items.filter(r=>['open','draft'].includes(r.state)).length
   const fresh=rows.filter(r=>pending(r)||r.stale)
   return <div class="inventory">
     {header}
-    <details class="coverage" open={!items.length&&!!db.sources.length}>
-      <summary>{items.length?'已记 '+items.length+' 条 · 开放或草稿 '+open+' 条 · '+new Set(items.map(r=>r.repo)).size+' 个仓库':'还没有本地记录'}
-        {missing.length>0?<span class="caution"> · 来源待核 {missing.map(s=>s.name).join('、')}</span>:null}
+    {settings&&<SourceSettings write={write} busy={disabled} close={()=>setSettings(false)}/>}
+    {!!missing.length&&<div class="source-gaps" role="status">
+      {missing.map(s=><p key={s.name}><strong>{s.name} · {countLabel(s)}</strong>　{s.warning}</p>)}
+    </div>}
+    <details class="coverage">
+      <summary>{items.length?'本机已记 '+items.length+' 条 · 上次开放或草稿 '+open+' 条 · '+new Set(items.map(r=>r.repo)).size+' 个仓库':'还没有本地记录'}
         {' · 来源与时间'}</summary>
-      {db.sources.map(s=><p key={s.name}>{s.name} · {s.scope} · 读回 {s.count} 条 · {when(s.at)} {s.warning}</p>)}
-      <p>按原链接合并。窗口外的旧记录仍保留，最近状态以各项的读取时间为准。</p>
+      {db.sources.map(s=><p key={s.name}>{s.name} · {s.scope} · {countLabel(s)} · {when(s.at)}</p>)}
+      <p>按原链接合并。上次记录仍保留，最近状态以各项的读取时间为准。</p>
     </details>
     {message}
     {!items.length?<article class="start-review">
       <h2>从本人已经提出的 MR 和 CR 开始</h2>
-      <p>日常查看读本机台账。集中整理可用本机 GitLab 和 Gerrit 账号补查更早的开放项。</p>
-      <button disabled={disabled} onClick={()=>write({action:'refresh',merged:true})}>补读台账已合入项</button>
+      <p>设置平台后可用本机 GitLab 和 Gerrit 账号读取本人全部开放项，不限活动时间。</p>
+      <button disabled={disabled} onClick={()=>write({action:'refresh',merged:true})}>读取近 30 天已合入项</button>
       <p>也可导入 JSON 数组，每项包含 uri、repo、title、state。建议一并提供 branch 和 revision。</p>
       <small>浏览和导入不会给原会话发消息，也不会订阅评审。</small>
     </article>:<>
@@ -200,7 +255,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
           <button disabled={disabled||inProgress||!fresh.length} onClick={()=>inspect(fresh)}>整理待核与变化 {fresh.length}</button>}
         {item&&<button disabled={disabled||inProgress} onClick={()=>inspect([item])}>复核本条</button>}
         {item&&topics.get(group(item))!.length>1&&<button disabled={disabled||inProgress} onClick={()=>inspect(topics.get(group(item))!)}>复核本组 {topics.get(group(item))!.length}</button>}
-        <small>{!projects.length?'可先连接已有项目。浏览无需会话。':owner&&inProgress?'需要原会话空闲。':'仅主动核对时发送一次只读委托。'}</small>
+        <small>{!projects.length?'可先连接已有项目。浏览无需会话。':owner&&inProgress?'需要原会话空闲。':'核对时附相关历史回复，只发一轮。'}</small>
       </div>
       {db.jobs.map(job=><div class="line notice" key={job.turn}>
         <small>等 {projects.find(p=>p.id===job.owner)?.name||'原会话'} 返回 {job.ids.length} 条判断</small>
@@ -237,6 +292,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
             <button disabled={disabled} onClick={()=>write({action:'ack',id:item.id})}>已看过变化</button>
           </div>}
           <Finding key={item.assessment?.turn} item={item} db={db} jump={jump} projects={projects}/>
+          {!!projects.length&&<PriorReplies id={item.id}/>}
           <Decision key={item.mark?.at||'new'} item={item} write={write} busy={disabled}/>
           <small>{item.source} · {when(item.checked)}</small>
           {watches.length?watches.map(({p,w})=><p class="meta" key={p.id}>{p.name} · {w.status}{w.afterMerge?' · 合入后 '+w.afterMerge:''}</p>):

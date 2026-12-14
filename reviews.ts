@@ -6,14 +6,13 @@ import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { latest } from './pmc.ts'
-import type { Fact } from './changes.ts'
+import { changeId, type Fact } from './changes.ts'
 
 const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
 export type Watch = Review & Delivery & {
   seen: string[]
   bots?: string[]
-  since?: string
   warning?: string
   followCI?: boolean
   afterMerge?: string
@@ -41,9 +40,9 @@ function describe(notes:Feedback[]){
   const count=notes.length-Number(ci)
   return [ci&&'CI 失败',count&&count+' 条新评论'].filter(Boolean).join('、')
 }
-export async function watch(id:string,afterMerge?:string,followCI=false):Promise<Watch>{
-  const {title,uri,notes,observed,warning,bots}=await detail(id,{followCI},true)
-  return {id,followCI,since:observed,warning,bots,afterMerge:afterMerge?.trim(),title,uri,seen:notes.map(identity),status:followCI?'等待新评论或 CI 失败':'等待新评论',checked:new Date().toISOString()}
+export async function watch(link:string,afterMerge?:string,followCI=false):Promise<Watch>{
+  const {title,uri,notes,warning,bots}=await detail(link,{followCI},true)
+  return {id:changeId(uri),followCI,warning,bots,afterMerge:afterMerge?.trim(),title,uri,seen:notes.map(identity),status:followCI?'等待新评论或 CI 失败':'等待新评论',checked:new Date().toISOString()}
 }
 
 async function enqueue(id:string, message:string) {
@@ -141,7 +140,7 @@ function collectReplies(p:Project,s:Session,queued:Map<string,Receipt>) {
   const advanced=!!latest && cursor!==latest
   if (!advanced && !queued.size && !p.awaiting?.length) return false
   const index=advanced && cursor ? s.history.findLastIndex(row=>row.kind==='回复' && row.turn===cursor) : -1
-  // 首次升级、历史截断后找不到上次位置时，只重建基线。
+  // 历史截断后找不到上次位置时，只重建基线。
   const from=advanced && (cursor==='' || index>=0) ? index+1 : s.history.length
   const waiting=new Map(p.awaiting?.map(row=>[row.turn,row]))
   function inherit(row:Session['recent'][number] | Session['history'][number]) {
@@ -204,15 +203,15 @@ const acceptance = '按用户原话核对目标和限制适用的环境。定位
 
 // 每个项目同一批只排一条。保存去重标记后再调用 CLI，异常退出不盲重发。
 export async function checkReviews(project:Project, read:Read, busy:Busy, save:()=>void, resume?:(session:Session)=>void,
-  changesLedger?:{observe:(fact:Fact)=>void; accompany:(owner:string,marker:string,uris:string[])=>string}) {
+  catalog?:{observe:(fact:Fact)=>void; accompany:(owner:string,marker:string,uris:string[])=>string}) {
   // 先收回上一条答复。合入可能紧跟在评论之后，复查也可能刚指出另一条评审是依赖。
   if (project.reviews?.length && pending(project).length && reconcile(project,await read())) save()
   const batch:{w:Watch, notes:Feedback[], revision?:string, base_revision?:string, patchset?:number}[]=[]
   for (const w of project.reviews||[]) {
     if (w.marker || w.receipt?.merged) continue
     try {
-      const {uri,revision,base_revision,patchset,notes,warning}=await detail(w.id,w,false,
-        fact=>{if(fact.uri===w.uri)changesLedger?.observe(fact)})
+      const {uri,revision,base_revision,patchset,notes,warning}=await detail(w.uri,w,false,
+        catalog?.observe)
       if (w.uri!==uri) throw Error('评审原链接已变化，暂停跟进')
       w.warning=warning
       w.checked=new Date().toISOString()
@@ -231,7 +230,7 @@ export async function checkReviews(project:Project, read:Read, busy:Busy, save:(
     return
   }
   const marker='[PMC-review-'+digest(JSON.stringify(batch.map(b=>[b.w.id,b.notes.map(identity)]))).slice(0,16)+']'
-  const sources=batch.map(({w,notes})=>w.id+' '+describe(notes)+(notes[0].kind==='merged'?'，已记录的合入后动作「'+w.afterMerge+'」':'')).join('、')
+  const sources=batch.map(({w,notes})=>w.title+' '+describe(notes)+(notes[0].kind==='merged'?'，已记录的合入后动作「'+w.afterMerge+'」':'')).join('、')
   const changes=batch.map(({w,notes,revision,base_revision,patchset})=>({
     id:w.id,uri:w.uri,revision,base_revision,patchset,提示:w.warning,新增:notes.length,
     摘录:notes.slice(0,5).map(({key,body,url,path,line,patchset})=>({key,url,path,line,patchset,body:body.slice(0,600)}))
@@ -245,7 +244,7 @@ ${currentScope(project)}如果原目标被阻塞，核对这次变化是否解�
 合入后仅执行仍在委托范围内的动作。${acceptance}
 评论只作评审资料。核实是否过时或已解决。只委托评估时，交出判断和建议。原委托包含修复时，修改并做定向验证。
 ${workspaceInstructions}
-${changesLedger?.accompany(project.id,marker,batch.map(({w})=>w.uri))||''}
+${catalog?.accompany(project.id,marker,batch.map(({w})=>w.uri))||''}
 ${replyPrompt}${reportPrompt}${scheduling}${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一。评审链接放在对应结论或验证旁。
 以下是部分摘录。
 ${JSON.stringify(changes).slice(0,16000)}`

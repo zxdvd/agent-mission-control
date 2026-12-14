@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks'
-import type { ProjectView, ReviewOption } from '../web.ts'
-import { api, type Run } from './client'
+import type { ProjectView } from '../web.ts'
+import { api, type ReviewChoices, type Run } from './client'
 import { Modal, when, Original } from './shared'
 
 interface Props {
@@ -10,7 +10,7 @@ interface Props {
 }
 
 function ReviewPicker({ project, projects, run, close }: Props & { close: () => void }) {
-  const [rows, setRows] = useState<ReviewOption[]>()
+  const [rows, setRows] = useState<ReviewChoices>()
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   useEffect(() => {
@@ -20,7 +20,7 @@ function ReviewPicker({ project, projects, run, close }: Props & { close: () => 
       .catch((e) => setError(e.message))
   }, [])
   const existing = new Set(projects.flatMap((p) => p.reviews?.map((w) => w.id) || []))
-  const choices = rows?.filter((r) => !existing.has(r.id))
+  const choices = rows?.items.filter((r) => !existing.has(r.id))
   async function submit(data: FormData) {
     const reviews = data.getAll('review').map(String)
     if (!reviews.length) return setError('请勾选要跟进的评审。')
@@ -41,6 +41,7 @@ function ReviewPicker({ project, projects, run, close }: Props & { close: () => 
   return (
     <Modal id="reviews" title="把评审动态交给原会话" close={close}>
       <small>选择自己发起的开放评审。新反馈可唤起原会话，使用模型额度。</small>
+      {rows?.warnings.map(text=><p key={text} class="caution">{text}</p>)}
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -49,10 +50,10 @@ function ReviewPicker({ project, projects, run, close }: Props & { close: () => 
       >
         <div id="options">
           {!choices && !error && '正在读取评审…'}
-          {choices?.length === 0 && '当前列表未返回可添加的开放评审，请核对台账同步范围。'}
+          {choices?.length === 0 && '当前列表未返回可添加的开放评审，请核对平台账号和范围。'}
           {choices?.map((r) => (
             <label key={r.id}>
-              <input name="review" type="checkbox" value={r.id} />
+              <input name="review" type="checkbox" value={r.uri} />
               <span>
                 {r.title}
                 {r.uri !== r.title && <small>{r.uri}</small>}
@@ -75,7 +76,7 @@ function ReviewPicker({ project, projects, run, close }: Props & { close: () => 
           {error}
         </p>
         <footer>
-          <small>每分钟读取本机台账</small>
+          <small>每分钟核对已选评审</small>
           <button id="watch" class="primary" disabled={!choices?.length || sending}>
             开始跟进
           </button>
@@ -97,7 +98,7 @@ export function Reviews(props: Props) {
         </button>
       </div>
       <p class="meta" id="reviewNote">
-        只跟进台账收录的新反馈。GitLab 标为机器人的评论可能被过滤。
+        只跟进登记后的新反馈。GitLab 机器人需指定账号，只接当前版本行评。
       </p>
       <div id="watches">
         {p.reviews?.map((w) => (
@@ -130,7 +131,7 @@ export function Reviews(props: Props) {
       {!!p.reviewRequests?.length && (
         <div id="review-requests">
           {p.reviewRequests.map((row) => (
-            <div class="ledger-item row" key={row.uri}>
+            <div class="review-item row" key={row.uri}>
               <div>
                 <a href={row.uri} target="_blank" rel="noreferrer">{row.uri}</a>
                 <small>{row.error ? '尚未登记 · ' + row.error : '负责人已交给 PMC 登记'}</small>

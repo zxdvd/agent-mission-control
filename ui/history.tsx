@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'preact/hooks'
 import type { HistoryPage, ProjectView } from '../web.ts'
-import { LedgerResults } from './ledger'
 import { turnSource } from './model'
 import { api } from './client'
 import { Modal, Copy, Reply, ThreadLink, when } from './shared'
@@ -98,9 +97,6 @@ export function History({ review, projects, current, select, close }: Props) {
           <option value="30">最近 30 天</option>
         </select>
       </div>
-      {!id && !offset && params.q && params.kind === 'all' && params.days === '0' && (
-        <LedgerResults key={params.q} query={params.q} />
-      )}
       {!page ? (
         <small role="status">{error || '正在查找…'}</small>
       ) : (

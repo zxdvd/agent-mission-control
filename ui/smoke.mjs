@@ -502,37 +502,23 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
   assert.deepEqual(calls, [['thread/resume', 0]])
 })
 
-test('只读 V3 评审和历史，来源未知不显示零，查询不连接项目或派工', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'pmc-ledger-'))
+test('首页直接读平台，明确哪些需要我处理，来源不全时只报已知数量，不连接项目或派工', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pmc-inbox-'))
   const browser = await openBrowser()
-  const fixture = join(root, 'fixture')
-  const row = (id) => ({
-    id, kind: 'gitlab_mr', title: '修订稿 ' + id, uri: 'https://example.org/' + id,
-    delivery: { verification: 'historical' }, snapshot: { revision: 'abcdef1234' }
-  })
-  const empty = { items: [], coverage: { state: 'confirmed', confirmed_zero: true } }
-  const data = {
-    discovery: { items: [
-      { provider: 'gitlab', configured: true, discovery_coverage: 'confirmed', last_success_at: '2026-02-01T03:04:00Z' },
-      { provider: 'gerrit', configured: true, discovery_coverage: 'error', last_success_at: '2026-01-15T05:13:00Z',
-        last_error: 'server debug text', status: 'error' }
-    ] },
-    review: { items: [row('first')], next_cursor: 'more', coverage: { state: 'partial' } },
-    more: { items: [row('second')], coverage: { state: 'partial' } },
-    ready: { ...empty, coverage: { state: 'confirmed', confirmed_zero: false } },
-    config: { server: 'http://127.0.0.1:8080' },
-    search: { items: [{ kind: 'work', id: 'W_1', title: '展览手册' }], next_cursor: 'next' },
-    next: { items: [{ kind: 'update', id: 'U_2', status: 'decision', title: '保留纸质版' }] }
-  }
-  writeFileSync(fixture, JSON.stringify(data))
-  writeFileSync(join(root, 'pmc'), '#!' + process.execPath + `
-const fs=process.getBuiltinModule('node:fs'), args=process.argv.slice(2), root=process.env.PMC_DIR
-const get=(name)=>args[args.indexOf(name)+1]
-const key=args.includes('--cursor')?get('--cursor'):args[0]==='delivery'?
-  get('--audience')==='review' && get('--view')==='open'?'review':get('--view'):args[0]
-const result=JSON.parse(fs.readFileSync(root+'/fixture','utf8'))[key]
-if(!result) process.exit(1)
-console.log(JSON.stringify(result))`, { mode: 0o700 })
+  const stub=(name,js)=>writeFileSync(join(root,name),'#!'+process.execPath+'\n'+js,{mode:0o700})
+  stub('glab',`
+    const target=process.argv.at(-1)
+    const review=target.includes('reviewer_id=1')
+    const empty=require('node:fs').existsSync(process.env.PMC_DIR+'/empty')
+    const row={iid:review?1:2,author:{username:review?'other':'me'},state:'opened',
+      sha:'abcdef1234',target_branch:'main',title:review?'审阅展览手册':'提交登记表',
+      detailed_merge_status:'mergeable',web_url:'https://git.example.org/group/tool/-/merge_requests/'+(review?1:2)}
+    console.log(JSON.stringify(target==='user'?{username:'me',id:1}:empty?[]:[row]))
+  `)
+  stub('ssh','console.error("server debug text");process.exit(1)')
+  const settings=join(root,'sources.json')
+  const gitlab={url:'https://git.example.org'}
+  writeFileSync(settings,JSON.stringify({gitlab,gerrit:{url:'https://review.example.org',alias:'review'}}))
   writeFileSync(join(root, 'codex'), '#!' + process.execPath +
     '\nprocess.getBuiltinModule("node:fs").writeFileSync(process.env.PMC_DIR+"/called","")', { mode: 0o700 })
   const server = spawn(process.execPath, ['web.ts'], {
@@ -548,41 +534,22 @@ console.log(JSON.stringify(result))`, { mode: 0o700 })
   page.setDefaultTimeout(6000)
   await page.goto(line.toString().trim().split(' ').at(-1))
   const inbox = page.locator('#review-actions')
-  assert.match(await inbox.innerText(), /待我评审\s*已知 2/)
-  assert.match(await inbox.innerText(), /可合入\s*待核实/)
-  assert.match(await inbox.innerText(), /旧评审仅供参考/)
-  assert.match(await inbox.innerText(), /GitLab.*已同步/)
-  assert.match(await inbox.innerText(), /Gerrit.*同步失败.*2026\/1\/15/)
+  assert.match(await inbox.innerText(), /指定我评审\s*已知 1/)
+  assert.match(await inbox.innerText(), /平台显示可合入\s*已知 1/)
+  assert.match(await inbox.innerText(), /GitLab.*已读取/)
+  assert.match(await inbox.innerText(), /Gerrit.*查询失败/)
   assert.doesNotMatch(await inbox.innerText(), /server debug text/)
-  assert.equal(await inbox.locator('a').last().getAttribute('href'), 'https://example.org/second')
+  assert.equal(await inbox.getByText(/审阅展览手册/).getAttribute('href'), 'https://git.example.org/group/tool/-/merge_requests/1')
+  assert.equal(await inbox.getByText(/提交登记表/).getAttribute('href'), 'https://git.example.org/group/tool/-/merge_requests/2')
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-  writeFileSync(fixture, JSON.stringify({ ...data, discovery: null, ready: empty, review: null }))
+  writeFileSync(join(root,'empty'),'')
   await inbox.getByText('刷新评审').click()
-  await inbox.getByText('读取失败').waitFor()
-  assert.match(await inbox.innerText(), /可合入\s*台账 0.*来源待核实/)
-  assert.doesNotMatch(await inbox.innerText(), /Gerrit/)
-  writeFileSync(fixture, JSON.stringify({ ...data, review: empty, ready: empty }))
+  await inbox.getByText(/指定我评审\s*待核实/).waitFor()
+  assert.match(await inbox.innerText(), /可合入\s*待核实/)
+  writeFileSync(settings,JSON.stringify({gitlab}))
   await inbox.getByText('刷新评审').click()
-  await inbox.getByText(/Gerrit.*同步失败/).waitFor()
-  assert.doesNotMatch(await inbox.innerText(), /待我评审\s*0|可合入\s*0/)
-  writeFileSync(fixture, JSON.stringify({ ...data, review: empty, ready: empty,
-    discovery: { items: [{ ...data.discovery.items[0], status: 'disabled' }] } }))
-  await inbox.getByText('刷新评审').click()
-  await inbox.getByText(/GitLab.*自动同步已停/).waitFor()
-  assert.doesNotMatch(await inbox.innerText(), /待我评审\s*0|可合入\s*0/)
-  writeFileSync(fixture, JSON.stringify({ ...data, review: empty, ready: empty,
-    discovery: { items: [data.discovery.items[0]] } }))
-  await inbox.getByText('刷新评审').click()
-  await inbox.getByText(/待我评审\s*0/).waitFor()
-  assert.match(await inbox.innerText(), /可合入\s*0/)
-  await page.click('#find')
-  await page.fill('#query', '纸质版')
-  await page.press('#query', 'Enter')
-  await page.getByText('更多台账记录').click()
-  const results = page.locator('#ledger-results')
-  await results.getByText('决定').waitFor()
-  assert.match(await results.innerText(), /展览手册/)
-  assert.equal(await results.locator('a').last().getAttribute('href'), 'http://127.0.0.1:8080/#overview/update/U_2')
+  await inbox.getByText(/指定我评审\s*0/).waitFor()
+  assert.match(await inbox.innerText(), /平台显示可合入\s*0/)
   assert.equal(existsSync(join(root, 'projects.json')), false)
   assert.equal(existsSync(join(root, 'called')), false)
 })
@@ -810,7 +777,7 @@ test('工作台失联时能回原会话，重连后只读回交付和待办，�
   Object.assign(project.last, { busy: false, handoff: 'action', result: '【需要你】请确认四人名单。' })
   offline = false
   await page.locator('#cards').getByText(/请确认四人名单/).waitFor()
-  await page.getByText(/本机未接入评审台账/).waitFor()
+  await page.getByText(/尚未设置评审来源/).waitFor()
   assert.match(await page.innerText('#counts'), /待你回应\s*1/)
   await page.locator('#cards button').first().click()
   assert.equal(await page.inputValue('#task'), '核实后再归档')

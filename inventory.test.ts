@@ -7,20 +7,13 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {execFileSync} from 'node:child_process'
 
-test('按需查本人的全部开放变更，跨页补足窗口外记录，单个来源故障不把缺项误判成合入',t=>{
+test('按需查本人的全部开放变更，完整翻页，单个来源故障不把缺项误判成合入',t=>{
   const dir=mkdtempSync(join(tmpdir(),'pmc-inventory-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const stub=(cmd:string,src:string)=>writeFileSync(join(dir,cmd),'#!'+process.execPath+'\nconst args=process.argv.slice(2);'+src,{mode:0o700})
-  stub('pmc',`
-    if(args[0]==='settings') console.log(JSON.stringify({active:{
-      gitlab:{enabled:true,url:'https://lab.example',user:'me'},
-      gerrit:{enabled:true,url:'https://review.example',ssh_alias:'review',user:'me'}}}))
-    else if(args[0]==='delivery')console.log(JSON.stringify({coverage:{state:'confirmed'},items:[{
-      id:'a',kind:'gitlab_mr',uri:'https://lab.example/club/app/-/merge_requests/1',
-      title:'第一项',project:'club/app',snapshot:{revision:'v1'},delivery:{merge:'open',freshness:'fresh'}
-    }]}))
-    else process.exit(1)
-  `)
+  writeFileSync(join(dir,'sources.json'),JSON.stringify({
+    gitlab:{url:'https://lab.example',user:'me'},gerrit:{url:'https://review.example',alias:'review',user:'me'}
+  }))
   stub('glab',`
     const target=args.at(-1)
     if(target==='user')console.log(JSON.stringify({username:'me'}))
@@ -41,7 +34,7 @@ test('按需查本人的全部开放变更，跨页补足窗口外记录，单�
   `)
   function read(fail:string) {
     return JSON.parse(execFileSync(process.execPath,['--input-type=module','-e',
-      "import {inventory} from './inventory.ts'; console.log(JSON.stringify(await inventory([],true)))"],
+      "import {inventory} from './inventory.ts'; console.log(JSON.stringify(await inventory([])))"],
       {env:{PATH:dir,PMC_DIR:dir,FAIL:fail},encoding:'utf8'}))
   }
   const ok=read('')
@@ -90,4 +83,46 @@ test('目标分支包含合入提交，回退后仍要撤下旧结论，另一�
   assert.equal(after[0].tip,git('rev-parse','HEAD'))
   assert.ok(after[0].stale)
   assert.ok(!after[1].stale)
+})
+
+test('从独立目录读取平台。身份失败标成未知，另一来源照常读取，全程不泄露设置或错误原文',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pmc-offline-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const stub=(cmd:string,src:string)=>writeFileSync(join(dir,cmd),'#!'+process.execPath+'\nconst args=process.argv.slice(2);'+src,{mode:0o700})
+  writeFileSync(join(dir,'sources.json'),JSON.stringify({
+    gitlab:{url:'https://lab.example:8443',user:'me'},
+    gerrit:{url:'https://review.example',alias:'review',user:'me',projects:'docs'}
+  }))
+  stub('glab',String.raw`
+    if(args[args.indexOf('--hostname')+1]!=='lab.example'||!args.at(-1).startsWith('https://lab.example:8443/api/v4/'))process.exit(2)
+    if(process.env.AUTH==='no'){console.error('glab: 401 Unauthorized (HTTP 401) never-forward-me');process.exit(1)}
+    if(args.at(-1).endsWith('/user'))console.log(JSON.stringify({username:'me'}))
+    else console.log('[]')
+  `)
+  stub('ssh',String.raw`
+    if(!args.includes('review')||!args.at(-1).includes('owner:self'))process.exit(2)
+    for(const [i,project] of ['docs','private'].entries())console.log(JSON.stringify({number:i+1,project,subject:'半年以前的变更',
+      branch:'main',owner:{username:'me'},status:'NEW',currentPatchSet:{number:2,revision:'abc1234'}}))
+    console.log(JSON.stringify({type:'stats',moreChanges:false,rowCount:2}))
+  `)
+  function read(extra:Record<string,string>) {
+    const raw=execFileSync(process.execPath,['--input-type=module','-e',
+      "import {inventory} from './inventory.ts';console.log(JSON.stringify(await inventory([])))"],
+      {env:{PATH:dir,HOME:dir,PMC_DIR:dir,...extra},encoding:'utf8'})
+    assert.doesNotMatch(raw,/never-forward-me/)
+    return JSON.parse(raw)
+  }
+  const result=read({AUTH:'no'})
+  assert.equal(result.rows.length,1)
+  assert.equal(result.rows[0].repo,'docs')
+  const [gitlab,gerrit]=result.coverage
+  assert.equal(gitlab.count,null)
+  assert.match(gitlab.warning,/身份.*401/)
+  assert.equal(gerrit.count,1)
+  assert.match(gerrit.scope,/限定项目 docs/)
+  const empty=read({})
+  assert.equal(empty.coverage[0].count,0)
+  assert.ok(!empty.coverage[0].warning)
+  writeFileSync(join(dir,'sources.json'),'{}')
+  assert.deepEqual(read({}),{coverage:[],rows:[]})
 })

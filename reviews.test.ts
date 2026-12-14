@@ -1,3 +1,4 @@
+import {configure, fixtureURI, putReview} from './test-platform.ts'
 import { strict as assert } from 'node:assert'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, appendFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -17,18 +18,13 @@ test('两份评审合并唤起，旧评、投票、未结束回合和重复采�
     JSON.stringify({type:'event_msg',payload:{type,turn_id,...data}})+'\n')
   const sent=join(dir,'sent')
   writeFileSync(sent,'')
-  writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/$3"\n',{mode:0o700})
+  configure(dir,t)
   writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$@" >> "'+sent+'"\necho "Warning: message was queued, but could not resume thread" >&2\n',{mode:0o700})
   const calls=()=>readFileSync(sent,'utf8')
-  const data=(id:string,body:string,merge='open',merge_source='detail')=>writeFileSync(join(dir,id),JSON.stringify({
-    id,kind:id==='mr'?'gitlab_mr':'gerrit_change',uri:'https://example.org/'+id,title:id,
-    delivery:{freshness:'fresh',merge,merge_source},snapshot:{feedback:[
-      {kind:'vote',key:'v',body:'vote-'+body},{kind:'comment',key:'old',body:'旧建议'},
-      {kind:id==='mr'?'comment':'message',key:'update',body}
-    ]}
-  }))
+  const data=(id:string,body:string,state='open',missing=false)=>
+    putReview(dir,id,{state,comments:['旧建议',body],failDetail:missing})
   data('mr','之前');data('cr','之前')
-  let project:Project={id:'thread',name:'示例',reviews:[await watch('mr'),await watch('cr')]}
+  let project:Project={id:'thread',name:'示例',reviews:[await watch(fixtureURI('mr')),await watch(fixtureURI('cr'))]}
   const check=()=>checkReviews(project,read,()=>false,()=>{})
   event('task_started','1')
   await check()
@@ -59,7 +55,7 @@ test('两份评审合并唤起，旧评、投票、未结束回合和重复采�
   assert.equal(project.reviews![0].status,'原会话已回复')
   await check()
   assert.equal(calls(),initial)
-  const action='【等待外部】迁移｜等合入 https://example.org/mr\n【跟进评审】https://example.org/mr｜合入后 核验迁移结果'
+  const action='【等待外部】迁移｜等合入 '+fixtureURI('mr')+'\n【跟进评审】'+fixtureURI('mr')+'｜合入后 核验迁移结果'
   event('task_started','ordinary')
   event('user_message','ordinary',{message:'看一下原约定'})
   event('task_complete','ordinary',{last_agent_message:action})
@@ -77,7 +73,7 @@ test('两份评审合并唤起，旧评、投票、未结束回合和重复采�
   assert.deepEqual(project.reviews![0],{...prior,afterMerge:'核验迁移结果'})
   assert.equal(project.reviews?.length,2)
   assert.equal(project.reviews?.[1].afterMerge,undefined)
-  data('mr','旧反馈','merged','discovery')
+  data('mr','旧反馈','merged',true)
   await check()
   assert.equal(calls(),initial)
   data('mr','旧反馈','merged')
@@ -119,15 +115,13 @@ test('只跟进已选评审的当前提交失败，等候中恢复则跳过，�
   process.env.PATH=root+':'+path
   const calls=join(root,'calls')
   writeFileSync(calls,'')
-  writeFileSync(join(root,'pmc'),'#!/bin/sh\ncat "'+root+'/$3"\n',{mode:0o700})
+  configure(root,t)
   writeFileSync(join(root,'codex'),'#!/bin/sh\necho "$@" >> "'+calls+'"\n',{mode:0o700})
-  const data=(id:string,revision:string,status:string,head=revision,build=1)=>writeFileSync(join(root,id),
-    JSON.stringify({id,kind:id==='cr'?'gerrit_change':'gitlab_mr',title:id,uri:'https://example.org/'+id,
-      delivery:{freshness:'fresh',merge:'open'},snapshot:{revision,feedback:[],ci:id==='cr'?
-        {revision:head,status,label:'Verified'}:{revision:head,status,id:build,url:'https://example.org/jobs/'+build}}}))
+  const data=(id:string,revision:string,status:string,head=revision,build=1)=>
+    putReview(root,id,{revision,ci:status,head,build})
   data('mr','a','failed');data('cr','a','passed');data('old','a','passed')
   const project:Project={id:'thread',name:'例子',reviews:[
-    await watch('mr',undefined,true),await watch('cr',undefined,true),await watch('old')
+    await watch(fixtureURI('mr'),undefined,true),await watch(fixtureURI('cr'),undefined,true),await watch(fixtureURI('old'))
   ]}
   const log=join(root,'log')
   writeFileSync(log,'')
@@ -164,50 +158,42 @@ test('只跟进已选评审的当前提交失败，等候中恢复则跳过，�
   assert.match(sent().slice(first.length),/jobs\/3/)
 })
 
-test('V3 部分同步时只唤醒当前版本的新意见，保留可信回执和独立 CI 失败',async t=>{
+test('平台返回部分评论时只唤醒当前版本的新意见，保留可信回执和独立 CI 失败',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'review-scope-'))
   const path=process.env.PATH
   t.after(()=>{ process.env.PATH=path;rmSync(dir,{recursive:true,force:true}) })
   process.env.PATH=dir+':'+path
   const sent=join(dir,'sent')
   writeFileSync(sent,'')
-  writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/$3"\n',{mode:0o700})
+  configure(dir,t)
   writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$@" >> "'+sent+'"\n',{mode:0o700})
-  let observed='2026-10-02T11:00:00Z'
-  const save=(id:string,snapshot:object)=>writeFileSync(join(dir,id),JSON.stringify({
-    id,title:id,uri:'https://example.org/'+id,kind:id==='cr'?'gerrit_change':'gitlab_mr',
-    observed_at:observed,delivery:{freshness:'fresh',merge:'open'},
-    snapshot:{revision:'a',...snapshot}
-  }))
-  const note=(body:string,extra={})=>({key:'gerrit:comment:'+body,body,kind:'comment',actor:'peer',
-    patchset:4,observed_comment_at:'2026-10-02T10:30:00Z',...extra})
-  const cr={patchset:4,feedback_coverage:'partial'}
-  save('cr',{...cr,feedback:[note('已在基线',{last_known:true})]})
-  save('mr',{feedback:[]})
-  const project:Project={id:'original',name:'评审',reviews:[await watch('cr'),await watch('mr',undefined,true)]}
+  const note=(message:string,extra={})=>({file:'a',line:1,author:{username:'peer'},message,timestamp:100,...extra})
+  const save=(inline:object[],messages:object[]=[])=>putReview(dir,'cr',{patchset:4,inline,messages})
+  save([note('已在基线')])
+  putReview(dir,'mr',{revision:'a'})
+  const project:Project={id:'original',name:'评审',reviews:[await watch(fixtureURI('cr')),await watch(fixtureURI('mr'),undefined,true)]}
   const s=await readSession(sent)()
   s.phase='completed'
   const check=()=>checkReviews(project,async()=>s,()=>false,()=>{})
   const calls=()=>readFileSync(sent,'utf8')
-  observed='2026-10-02T11:05:00Z'
-  const recent={observed_comment_at:'2026-10-02T11:01:00Z'}
-  const history=[note('旧版',{...recent,patchset:3}),note('旧快照',{...recent,last_known:true}),
-    note('已在基线',recent),note('补录'),note('无时间',{observed_comment_at:undefined}),
-    note('无作者',{...recent,actor:''}),note('无标识',{...recent,key:'gerrit:comment:'}),
-    note('未来时间',{observed_comment_at:'2026-10-02T12:00:00Z'})]
-  const prior={kind:'comment',key:'gitlab:note:1',body:'换版前行评',position:{head_sha:'old'}}
-  save('cr',{...cr,feedback:history})
-  save('mr',{feedback:[prior]})
+  const history=[note('旧版',{patchSet:3}),note('已在基线'),note('无时间',{timestamp:undefined}),
+    note('无作者',{author:undefined}),note('已解决的检查意见',{unresolved:false}),note('自己的回复',{author:{username:'me'}})]
+  const prior={id:1,author:{username:'peer'},body:'换版前行评',position:{head_sha:'old'}}
+  const votes=[note('Patch Set 4: Code-Review+2'),note('Patch Set 4:\n\n(2 comments)'),note('Patch Set 3: 旧版总评')]
+  save(history,votes)
+  putReview(dir,'mr',{revision:'a',notes:[prior]})
   await check()
   assert.equal(calls(),'')
   assert.match(project.reviews![0].warning||'',/部分/)
-  save('cr',{...cr,feedback:[...history,note('当前行评',recent)]})
-  save('mr',{discussion_coverage:'authentication_required',feedback:[{...prior,body:'旧讨论缓存',position:null}],
-    ci:{status:'failed',revision:'a'}})
+  const current=note('当前行评',{id:'line',timestamp:105})
+  save([...history,current],[...votes,current,note('Patch Set 4: 版本需要修订')])
+  putReview(dir,'mr',{revision:'a',ci:'failed',failDiscussion:true})
   await check()
-  assert.match(calls(),/当前行评/)
+  assert.equal(calls().match(/当前行评/g)?.length,1)
+  assert.match(calls(),/版本需要修订/)
   assert.match(calls(),/mr CI 失败/)
-  assert.doesNotMatch(calls(),/换版前行评|旧快照|旧版|补录|旧讨论缓存|已在基线|无时间|无作者|无标识|未来时间/)
+  assert.match(project.reviews![1].warning||'',/未读全/)
+  assert.doesNotMatch(calls(),/换版前行评|旧版|已解决的检查意见|自己的回复|已在基线|无时间|无作者|Code-Review/)
   assert.equal(calls().split('queue --thread original').length,2)
 })
 
@@ -218,13 +204,10 @@ test('第一次复查才确认另一条已跟评审是依赖，保留原基线�
   process.env.PATH=dir+':'+path
   const log=join(dir,'session'), sent=join(dir,'sent')
   writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$5" >> "'+sent+'"\n',{mode:0o700})
-  writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/$3"\n',{mode:0o700})
-  const uri='https://example.org/reviews/13'
-  const save=(merge:string,comment=false)=>writeFileSync(join(dir,'back'),JSON.stringify({
-    id:'back',uri,kind:'gitlab_mr',title:'接口',delivery:{freshness:'fresh',merge,merge_source:'detail'},
-    snapshot:{revision:'r2',feedback:[{key:'a',kind:'comment',body:'登记前的意见'},
-      ...(comment?[{key:'b',kind:'comment',body:'再核对空行'}]:[])]}
-  }))
+  configure(dir,t)
+  const uri=fixtureURI('back')
+  const save=(state:string,comment=false)=>putReview(dir,'back',{state,title:'接口',revision:'r2',
+    comments:['登记前的意见',...(comment?['再核对空行']:[])]})
   const turn=(turn_id:string,message:string,last_agent_message:string,turn_trigger='queue')=>{
     for(const payload of [{type:'task_started',turn_attribution:{turn_trigger}},{type:'user_message',message},
       {type:'task_complete',last_agent_message}])
@@ -233,7 +216,7 @@ test('第一次复查才确认另一条已跟评审是依赖，保留原基线�
   const read=readSession(log)
   save('open')
   turn('task','验收导出','【无需你】已完成独立样例','exec')
-  const back=await watch('back',undefined,true)
+  const back=await watch(fixtureURI('back'),undefined,true)
   let p:Project={id:'owner',name:'导出',reviews:[back],followups:[
     {topic:'导出',turn:'task',at:1,status:'已安排一次复查',reason:'核对上线版本并验收样例'},
     {topic:'指南',turn:'task',at:1,status:'已安排一次复查',reason:'核对指南'},
@@ -304,12 +287,9 @@ test('核实合入后，原负责人可就已交代的评审约一次验收，�
   process.env.PATH=dir+':'+path
   const log=join(dir,'session'), sent=join(dir,'sent')
   const read=readSession(log)
-  const uri='https://example.org/reviews/12'
-  const save=(merge:string)=>writeFileSync(join(dir,'mr'),JSON.stringify({
-    id:'mr',uri,kind:'gitlab_mr',title:'导出',
-    delivery:{freshness:'fresh',merge,merge_source:'detail'},snapshot:{revision:'c903af4',feedback:[]}
-  }))
-  writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/mr"\n',{mode:0o700})
+  const uri=fixtureURI('mr')
+  const save=(state:string)=>putReview(dir,'mr',{state,title:'导出',revision:'c903af4'})
+  configure(dir,t)
   writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$5" >> "'+sent+'"\n',{mode:0o700})
   const turn=(turn_id:string, message:string, result:string)=>{
     for (const payload of [
@@ -319,7 +299,7 @@ test('核实合入后，原负责人可就已交代的评审约一次验收，�
     ]) appendFileSync(log,JSON.stringify({timestamp:'2024-02-01T00:00:00Z',type:'event_msg',payload:{turn_id,...payload}})+'\n')
   }
   save('open')
-  let p:Project={id:'original',name:'验收',observedReply:'',reviews:[await watch('mr','测试环境验收')]}
+  let p:Project={id:'original',name:'验收',observedReply:'',reviews:[await watch(fixtureURI('mr'),'测试环境验收')]}
   const check=async()=>{
     await checkReviews(p,read,()=>false,()=>{})
     await checkDue(p,read,()=>false,()=>{},()=>{})
@@ -395,25 +375,23 @@ test('只补回明确选定的 GitLab 自动评审账号在当前版本的新行
   })
   process.env.PATH=dir+':'+PATH
   const file=join(dir,'session'),sent=join(dir,'sent')
-  writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/changes"\n',{mode:0o700})
+  configure(dir,t)
   writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$@" >> "'+sent+'"\n',{mode:0o700})
   writeFileSync(sent,'')
   writeFileSync(file, ['task_started','task_complete'].map(type=>JSON.stringify({type:'event_msg',payload:{type,turn_id:'1',last_agent_message:'完成'}})).join('\n')+'\n')
   const note=(id:number,body:string)=>({id,body,author:{username:'helper',bot:true},position:{head_sha:'head'}})
-  const save=(notes:object[])=>writeFileSync(join(dir,'changes'),JSON.stringify({id:'mr',kind:'gitlab_mr',
-    uri:'https://git.example.org/tool/-/merge_requests/1',title:'表单',delivery:{freshness:'fresh',merge:'open'},
-    snapshot:{revision:'head',feedback:[],discussion_coverage:'complete',discussions:[{notes}]}}))
+  const save=(notes:object[])=>putReview(dir,'mr',{notes,revision:'head',title:'表单'})
   const prior=note(1,'旧意见')
   save([prior])
   delete process.env.PMC_GITLAB_REVIEW_BOTS
-  const before=await watch('mr')
+  const before=await watch(fixtureURI('mr'))
   process.env.PMC_GITLAB_REVIEW_BOTS='helper'
   const p:Project={id:'test',name:'手册',reviews:[before]}
   const read=readSession(file)
   const check=()=>checkReviews(p,read,()=>false,()=>{})
   await check()
   assert.equal(readFileSync(sent,'utf8'),'')
-  p.reviews=[await watch('mr')]
+  p.reviews=[await watch(fixtureURI('mr'))]
   await check()
   assert.equal(readFileSync(sent,'utf8'),'')
   save([prior,{...note(2,'旧版意见'),position:{head_sha:'old'}},{...note(3,'已解决行评'),resolved:true},

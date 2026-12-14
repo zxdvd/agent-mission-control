@@ -1,107 +1,200 @@
-// 平时用 V3 的窗口。集中盘点才按本机配置查询本人账号，不改变原有的订阅和同步范围。
+// 清单、首页和已选评审共用本机的平台连接。只有明确跟进的评审需要后台读详情。
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {existsSync,readFileSync} from 'node:fs'
+import {existsSync,readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {join} from 'node:path'
 import {dataDir} from './workspace.ts'
-import {ledgerAvailable,pmc} from './ledger.ts'
-import {delivery} from './review-source.ts'
 import {changeId,type Fact,type Source} from './changes.ts'
 
 const exec=promisify(execFile)
 const limit={timeout:25000,maxBuffer:16*1024*1024}
-type Config={enabled?:boolean;url:string;user?:string;ssh_alias?:string;projects?:string}
-function config(name:'gitlab'|'gerrit',saved?:Config):Config {
-  const prefix='PMC_'+name.toUpperCase()+'_'
-  const url=process.env[prefix+'URL']
-  return url?{enabled:true,url,user:process.env[prefix+'USER'],ssh_alias:process.env[prefix+'SSH_ALIAS'],
-    projects:process.env[prefix+'PROJECTS']}:saved||{url:''}
+type Platform='gitlab'|'gerrit'
+type Config={url:string;user?:string;alias?:string;projects?:string}
+type Settings=Partial<Record<Platform,Config>>
+type Scope='open'|'merged'|'review'
+type Candidate=Fact & {ready?:boolean}
+const platforms=['gitlab','gerrit'] as const
+const settingsFile=()=>join(process.env.PMC_DIR||dataDir,'sources.json')
+export function sourceSettings(){
+  const file=settingsFile()
+  const saved:Settings=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):{}
+  const overrides:Settings={}
+  for(const platform of platforms){
+    const prefix='PMC_'+platform.toUpperCase()+'_'
+    const url=process.env[prefix+'URL']
+    if(url)overrides[platform]={url,user:process.env[prefix+'USER'],alias:process.env[prefix+'SSH_ALIAS'],projects:process.env[prefix+'PROJECTS']}
+  }
+  return {saved,overrides}
 }
-function matches(c:Config,r:Fact){
-  return !c.projects?.trim() || c.projects.split(',').some(p=>p.trim()===r.repo)
+function sources():Settings{
+  const {saved,overrides}=sourceSettings()
+  return {...saved,...overrides}
 }
-function branchName(uri:string) {
+export function saveSources(settings:Settings) {
+  const clean:Settings={}
+  for(const name of platforms){
+    const input=settings[name]
+    if(!input?.url?.trim())continue
+    const url=new URL(input.url.trim())
+    if(!/^https?:$/.test(url.protocol)||url.username||url.password||url.search||url.hash)
+      throw Error('请填写不含账号或密钥的平台网址。')
+    const alias=name==='gerrit'?input.alias?.trim():undefined
+    if(name==='gerrit'&&(!alias||!/^[\w][\w.-]*$/.test(alias)))throw Error('请填写已配置的 Gerrit SSH 别名。')
+    if(name==='gitlab'&&url.pathname!=='/')throw Error('GitLab 请填写站点根地址。')
+    clean[name]={url:url.href.replace(/\/$/,''),user:input.user?.trim(),alias,projects:input.projects?.trim()}
+  }
+  const file=settingsFile()
+  writeFileSync(file+'.tmp',JSON.stringify(clean,null,2))
+  renameSync(file+'.tmp',file)
+}
+export const hasSources=()=>Object.values(sources()).some(c=>c.url)
+const matches=(c:Config,r:Fact)=>!c.projects?.trim()||c.projects.split(',').some(p=>p.trim()===r.repo)
+class SourceProblem extends Error {}
+function repository(uri:string){
   return decodeURIComponent(new URL(uri).pathname.split('/-/merge_requests/')[0].replace(/^\/|\/$/g,''))
 }
 function gitlab(c:Config) {
-  const host=new URL(c.url).host
-  async function api(path:string) {
-    const {stdout}=await exec('glab',['api','--hostname',host,'--method','GET','--',path],limit)
-    return JSON.parse(stdout)
-  }
-  function fact(m:any):Fact {
-    if(new URL(m.web_url).host!==host || !m.iid) throw Error('无法确认 GitLab 来源')
-    const revision=m.sha||m.diff_refs?.head_sha
-    return {uri:m.web_url,title:m.title,repo:branchName(m.web_url),branch:m.target_branch,revision,
-      base:m.diff_refs?.base_sha,observed:m.updated_at,
-      ci:revision&&revision===m.head_pipeline?.sha?m.head_pipeline.status:undefined,
-      state:m.state==='opened'?m.draft?'draft':'open':m.state==='merged'||m.state==='closed'?m.state:'unknown'}
-  }
-  return {
-    async collect(add:(f:Fact)=>void){
-      const me=await api('user')
-      if(!me.username || c.user && ![me.username,String(me.id)].includes(c.user))throw Error('账号未核实')
-      for(let page=1;;page++){
-        const items=await api('merge_requests?state=opened&scope=created_by_me&per_page=100&page='+page)
-        if(!Array.isArray(items))throw Error('开放清单不可用')
-        for(const m of items){
-          if(m.author?.username && m.author.username!==me.username)throw Error('作者不匹配')
-          add(fact(m))
-        }
-        if(items.length<100)break
-      }
-      return me.username
-    },
-    async detail(old:Fact){
-      const match=old.uri.match(/\/-\/merge_requests\/(\d+)$/)
-      if(!match)throw Error('缺少原编号')
-      return fact(await api('projects/'+encodeURIComponent(branchName(old.uri))+'/merge_requests/'+match[1]))
+  const base=new URL(c.url)
+  async function api(path:string){
+    // glab 按主机名选择账号，有端口时另外给出完整接口地址。
+    const endpoint=base.protocol!=='https:'||base.port ? base.origin+'/api/v4/'+path : path
+    try {
+      const {stdout}=await exec('glab',['api','--hostname',base.hostname,'--method','GET','--',endpoint],limit)
+      return JSON.parse(stdout)
+    }catch(err){
+      const e=err as {stderr?:string;stdout?:string;code?:string}
+      if(e.code==='ENOENT')throw new SourceProblem('未找到 glab')
+      const code=(e.stderr||e.stdout||'').match(/\b(401|403)\b/)?.[1]
+      const step=path==='user'?'身份核验':path.startsWith('merge_requests?')?'读取清单':'读取详情'
+      if(code)throw new SourceProblem(step+'返回 HTTP '+code+'，请核对 '+base.hostname+' 的 glab 登录与读取权限')
+      throw new SourceProblem(step+'失败，请核对 glab 和平台连接')
     }
   }
+  async function account(){
+    const me=await api('user')
+    if(!me.username||c.user&&![me.username,String(me.id)].includes(c.user))throw new SourceProblem('当前 glab 账号与来源配置不匹配')
+    return me
+  }
+  function path(uri:string){
+    const match=uri.match(/\/-\/merge_requests\/(\d+)$/)
+    if(!match||new URL(uri).origin!==base.origin)throw Error('请核对 GitLab 原链接')
+    return 'projects/'+encodeURIComponent(repository(uri))+'/merge_requests/'+match[1]
+  }
+  function fact(m:any):Candidate{
+    if(new URL(m.web_url).origin!==base.origin||!m.iid)throw Error('无法确认 GitLab 来源')
+    const revision=m.sha||m.diff_refs?.head_sha
+    return {uri:m.web_url,title:m.title,repo:repository(m.web_url),branch:m.target_branch,revision,
+      base:m.diff_refs?.base_sha,observed:m.updated_at,
+      ci:revision&&revision===m.head_pipeline?.sha?m.head_pipeline.status:undefined,
+      ready:m.detailed_merge_status?m.detailed_merge_status==='mergeable'&&!m.draft&&!m.has_conflicts:undefined,
+      state:m.state==='opened'?m.draft?'draft':'open':m.state==='merged'||m.state==='closed'?m.state:'unknown'}
+  }
+  async function get(uri:string,baseline=false){
+    const m=await api(path(uri))
+    const row=fact(m)
+    if(changeId(row.uri)!==changeId(uri)||!matches(c,row))throw Error('原评审与来源范围不匹配')
+    if(baseline&&m.author?.username!==(await account()).username)throw Error('未确认是本人发起的评审')
+    return {row,raw:m}
+  }
+  async function discussions(uri:string){
+    const seen=new Set<string>(),rows:any[]=[]
+    for(let page=1;;page++){
+      const data=await api(path(uri)+'/discussions?per_page=100&page='+page)
+      if(!Array.isArray(data))throw Error('讨论未读全')
+      for(const d of data){
+        if(!Array.isArray(d.notes)||!d.id||seen.has(d.id))throw Error('讨论未读全')
+        seen.add(d.id)
+        rows.push(...d.notes)
+      }
+      if(data.length<100)return rows
+    }
+  }
+  async function collect(scope:Scope,add:(f:Candidate)=>void){
+    const me=await account()
+    if(scope==='review'&&!me.id)throw Error('账号未核实')
+    const filter=scope==='review'?'state=opened&scope=all&reviewer_id='+me.id:scope==='merged'?
+      'state=merged&scope=created_by_me&updated_after='+encodeURIComponent(new Date(Date.now()-30*86400000).toISOString()):
+      'state=opened&scope=created_by_me'
+    for(let page=1;;page++){
+      const items=await api('merge_requests?'+filter+'&per_page=100&page='+page)
+      if(!Array.isArray(items))throw Error('清单不可用')
+      for(const m of items){
+        if(scope!=='review'&&m.author?.username!==me.username)throw Error('作者不匹配')
+        if(scope==='review'&&m.author?.username===me.username)continue
+        add(fact(m))
+      }
+      if(items.length<100)break
+    }
+    return me.username
+  }
+  return {collect,get,discussions}
 }
+
 function gerrit(c:Config) {
   const base=c.url.replace(/\/$/,'')
-  async function query(q:string,start=0){
-    if(!c.ssh_alias||!/^[\w][\w.-]*$/.test(c.ssh_alias))throw Error('缺少可用的 SSH 别名')
-    const {stdout}=await exec('ssh',['-T','-o','BatchMode=yes','-o','ConnectTimeout=10','--',c.ssh_alias,
-      "gerrit query --format=JSON --start "+start+" --current-patch-set '"+q+" limit:100'"],limit)
+  async function query(q:string,start=0,detail=false){
+    if(!c.alias||!/^[\w][\w.-]*$/.test(c.alias))throw new SourceProblem('请配置 Gerrit SSH 别名')
+    const flags=detail?' --comments --all-approvals':''
+    const {stdout}=await exec('ssh',['-T','-o','BatchMode=yes','-o','ConnectTimeout=10','--',c.alias,
+      "gerrit query --format=JSON --start "+start+" --current-patch-set --submit-records"+flags+" '"+q+" limit:100'"],limit)
+      .catch(()=>{throw new SourceProblem('Gerrit 查询失败，请核对 SSH 别名和连接')})
     const rows=stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line))
     const stats=rows.pop()
     if(stats?.type!=='stats'||stats.rowCount!==rows.length||(!rows.length&&stats.moreChanges))throw Error('分页不完整')
     return {rows,more:stats.moreChanges??!!rows.length}
   }
-  function fact(r:any):Fact{
+  function fact(r:any):Candidate{
     if(!Number.isSafeInteger(+r.number)||+r.number<=0||!r.project)throw Error('无效 CR')
     const uri=r.url&&new URL(r.url).origin===new URL(base).origin?r.url:base+'/c/'+r.project+'/+/'+r.number
+    const votes=(r.currentPatchSet?.approvals||[]).filter((a:any)=>a.type==='Verified')
     return {uri,title:r.subject,repo:r.project,branch:r.branch,patchset:Number(r.currentPatchSet?.number)||undefined,
       revision:r.currentPatchSet?.revision,observed:r.lastUpdated?new Date(+r.lastUpdated*1000).toISOString():undefined,
+      ci:votes.some((a:any)=>+a.value<0)?'failed':votes.some((a:any)=>+a.value>0)?'success':undefined,
+      ready:r.submitRecords?.length&&r.mergeable!=null?r.mergeable&&!r.wip&&r.submitRecords.every((s:any)=>s.status==='OK'):undefined,
       state:r.status==='MERGED'?'merged':r.status==='ABANDONED'?'abandoned':r.wip||r.status==='DRAFT'?'draft':r.status==='NEW'?'open':'unknown'}
   }
-  return {
-    async collect(add:(f:Fact)=>void){
-      let start=0,user=''
-      do{
-        const {rows,more}=await query('owner:self status:open',start)
-        for(const r of rows){
-          user=r.owner?.username||r.owner?.email||user
-          if(c.user&&![r.owner?.username,r.owner?.email,String(r.owner?._account_id)].includes(c.user))throw Error('账号未核实')
-          add(fact(r))
-        }
-        if(!more)break
-        start+=rows.length
-      }while(true)
-      return user||'SSH 当前账号'
-    },
-    async detail(old:Fact){
-      const n=old.uri.match(/\/(\d+)\/?$/)?.[1]
-      if(!n)throw Error('缺少原编号')
-      const {rows}=await query('change:'+n)
-      if(rows.length!==1)throw Error('详情不全')
-      return fact(rows[0])
-    }
+  function verify(r:any){
+    if(c.user&&![r.owner?.username,r.owner?.email,String(r.owner?._account_id)].includes(c.user))throw new SourceProblem('当前 SSH 账号与来源配置不匹配')
   }
+  async function get(uri:string,_baseline=false,detail=false){
+    const n=uri.match(/\/(?:\+|c)\/(\d+)(?:\/\d+)?\/?$/)?.[1]??uri.match(/\/(\d+)\/?$/)?.[1]
+    if(!n||new URL(uri).origin!==new URL(base).origin)throw Error('请核对 Gerrit 原链接')
+    const {rows}=await query('owner:self change:'+n,0,detail)
+    if(rows.length!==1)throw Error('未找到对应的本人评审')
+    verify(rows[0])
+    const row=fact(rows[0])
+    if(changeId(row.uri)!==changeId(uri)||!matches(c,row))throw Error('原评审与来源范围不匹配')
+    return {row,raw:rows[0]}
+  }
+  async function collect(scope:Scope,add:(f:Candidate)=>void){
+    const filter=scope==='review'?'reviewer:self -owner:self status:open':scope==='merged'?
+      'owner:self status:merged -age:30d':'owner:self status:open'
+    let start=0,user=''
+    do{
+      const {rows,more}=await query(filter,start)
+      for(const r of rows){
+        if(scope!=='review'){
+          verify(r)
+          user=r.owner?.username||r.owner?.email||user
+        }
+        add(fact(r))
+      }
+      if(!more)break
+      start+=rows.length
+    }while(true)
+    return user||'SSH 当前账号'
+  }
+  return {collect,get}
 }
 
+export async function readReview(uri:string,baseline=false){
+  const name=uri.includes('/-/merge_requests/')?'gitlab':'gerrit'
+  const c=sources()[name]
+  if(!c?.url)throw Error('请先在「我的变更」中设置对应平台')
+  if(name==='gerrit')return {...await gerrit(c).get(uri,baseline,true),discussions:undefined}
+  const provider=gitlab(c)
+  return {...await provider.get(uri,baseline),discussions:()=>provider.discussions(uri)}
+}
 // 只读本机已有的引用，不 fetch 或切分支。用于发现 MR 合入之后的回退。
 export async function checkTargets(rows:Fact[],dir=dataDir) {
   const file=join(dir,'repositories.json')
@@ -124,67 +217,49 @@ export async function checkTargets(rows:Fact[],dir=dataDir) {
   }
 }
 
-export async function inventory(previous:Fact[],full:boolean,merged=false){
+export async function inventory(previous:Fact[],scope:Scope='open'){
   const at=Date.now(),coverage:Source[]=[]
-  const seen=new Map<string,Fact>()
-  const previousById=new Map(previous.map(p=>[changeId(p.uri),p]))
-  const ledger=merged?'V3 已合入':'V3 台账'
-  if(ledgerAvailable){
+  const seen=new Map<string,Candidate>()
+  const configured=sources()
+  for(const name of platforms){
+    const c=configured[name]
+    if(!c?.url)continue
+    const info:Source={name:(name==='gitlab'?'GitLab':'Gerrit')+(scope==='merged'?' 已合入':''),
+      at,count:null,scope:scope==='merged'?'近 30 天更新的已合入项':scope==='review'?'指定我评审':'本人开放项 · 不限活动时间'}
+    coverage.push(info)
     try{
-      const page=await delivery(merged?'merged':'authored')
-      for(const entry of page.items){
-        const f=entry.fact!
-        seen.set(changeId(f.uri),f)
+      const provider=name==='gitlab'?gitlab(c):gerrit(c)
+      const ids=new Set<string>()
+      const account=await provider.collect(scope,f=>{
+        const id=changeId(f.uri)
+        if(ids.has(id))throw Error('分页出现重复')
+        ids.add(id)
+        if(!matches(c,f))return
+        info.count=(info.count||0)+1
+        seen.set(id,f)
+      })
+      info.count??=0
+      info.scope+=' · '+account+(c.projects?' · 限定项目 '+c.projects:'')
+      // 只按详情收口。设备或账号变化和清单缺项都不能证明已合入。
+      if(scope==='open')for(const old of previous){
+        const id=changeId(old.uri)
+        if(ids.has(id)||!matches(c,old)||!['open','draft','unknown'].includes(old.state)||
+          new URL(old.uri).origin!==new URL(c.url).origin||old.uri.includes('/-/merge_requests/')!==(name==='gitlab'))continue
+        try{
+          const {row}=await provider.get(old.uri,true)
+          seen.set(id,row)
+        }catch(e){info.warning=e instanceof SourceProblem?e.message:'部分旧项状态待核实'}
       }
-      coverage.push({name:ledger,at,count:seen.size,scope:merged?'台账已合入项':'活动窗口内的本人开放项',
-        warning:page.complete?undefined:'覆盖待核实'})
-    }catch{coverage.push({name:ledger,at,count:0,scope:'活动窗口',warning:'台账未能读回'})}
-  }
-  if(full){
-    const active=ledgerAvailable?(await pmc('settings','scm','get').catch(()=>null))?.active:null
-    for(const platform of ['gitlab','gerrit'] as const){
-      const c=config(platform,active?.[platform]),name=platform==='gitlab'?'GitLab':'Gerrit'
-      const info:Source={name,at,count:0,scope:'本人开放项 · 不限活动时间'}
-      coverage.push(info)
-      if(!c.enabled||!c.url){info.warning='未接入';continue}
-      try{
-        const provider=platform==='gitlab'?gitlab(c):gerrit(c)
-        const ids=new Set<string>()
-        const account=await provider.collect(f=>{
-          const id=changeId(f.uri)
-          if(ids.has(id))throw Error('分页出现重复')
-          ids.add(id)
-          if(!matches(c,f))return
-          info.count++
-          const v3=seen.get(id)
-          seen.set(id,{...f,ledgerId:v3?.ledgerId,ci:f.ci||(v3?.revision===f.revision?v3?.ci:undefined)})
-        })
-        info.scope+=' · '+account+(c.projects?' · 限定项目 '+c.projects:'')
-        // 已消失的项必须核实终态。缺页、切账号和列表空白不能当成合入。
-        for (const [id,old] of new Map([...previousById,...seen])){
-          if(ids.has(id)||!matches(c,old)||!['open','draft','unknown'].includes(old.state)||
-              new URL(old.uri).origin!==new URL(c.url).origin||old.uri.includes('/-/merge_requests/')!==(platform==='gitlab'))continue
-          try{
-            const updated=await provider.detail(old)
-            if(changeId(updated.uri)!==id)throw Error('原链接变化')
-            seen.set(id,updated)
-          }catch{seen.set(id,{...old,warning:'开放清单未见，详情未核实'});info.warning='部分旧项状态待核实'}
-        }
-      }catch{
-        info.warning='读取不完整，请核对本机账号、分页和 '+(platform==='gitlab'?'glab':'SSH 别名')
-      }
-    }
-  }
-  for(const [id,old] of previousById){
-    const f=seen.get(id)
-    if(f){f.branch||=old.branch;continue}
-    if(!merged&&!full&&ledgerAvailable&&old.ledgerId&&['open','draft'].includes(old.state)){
-      seen.set(id,{...old,warning:'当前活动窗口未见，建议补查来源'})
+    }catch(e){
+      info.warning=e instanceof SourceProblem?e.message:'读取不完整，请核对账号、分页和 '+(name==='gitlab'?'glab':'SSH 别名')
     }
   }
   const rows=[...seen.values()]
-  const refs=previous.filter(r=>!seen.has(changeId(r.uri))).map(r=>({...r}))
-  await checkTargets([...rows,...refs])
-  for(const r of refs)if(r.tip!==previousById.get(changeId(r.uri))?.tip||r.warning!==previousById.get(changeId(r.uri))?.warning)rows.push(r)
+  if(previous.length){
+    const refs=previous.filter(r=>!seen.has(changeId(r.uri)))
+    const local=refs.map(r=>({...r}))
+    await checkTargets([...rows,...local])
+    local.forEach((r,i)=>{if(r.tip!==refs[i].tip||r.warning!==refs[i].warning)rows.push(r)})
+  }else if(scope!=='review')await checkTargets(rows)
   return {rows,coverage}
 }

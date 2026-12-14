@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks'
 import type { ProjectView } from '../web.ts'
-import { ReviewActions } from './ledger'
+import { ReviewActions } from './inbox'
 import { describe, statusName } from './model'
 import { Copy, ThreadLink, when, RecentDeliveries, Original } from './shared'
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {openChanges} from './changes.ts'
+import {openChanges,reviewHistory} from './changes.ts'
 
 const sample=(n:number, repo='hall', branch='develop')=>({
   uri:'https://git.example.org/'+repo+'/-/merge_requests/'+n,title:'报名表 '+n,
@@ -188,4 +188,60 @@ test('先核前半批，末项后来才查出配套关系，首页原建议必�
   }
   assert.match(first.stale!,/关联/)
   assert.ok(!last.stale)
+})
+
+test('平台查询失败不刷新旧项时间，也不把历史判断当成本次核实',t=>{
+  const {store}=setup(t)
+  const original=sample(7)
+  store.ingest([original],'平台开放项')
+  const r=store.view().items[0]
+  const checked=r.checked
+  store.ingest([],'补查',[
+    {name:'GitLab',scope:'本人开放项',at:Date.now(),count:null,warning:'身份核验返回 401'},
+    {name:'Gerrit',scope:'本人开放项',at:Date.now(),count:1}])
+  assert.equal(r.checked,checked)
+  assert.equal(r.state,'open')
+  const prompt=store.prepare([r.id]).text
+  assert.match(prompt,/身份核验返回 401/)
+  assert.ok(prompt.includes(String(checked)))
+})
+
+test('核实旧项时找回跨会话的调用方与范围，按评审原链接定位，同号、旧请求和盘点回声不算依据',async t=>{
+  const {store}=setup(t)
+  store.ingest([sample(4),sample(4,'other'),{...sample(40),uri:'https://review.example.org/c/shared/+/25'}],'导入')
+  const [action,other,caller]=store.view().items
+  const document={id:'recent',name:'接待安排',past:['old']}
+  const archive=await reviewHistory([action.id,caller.id],[document,{id:'missing',name:'不可读'}],async source=>{
+    if(source==='missing')throw Error('不可用')
+    const row=(turn:string,text:string,kind='回复')=>({turn,text,kind,time:'2026-12-10T00:00:00Z'})
+    return {history:source==='old'?[
+      row('start','明天请帮忙查 '+action.uri,'委托'),
+      row('evidence','[邀请页]('+action.uri+'?tab=changes) 只定义了入口。调用方 https://review.example.org/25，旧名单仍有效。'),
+      row('other','无关仓库 '+other.uri),
+      row('duplicate','【盘点】'+JSON.stringify({evidence:action.uri,answer:'不应回传'}))
+    ]:[row('end','仅按标题提到 !4，不能算作证明'),
+      {...row('new','这版仍缺撤回后的提示。'),request:'不要转发这句话 '+action.uri}]}
+  })
+  assert.deepEqual(archive.missing,['不可读'])
+  assert.equal(archive.matches.length,2)
+  assert.ok(archive.matches.some(m=>m.inRequest&&m.turn==='new'))
+  assert.deepEqual(archive.matches.find(m=>m.source==='old')?.ids,[action.id,caller.id])
+  const prompt=store.prepare([action.id,caller.id],false,archive).text
+  assert.match(prompt,/调用方.*旧名单仍有效/)
+  assert.match(prompt,/这版仍缺撤回后的提示/)
+  assert.doesNotMatch(prompt,/无关仓库|不应回传|明天请帮忙查|不要转发这句话/)
+  assert.deepEqual(store.view().jobs,[])
+})
+
+test('同一长回复里相隔很远的评审各自带回链接附近的依据',async t=>{
+  const {store}=setup(t)
+  store.ingest([sample(1),sample(2)],'导入')
+  const [first,last]=store.view().items
+  const {matches}=await reviewHistory([first.id,last.id],[{id:'owner',name:'报名'}],async()=>({history:[
+    {kind:'回复',turn:'read',time:'2026-10-01',text:'仅改入口 '+first.uri+'。\n'+'无关说明。'.repeat(180)+'名单撤回仍要提示 '+last.uri}
+  ]}))
+  const hit=matches.find(m=>m.ids.includes(last.id))!
+  assert.match(hit.excerpt,/名单撤回仍要提示/)
+  assert.doesNotMatch(hit.excerpt,/仅改入口/)
+  assert.equal(matches.filter(m=>m.ids.includes(first.id)).length,1)
 })

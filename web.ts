@@ -1,4 +1,3 @@
-import { ledgerAvailable as reviewAvailable, lookup } from './ledger.ts'
 import { choices, reviewInbox, reviewPrompt } from './review-source.ts'
 import { checks } from './followups.ts'
 import { evidence } from './evidence.ts'
@@ -9,8 +8,8 @@ import { join } from 'node:path'
 import { nativeGoal, nativeSession, queuedMarker, queueEmpty, readSession, sessionFile, threadId, visibleInput } from './pmc.ts'
 import { runGoal } from './goal.ts'
 import { connectCodex, localSocket } from './native.ts'
-import { openChanges } from './changes.ts'
-import { inventory, checkTargets } from './inventory.ts'
+import { changeId, openChanges, reviewHistory } from './changes.ts'
+import { inventory, checkTargets, hasSources, saveSources, sourceSettings } from './inventory.ts'
 
 import { dataDir as dir } from './workspace.ts'
 mkdirSync(dir, { recursive: true })
@@ -103,10 +102,11 @@ const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||sta
 
 async function list() {
   observeChanges()
+  const reviewAvailable=hasSources()
   return Promise.all(projects.map(async p => {
     const linked=changes.view().items.filter(r=>
       r.owners?.some(owner=>owner===p.id||p.past?.includes(owner))||
-      p.reviews?.some(w=>w.uri===r.uri||w.id===r.ledgerId))
+      p.reviews?.some(w=>w.id===r.id))
     const changeIds=linked.map(r=>r.id)
     const stale=linked.filter(r=>r.stale||r.changed).length
     const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,bots,followCI,afterMerge,marker,delivery,receipt})=>({id,title,uri,status,checked,warning,bots,followCI,afterMerge,marker,delivery,receipt}))})
@@ -196,7 +196,7 @@ async function preview(params: URLSearchParams) {
 const starting = new Set<string>()
 const checking=new Map<string, Promise<void>>()
 function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:Parameters<typeof runGoal>[4] & {review?:ReturnType<typeof changes.prepare>}) {
-  const reviewEnabled = reviewAvailable && !process.env.PMC_CODEX_REMOTE &&
+  const reviewEnabled = hasSources() && !process.env.PMC_CODEX_REMOTE &&
     (options.mode === 'goal' || options.mode === 'message')
   const run=runGoal(p.id,s,task,budget,{
     ...options, managedGoal:p.managedGoal, inspection:options.review?.text,
@@ -272,8 +272,9 @@ async function recover(p:Project) {
 }
 
 // 登记写入沿用同一处归属、冲突和去重判断。
-function registerWatches(p:Project, thread:string, ids:Set<string>, rows:NonNullable<Project['reviews']>) {
+function registerWatches(p:Project, thread:string, rows:NonNullable<Project['reviews']>) {
   if (!projects.includes(p) || p.id!==thread) throw Error('项目负责人已变化，请重新核对。')
+  const ids=new Set(rows.map(w=>w.id))
   if (projects.some(other=>other!==p && other.reviews?.some(w=>ids.has(w.id))))
     throw Error('评审已有其他跟进会话，请重新选择。')
   const added=rows.filter(row=>!p.reviews?.some(w=>w.id===row.id))
@@ -285,7 +286,6 @@ function registerWatches(p:Project, thread:string, ids:Set<string>, rows:NonNull
 async function registerRequested(p:Project, id:string, retry:boolean) {
   const requests=p.reviewRequests?.filter(row=>retry || !row.error) || []
   if (!requests.length) return
-  const available=reviewAvailable ? await choices().catch(()=>undefined) : undefined
   for (const row of requests) {
     if (!projects.includes(p) || p.id!==id || !p.reviewRequests?.includes(row)) continue
     try {
@@ -293,13 +293,10 @@ async function registerRequested(p:Project, id:string, retry:boolean) {
         p.reviewRequests=p.reviewRequests.filter(request=>request!==row)
         continue
       }
-      if (!available) throw Error('暂时读不到 V3 台账。')
-      const matches=available.filter(w=>w.uri===row.uri)
-      if (matches.length!==1) throw Error(matches.length ? '原链接对应多条评审，请核对台账。' : '未找到对应的本人开放评审。')
-      const registered=await watch(matches[0].id,row.afterMerge,row.followCI)
+      const registered=await watch(row.uri,row.afterMerge,row.followCI)
       if (!p.reviewRequests?.includes(row)) continue
       if (registered.uri!==row.uri) throw Error('评审原链接已变化，请核对。')
-      registerWatches(p,id,new Set([registered.id]),[registered])
+      registerWatches(p,id,[registered])
     } catch (e) {
       row.error=(e as Error).message
     }
@@ -424,12 +421,17 @@ async function action(body: any) {
   }
   if(body.action==='cancelCheck'){if(project.checkpoint?.marker)throw Error('已在投递中。');delete project.checkpoint;save();return}
   if(body.action==='watch'){
-    const ids=new Set<string>(body.reviews??[body.review])
-    // 同一负责人重复登记时，保留原基线、投递记录和用户选择的跟进范围。
-    const tracked=(id:string)=>project.reviews?.some(w=>w.id===id)
+    if(!Array.isArray(body.reviews)||!body.reviews.length)throw Error('请选择要跟进的评审。')
+    // 清单、工作台和负责人用同一份变更身份。Gerrit 长短链接共享基线。
+    const seen=new Set(project.reviews?.map(w=>w.id))
     const rows=[]
-    for (const id of ids) if (!tracked(id)) rows.push(await watch(id,body.afterMerge,body.followCI===true))
-    registerWatches(project,id,ids,rows)
+    for (const uri of body.reviews) {
+      const key=changeId(uri)
+      if(seen.has(key))continue
+      seen.add(key)
+      rows.push(await watch(uri,body.afterMerge,body.followCI===true))
+    }
+    registerWatches(project,id,rows)
     return
   }
   if(body.action==='dismissReviewRequest'){
@@ -517,21 +519,32 @@ async function action(body: any) {
 
 export type ProjectView = Awaited<ReturnType<typeof list>>[number]
 export type HistoryPage = Awaited<ReturnType<typeof search>>
-export type ReviewOption = Awaited<ReturnType<typeof choices>>[number]
+export type ReviewOption = Awaited<ReturnType<typeof choices>>['items'][number]
+
+async function priorReplies(ids:string[]){
+  if(!Array.isArray(ids)||!ids.length||ids.some(id=>!changes.view().items.some(r=>r.id===id)))
+    throw Error('请选择要核对的变更。')
+  return reviewHistory(ids,projects,id=>snapshot(id,true))
+}
 
 async function changeAction(body:any){
   const version=changes.view().version
+  if(body.action==='sources'){
+    saveSources(body.settings)
+    return
+  }
   if(body.action==='refresh'){
-    const full=body.full===true, merged=!full&&body.merged===true
-    const {rows,coverage}=await inventory(changes.view().items,full,merged)
-    if(!coverage.length)throw Error('尚未接入 V3 台账。可直接补查平台或导入清单。')
-    changes.ingest(rows,full?'平台补查':merged?'台账已合入':'活动窗口',coverage,version)
+    const merged=body.merged===true
+    const {rows,coverage}=await inventory(changes.view().items,merged?'merged':'open')
+    if(!coverage.length)throw Error('请先设置 GitLab 或 Gerrit 来源，也可以直接导入清单。')
+    changes.ingest(rows,merged?'平台已合入':'平台开放项',coverage,version)
   }else if(body.action==='import'){
     if(!Array.isArray(body.rows)||!body.rows.length)throw Error('请选择包含评审记录的 JSON 数组。')
     await checkTargets(body.rows)
     changes.ingest(body.rows,'导入清单',undefined,version)
   }else if(body.action==='inspect'){
-    const review=changes.prepare(body.ids,body.release===true)
+    const archive=await priorReplies(body.release===true?changes.view().batch:body.ids)
+    const review=changes.prepare(body.ids,body.release===true,archive)
     await action({action:'message',id:body.owner,turn:body.turn,[inspectionKey]:review,
       task:review.batch?'只读核对发布依据':'只读整理 '+review.ids.length+' 条变更'})
   }else changes.edit(body)
@@ -553,10 +566,12 @@ const server = createServer(async (req,res) => {
   const url = new URL(req.url!, 'http://' + host)
   const page = assets.get(url.pathname)
   if (page) return res.writeHead(200,{'Content-Type':page.type}).end(page.body)
-  if (!['/api','/history','/evidence','/reviews','/ledger','/changes'].includes(url.pathname)) return res.writeHead(404).end()
+  if (!['/api','/history','/evidence','/reviews','/sources','/changes'].includes(url.pathname)) return res.writeHead(404).end()
   res.setHeader('Content-Type','application/json')
   try {
     if(url.pathname==='/changes'){
+      if(req.method==='GET'&&url.searchParams.has('evidence'))
+        return res.end(JSON.stringify(await priorReplies([url.searchParams.get('evidence')!])))
       if(req.method==='POST'&&req.headers['content-type']==='application/json'){
         let raw=''
         for await(const c of req.setEncoding('utf8'))raw+=c
@@ -573,7 +588,7 @@ const server = createServer(async (req,res) => {
       return res.end(JSON.stringify({busy:!!busy,empty}))
     }
     if (url.pathname === '/evidence') return res.end(JSON.stringify(await preview(url.searchParams)))
-    if (url.pathname === '/ledger') return res.end(JSON.stringify(await lookup(url.searchParams.get('q') || '', url.searchParams.get('cursor') || '')))
+    if (url.pathname === '/sources') return res.end(JSON.stringify(sourceSettings()))
     if (url.pathname === '/reviews') return res.end(JSON.stringify(url.searchParams.has('inbox') ? await reviewInbox() : await choices()))
     if (url.pathname === '/history') {
       const read = url.searchParams.has('before') ? earlierTurns : search

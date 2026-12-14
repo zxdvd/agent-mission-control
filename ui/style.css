@@ -684,28 +684,19 @@ nav button:focus-visible {
   padding: 3px 0;
   flex-shrink: 0;
 }
-.ledger-item {
+.review-item {
   padding: 7px 0;
   overflow-wrap: anywhere;
 }
-.ledger-item + .ledger-item {
+.review-item + .review-item {
   border-top: 1px solid var(--edge);
 }
-.ledger-item a,
-.ledger-item small {
+.review-item a,
+.review-item small {
   display: block;
   white-space: normal;
   padding: 0;
 }
-#ledger-results {
-  margin: 14px 0;
-  padding: 10px 14px;
-  background: #f2f7f4;
-  max-height: 32vh;
-  overflow-y: auto;
-  border-radius: 10px;
-}
-
 #review-actions .sources {
   display: flex;
   flex-wrap: wrap;
@@ -772,6 +763,19 @@ nav button:focus-visible {
 .inventory .inventory-head {
   justify-content: space-between;
 }
+#source-settings .line {
+  align-items: end;
+  margin-top: 12px;
+}
+#source-settings label {
+  flex: 1 1 140px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+#source-settings label:first-child {
+  flex-basis: 220px;
+}
 .inventory .coverage,
 .inventory .inspect,
 .inventory .notice,
@@ -797,6 +801,20 @@ nav button:focus-visible {
 }
 .inventory .caution {
   color: #96531b;
+}
+.inventory .source-gaps {
+  color: #864810;
+  background: #fff5e0;
+  font-size: 14px;
+  padding: 10px 14px;
+  margin-top: 16px;
+  border-radius: 10px;
+}
+.inventory .source-gaps p + p {
+  margin-top: 4px;
+}
+.inventory .prior-replies {
+  margin-top: 12px;
 }
 .inventory p.caution {
   background: #fff5e0;

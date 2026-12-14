@@ -54,7 +54,7 @@ function wakeSource(p: ProjectView, row: NonNullable<ProjectView['followups']>[n
   const sources = watches.map(w => {
     const name = watches.length > 1 ? (w.title || w.uri) + ' · ' : '该评审'
     if (w.receipt?.merged) return name + (w.marker ? '合入回执 · ' + w.status : '已合入')
-    if (w.warning || !p.reviewAvailable) return name + (w.warning || '无法读取 V3 台账')
+    if (w.warning || !p.reviewAvailable) return name + (w.warning || '尚未设置评审来源')
     const events = ['新评论', w.followCI && 'CI 失败', w.afterMerge && '合入']
     return name + '仅跟进' + events.filter(Boolean).join('、')
   })

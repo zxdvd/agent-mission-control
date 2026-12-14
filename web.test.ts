@@ -1,3 +1,4 @@
+import {configure, fixtureURI, putReview} from './test-platform.ts'
 import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -282,7 +283,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   if(method==='thread/queue/list')return reply(read('queue')==='unknown'?{}:{data:read('queue')==='empty'?[]:[{}],nextCursor:null})
   process.exit(1)
 })`,{mode:0o700})
-  writeFileSync(join(root,'pmc'),'#!/bin/sh\n/bin/cat "$PMC_DIR/review-$3"\n',{mode:0o700})
+  configure(root)
   const start=async()=>{
     const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
       env:{PATH:root,PORT:'0',CODEX_HOME:root,PMC_DIR:root}
@@ -311,18 +312,17 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   assert.equal(initial.goal?.status,'blocked')
   assert.equal(describe(initial).waiting.length,2)
   assert.equal(describe(initial).decisions.length,1)
-  const review=(id:string,body?:string)=>put('review-'+id,JSON.stringify({id,kind:id==='mr'?'gitlab_mr':'gerrit_change',title:'通知',uri:'https://example.org/'+id,
-    delivery:{freshness:'fresh',merge:'open'},snapshot:{feedback:body?[{kind:'comment',key:'note',body}]:[]}}))
+  const review=(id:string,body?:string)=>putReview(root,id,{comments:body?[body]:[]})
   review('mr')
-  await request({action:'watch',review:'mr',followCI:true,afterMerge:'核实交付'})
+  await request({action:'watch',reviews:[fixtureURI('mr')],followCI:true,afterMerge:'核实交付'})
   // 原负责人接着登记本项目的另一份评审，保留之前的跟进约定和未送达的评论。
   review('mr','原评审的新评论')
   review('cr','登记前的意见')
-  const batch={action:'watch',reviews:['mr','cr']}
+  const batch={action:'watch',reviews:[fixtureURI('mr'),fixtureURI('cr'),'https://review.example.org/42']}
   await request(batch)
   review('cr','第二份评审的新评论')
   const watches=(await request(batch)).reviews!
-  assert.deepEqual(watches.map(w=>w.id),['mr','cr'])
+  assert.deepEqual(watches.map(w=>w.uri),[fixtureURI('mr'),fixtureURI('cr')])
   assert.equal(watches[0].followCI,true)
   assert.equal(watches[0].afterMerge,'核实交付')
   put('succeed','1')

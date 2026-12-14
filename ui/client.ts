@@ -35,12 +35,14 @@ async function request<T>(path: string, body?: object): Promise<T> {
 }
 
 export type ReviewInbox = Awaited<ReturnType<typeof import('../review-source.ts').reviewInbox>>
-export type LedgerPage = Awaited<ReturnType<typeof import('../ledger.ts').lookup>>
+export type ReviewChoices = {items:ReviewOption[];warnings:string[]}
+export type Sources = ReturnType<typeof import('../inventory.ts').sourceSettings>
 
 export const api = {
   changes: (body?:object) => request<import('../changes.ts').ChangeView>('/changes',body),
+  priorReplies: (id:string) => request<import('../changes.ts').ReviewHistory>('/changes?evidence='+encodeURIComponent(id)),
   inbox: () => request<ReviewInbox>('/reviews?inbox'),
-  ledger: (q: string, cursor: string) => request<LedgerPage>('/ledger?' + new URLSearchParams({ q, cursor })),
+  sources: () => request<Sources>('/sources'),
   queue: (id: string) => request<{ busy: boolean; empty?: boolean }>('/api?queue=' + encodeURIComponent(id)),
   history: (params: URLSearchParams) => request<HistoryPage>('/history?' + params),
   earlier: (id:string, before:string) =>
@@ -49,7 +51,7 @@ export const api = {
     request<Awaited<ReturnType<typeof import('../evidence.ts').evidence>>>(
       '/evidence?' + new URLSearchParams({ source, turn, name })
     ),
-  reviews: () => request<ReviewOption[]>('/reviews')
+  reviews: () => request<ReviewChoices>('/reviews')
 }
 
 export function useProjects(select: (id: string) => void) {
