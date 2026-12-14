@@ -1,4 +1,4 @@
-import {readProjects,writeProjects} from '../test-state.ts'
+import {testToken,authenticatedFetch as fetch,signIn,readProjects,writeProjects} from '../test-state.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -38,7 +38,7 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
   writeFileSync(join(root, 'instructions.md'), '仅使用已有日历。')
   const launch = () =>
     spawn(process.execPath, ['web.ts'], {
-      env: { PORT: '0', PMC_DIR: root, CODEX_HOME: root, PATH: root }
+      env: { PMC_TOKEN:testToken,PORT: '0', PMC_DIR: root, CODEX_HOME: root, PATH: root }
     })
   let server = launch()
   t.after(async () => {
@@ -49,6 +49,7 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
   const [line] = await once(server.stdout, 'data')
   const url = line.toString().trim().split(' ').at(-1)
   const page = await browser.newPage()
+  await signIn(page)
   page.setDefaultTimeout(6000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e))
@@ -462,7 +463,7 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
   )
   // PATH 内没有 CLI。如果尝试另开执行进程，无法通过。
   const web = spawn(process.execPath, ['web.ts'], {
-    env: { PORT: '0', CODEX_HOME: root, PMC_DIR: root, PATH: root }
+    env: { PMC_TOKEN:testToken,PORT: '0', CODEX_HOME: root, PMC_DIR: root, PATH: root }
   })
   t.after(async () => {
     web.kill()
@@ -523,7 +524,7 @@ test('首页直接读平台，明确哪些需要我处理，来源不全时只�
   writeFileSync(join(root, 'codex'), '#!' + process.execPath +
     '\nprocess.getBuiltinModule("node:fs").writeFileSync(process.env.PMC_DIR+"/called","")', { mode: 0o700 })
   const server = spawn(process.execPath, ['web.ts'], {
-    env: { PMC_DIR: root, CODEX_HOME: root, PATH: root, PORT: '0' }
+    env: { PMC_DIR: root, CODEX_HOME: root, PATH: root, PMC_TOKEN:testToken,PORT: '0' }
   })
   t.after(async () => {
     server.kill()
@@ -532,6 +533,7 @@ test('首页直接读平台，明确哪些需要我处理，来源不全时只�
   })
   const [line] = await once(server.stdout, 'data')
   const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+  await signIn(page)
   page.setDefaultTimeout(6000)
   await page.goto(line.toString().trim().split(' ').at(-1))
   const inbox = page.locator('#review-actions')
@@ -583,7 +585,7 @@ test('离开后只读核实旧结论，普通回复和交付不混算，原会�
   ])
   const browser = await openBrowser()
   const server = spawn(process.execPath, ['web.ts'], {
-    env: { PORT: '0', PMC_DIR: root, CODEX_HOME: root, PATH: root }
+    env: { PMC_TOKEN:testToken,PORT: '0', PMC_DIR: root, CODEX_HOME: root, PATH: root }
   })
   t.after(async () => {
     server.kill()
@@ -592,6 +594,7 @@ test('离开后只读核实旧结论，普通回复和交付不混算，原会�
   })
   const [line] = await once(server.stdout, 'data')
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  await signIn(page)
   page.setDefaultTimeout(4000)
   const writes = []
   page.on('request', req => { if (req.method() !== 'GET') writes.push(req.url()) })
@@ -695,10 +698,11 @@ test('从交付回看七轮经过，能区分中途补充、评审和复查，�
   writeFileSync(file,JSON.stringify({type:'session_meta',payload:{cwd:root}})+'\n'+
     events.map(payload=>JSON.stringify({type:'event_msg',timestamp:new Date().toISOString(),payload})).join('\n')+'\n')
   const browser=await openBrowser()
-  const server=spawn(process.execPath,['web.ts'],{env:{PORT:'0',PMC_DIR:root,CODEX_HOME:root,PATH:root}})
+  const server=spawn(process.execPath,['web.ts'],{env:{PMC_TOKEN:testToken,PORT:'0',PMC_DIR:root,CODEX_HOME:root,PATH:root}})
   t.after(async()=>{server.kill();await browser.close();rmSync(root,{recursive:true,force:true})})
   const base=(await once(server.stdout,'data'))[0].toString().trim().split(' ').at(-1)
   const page=await browser.newPage({viewport:{width:390,height:810}})
+  await signIn(page)
   let writes=0
   page.on('request', r=>{if(r.method()!=='GET')writes++})
   page.setDefaultTimeout(3000)
@@ -747,6 +751,7 @@ test('工作台失联时能回原会话，重连后只读回交付和待办，�
   const browser = await openBrowser()
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 390, height: 810 } })
+  await signIn(page)
   page.setDefaultTimeout(7000)
   const id = randomUUID()
   const project = { id, name: '名册核验', state: { running: true, inTurn: true, turnId: 'a', status: 'active', approvals: [] },

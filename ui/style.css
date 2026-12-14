@@ -1042,3 +1042,40 @@ a.change-link {
 .file-link::after {content:"原机在线可读";font-size:.76em;margin-left:.35em;color:var(--muted)}
 .scope {display:flex;flex-wrap:wrap;gap:5px;align-items:center;padding-top:5px}
 .scope button {font-size:13px;padding:3px 8px}
+
+.access {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: #f3f7f4;
+}
+.access form {
+  margin: 0;
+  width: min(100%, 420px);
+  min-width: 0;
+  background: #fff;
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  padding: clamp(22px, 5vw, 36px);
+  box-shadow: 0 12px 42px #163d2c0b;
+}
+.access .brand {justify-content: flex-start}
+.access h1 {margin: 28px 0 6px; font-size: 24px}
+.access p {margin: 0 0 24px; font-size: 14px; color: var(--muted)}
+.access label {display: block; font-weight: 600; margin: 0 0 6px}
+.access input, .access button {width: 100%; padding: 11px 14px; font-size: 16px}
+.access input {border: 1px solid #b6c9c0; border-radius: 8px}
+.access input:focus {outline: 3px solid #e0f4ec; border-color: var(--green)}
+.access [role=alert] {color: #993d28; font-size: 14px; margin: 6px 0 0}
+.access button {margin: 16px 0}
+.access small {display: block}
+#logout {color: var(--muted)}
+@media(max-width: 440px) {
+  header {gap: 4px; padding-inline: 10px}
+  header button {padding-inline: 6px}
+  header .brand small {display: none}
+  header .brand {font-size: 18px}
+  header .brand svg {width: 25px}
+}

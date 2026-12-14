@@ -1,3 +1,4 @@
+import {authorization,invalidToken} from './auth.ts'
 import {uncovered} from './audit.ts'
 import {createHash} from 'node:crypto'
 import {createRequire} from 'node:module'
@@ -127,15 +128,25 @@ export function connectDevice(base:string,name:string){
   const url=new URL('/device',base)
   url.protocol=url.protocol==='https:'?'wss:':'ws:'
   url.searchParams.set('name',name)
+  const headers={Authorization:authorization()}
   let delay=1000
   function connect(){
-    const ws=new WebSocket(url.href,{handshakeTimeout:12000})
+    const ws=new WebSocket(url.href,{headers,handshakeTimeout:12000})
+    let denied=false
     let timer:NodeJS.Timeout
     const ping=()=>{clearTimeout(timer);timer=setTimeout(()=>ws.terminate(),30000)}
     ws.on('open',()=>{delay=1000;ping();console.log(name+' 已连接 PMC')})
     ws.on('ping',ping)
-    ws.on('close',()=>{clearTimeout(timer);setTimeout(connect,delay);delay=Math.min(30000,delay*2)})
-    ws.on('error',(e:Error)=>console.error('设备暂未连接',e.message))
+    ws.on('close',()=>{
+      clearTimeout(timer)
+      if(denied){process.exitCode=1;return}
+      setTimeout(connect,delay)
+      delay=Math.min(30000,delay*2)
+    })
+    ws.on('error',(e:Error)=>{
+      denied=e.message==='Unexpected server response: 401'
+      console.error(denied?invalidToken:'设备暂未连接 '+e.message)
+    })
     const send=(m:any)=>{if(ws.readyState===1)ws.send(JSON.stringify(m))}
     ws.on('message',async(raw:Buffer)=>{
       let seq

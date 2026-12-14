@@ -1,3 +1,4 @@
+import { Access, Brand, signOut } from './access'
 import { render } from 'preact'
 import { useState, useEffect, useMemo } from 'preact/hooks'
 import { api, useProjects, type Run } from './client'
@@ -78,14 +79,7 @@ function App() {
   return (
     <>
       <header>
-        <div class="brand">
-          <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <rect width="32" height="32" rx="9" fill="#096953" />
-            <path d="M8 10h16M8 16h10M8 22h5" stroke="white" stroke-width="2.7" stroke-linecap="round" />
-            <circle cx="23" cy="21" r="3.3" fill="#aceda7" />
-          </svg>{' '}
-          PMC <small>V4</small>
-        </div>
+        <Brand />
         <div>
           <button id="find" disabled={offline} onClick={() => setDialog('history')}>
             搜索历史
@@ -93,6 +87,7 @@ function App() {
           <button id="add" disabled={offline} onClick={() => setDialog('connect')}>
             ＋ 连接项目
           </button>
+          <button id="logout" title="清除本浏览器保存的 Token" onClick={signOut}>退出</button>
         </div>
       </header>
       <main class={changes?'review-page':''}>
@@ -167,4 +162,4 @@ function App() {
     </>
   )
 }
-render(<App />, document.getElementById('app')!)
+render(<Access><App /></Access>, document.getElementById('app')!)

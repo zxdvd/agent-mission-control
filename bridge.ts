@@ -10,15 +10,20 @@ export const validDevice=(name:string)=>/^[\p{L}\p{N}_.-]{1,60}$/u.test(name)&&n
 export const disconnected='原设备离线，当前状态未知，恢复连接后先核对原会话。'
 
 // 一条设备主动建立的连接。连接断开只释放等待中的调用，绝不重放写请求。
-export function createHub(){
+export function createHub(authorized:(header?:string)=>boolean){
   const peers=new Map<string,Connection>()
   let serial=0
   function attach(server:Server,connected:(name:string)=>void){
     const ws=new WebSocketServer({noServer:true,maxPayload:16*1024*1024})
     server.on('upgrade',(req,socket,head)=>{
-      const url=new URL(req.url!,'http://localhost')
+      if(!authorized(req.headers.authorization)){
+        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+        return
+      }
+      const url=URL.parse(req.url!,'http://localhost')
+      if(!url){socket.destroy();return}
       const name=url.searchParams.get('name')||''
-      if(req.headers.origin||req.headers.host!=='127.0.0.1:'+req.socket.localPort||
+      if(req.headers.origin||!req.headers.host||
         url.pathname!=='/device'||!validDevice(name)||peers.has(name)){
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
         return

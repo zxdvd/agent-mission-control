@@ -1,4 +1,4 @@
-import {readProjects,writeProjects} from './test-state.ts'
+import {testToken,authenticatedFetch as fetch,readProjects,writeProjects} from './test-state.ts'
 import {configure, fixtureURI, putReview} from './test-platform.ts'
 import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
@@ -21,7 +21,7 @@ test('粘贴链接只读绑定，已有目标运行中不插话，原会话交�
     JSON.stringify({type:'event_msg', payload:{turn_id:'one', type, ...fields}}) + '\n')
   event('task_started', {turn_attribution:{turn_trigger:'goal'}})
   const server = spawn(process.execPath, [join(import.meta.dirname,'web.ts')], {
-    env: { PATH: '', CODEX_HOME:root, PMC_DIR:root, PORT:'0' }
+    env: { PATH: '', CODEX_HOME:root, PMC_DIR:root, PMC_TOKEN:testToken,PORT:'0' }
   })
   t.after(() => { server.kill(); rmSync(root,{recursive:true,force:true}) })
   const [line] = await once(server.stdout,'data')
@@ -90,7 +90,7 @@ input.on('line',s=>{
   console.log(JSON.stringify({id,result}))
 })`,{mode:0o700})
   const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
-    env:{CODEX_HOME:root,PMC_DIR:root,PORT:'0',PATH:root+':'+process.env.PATH}
+    env:{CODEX_HOME:root,PMC_DIR:root,PMC_TOKEN:testToken,PORT:'0',PATH:root+':'+process.env.PATH}
   })
   t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
   const [line]=await once(server.stdout,'data')
@@ -158,7 +158,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   process.exit(1)
 })`,{mode:0o700})
   const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
-    env:{CODEX_HOME:root,PMC_DIR:root,PORT:'0',PATH:root+':'+process.env.PATH}
+    env:{CODEX_HOME:root,PMC_DIR:root,PMC_TOKEN:testToken,PORT:'0',PATH:root+':'+process.env.PATH}
   })
   t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
   const [line]=await once(server.stdout,'data')
@@ -217,7 +217,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   }
 })`,{mode:0o700})
   const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
-    env:{PATH:root+':'+process.env.PATH,PMC_DIR:root,CODEX_HOME:root,PORT:'0'}
+    env:{PATH:root+':'+process.env.PATH,PMC_DIR:root,CODEX_HOME:root,PMC_TOKEN:testToken,PORT:'0'}
   })
   t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
   const [line]=await once(server.stdout,'data')
@@ -286,7 +286,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   configure(root)
   const start=async()=>{
     const server=spawn(process.execPath,[join(import.meta.dirname,'web.ts')],{
-      env:{PATH:root,PORT:'0',CODEX_HOME:root,PMC_DIR:root}
+      env:{PATH:root,PMC_TOKEN:testToken,PORT:'0',CODEX_HOME:root,PMC_DIR:root}
     })
     const [line]=await once(server.stdout,'data')
     const url=line.toString().trim().split(' ').at(-1)+'/api'
@@ -402,7 +402,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   }
   console.log(JSON.stringify({id,result:method==='thread/goal/get'?{goal:null}:{}}))
 })`,{mode:0o700})
-  const server=spawn(process.execPath,['web.ts'],{env:{PATH:root,CODEX_HOME:root,PMC_DIR:root,PORT:'0'}})
+  const server=spawn(process.execPath,['web.ts'],{env:{PATH:root,CODEX_HOME:root,PMC_DIR:root,PMC_TOKEN:testToken,PORT:'0'}})
   t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
   const [line]=await once(server.stdout,'data')
   const url=line.toString().trim().split(' ').at(-1)+'/api'
@@ -443,7 +443,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   fs.appendFileSync(process.env.PMC_DIR+'/reads',method+' '+params.limit+'\\n')
   reply({data:[{id:'failed',status:'failed',error:{message:'原生服务需要重新登录'}}]})
 })`,{mode:0o700})
-  const server = spawn(process.execPath,['web.ts'],{env:{PATH:root,PMC_DIR:root,CODEX_HOME:root,PORT:'0'}})
+  const server = spawn(process.execPath,['web.ts'],{env:{PATH:root,PMC_DIR:root,CODEX_HOME:root,PMC_TOKEN:testToken,PORT:'0'}})
   t.after(()=>{server.kill();rmSync(root,{recursive:true,force:true})})
   const [line] = await once(server.stdout,'data')
   const read = async()=>((await (await fetch(line.toString().trim().split(' ').at(-1)+'/api')).json()) as Projects)[0]
@@ -579,7 +579,7 @@ test('跨会话核对找回只出现在工具中的原链接与编号，不编�
   record(id,'response_item',{type:'function_call_output',output:'PRIVATE-TOKEN: never-forward-me '+uri})
   event(id,'task_complete','now',{last_agent_message:'独立检查完成。'})
   writeProjects(root,JSON.stringify([{name:'会场',id,past:[past],observedReply:'now'}]))
-  const svc=spawn(process.execPath,['web.ts'],{env:{CODEX_HOME:root,PMC_DIR:root,PORT:'0',PATH:root}})
+  const svc=spawn(process.execPath,['web.ts'],{env:{CODEX_HOME:root,PMC_DIR:root,PMC_TOKEN:testToken,PORT:'0',PATH:root}})
   t.after(()=>{svc.kill();rmSync(root,{recursive:true,force:true})})
   const [line]=await once(svc.stdout,'data')
   const url=line.toString().trim().split(' ').at(-1)

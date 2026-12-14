@@ -1,4 +1,4 @@
-import {readProjects,writeProjects} from './test-state.ts'
+import {testToken,authenticatedFetch as fetch,readProjects,writeProjects} from './test-state.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -106,7 +106,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   const read = () => JSON.parse(readProjects(root)) as Project[]
   for (let attempt = 0; attempt < 2; attempt++) {
     const proc = spawn(process.execPath, [join(import.meta.dirname, 'web.ts')], {
-      env: { PATH: root, CODEX_HOME: root, PMC_DIR: root, PORT: '0' }
+      env: { PATH: root, CODEX_HOME: root, PMC_DIR: root, PMC_TOKEN:testToken,PORT: '0' }
     })
     try {
       const [line] = await once(proc.stdout, 'data')

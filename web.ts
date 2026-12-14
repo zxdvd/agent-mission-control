@@ -1,3 +1,4 @@
+import {invalidToken,workspaceAuth} from './auth.ts'
 import {investigation,uncovered} from './audit.ts'
 import {createHub,disconnected} from './bridge.ts'
 import {controls,operation,effective,record,submitting} from './control.ts'
@@ -17,6 +18,7 @@ import { collectChanges, lookupChange, checkTargets, hasSources, saveSources, so
 
 import { dataDir as dir } from './workspace.ts'
 mkdirSync(dir, { recursive: true })
+const authorized=workspaceAuth()
 const changes=openChanges(dir)
 const inspectionKey=Symbol('只读盘点')
 const store=openStore(dir)
@@ -26,7 +28,7 @@ const control=controls(store,projects,save,async body=>body.action==='reviewed'
   ?audit.reviewed(body.token,body.note,body.source):action(body))
 const audit=investigation(store,async(id,cursor,limit)=>where(id)?
   hub.call(where(id)!,'uncovered',{id,cursor,limit}):uncovered((await localRead(id,true)).history,cursor,limit))
-const hub=createHub()
+const hub=createHub(authorized)
 const owner=(id:string)=>projects.find(p=>p.id===id||p.past?.includes(id))
 const where=(id:string)=>owner(id)?.device
 const nativeGoal:typeof localGoal=(id,emptyTurn)=>where(id)?hub.call(where(id)!,'goal',{id,emptyTurn}):localGoal(id,emptyTurn)
@@ -664,12 +666,16 @@ const assets = new Map([
 ])
 const server = createServer(async (req,res) => {
   res.setHeader('Cache-Control','no-store')
-  const host = '127.0.0.1:' + req.socket.localPort
-  if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== 'http://' + host))
+  const {host,origin}=req.headers
+  if (!host || (origin && origin!=='http://'+host && origin!=='https://'+host))
     return res.writeHead(403).end()
-  const url = new URL(req.url!, 'http://' + host)
+  const url = URL.parse(req.url!,'http://localhost')
+  if(!url)return res.writeHead(400).end()
   const page = assets.get(url.pathname)
-  if (page) return res.writeHead(200,{'Content-Type':page.type}).end(page.body)
+  if (page && (req.method==='GET'||req.method==='HEAD'))
+    return res.writeHead(200,{'Content-Type':page.type}).end(page.body)
+  if(!authorized(req.headers.authorization))
+    return res.writeHead(401,{'Content-Type':'application/json','WWW-Authenticate':'Bearer'}).end(JSON.stringify({error:invalidToken}))
   if (!['/api','/audit','/workspace','/history','/evidence','/reviews','/sources','/changes'].includes(url.pathname)) return res.writeHead(404).end()
   res.setHeader('Content-Type','application/json')
   try {
@@ -753,8 +759,11 @@ hub.attach(server,name=>{
     void check(p,true,true)
   }
 })
-server.listen(Number(process.env.PORT || 4317), '127.0.0.1', () => {
-  const address = server.address()
-  if(address&&typeof address!=='string')process.env.PMC_URL='http://127.0.0.1:'+address.port
-  if (address && typeof address !== 'string') console.log('PMC V4  http://127.0.0.1:' + address.port)
+server.listen(Number(process.env.PORT || 4317),process.env.PMC_HOST||'127.0.0.1',()=>{
+  const address=server.address()
+  if(!address||typeof address==='string')return
+  const ip=address.address==='0.0.0.0'?'127.0.0.1':address.address==='::'?'::1':address.address
+  const url='http://'+(ip.includes(':')?'['+ip+']':ip)+':'+address.port
+  process.env.PMC_URL=url
+  console.log('PMC V4  '+url)
 })

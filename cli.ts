@@ -1,3 +1,4 @@
+import {authorization} from './auth.ts'
 import {parseArgs} from 'node:util'
 import {readFileSync} from 'node:fs'
 
@@ -7,7 +8,11 @@ const {positionals:[cmd,id,a,b],values:v}=parseArgs({allowPositionals:true,optio
   version:{type:'string'},turn:{type:'string'},reason:{type:'string'},source:{type:'string'},limit:{type:'string'}
 }})
 async function api(path:string,body?:object){
-  const r=await fetch(new URL(path,base),body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+  const r=await fetch(new URL(path,base),{
+    method:body?'POST':'GET',redirect:'error',
+    headers:{Authorization:authorization(),...(body?{'Content-Type':'application/json'}:{})},
+    body:body?JSON.stringify(body):undefined
+  })
   const data=await r.json()
   if(!r.ok)throw Error(data.error||'工作区暂不可用。')
   return data
@@ -36,6 +41,7 @@ async function main(){
     case 'reviewed':change={action:cmd,token:id,note:a,source:v.source};break
     default:
       console.log('PMC_URL='+base+'\n'+[
+        '使用 PMC_TOKEN 或本机 PMC_DIR/token 连接工作区。',
         'list | show 会话 | history 会话 [关键词] | changes | receipt 请求号',
         'device 设备名 | bind 会话 项目名 [--device 设备名]',
         'tell 会话 补充 [--turn 回合] | start 会话 目标 | check 会话',

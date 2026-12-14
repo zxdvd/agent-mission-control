@@ -1,4 +1,4 @@
-import {readProjects,writeProjects} from './test-state.ts'
+import {testToken,authenticatedFetch as fetch,readProjects,writeProjects} from './test-state.ts'
 import {changeId} from './changes.ts'
 import {configure, fixtureURI, putReview} from './test-platform.ts'
 import { strict as assert } from 'node:assert'
@@ -74,7 +74,7 @@ if (process.argv[2]==='queue'){
     id, name:'沙龙', managedGoal:goalKey(goal), observedReply:'first', awaiting:[{turn:'managed', reviewRegistration:true}],
     reviews:[{id:changeId(uri('existing')), title:'同名评审', uri:uri('existing'), seen:[], status:'已登记', afterMerge:'保留既有动作'}]
   }]))
-  const server = spawn(process.execPath, ['web.ts'], {env:{PATH:dir, CODEX_HOME:dir, PMC_DIR:dir, PORT:'0'}})
+  const server = spawn(process.execPath, ['web.ts'], {env:{PATH:dir, CODEX_HOME:dir, PMC_DIR:dir, PMC_TOKEN:testToken,PORT:'0'}})
   t.after(()=>{server.kill();rmSync(dir,{recursive:true,force:true})})
   const [line] = await once(server.stdout, 'data')
   const url = line.toString().trim().split(' ').at(-1)+'/api'
@@ -163,7 +163,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
     :method==='thread/turns/list'?{data:turn,nextCursor:null}:method==='thread/goal/get'?{goal:null}:{}
   console.log(JSON.stringify({id,result}))
 })`,{mode:0o700})
-  const server=spawn(process.execPath,['web.ts'],{env:{PORT:'0',PATH:dir,PMC_DIR:dir,CODEX_HOME:dir,REVIEW_MARKER:marker}})
+  const server=spawn(process.execPath,['web.ts'],{env:{PMC_TOKEN:testToken,PORT:'0',PATH:dir,PMC_DIR:dir,CODEX_HOME:dir,REVIEW_MARKER:marker}})
   t.after(()=>{server.kill();rmSync(dir,{recursive:true,force:true})})
   const [line]=await once(server.stdout,'data')
   const url=line.toString().trim().split(' ').at(-1)+'/api'
@@ -216,7 +216,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
     send({method:'thread/goal/updated',params:{threadId,goal:{status:'blocked'}}})
   },10).unref()
 })`,{mode:0o700})
-  const server=spawn(process.execPath,['web.ts'],{env:{PORT:'0',PATH:dir,PMC_DIR:dir,CODEX_HOME:dir}})
+  const server=spawn(process.execPath,['web.ts'],{env:{PMC_TOKEN:testToken,PORT:'0',PATH:dir,PMC_DIR:dir,CODEX_HOME:dir}})
   t.after(()=>{server.kill();rmSync(dir,{recursive:true,force:true})})
   const [line]=await once(server.stdout,'data')
   const api=line.toString().trim().split(' ').at(-1)+'/api'

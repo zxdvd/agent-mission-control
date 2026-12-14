@@ -1,3 +1,4 @@
+import {testToken,authenticatedFetch as fetch} from './test-state.ts'
 import {strict as assert} from 'node:assert'
 import {test} from 'node:test'
 import {spawn,execFile,type ChildProcess} from 'node:child_process'
@@ -39,7 +40,7 @@ test('同一工作区跨端交代、回执、断线、改口、中心重启与�
   const base=mkdtempSync(join(tmpdir(),'pmc-two-')),center=join(base,'host'),book=join(base,'book')
   const id=crypto.randomUUID(),other=crypto.randomUUID(),uri=fixtureURI('registration')
   const children:ChildProcess[]=[]
-  const env=(dir:string)=>({HOME:dir,CODEX_HOME:dir,PMC_DIR:dir,PATH:dir})
+  const env=(dir:string)=>({PMC_TOKEN:testToken,HOME:dir,CODEX_HOME:dir,PMC_DIR:dir,PATH:dir})
   const file=(dir:string,id:string)=>join(dir,'sessions','rollout-demo-'+id+'.jsonl')
   function turn(dir:string,id:string,turn_id:string,message:string,result:string,trigger='exec'){
     for(const payload of [{type:'task_started',turn_attribution:{turn_trigger:trigger}},{type:'user_message',message},{type:'task_complete',last_agent_message:result}])

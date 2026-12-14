@@ -1,4 +1,4 @@
-import {writeProjects} from '../test-state.ts'
+import {testToken,authenticatedFetch as fetch,signIn,writeProjects} from '../test-state.ts'
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
@@ -64,10 +64,11 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||
     ['/usr/bin/chromium','/usr/bin/google-chrome','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)})
   const page=await browser.newPage({viewport:{width:1280,height:960}})
+  await signIn(page)
   page.setDefaultTimeout(9000)
   let server,url
   async function launch(){
-    server=spawn(process.execPath,['web.ts'],{env:{PORT:'0',PMC_DIR:root,CODEX_HOME:root,PATH:root,OWNER:owner,LOG:log}})
+    server=spawn(process.execPath,['web.ts'],{env:{PMC_TOKEN:testToken,PORT:'0',PMC_DIR:root,CODEX_HOME:root,PATH:root,OWNER:owner,LOG:log}})
     const [line]=await once(server.stdout,'data')
     url=line.toString().trim().split(' ').at(-1)
     await page.goto(url+'/#changes')
@@ -199,13 +200,14 @@ test('空目录从网页设置平台，界面同时展示成功来源、登录�
     type,turn_id:'first',last_agent_message:'【无需你】已核对日期。'}})).join('\n')+'\n'
   writeFileSync(log,initial)
   writeProjects(root,JSON.stringify([{id:owner,name:'会场安排',observedReply:'first'}]))
-  const svc=spawn(process.execPath,['web.ts'],{env:{HOME:root,CODEX_HOME:root,PMC_DIR:root,PATH:root,PORT:'0'}})
+  const svc=spawn(process.execPath,['web.ts'],{env:{HOME:root,CODEX_HOME:root,PMC_DIR:root,PATH:root,PMC_TOKEN:testToken,PORT:'0'}})
   const started=once(svc.stdout,"data")
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||
     ['/usr/bin/chromium','/usr/bin/google-chrome','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)})
   t.after(async()=>{svc.kill();await browser.close();rmSync(root,{recursive:true,force:true})})
   const [line]=await started
   const page=await browser.newPage({viewport:{width:390,height:860}})
+  await signIn(page)
   page.setDefaultTimeout(8000)
   const url=line.toString().trim().split(' ').at(-1)
   await page.goto(url+'/#changes')
@@ -274,12 +276,13 @@ test('只收起已在目标分支核实覆盖的旧项，回退时浮出受影�
     answer:'核对各分支',next:'检查空选',revisit:'恢复原版',evidence:'三组行为样例',targetRevision:'bf123456',
     links:[{id:items.at(-1).id,kind:kinds[i],why:'空选的处理方式'}]})).join('\n'))
   assert.ok(!store.view().incomplete)
-  const server=spawn(process.execPath,['web.ts'],{env:{PORT:'0',PMC_DIR:root,CODEX_HOME:root,PATH:root}})
+  const server=spawn(process.execPath,['web.ts'],{env:{PMC_TOKEN:testToken,PORT:'0',PMC_DIR:root,CODEX_HOME:root,PATH:root}})
   const [line]=await once(server.stdout,'data')
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||
     ['/usr/bin/chromium','/usr/bin/google-chrome','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)})
   t.after(async()=>{server.kill();await browser.close();rmSync(root,{recursive:true,force:true})})
   const page=await browser.newPage({viewport:{width:390,height:820}})
+  await signIn(page)
   page.setDefaultTimeout(7000)
   let posts=0
   page.on('request',r=>{if(r.method()==='POST')posts++})

@@ -1,3 +1,4 @@
+import {testToken,authenticatedFetch as fetch,signIn} from '../test-state.ts'
 import {test} from 'node:test'
 import {strict as assert} from 'node:assert'
 import {spawn} from 'node:child_process'
@@ -20,15 +21,17 @@ test('从两个独立浏览器接入原机，改接续范围，离线看证据�
   ].map(r=>({type:'event_msg',payload:{turn_id:'first',...r},timestamp:new Date().toISOString()}))]
   writeFileSync(join(book,'sessions','rollout-demo-'+id+'.jsonl'),log.map(r=>JSON.stringify(r)+'\n').join(''))
   writeFileSync(join(book,'proof.md'),'通过预览环境的 8 组样本')
-  const svc=spawn(process.execPath,['web.ts'],{env:{PORT:'0',HOME:root,PMC_DIR:root,CODEX_HOME:root,PATH:root}})
+  const svc=spawn(process.execPath,['web.ts'],{env:{PMC_TOKEN:testToken,PORT:'0',HOME:root,PMC_DIR:root,CODEX_HOME:root,PATH:root}})
   let device,browser
   t.after(async()=>{device?.kill();svc.kill();await browser?.close();rmSync(root,{recursive:true,force:true})})
   const url=(await once(svc.stdout,'data'))[0].toString().trim().split(' ').at(-1)
-  device=spawn(process.execPath,['cli.ts','device','随身电脑'],{env:{PMC_URL:url,HOME:book,PMC_DIR:book,CODEX_HOME:book,PATH:book}})
+  device=spawn(process.execPath,['cli.ts','device','随身电脑'],{env:{PMC_TOKEN:testToken,PMC_URL:url,HOME:book,PMC_DIR:book,CODEX_HOME:book,PATH:book}})
   await once(device.stdout,'data')
   browser=await chromium.launch({executablePath:process.env.CHROME_BIN||
     ['/usr/bin/chromium','/usr/bin/google-chrome','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)})
   const first=await browser.newPage(),second=await browser.newPage({viewport:{width:390,height:844}})
+  await signIn(first)
+  await signIn(second)
   const errors=[]
   for(const page of [first,second]){
     page.setDefaultTimeout(12000)
@@ -90,4 +93,57 @@ test('从两个独立浏览器接入原机，改接续范围，离线看证据�
   assert.equal(await second.getByLabel('取舍理由').inputValue(),'仍需单独核实')
   assert.equal(await second.innerText('.batch-add'),'移出发布')
   assert.deepEqual(errors,[])
+})
+
+test('Token 首次验证后跨标签页共用，更换后清除旧值，退出同步且不重放操作',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-login-'))
+  let server,browser,port='0'
+  const launch=async token=>{
+    server=spawn(process.execPath,['web.ts'],{env:{PORT:port,PMC_TOKEN:token,HOME:root,CODEX_HOME:root,PMC_DIR:root,PATH:root}})
+    const base=(await once(server.stdout,'data'))[0].toString().trim().split(' ').at(-1)
+    port=new URL(base).port
+    return base
+  }
+  t.after(async()=>{server?.kill();await browser?.close();rmSync(root,{recursive:true,force:true})})
+  const token=crypto.randomUUID(),next=crypto.randomUUID()
+  const url=await launch(token)
+  browser=await chromium.launch({executablePath:process.env.CHROME_BIN||
+    ['/usr/bin/chromium','/usr/bin/google-chrome','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)})
+  const profile=await browser.newContext({viewport:{width:375,height:820}})
+  profile.setDefaultTimeout(10000)
+  const first=await profile.newPage(),other=await profile.newPage()
+  const requests=[]
+  profile.on('request',r=>requests.push({url:r.url(),method:r.method(),auth:r.headers().authorization}))
+  const login=async(page,value)=>{
+    await page.locator('#workspace-token').fill(value)
+    await page.getByRole('button',{name:'进入工作台'}).click()
+  }
+  await Promise.all([first.goto(url),other.goto(url)])
+  await first.locator('#workspace-token').waitFor()
+  await other.locator('#workspace-token').waitFor()
+  assert.ok(!requests.some(r=>r.url.endsWith('/api')))
+  await login(first,'invalid')
+  await first.getByRole('alert').waitFor()
+  assert.equal(await first.evaluate(()=>localStorage.getItem('pmc.token')),null)
+  await login(first,token)
+  await Promise.all([first.waitForSelector('#connect'),other.waitForSelector('#connect')])
+  assert.equal(await other.evaluate(()=>localStorage.getItem('pmc.token')),token)
+  const third=await profile.newPage()
+  await third.goto(url)
+  await third.locator('#connect').waitFor()
+  assert.ok(await third.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  const closed=once(server,'exit')
+  server.kill()
+  await closed
+  await launch(next)
+  await third.reload()
+  await Promise.all([first,other,third].map(p=>p.waitForSelector('#workspace-token')))
+  assert.equal(await other.evaluate(()=>localStorage.getItem('pmc.token')),null)
+  await login(other,next)
+  await third.locator('#logout').click()
+  await Promise.all([first,other,third].map(p=>p.waitForSelector('#workspace-token')))
+  assert.equal(await first.evaluate(()=>localStorage.getItem('pmc.token')),null)
+  assert.ok(requests.every(r=>r.method==='GET'&&!r.url.includes(token)&&!r.url.includes(next)))
+  assert.ok(requests.some(r=>r.url.endsWith('/api')&&r.auth==='Bearer '+next))
+  assert.ok(requests.every(r=>!r.url.endsWith('.js')||!r.auth))
 })

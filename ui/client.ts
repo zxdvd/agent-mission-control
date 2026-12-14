@@ -1,5 +1,15 @@
+import { workspaceFetch as fetch } from './access'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ProjectView, HistoryPage, ReviewOption } from '../web.ts'
+
+// 内网 HTTP 下浏览器不提供 randomUUID 和 subtle。请求号仍用系统随机数，
+// 本地索引仅负责找回原请求号，服务端另行核对完整命令。
+const requestId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
+async function commandKey(command:object){
+  const bytes=new TextEncoder().encode(JSON.stringify(command))
+  if(crypto.subtle)return 'pmc:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).join('.')
+  return 'pmc:'+bytes.length+':'+bytes.reduce((h,b)=>Math.imul(h^b,16777619),2166136261)
+}
 
 type Action =
   | { action: 'retire'; marker: string; verified: boolean }
@@ -109,15 +119,14 @@ export function useProjects(select: (id: string) => void) {
     try {
       if (['start','message','steer'].includes(cmd.action)) {
         // 网络中断后只查这次意图。只有已确认没发出的操作，才允许用户用新请求再次提交。
-        const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(cmd)))
-        const key='pmc:'+Array.from(new Uint8Array(bytes)).join('.')
+        const key=await commandKey(cmd)
         let request=sessionStorage.getItem(key)
         if(request && (await api.receipt(request)).receipt.state==='未执行')request=null
-        request ||= crypto.randomUUID()
+        request ||= requestId()
         sessionStorage.setItem(key,request)
         cmd=Object.assign({},cmd,{request,entry:'web'})
       } else if (['scope','decide','report'].includes(cmd.action)) {
-        cmd=Object.assign({},cmd,{request:crypto.randomUUID(),entry:'web'})
+        cmd=Object.assign({},cmd,{request:requestId(),entry:'web'})
       }
     } catch (e) {
       writing.current=false
