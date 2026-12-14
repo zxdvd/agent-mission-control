@@ -124,6 +124,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
       </div>
       <div id="status" role="status">
         {offline ? '上次记录 · 当前状态未知' : details}
+        {!!p.changeIds?.length&&<a class="change-link" href={'#changes/'+p.id}>本项目变更 {p.changeIds.length}{p.stale?' · '+p.stale+' 条变化':''} ›</a>}
       </div>
       {recoveryNote && <p class={recoveryIssue ? 'decision' : 'meta'}>{recoveryNote}</p>}
       {approval && !offline && (
@@ -255,7 +256,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
             <h2 id="heading">{p.error ? '未能推进' : last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>
             <small id="stamp">{when(p.error || last?.result ? last?.time : last?.previousTime)}</small>
           </div>
-          <Copy id="output" value={result || '尚无已完成的回复。'}
+          <Copy id="output" value={result?.replace(/^【盘点】.*$/gm,'').trim() || '尚无已完成的回复。'}
             origin={last && !p.error ? { source: id, turn: last.result ? last.turn : last.previousTurn } : undefined} />
           {previous && !shownAsDelivery && (
             <Original key={previous} id={id} turn={previous} label="查看上一条回复" />

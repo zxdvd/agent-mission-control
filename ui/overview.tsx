@@ -75,7 +75,8 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
         </div>
       ))}
       {recoveryIssue && <p class="decision">{recoveryNote}</p>}
-      {content && <Copy value={content} origin={last && content === result ? { source: p.id, turn: last.turn } : undefined} />}
+      {content && <Copy value={content.replace(/^【盘点】.*$/gm,'').trim()} origin={last && content === result ? { source: p.id, turn: last.turn } : undefined} />}
+      {!!p.changeIds?.length&&<a class="change-link" href={'#changes/'+p.id}>本项目变更 {p.changeIds.length}{p.stale?' · '+p.stale+' 条变化':''} ›</a>}
       {blockNotice ? <p class="waiting">{blockNotice}</p> : kind === 'waiting' && !waiting.length && !scheduled.length && !p.checkpoint && (
         <small>未记录这项等待的唤醒条件</small>
       )}

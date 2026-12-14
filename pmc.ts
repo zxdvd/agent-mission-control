@@ -191,6 +191,7 @@ const phases = { unknown:'', running:'未完成', aborted:'已中断', completed
 
 // 队列原消息留给核销。回看只展示当时送到负责人的材料，不用今天的评审详情覆盖旧版本。
 export function visibleInput(text: string) {
+  if (text.startsWith('---\nname: pmc-review-changes\n')) return text.split('\n## 本次盘点\n').at(-1)?.split('\n')[0]||'只读核对变更'
   const match = /^\[PMC-(review|check)-[a-f0-9]+\] ([^\n]*)/.exec(text)
   if (!match) return text
   if (match[1] === 'check') return match[2]

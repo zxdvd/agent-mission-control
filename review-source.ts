@@ -1,4 +1,5 @@
 import { ledgerAvailable, pmc } from './ledger.ts'
+import type { Fact } from './changes.ts'
 
 export type Review = { id: string; title: string; uri: string }
 export type Feedback = {
@@ -18,22 +19,42 @@ type Artifact = Review & {
   kind: string
   project?: string
   observed_at?: string
+  external_updated_at?: string
   delivery: { freshness: string; merge: string; merge_source?: string; personal_review?: string; verification?: string }
   snapshot: {
+    owner_assignment?: string
+    branch?: string
+    target_branch?: string
+    draft?: boolean
     feedback?: Feedback[]
     revision?: string
     base_revision?: string
     patchset?: number
     feedback_coverage?: string
     discussion_coverage?: string
+    discussions?: {notes?:{id:number;author?:{username:string;bot?:boolean};body:string;resolved?:boolean;system?:boolean;position?:Feedback['position']}[]}[]
     ci?: { revision?: string; status: string; id?: number; url?: string }
   }
 }
-type Scope = 'authored' | 'review' | 'ready'
+type Scope = 'authored' | 'review' | 'ready' | 'merged'
 
-async function delivery(scope: Scope) {
+function fact(a:Artifact):Fact {
+  const s=a.snapshot || {}
+  const state=a.delivery?.merge
+  const unconfirmed=state==='merged'&&a.delivery.merge_source!=='detail'
+  return {
+    uri:a.uri, repo:a.kind==='gitlab_mr'&&a.uri.includes('/-/')?a.uri.split('/-/')[0].replace(/^https?:\/\/[^/]+\//,''):a.project||a.uri, title:a.title||a.uri, ledgerId:a.id,
+    state:unconfirmed||!['open','closed','merged','abandoned'].includes(state)?'unknown':state==='open'&&s.draft?'draft':state,
+    branch:s.target_branch||s.branch, revision:s.revision,base:s.base_revision,patchset:s.patchset||undefined,
+    ci:s.revision&&s.ci?.revision===s.revision?s.ci?.status:undefined,observed:a.external_updated_at||undefined,
+    warning:unconfirmed?'仅列表提示合入，待查详情':a.delivery?.freshness!=='fresh'?'台账详情新鲜度待核':
+      s.owner_assignment&&s.owner_assignment!=='owned'?'原台账未核实作者':undefined
+  }
+}
+
+export async function delivery(scope: Scope) {
   const rows = new Map<string, Review & {
-    project?: string; observed?: string; revision?: string; verification?: string; again: boolean
+    project?: string; observed?: string; revision?: string; verification?: string; again: boolean; fact?: Fact
   }>()
   let cursor = ''
   let confirmed = true
@@ -41,7 +62,7 @@ async function delivery(scope: Scope) {
   do {
     const page = await pmc(
       'delivery', '--audience', scope === 'review' ? 'review' : 'mine',
-      '--view', scope === 'ready' ? 'ready' : 'open', '--limit', '100',
+      '--view', scope === 'ready'||scope==='merged' ? scope : 'open', '--limit', '100',
       ...(cursor ? ['--cursor', cursor] : [])
     )
     confirmed &&= page.coverage?.state === 'confirmed'
@@ -51,7 +72,7 @@ async function delivery(scope: Scope) {
       rows.set(a.id, {
         id: a.id, title: a.title, uri: a.uri, project: a.project, observed: a.observed_at,
         revision: a.snapshot?.revision, verification: a.delivery?.verification,
-        again: a.delivery?.personal_review === 're_review'
+        again: a.delivery?.personal_review === 're_review', fact:scope==='authored'||scope==='merged'?fact(a):undefined
       })
     }
     if (cursor && page.next_cursor === cursor) throw Error('台账分页未前进')
@@ -98,7 +119,11 @@ export async function reviewInbox() {
 }
 
 // V3 部分同步时会保留上次可见的评论。历史仍用于建立去重基线，不能当作本次新证据。
-type Subscription = { followCI?: boolean; afterMerge?: string; since?: string }
+type Subscription = { followCI?: boolean; afterMerge?: string; since?: string; bots?:string[] }
+
+function reviewBots(){
+  return (process.env.PMC_GITLAB_REVIEW_BOTS||'').split(',').map(s=>s.trim()).filter(Boolean)
+}
 
 function currentNote(n: Feedback, a: Artifact, since?: string) {
   if (n.last_known) return false
@@ -117,14 +142,16 @@ function currentNote(n: Feedback, a: Artifact, since?: string) {
     (!a.observed_at || at <= Date.parse(a.observed_at))
 }
 
-export async function detail(id: string, options: Subscription, baseline = false) {
+export async function detail(id: string, options: Subscription, baseline = false, observe?:(f:Fact)=>void) {
   const { followCI, afterMerge, since } = options
   const a: Artifact = await pmc('artifact', 'get', id)
   if (a.id !== id || !['gitlab_mr', 'gerrit_change'].includes(a.kind))
     throw Error('评审标识已变化，请重新选择。')
   if (a.delivery?.freshness !== 'fresh') throw Error('V3 数据未更新，等待同步')
   const { revision, base_revision, patchset, ci, feedback, feedback_coverage, discussion_coverage } = a.snapshot
-  const source = { title: a.title, uri: a.uri, revision, base_revision, patchset, observed: a.observed_at }
+  observe?.(fact(a))
+  const bots=a.kind==='gitlab_mr'?reviewBots().filter(name=>baseline||options.bots?.includes(name)):[]
+  const source = { title: a.title, uri: a.uri, revision, base_revision, patchset, observed: a.observed_at, bots:bots.length?bots:undefined }
   if (afterMerge && a.delivery.merge === 'merged' && a.delivery.merge_source === 'detail') {
     return {
       ...source,
@@ -141,6 +168,15 @@ export async function detail(id: string, options: Subscription, baseline = false
     typeof n?.key === 'string' && n.key && typeof n.body === 'string' && n.body.trim() && ['comment', 'message'].includes(n.kind) &&
     (baseline || currentNote(n, a, since))
   )
+  // V3 的普通反馈会过滤机器人。只从可核实的原始讨论中补入明确选定的当前版本行评。
+  if(bots.length&&!unavailable&&revision&&discussion_coverage==='complete'){
+    for(const discussion of a.snapshot.discussions||[])for(const n of discussion.notes||[]){
+      if(!n.author?.bot||!bots.includes(n.author.username)||!n.id||n.system||n.resolved||!n.body?.trim()||
+          n.position?.head_sha!==revision)continue
+      const key='gitlab:note:'+n.id
+      if(!notes.some(old=>old.key===key))notes.push({kind:'comment',key,body:n.body,actor:n.author.username,position:n.position})
+    }
+  }
   if (followCI && revision && ci?.revision === revision && ['failed', 'failure', 'error'].includes(ci.status))
     notes.unshift({ kind: 'ci', key: 'ci:' + revision, body: '当前提交 CI 失败', url: ci.url })
   return { ...source, warning, notes }

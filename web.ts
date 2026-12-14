@@ -9,9 +9,13 @@ import { join } from 'node:path'
 import { nativeGoal, nativeSession, queuedMarker, queueEmpty, readSession, sessionFile, threadId, visibleInput } from './pmc.ts'
 import { runGoal } from './goal.ts'
 import { connectCodex, localSocket } from './native.ts'
+import { openChanges } from './changes.ts'
+import { inventory, checkTargets } from './inventory.ts'
 
 import { dataDir as dir } from './workspace.ts'
 mkdirSync(dir, { recursive: true })
+const changes=openChanges(dir)
+const inspectionKey=Symbol('只读盘点')
 const file = join(dir, 'projects.json')
 const projects: Project[] = existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : []
 function save(){
@@ -52,7 +56,17 @@ async function snapshot(id: string, display=false) {
         }).finally(()=>{pending=undefined})
       })
     }
-    return await cache.get(id)!(display)
+    const session=await cache.get(id)!(display)
+    for (const job of changes.view().jobs.filter(j=>j.owner===id)) {
+      const turn=job.turn.startsWith('[PMC-review-')
+        ? session.history.find(h=>h.kind==='委托'&&h.trigger==='queue'&&h.text.startsWith(job.turn+' '))?.turn
+        : job.turn
+      if (!turn) continue
+      const reply=session.history.find(h=>h.kind==='回复'&&h.turn===turn)
+      if (reply) changes.receive(id,job.turn,reply.text,turn)
+      else if(session.turn===turn&&session.phase==='aborted')changes.receive(id,job.turn,'',turn)
+    }
+    return session
   } catch (e) { cache.delete(id); throw e }
 }
 
@@ -90,7 +104,12 @@ const stopped=(status?:string)=>status==='paused'||status==='budgetLimited'||sta
 async function list() {
   observeChanges()
   return Promise.all(projects.map(async p => {
-    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery,receipt})=>({id,title,uri,status,checked,warning,followCI,afterMerge,marker,delivery,receipt}))})
+    const linked=changes.view().items.filter(r=>
+      r.owners?.some(owner=>owner===p.id||p.past?.includes(owner))||
+      p.reviews?.some(w=>w.uri===r.uri||w.id===r.ledgerId))
+    const changeIds=linked.map(r=>r.id)
+    const stale=linked.filter(r=>r.stale||r.changed).length
+    const project = ()=>({id:p.id,name:p.name,reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,checkpoint:p.checkpoint,followups:p.followups,dismissedTurn:p.dismissedTurn,reviews:p.reviews?.map(({id,title,uri,status,checked,warning,bots,followCI,afterMerge,marker,delivery,receipt})=>({id,title,uri,status,checked,warning,bots,followCI,afterMerge,marker,delivery,receipt}))})
     const run = runs.get(p.id)
     const state = run && {...run.info, running:run.running, inTurn:run.inTurn}
     try {
@@ -110,8 +129,8 @@ async function list() {
       const canResume = !process.env.PMC_CODEX_REMOTE && !local?.running && !last.busy &&
         !!p.managedGoal && goal?.key===p.managedGoal && (goal.status==='paused' || goal.status==='active') &&
         (last.phase==='aborted' || last.phase==='completed')
-      return {...project(), error:!last.result && !local?.error ? goal?.failure : undefined, state:local, goal, last, canResume}
-    } catch (e) { return {...project(), canResume:false, state, goal:undefined, last:undefined, error:(e as Error).message} }
+      return {...project(),changeIds,stale, error:!last.result && !local?.error ? goal?.failure : undefined, state:local, goal, last, canResume}
+    } catch (e) { return {...project(),changeIds,stale, canResume:false, state, goal:undefined, last:undefined, error:(e as Error).message} }
   }))
 }
 
@@ -176,13 +195,14 @@ async function preview(params: URLSearchParams) {
 
 const starting = new Set<string>()
 const checking=new Map<string, Promise<void>>()
-function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:Parameters<typeof runGoal>[4]) {
+function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:Parameters<typeof runGoal>[4] & {review?:ReturnType<typeof changes.prepare>}) {
   const reviewEnabled = reviewAvailable && !process.env.PMC_CODEX_REMOTE &&
     (options.mode === 'goal' || options.mode === 'message')
   const run=runGoal(p.id,s,task,budget,{
-    ...options, managedGoal:p.managedGoal,
+    ...options, managedGoal:p.managedGoal, inspection:options.review?.text,
     reviewPrompt: reviewEnabled && !options.resume ? reviewPrompt : undefined,
     onTurnStart(turn,blockedGoal){
+      if (options.review) return changes.expect(options.review,p.id,turn)
       p.awaiting??=[]
       if (!p.awaiting.some(item=>item.turn===turn)) {
         const reviewRegistration = reviewEnabled && (options.mode === 'goal' || !!blockedGoal)
@@ -192,6 +212,7 @@ function launch(p:Project, s:Snapshot, task:string, budget:number|null, options:
     },
     onTurnEnd(active,turn,ok){
       if (!ok) {
+        if (options.review) return changes.receive(active,turn,'')
         p.awaiting=p.awaiting?.filter(item=>item.turn!==turn)
         save()
         return
@@ -340,7 +361,7 @@ async function checkProject(p:Project, startup:boolean, retry:boolean) {
         if (marker && markers(s).includes(marker) && !busy()) resume(s)
       }
     }
-    await checkReviews(p,read,busy,save,resume)
+    await checkReviews(p,read,busy,save,resume,changes)
     await checkDue(p,read,busy,save,resume)
     save()
     await recover(p)
@@ -465,6 +486,7 @@ async function action(body: any) {
     if((resume || message || body.action==='start') && body.turn && session.turn!==body.turn) throw Error('原会话已有新进展，请核对后再发送。')
     if(handoff && (session.turn!==body.turn||!session.cwd))throw Error('原会话已变化或缺少工作目录，请重新核对。')
     const run=launch(project,session,task.trim(),budget,{
+      review:body[inspectionKey],
       mode:handoff?'handoff':message?'message':'goal',resume,reminded:resume && runs.get(id)?.info.reminded
     })
     // 单次反馈等到 Codex 接受消息再清空页面草稿。失败时保留先前的目标。
@@ -497,6 +519,24 @@ export type ProjectView = Awaited<ReturnType<typeof list>>[number]
 export type HistoryPage = Awaited<ReturnType<typeof search>>
 export type ReviewOption = Awaited<ReturnType<typeof choices>>[number]
 
+async function changeAction(body:any){
+  const version=changes.view().version
+  if(body.action==='refresh'){
+    const full=body.full===true, merged=!full&&body.merged===true
+    const {rows,coverage}=await inventory(changes.view().items,full,merged)
+    if(!coverage.length)throw Error('尚未接入 V3 台账。可直接补查平台或导入清单。')
+    changes.ingest(rows,full?'平台补查':merged?'台账已合入':'活动窗口',coverage,version)
+  }else if(body.action==='import'){
+    if(!Array.isArray(body.rows)||!body.rows.length)throw Error('请选择包含评审记录的 JSON 数组。')
+    await checkTargets(body.rows)
+    changes.ingest(body.rows,'导入清单',undefined,version)
+  }else if(body.action==='inspect'){
+    const review=changes.prepare(body.ids,body.release===true)
+    await action({action:'message',id:body.owner,turn:body.turn,[inspectionKey]:review,
+      task:review.batch?'只读核对发布依据':'只读整理 '+review.ids.length+' 条变更'})
+  }else changes.edit(body)
+}
+
 function asset(file:string, type:string) {
   return {body:readFileSync(new URL(file,import.meta.url)), type:type+'; charset=utf-8'}
 }
@@ -513,9 +553,17 @@ const server = createServer(async (req,res) => {
   const url = new URL(req.url!, 'http://' + host)
   const page = assets.get(url.pathname)
   if (page) return res.writeHead(200,{'Content-Type':page.type}).end(page.body)
-  if (!['/api','/history','/evidence','/reviews','/ledger'].includes(url.pathname)) return res.writeHead(404).end()
+  if (!['/api','/history','/evidence','/reviews','/ledger','/changes'].includes(url.pathname)) return res.writeHead(404).end()
   res.setHeader('Content-Type','application/json')
   try {
+    if(url.pathname==='/changes'){
+      if(req.method==='POST'&&req.headers['content-type']==='application/json'){
+        let raw=''
+        for await(const c of req.setEncoding('utf8'))raw+=c
+        await changeAction(JSON.parse(raw))
+      }else if(req.method!=='GET')return res.writeHead(405).end()
+      return res.end(JSON.stringify(changes.view()))
+    }
     if (url.pathname==='/api' && url.searchParams.has('queue')) {
       const id=threadId(url.searchParams.get('queue')!)
       if (!projects.some(p=>p.id===id)) throw Error('未绑定这个会话')

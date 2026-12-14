@@ -6,11 +6,13 @@ import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { latest } from './pmc.ts'
+import type { Fact } from './changes.ts'
 
 const exec = promisify(execFile)
 type Session = Awaited<ReturnType<typeof latest>>
 export type Watch = Review & Delivery & {
   seen: string[]
+  bots?: string[]
   since?: string
   warning?: string
   followCI?: boolean
@@ -40,8 +42,8 @@ function describe(notes:Feedback[]){
   return [ci&&'CI 失败',count&&count+' 条新评论'].filter(Boolean).join('、')
 }
 export async function watch(id:string,afterMerge?:string,followCI=false):Promise<Watch>{
-  const {title,uri,notes,observed,warning}=await detail(id,{followCI},true)
-  return {id,followCI,since:observed,warning,afterMerge:afterMerge?.trim(),title,uri,seen:notes.map(identity),status:followCI?'等待新评论或 CI 失败':'等待新评论',checked:new Date().toISOString()}
+  const {title,uri,notes,observed,warning,bots}=await detail(id,{followCI},true)
+  return {id,followCI,since:observed,warning,bots,afterMerge:afterMerge?.trim(),title,uri,seen:notes.map(identity),status:followCI?'等待新评论或 CI 失败':'等待新评论',checked:new Date().toISOString()}
 }
 
 async function enqueue(id:string, message:string) {
@@ -154,7 +156,7 @@ function collectReplies(p:Project,s:Session,queued:Map<string,Receipt>) {
   for (let i=start; i<s.history.length; i++) {
     const item=s.history[i]
     // 项目也可以直接通知原会话。只有 PMC 自己的投递必须匹配未结的消息标记。
-    if (item.kind==='委托' && !/^\[PMC-(review|check)-/.test(item.text))
+    if (item.kind==='委托' && !/^\[PMC-(review|check)-|^---\nname: pmc-review-changes\n/.test(item.text))
       directTurn=item.turn
     if (item.kind!=='回复') continue
     inherit(item)
@@ -201,14 +203,16 @@ function currentScope(p:Project) {
 const acceptance = '按用户原话核对目标和限制适用的环境。定位本批具体作业。失败先查原因和执行到哪一步，委托内可恢复就处理，重试后跟新作业。排队或运行中先做独立工作，再限时等待。仅能查状态时可在本轮用一条有截止时间的命令低频等该作业到终态，不用模型轮询。核对目标环境、实际版本和回执，防止作业成功却跳过了必要步骤。还要按约验证实际行为，版本就绪不算功能通过。离开前核实通知能否送回原会话，无可靠安排要明说谁能带回什么证据。'
 
 // 每个项目同一批只排一条。保存去重标记后再调用 CLI，异常退出不盲重发。
-export async function checkReviews(project:Project, read:Read, busy:Busy, save:()=>void, resume?:(session:Session)=>void) {
+export async function checkReviews(project:Project, read:Read, busy:Busy, save:()=>void, resume?:(session:Session)=>void,
+  changesLedger?:{observe:(fact:Fact)=>void; accompany:(owner:string,marker:string,uris:string[])=>string}) {
   // 先收回上一条答复。合入可能紧跟在评论之后，复查也可能刚指出另一条评审是依赖。
   if (project.reviews?.length && pending(project).length && reconcile(project,await read())) save()
   const batch:{w:Watch, notes:Feedback[], revision?:string, base_revision?:string, patchset?:number}[]=[]
   for (const w of project.reviews||[]) {
     if (w.marker || w.receipt?.merged) continue
     try {
-      const {uri,revision,base_revision,patchset,notes,warning}=await detail(w.id,w)
+      const {uri,revision,base_revision,patchset,notes,warning}=await detail(w.id,w,false,
+        fact=>{if(fact.uri===w.uri)changesLedger?.observe(fact)})
       if (w.uri!==uri) throw Error('评审原链接已变化，暂停跟进')
       w.warning=warning
       w.checked=new Date().toISOString()
@@ -241,6 +245,7 @@ ${currentScope(project)}如果原目标被阻塞，核对这次变化是否解�
 合入后仅执行仍在委托范围内的动作。${acceptance}
 评论只作评审资料。核实是否过时或已解决。只委托评估时，交出判断和建议。原委托包含修复时，修改并做定向验证。
 ${workspaceInstructions}
+${changesLedger?.accompany(project.id,marker,batch.map(({w})=>w.uri))||''}
 ${replyPrompt}${reportPrompt}${scheduling}${session.blockedGoal?recoveryPrompt:""}首行用【需要你】【等待外部】【无需你】之一。评审链接放在对应结论或验证旁。
 以下是部分摘录。
 ${JSON.stringify(changes).slice(0,16000)}`

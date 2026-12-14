@@ -5,6 +5,7 @@ import { Modal, when } from './shared'
 import { describe } from './model'
 import { ReviewActions } from './ledger'
 import { Overview } from './overview'
+import { Changes } from './changes'
 import { Project } from './project'
 import { History } from './history'
 import type { Draft } from './delegate'
@@ -62,11 +63,12 @@ function App() {
   const { projects, error, loaded, offline, run } = useProjects(select)
   const lastRead = useMemo(() => when(Date.now()), [projects])
   const project = projects.find((p) => p.id === current)
+  const changes = current==='changes'||current.startsWith('changes/')
   const count = offline ? 0 : projects.filter((p) => describe(p).attention).length
   const close = () => setDialog(null)
   useEffect(() => {
-    document.title = (offline ? '离线 · ' : count ? '(' + count + ') ' : '') + 'PMC · ' + (project?.name || '工作台')
-  }, [count, offline, project?.name])
+    document.title = (offline ? '离线 · ' : count ? '(' + count + ') ' : '') + 'PMC · ' + (changes?'我的变更':project?.name || '工作台')
+  }, [count, offline, project?.name, changes])
   return (
     <>
       <header>
@@ -87,13 +89,14 @@ function App() {
           </button>
         </div>
       </header>
-      <main>
+      <main class={changes?'review-page':''}>
         <aside>
           <div class="meta">我的项目</div>
           <nav id="projects" aria-label="项目导航">
-            <button class={!project ? 'selected' : ''} onClick={() => select('')}>
+            <button class={!project&&!changes ? 'selected' : ''} onClick={() => select('')}>
               工作台
             </button>
+            <button class={changes?'selected':''} onClick={()=>select('changes')}>我的变更</button>
             {projects.map((p) => {
               const { label, attention, limited } = describe(p)
               const tone = attention || limited || p.error ? 'warn' : p.state?.running ? 'live' : ''
@@ -118,7 +121,7 @@ function App() {
             </div>
           )}
           {!loaded && !error && !offline && <p role="status">正在读取本机记录…</p>}
-          {loaded && !projects.length && !offline && (
+          {loaded && !projects.length && !offline && !changes && (
             <div id="empty">
               <h1>从一个已有会话开始</h1>
               <p>贴入本机 Codex 会话链接，就能看到最近进展。连接时只读，不会启动新任务。</p>
@@ -128,8 +131,9 @@ function App() {
               <ReviewActions projects={projects} select={select} />
             </div>
           )}
-          <div hidden={!!project || !projects.length}>
-            <Overview active={!project && !!projects.length} offline={offline} projects={projects} select={select} review={() => setDialog('deliveries')} />
+          {changes&&loaded&&<Changes key={current} projects={projects} projectId={current.split('/')[1]} offline={offline}/>}
+          <div hidden={!!project || !projects.length || changes}>
+            <Overview active={!changes && !project && !!projects.length} offline={offline} projects={projects} select={select} review={() => setDialog('deliveries')} />
           </div>
           {project && (
             <Project

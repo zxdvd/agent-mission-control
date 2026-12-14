@@ -38,6 +38,7 @@ export type ReviewInbox = Awaited<ReturnType<typeof import('../review-source.ts'
 export type LedgerPage = Awaited<ReturnType<typeof import('../ledger.ts').lookup>>
 
 export const api = {
+  changes: (body?:object) => request<import('../changes.ts').ChangeView>('/changes',body),
   inbox: () => request<ReviewInbox>('/reviews?inbox'),
   ledger: (q: string, cursor: string) => request<LedgerPage>('/ledger?' + new URLSearchParams({ q, cursor })),
   queue: (id: string) => request<{ busy: boolean; empty?: boolean }>('/api?queue=' + encodeURIComponent(id)),

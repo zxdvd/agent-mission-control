@@ -751,3 +751,234 @@ nav button:focus-visible {
   padding: 14px;
   background: #f5f7f5;
 }
+
+/* 集中整理时把宽度留给问题、证据和关联项。 */
+.review-page {
+  max-width: 1470px;
+  grid-template-columns: 212px minmax(0,1fr);
+}
+.review-page section {
+  padding: 32px clamp(18px,3vw,46px) 54px;
+}
+.inventory {
+  overflow-wrap: anywhere;
+}
+.inventory .line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inventory .inventory-head {
+  justify-content: space-between;
+}
+.inventory .coverage,
+.inventory .inspect,
+.inventory .notice,
+.inventory .tabs {
+  margin: 10px 0;
+}
+.inventory .notice,
+.inventory .coverage {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
+.inventory .notice.line {
+  display: flex;
+}
+.inventory summary {
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--green);
+}
+.inventory .coverage summary {
+  color: var(--muted);
+}
+.inventory .caution {
+  color: #96531b;
+}
+.inventory p.caution {
+  background: #fff5e0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-block: 10px;
+  font-size: 14px;
+}
+.inventory .tabs {
+  border-block: 1px solid var(--edge);
+  padding: 13px 0;
+  margin-top: 20px;
+}
+.inventory .tabs input,
+.inventory .release input {
+  flex: 1 1 140px;
+  min-width: 0;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.inventory .tabs input {
+  max-width: 250px;
+  margin-left: auto;
+}
+.inventory .inspect button {
+  color: var(--green);
+  background: #eaf4ee;
+}
+.inventory .inspect select {
+  font-size: 14px;
+}
+.inventory .inspect small {
+  margin-left: auto;
+}
+.inventory .panes {
+  display: grid;
+  grid-template-columns: minmax(225px,32%) minmax(0,1fr);
+  gap: 22px;
+  align-items: start;
+  margin-top: 20px;
+}
+.change-list {
+  position: sticky;
+  top: 12px;
+  max-height: calc(100vh - 36px);
+  overflow: auto;
+  padding-right: 5px;
+}
+.inventory .topic {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #536c63;
+  font-size: 13px;
+  font-weight: 650;
+  padding: 9px;
+  gap: 8px;
+  border-bottom: 1px solid var(--edge);
+}
+.inventory .change-row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin: 5px 0;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+}
+.change-row small,
+.change-row span {
+  display: block;
+}
+.inventory button[aria-pressed=true],
+.inventory .change-row[aria-current] {
+  color: var(--green);
+  background: #e3f2e8;
+}
+.inventory .change-row[aria-current] {
+  box-shadow: inset 3px 0 var(--green);
+}
+.inventory .change-detail {
+  margin: 0;
+  min-width: 0;
+  padding: 18px clamp(14px,2vw,28px) 24px;
+  box-shadow: 0 4px 15px #142a2004;
+}
+.inventory .step {
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--edge);
+}
+.inventory .step button {
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.inventory .batch-add {
+  margin-left: auto;
+  color: var(--green);
+  border: 1px solid var(--edge);
+}
+.inventory a, a.change-link {
+  white-space: normal;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+a.change-link {
+  display: block;
+  width: fit-content;
+  margin: 6px 0;
+  font-size: 13px;
+}
+.change-title {
+  font-size: 20px;
+  line-height: 1.45;
+  margin: 5px 0;
+}
+.inventory .finding,
+.inventory .updated,
+.inventory .release {
+  background: #f3f8f4;
+  padding: 13px 16px;
+  border-radius: 10px;
+  margin: 15px 0;
+}
+.inventory .updated {
+  background: #fff5e0;
+  font-size: 14px;
+}
+.inventory .updated button {
+  color: var(--green);
+  padding: 3px 0;
+}
+.inventory .release .line {
+  margin-bottom: 8px;
+}
+.inventory .finding strong {
+  color: var(--green);
+  font-size: 13px;
+}
+.inventory .copy {
+  margin: 4px 0;
+  line-height: 1.7;
+}
+.inventory .relations,
+.inventory .basis,
+.inventory .pick,
+.inventory .start-review p {
+  margin: 16px 0;
+}
+.inventory .basis details {
+  margin-top: 7px;
+}
+.inventory .relation {
+  padding-left: 12px;
+  margin: 8px 0;
+  border-left: 2px solid #a8c9b9;
+  font-size: 14px;
+}
+.inventory .relation button,
+.inventory .relation a {
+  display: block;
+  padding: 2px 0;
+  color: var(--green);
+  text-align: left;
+}
+.inventory .pick {
+  border-top: 1px solid var(--edge);
+  padding-top: 15px;
+}
+.inventory .pick input {
+  margin: 10px 0;
+  font-size: 14px;
+}
+@media(max-width:960px) {
+  .review-page {grid-template-columns: 155px minmax(0,1fr)}
+  .review-page aside {padding-inline: 10px}
+  .inventory .panes {gap: 12px}
+}
+@media(max-width:850px) {
+  .inventory .panes {display:block}
+  .inventory .change-list {position:static; max-height: 26vh; margin-bottom: 15px}
+  .inventory .tabs input {max-width: none}
+  .inventory .inspect small {width:100%}
+  .inventory .line button {padding:7px 8px}
+  .review-page section {padding: 20px 14px 40px}
+}

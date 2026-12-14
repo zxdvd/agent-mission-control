@@ -114,6 +114,7 @@ export function Reviews(props: Props) {
                 </small>
               )}
               {!w.receipt?.merged && w.followCI && <small>跟进评论和 CI 失败</small>}
+              {!w.receipt?.merged && w.bots?.length ? <small>已选自动评审账号的当前版本行评 · {w.bots.join('、')}</small> : null}
               {w.afterMerge && <small>合入后 · {w.afterMerge}</small>}
               <small>
                 {w.status} · {when(w.checked)}

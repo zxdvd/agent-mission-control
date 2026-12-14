@@ -383,3 +383,43 @@ test('核实合入后，原负责人可就已交代的评审约一次验收，�
   assert.deepEqual(p.followups?.map(f=>f.topic),['名单'])
   assert.equal(readFileSync(sent,'utf8').match(/^\[PMC-/gm)?.length,2)
 })
+
+test('只补回明确选定的 GitLab 自动评审账号在当前版本的新行评，订阅之前的历史不触发', async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pmc-bot-'))
+  const {PATH,PMC_GITLAB_REVIEW_BOTS}=process.env
+  t.after(()=>{
+    process.env.PATH=PATH
+    if(PMC_GITLAB_REVIEW_BOTS===undefined)delete process.env.PMC_GITLAB_REVIEW_BOTS
+    else process.env.PMC_GITLAB_REVIEW_BOTS=PMC_GITLAB_REVIEW_BOTS
+    rmSync(dir,{recursive:true,force:true})
+  })
+  process.env.PATH=dir+':'+PATH
+  const file=join(dir,'session'),sent=join(dir,'sent')
+  writeFileSync(join(dir,'pmc'),'#!/bin/sh\ncat "'+dir+'/changes"\n',{mode:0o700})
+  writeFileSync(join(dir,'codex'),'#!/bin/sh\necho "$@" >> "'+sent+'"\n',{mode:0o700})
+  writeFileSync(sent,'')
+  writeFileSync(file, ['task_started','task_complete'].map(type=>JSON.stringify({type:'event_msg',payload:{type,turn_id:'1',last_agent_message:'完成'}})).join('\n')+'\n')
+  const note=(id:number,body:string)=>({id,body,author:{username:'helper',bot:true},position:{head_sha:'head'}})
+  const save=(notes:object[])=>writeFileSync(join(dir,'changes'),JSON.stringify({id:'mr',kind:'gitlab_mr',
+    uri:'https://git.example.org/tool/-/merge_requests/1',title:'表单',delivery:{freshness:'fresh',merge:'open'},
+    snapshot:{revision:'head',feedback:[],discussion_coverage:'complete',discussions:[{notes}]}}))
+  const prior=note(1,'旧意见')
+  save([prior])
+  delete process.env.PMC_GITLAB_REVIEW_BOTS
+  const before=await watch('mr')
+  process.env.PMC_GITLAB_REVIEW_BOTS='helper'
+  const p:Project={id:'test',name:'手册',reviews:[before]}
+  const read=readSession(file)
+  const check=()=>checkReviews(p,read,()=>false,()=>{})
+  await check()
+  assert.equal(readFileSync(sent,'utf8'),'')
+  p.reviews=[await watch('mr')]
+  await check()
+  assert.equal(readFileSync(sent,'utf8'),'')
+  save([prior,{...note(2,'旧版意见'),position:{head_sha:'old'}},{...note(3,'已解决行评'),resolved:true},
+    {...note(4,'未知账号'),author:{username:'other',bot:true}},{...note(5,'没有版本'),position:null},note(6,'新核对请求')])
+  await check()
+  const result=readFileSync(sent,'utf8')
+  assert.match(result,/新核对请求/)
+  assert.doesNotMatch(result,/旧意见|旧版意见|已解决行评|未知账号|没有版本/)
+})

@@ -1,0 +1,191 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {openChanges} from './changes.ts'
+
+const sample=(n:number, repo='hall', branch='develop')=>({
+  uri:'https://git.example.org/'+repo+'/-/merge_requests/'+n,title:'报名表 '+n,
+  repo,branch,revision:'version'+n,state:'open',ci:'passed'
+})
+function setup(t:import('node:test').TestContext) {
+  const root=mkdtempSync(join(tmpdir(),'pmc-changes-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  return {root,store:openChanges(root)}
+}
+
+test('首条可见末尾的配套项。同版重跑不扰动，合入只撤下受影响的建议，保留决定和位置', t=>{
+  const {root,store}=setup(t)
+  const entries=[sample(1),sample(1,'other'),sample(2,'hall','main'),sample(3)]
+  store.ingest(entries,'导入')
+  const [first,other,main,last]=store.view().items
+  assert.equal(store.view().items.length,4)
+  const review=store.prepare([first.id,other.id,main.id])
+  assert.ok(review.text.includes(last.uri))
+  store.expect(review,'owner','round')
+  const result=[first,other,main].map((r,i)=>'【盘点】'+JSON.stringify({
+    id:r.id,group:'名册',question:'能否只导出选中行？',answer:'仍需修复',next:'核对空选',
+    evidence:'试验记录 https://example.org/evidence',revisit:'导出入口变动',
+    links:i?[]:[{id:last.id,kind:'可能被替代',why:'新入口也做筛选'}]
+  })).join('\n')
+  store.receive('owner','round',result)
+  store.edit({action:'mark',id:first.id,choice:'保留现状',note:'本场不启用'})
+  store.edit({action:'position',id:first.id})
+  store.ingest([{...entries[3],observed:'2026-12-14T11:00:00Z'}],'导入')
+  assert.ok(!store.view().items.find(x=>x.id===first.id)?.stale)
+  store.ingest([{...entries[3],state:'merged'}],'导入')
+  const again=openChanges(root).view()
+  assert.equal(again.position,first.id)
+  assert.deepEqual(again.items.filter(x=>x.stale).map(x=>x.id),[first.id])
+  const original=again.items.find(x=>x.id===first.id)!
+  assert.equal(original.mark?.note,'本场不启用')
+  assert.equal(original.assessment?.links[0].why,'新入口也做筛选')
+  assert.equal(again.items.find(x=>x.id===other.id)?.assessment?.answer,'仍需修复')
+})
+
+test('原会话独立核对。新入口可能覆盖旧方案，撤销和晚到的旧答复不会恢复过期结论', t=>{
+  const {store}=setup(t)
+  const patch=sample(21),newer={...sample(46),state:'merged',tip:'a123456d'}
+  store.ingest([{...patch,tip:newer.tip},newer],'导入')
+  const [a,b]=store.view().items
+  const answer='【盘点】'+JSON.stringify({id:a.id,group:'导出',question:'筛选生效吗',answer:'已覆盖',
+    next:'略过',revisit:'切换入口',targetRevision:newer.tip,evidence:'3、0、20 人通过',links:[{id:b.id,kind:'已替代',why:'新路径正确筛选'}]})
+  store.expect(store.prepare([a.id]),'original','r1')
+  store.receive('other','r1',answer)
+  assert.equal(store.view().jobs.length,1)
+  store.receive('original','r1',answer)
+  assert.equal(a.assessment?.answer,'已覆盖')
+  store.expect(store.prepare([a.id]),'original','r2')
+  store.ingest([{...newer,tip:'fff323bc'}],'导入')
+  store.receive('original','r2',answer)
+  assert.ok(a.stale)
+  assert.equal(a.assessment?.turn,'r1')
+  assert.match(store.view().notice!,/变化/)
+  store.ingest([sample(70)],'导入')
+  assert.ok(a.stale)
+})
+
+test('复用多项目发布依据。只要批内状态改变，验收结论就需要重查',t=>{
+  const {store}=setup(t)
+  const rows=[sample(1),sample(1,'another','main')]
+  store.ingest(rows,'导入')
+  const ids=store.view().items.map(row=>row.id)
+  for(const id of ids)store.edit({id,action:'batch'})
+  store.edit({action:'scope',note:'线上 4.2 到 4.3'})
+  const review=store.prepare([],true)
+  assert.ok(review.text.includes('线上 4.2 到 4.3'))
+  store.expect(review,'one','batch')
+  const reply=ids.map(id=>'【盘点】'+JSON.stringify({id,group:'联合导出',question:'兼容吗',answer:'已核',
+    evidence:'两版定向回归',next:'检查灰度',revisit:'版本改变',links:[]})).join('\n')
+  store.receive('one','batch',reply+'\n【发布复核】待核实操作参数')
+  assert.equal(store.view().report?.text,'待核实操作参数')
+  store.ingest([{...rows[1],revision:'updated'}],'导入')
+  assert.ok(store.view().report?.stale)
+  assert.equal(store.view().items.length,2)
+  assert.throws(()=>store.ingest([sample(5),{...sample(6),uri:'javascript:void(0)'}],'导入'))
+  assert.equal(store.view().items.length,2)
+})
+
+test('只在已有跟进的那次评审中带回同一负责人的关联判断，过期事件不能复活结论',t=>{
+  const {store,root}=setup(t)
+  const rows=[sample(1),sample(2),sample(1,'other')]
+  store.ingest(rows,'导入')
+  const [first,last,other]=store.view().items
+  const answer=(id:string,next:string)=>'【盘点】'+JSON.stringify({
+    id,group:'补录',question:'补录未入库？',answer:'仍有缺口',evidence:'回放',next,revisit:'换版',
+    links:[{id:last.id,kind:'依赖或配套',why:'写入依赖校验'}]})
+  store.expect(store.prepare([first.id]),'one','r1')
+  store.receive('one','r1',answer(first.id,'核对接口'))
+  store.expect(store.prepare([other.id]),'two','r2')
+  store.receive('two','r2',answer(other.id,'核对接口'))
+  store.observe({...rows[1],state:'merged'})
+  assert.ok(first.stale && other.stale)
+  assert.equal(store.accompany('three','[PMC-review-3]',[last.uri]),'')
+  const marker='[PMC-review-1]',text=store.accompany('one',marker,[last.uri])
+  assert.ok(text.includes(first.id)&&!text.includes(other.id))
+  const again=openChanges(root)
+  again.receive('one',marker,answer(first.id,'核对上线版本'),'r3')
+  assert.equal(again.view().items[0].assessment?.turn,'r3')
+  assert.equal(again.view().items[0].stale,undefined)
+  assert.ok(again.view().items[2].stale)
+  again.observe(sample(17))
+  assert.equal(again.view().items.length,3)
+})
+
+test('关联只记录在末项时也要撤下首条旧建议，发布核对能沿用原始证据且不移走原项目',t=>{
+  const {store}=setup(t)
+  const rows=[sample(4),sample(9,'other')]
+  store.ingest(rows,'导入')
+  const [a,b]=store.view().items
+  const ids=[a.id,b.id]
+  const pair=ids.map((id,i)=>'【盘点】'+JSON.stringify({id,group:'签到',question:'可以分开发吗',answer:'分期生效',
+    evidence:'回放 https://example.org/old-test',next:'确认部署次序',revisit:'协议改变',
+    links:i?[{id:a.id,kind:'依赖或配套',why:'服务端必须先发'}]:[]})).join('\n')
+  store.expect(store.prepare(ids),'project','base')
+  store.receive('project','base',pair)
+  ids.forEach(id=>store.edit({action:'batch',id}))
+  const draft=store.prepare([],true)
+  assert.match(draft.text,/old-test/)
+  store.expect(draft,'release','release-1')
+  store.receive('release','release-1',pair+'\n【发布复核】先服务端')
+  assert.deepEqual(a.owners,['project','release'])
+  store.ingest([{...rows[1],revision:'v2'}],'导入')
+  assert.ok(a.stale && b.stale)
+  assert.ok(store.view().report?.stale)
+  assert.match(store.accompany('project','[PMC-review-abc]',[b.uri]),new RegExp(a.id))
+})
+
+test('分支未核实不能宣布已替代；同一 Gerrit 变更用不同原链接只记一次',t=>{
+  const {store}=setup(t)
+  const old={...sample(5),branch:'',uri:'https://review.example.org/c/team/tool/+/42'}
+  store.ingest([old,sample(2)],'导入')
+  store.ingest([{...old,uri:'https://review.example.org/42'}],'第二次')
+  store.ingest([{...old,uri:'https://review.example.org/#/c/42/2'}],'第三次')
+  assert.equal(store.view().items.length,2)
+  const [a,b]=store.view().items
+  store.expect(store.prepare([a.id]),'one','r1')
+  store.receive('one','r1','【盘点】'+JSON.stringify({id:a.id,group:'介绍',question:'有重复吗',answer:'重复',
+    evidence:'标题一样',next:'跳过',revisit:'入口改变',links:[{id:b.id,kind:'已替代',why:'相似'}]}))
+  assert.ok(!a.assessment)
+  assert.match(store.view().notice!,/已替代缺少/)
+})
+
+test('同版流水线重跑后仍通过不会重新提问。新结论在复核后仍可单独看到，不替用户表态',t=>{
+  const {store,root}=setup(t)
+  const r=sample(31)
+  store.ingest([r],'导入')
+  const [item]=store.view().items
+  const check=(result:string,turn:string)=>{
+    store.expect(store.prepare([item.id]),'author',turn)
+    store.receive('author',turn,'【盘点】'+JSON.stringify({id:item.id,group:'名单',question:'要额外补丁吗',
+      answer:result,next:'发布前回放',evidence:'报告',revisit:'入口改变',links:[]}))
+  }
+  check('先补丁','first')
+  store.ingest([{...r,ci:'running'}],'复查')
+  store.ingest([{...r,ci:'success'}],'复查')
+  assert.equal(item.stale,undefined)
+  store.ingest([{...r,ci:'failed'}],'复查')
+  assert.ok(item.stale)
+  check('先修复验证','recheck')
+  assert.equal(item.stale,undefined)
+  assert.ok(openChanges(root).view().items[0].changed)
+  store.edit({action:'position',id:item.id})
+  assert.ok(item.changed)
+  store.edit({action:'ack',id:item.id})
+  assert.ok(!item.changed&&!item.mark)
+})
+
+test('先核前半批，末项后来才查出配套关系，首页原建议必须重看',t=>{
+  const {store}=setup(t)
+  store.ingest([sample(5),sample(6,'external')],'导入')
+  const [first,last]=store.view().items
+  for(const item of [first,last]){
+    store.expect(store.prepare([item.id]),'one',item.id)
+    store.receive('one',item.id,'【盘点】'+JSON.stringify({
+      id:item.id,group:'导出',question:'可单独发布吗',answer:'按原计划',next:'列入发布',revisit:'变更顺序',
+      evidence:'接口回放',links:item===first?[]:[{id:first.id,kind:'可能冲突',why:'双方同时写入同一字段'}]}))
+  }
+  assert.match(first.stale!,/关联/)
+  assert.ok(!last.stale)
+})
