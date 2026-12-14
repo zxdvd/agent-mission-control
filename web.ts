@@ -9,6 +9,7 @@ import { nativeGoal, nativeSession, queuedMarker, queueEmpty, readSession, sessi
 import { runGoal } from './goal.ts'
 import { connectCodex, localSocket } from './native.ts'
 import { changeId, affectedBy, openChanges, reviewHistory } from './changes.ts'
+import { toolEvidence } from './clues.ts'
 import { collectChanges, lookupChange, checkTargets, hasSources, saveSources, sourceSettings } from './inventory.ts'
 
 import { dataDir as dir } from './workspace.ts'
@@ -142,7 +143,8 @@ async function earlierTurns(params: URLSearchParams) {
 }
 
 async function search(params: URLSearchParams) {
-  const query = (params.get('q') || '').trim().toLowerCase()
+  const raw=(params.get('q')||'').trim()
+  const query=raw.toLowerCase()
   const offset = Math.max(0,Number(params.get('offset')) || 0)
   const filter=params.get('kind')
   const turn=params.get('turn')
@@ -172,7 +174,9 @@ async function search(params: URLSearchParams) {
   }
   hits.reverse().sort((a,b)=>(Date.parse(b.time)||0)-(Date.parse(a.time)||0))
   const limit=25
-  return {total:hits.length, hits:hits.slice(offset,offset+limit), missing, limit}
+  const selected=projects.filter(p=>!params.get('id')||params.get('id')===p.id)
+  const tools=await toolEvidence(selected,!turn&&!offset&&(!filter||filter==='all')?raw:'',since)
+  return {total:hits.length, hits:hits.slice(offset,offset+limit), missing, limit,...tools}
 }
 
 async function preview(params: URLSearchParams) {
@@ -519,7 +523,8 @@ async function priorReplies(ids:string[],includeRelated=false){
   if(!Array.isArray(ids)||!ids.length||ids.some(id=>!changes.view().items.some(r=>r.id===id)))
     throw Error('请选择要核对的变更。')
   if(includeRelated)ids=[...affectedBy(changes.view().items,ids)]
-  return reviewHistory(ids,projects,id=>snapshot(id,true))
+  const evidence=await toolEvidence(projects,changes.view().items.filter(r=>ids.includes(r.id)))
+  return reviewHistory(ids,projects,id=>snapshot(id,true),evidence)
 }
 
 async function changeAction(body:any){

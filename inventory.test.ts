@@ -96,7 +96,7 @@ test('从独立目录读取平台。身份失败标成未知，另一来源照�
   stub('glab',String.raw`
     if(args[args.indexOf('--hostname')+1]!=='lab.example'||!args.at(-1).startsWith('https://lab.example:8443/api/v4/'))process.exit(2)
     if(process.env.AUTH==='no'){console.error('glab: 401 Unauthorized (HTTP 401) never-forward-me');process.exit(1)}
-    if(args.at(-1).endsWith('/user'))console.log(JSON.stringify({username:'me'}))
+    if(args.at(-1).endsWith('/user'))console.log(JSON.stringify({username:process.env.ACCOUNT||'me',id:91}))
     else console.log('[]')
   `)
   stub('ssh',String.raw`
@@ -120,6 +120,11 @@ test('从独立目录读取平台。身份失败标成未知，另一来源照�
   assert.match(gitlab.warning,/身份.*401/)
   assert.equal(gerrit.count,1)
   assert.match(gerrit.scope,/限定项目 docs/)
+  const mismatch=read({ACCOUNT:'another'})
+  assert.equal(mismatch.coverage[0].count,null)
+  assert.match(mismatch.coverage[0].warning,/lab\.example.*another.*核对账号/)
+  assert.doesNotMatch(mismatch.coverage[0].warning,/401/)
+  assert.equal(mismatch.coverage[1].count,1)
   const empty=read({})
   assert.equal(empty.coverage[0].count,0)
   assert.ok(!empty.coverage[0].warning)

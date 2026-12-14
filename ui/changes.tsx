@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'preact/hooks'
 import type {ProjectView} from '../web.ts'
 import type {Change, ChangeView, ReviewHistory} from '../changes.ts'
-import {Copy, Original, when} from './shared'
+import {Copy, Original, ToolClues, when} from './shared'
 import {api, type Sources} from './client'
 
 type Write = (body:{action:string;[key:string]:unknown})=>Promise<boolean>
@@ -66,7 +66,7 @@ function SourceSettings({write,busy,close}:{write:Write;busy:boolean;close:()=>v
     {(['gitlab','gerrit'] as const).map(name=><div key={name} class="line">
       <label>{name==='gitlab'?'GitLab':'Gerrit'} 网址<input type="url" name={name+'url'} defaultValue={config.saved[name]?.url} placeholder="https://…"/></label>
       {name==='gerrit'&&<label>SSH 别名<input name="gerritalias" defaultValue={config.saved[name]?.alias}/></label>}
-      <label>核对账号（可选）<input name={name+'user'} defaultValue={config.saved[name]?.user}/></label>
+      <label>核对账号（可选）<input name={name+'user'} placeholder={name==='gitlab'?'用户名或用户 ID':'用户名、邮箱或用户 ID'} defaultValue={config.saved[name]?.user}/></label>
       <label>限定仓库（可选）<input name={name+'projects'} defaultValue={config.saved[name]?.projects} placeholder="用逗号分隔"/></label>
     </div>)}
     <div class="line"><button class="primary" disabled={busy}>保存来源</button><button type="button" onClick={close}>取消</button></div>
@@ -99,15 +99,16 @@ function PriorReplies({id}:{id:string}){
     catch{setError('暂时无法读取，重新展开可重试。')}
   }
   return <details class="prior-replies" onToggle={e=>{if(e.currentTarget.open)void read()}}>
-    <summary>按原链接查找跨会话依据</summary>
+    <summary>查找跨会话依据和工具线索</summary>
     {error?<small>{error}</small>:!archive?<small>正在查找…</small>:<>
-      <p class="meta">{archive.matches.length?'按此链接找到的近期回复，仅作历史依据。':'可读的记录中没有找到这条原链接。'}</p>
+      <p class="meta">{archive.matches.length?'按此链接找到的近期回复，仅作历史依据。':'没有找到带这条原链接的问答。'}</p>
       {!!archive.missing.length&&<p class="caution">未能读取 · {archive.missing.join('、')}</p>}
       {archive.matches.map(hit=><div key={hit.source+hit.turn} class="relation">
         <small>{hit.name} · {when(hit.time)} · {hit.inRequest?'提问包含原链接':'回复引用原链接'}</small>
         <Copy value={hit.excerpt} origin={{source:hit.source,turn:hit.turn}}/>
         <Original id={hit.project} turn={hit.turn} label="打开当时的完整回复"/>
       </div>)}
+      <ToolClues {...archive}/>
     </>}
   </details>
 }
@@ -323,7 +324,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
           <button disabled={disabled||inProgress||!fresh.length} onClick={()=>inspect(fresh)}>整理待核与变化 {fresh.length}</button>}
         {item&&<button disabled={disabled||inProgress} onClick={()=>inspect([item])}>复核本条</button>}
         {item&&topics.get(group(item))!.length>1&&<button disabled={disabled||inProgress} onClick={()=>inspect(topics.get(group(item))!)}>复核本组 {topics.get(group(item))!.length}</button>}
-        <small>{!projects.length?'可先连接已有项目。浏览无需会话。':owner&&inProgress?'需要原会话空闲。':'核对时附相关历史回复，只发一轮。'}</small>
+        <small>{!projects.length?'可先连接已有项目。浏览无需会话。':owner&&inProgress?'当前会话不可用，可选其他空闲会话只读核对。':'任一空闲会话可只读核对一轮，附历史依据，不改变分工或跟进。'}</small>
       </div>
       {db.jobs.map(job=><div class="line notice" key={job.turn}>
         <small>等 {projects.find(p=>p.id===job.owner)?.name||'原会话'} 返回 {job.ids.length} 条判断</small>

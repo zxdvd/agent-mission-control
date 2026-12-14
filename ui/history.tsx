@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import type { HistoryPage, ProjectView } from '../web.ts'
 import { turnSource } from './model'
 import { api } from './client'
-import { Modal, Copy, Reply, ThreadLink, when } from './shared'
+import { Modal, Copy, Reply, ThreadLink, ToolClues, when } from './shared'
 
 interface Props {
   review: boolean
@@ -45,8 +45,10 @@ export function History({ review, projects, current, select, close }: Props) {
       active = false
     }
   }, [params])
-  const search = (scope: string, change: Partial<typeof params> = {}) =>
+  const search = (scope: string, change: Partial<typeof params> = {}) => {
+    setPage(undefined)
     setParams({ ...params, id: scope, q: query.trim(), offset: 0, ...change })
+  }
   return (
     <Modal id="search" title={review ? '交付回顾' : '搜索历史'} close={close}>
       <form
@@ -63,7 +65,7 @@ export function History({ review, projects, current, select, close }: Props) {
           value={query}
           onInput={(e) => setQuery(e.currentTarget.value)}
           id="query"
-          placeholder="搜索委托、决定或产物"
+          placeholder="委托、决定、产物或评审号"
           aria-label="关键词"
         />
         <select id="scope" value={id} onChange={(e) => search(e.currentTarget.value)} aria-label="所在项目">
@@ -102,12 +104,13 @@ export function History({ review, projects, current, select, close }: Props) {
       ) : (
         <>
           <small id="total">
-            原会话共 {page.total} 条
+            {page.clues.length?'委托、目标和回复':'原会话共'} {page.total} 条
             {page.total > 0 && ' · 当前 ' + (offset + 1) + '–' + (offset + page.hits.length)}
             {!!page.missing.length && ' · 未读到 ' + page.missing.join('、')}
           </small>
           {params.kind === 'deliveries' && <p class="meta">只检索明确标出的交付行。要查验收条件和限制，请选「负责人回复」。</p>}
           {params.kind === 'replies' && <p class="meta">按当时的输入和完整回复查找。仅负责人明确标出的成果计入交付。</p>}
+          {params.kind==='all'&&<ToolClues {...page}/>}
           <div id="hits">
             {page.hits.map((hit, i) => {
               const summary = hit.reply ? hit.text : !params.q && hit.deliveries?.join('\n')

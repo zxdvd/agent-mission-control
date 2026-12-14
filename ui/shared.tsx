@@ -1,4 +1,5 @@
 import type { HistoryPage, ProjectView } from '../web.ts'
+import type { ToolEvidence } from '../clues.ts'
 import type { ComponentChildren } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { api } from './client'
@@ -117,6 +118,26 @@ export function Original({ id, turn, label = '查看本轮原文' }: { id: strin
       {source && <Reply row={source} />}
     </details>
   )
+}
+
+export function ToolClues({clues=[],unavailable=[]}:Partial<ToolEvidence>) {
+  if(!clues.length&&!unavailable.length)return null
+  return <section class="tool-clues">
+    {!!clues.length&&<>
+      <strong>工具线索 · {clues.length}</strong>
+      <p class="meta">查询和当时的读数不能证明谁负责或已经交付。仅编号命中还需核对平台和仓库。</p>
+      {clues.map((hit,i)=><div class="clue" key={hit.source+hit.turn+i}>
+        <small>{hit.name} · {hit.part} · {hit.match} · {when(hit.time)}</small>
+        <div class="copy">{hit.excerpt}</div>
+        {hit.answer&&<p class="meta">同轮回复 · {hit.answer}</p>}
+        <div class="row">
+          <Original id={hit.project} turn={hit.turn} label="核对当时的问答"/>
+          <ThreadLink thread={hit.source}/>
+        </div>
+      </div>)}
+    </>}
+    {!!unavailable.length&&<small>部分会话缺少可读的本机工具记录 · {unavailable.join('、')}</small>}
+  </section>
 }
 
 export function RecentDeliveries({

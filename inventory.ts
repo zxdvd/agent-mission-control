@@ -71,7 +71,9 @@ function gitlab(c:Config) {
   }
   async function account(){
     const me=await api('user')
-    if(!me.username||c.user&&![me.username,String(me.id)].includes(c.user))throw new SourceProblem('当前 glab 账号与来源配置不匹配')
+    if(!me.username)throw new SourceProblem('未读到 '+base.host+' 的 glab 用户名')
+    if(c.user&&![me.username,String(me.id)].includes(c.user))
+      throw new SourceProblem(base.host+' 当前 glab 账号 '+me.username+' 与来源配置不匹配。请在「设置来源」检查「核对账号」是否为用户名或用户 ID，并确认 glab 登录的是预期账号')
     return me
   }
   function path(uri:string){

@@ -1024,3 +1024,8 @@ a.change-link {
 .inventory .group-findings .peer {margin-top:7px;border-top:1px solid var(--edge)}
 .inventory .group-findings summary {font-size:13px;color:var(--green)}
 .inventory .group-findings details[open] {width:100%}
+.tool-clues {margin:12px 0;font-size:14px;overflow-wrap:anywhere}
+.tool-clues .clue {margin:10px 0;padding:8px 12px;border-left:2px solid #a8c9b9;background:#f3f8f4}
+.tool-clues .copy {margin:5px 0;font-size:14px;line-height:1.6}
+.tool-clues .row {align-items:baseline;justify-content:space-between;font-size:13px}
+.tool-clues details[open] {width:100%}
