@@ -115,7 +115,8 @@ export function runGoal(threadId: string, session: Snapshot, task: string, budge
     if (mode==='queue') {
       const {data}=await rpc('thread/turns/list',{threadId,sortDirection:'desc',limit:1,itemsView:'summary'})
       const marker=soleMarker(await rpc('thread/queue/list',{threadId,limit:1}))
-      if (!marker || !options.queueMarkers?.includes(marker) || data?.[0]?.id!==session.turn || data[0].status!=='completed')
+      if (!marker || !options.queueMarkers?.includes(marker) ||
+          (session.turn ? data?.[0]?.id!==session.turn || data[0].status!=='completed' : data?.length!==0))
         throw Error('原队列或回合已变化，未主动唤起。')
     }
     // active 目标和本机队列都由原生 resume 启动，再 set 或 turn/start 会多跑一轮。

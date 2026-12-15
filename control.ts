@@ -1,3 +1,5 @@
+import {queuedInput} from './reviews.ts'
+import type {Delivery} from './followups.ts'
 import {createHash} from 'node:crypto'
 import type {Store} from './store.ts'
 import type {Project} from './reviews.ts'
@@ -7,8 +9,8 @@ import {threadId} from './pmc.ts'
 
 export const operation=Symbol('本次操作')
 export const submitting=Symbol('向原会话提交')
-type Receipt={key:string;id:string;action:string;hash:string;at:number;state:'待确认'|'已生效'|'已提交'|'已接收'|'已有回复'|'未执行';turn?:string;error?:string;backup?:string}
-export type Notice=Pick<Receipt,'key'|'state'|'turn'|'at'|'error'> & {title:string}
+type Receipt={key:string;id:string;action:string;hash:string;at:number;state:'待确认'|'已生效'|'已提交'|'已入队'|'已接收'|'已有回复'|'未执行';turn?:string;warning?:string;error?:string;backup?:string}
+export type Notice=Pick<Receipt,'key'|'state'|'turn'|'at'|'error'|'warning'> & Partial<Delivery> & {title:string}
 export const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 export function effective(p:Project){
@@ -51,7 +53,7 @@ export function controls(store:Store,projects:Project[],save:()=>void,action:(bo
   function read(key:string){return store.get<Receipt|undefined>(keyFor(key),undefined)}
   function persist(r:Receipt){
     const msg=find(r.id)?.messages?.find(m=>m.key===r.key)
-    if(msg){Object.assign(msg,{state:r.state,turn:r.turn,error:r.error});save()}
+    if(msg){Object.assign(msg,{state:r.state,turn:r.turn,error:r.error,warning:r.warning});save()}
     store.put(keyFor(r.key),r)
   }
   function lookup(key:string){
@@ -92,7 +94,7 @@ export function controls(store:Store,projects:Project[],save:()=>void,action:(bo
         await action({...b,[operation]:key,[submitting]:(value:boolean)=>{uncertain=value}})
       }
       const fresh=read(key)!
-      if(fresh.state==='待确认'){
+      if(fresh.state==='待确认'&&!fresh.error){
         r.state=sending?'已提交':'已生效'
         if(b.action==='steer'){r.turn=b.turnId;r.state='已接收'}
         persist(r)
@@ -113,14 +115,36 @@ export function controls(store:Store,projects:Project[],save:()=>void,action:(bo
     r.turn=turn
     r.state='已接收'
     delete r.error
+    delete r.warning
+    persist(r)
+  }
+  function queued(key:string,delivery:Delivery){
+    const r=read(key)!
+    if(r.turn)return
+    if(delivery.delivery==='queued'){
+      r.state='已入队'
+      if(delivery.status.includes('失败'))r.warning=delivery.status
+    }else{
+      r.state=delivery.delivery==='failed'?'未执行':'待确认'
+      r.error=delivery.status
+    }
     persist(r)
   }
   function observe(p:Project,s:Awaited<ReturnType<typeof latest>>){
     for(const m of p.messages||[]){
+      if(!m.turn&&m.marker){
+        const input=queuedInput(s,m)
+        if(input){
+          const waiting=p.awaiting??=[]
+          waiting.push({turn:input.turn,blockedGoal:m.blockedGoal,reviewRegistration:true})
+          delete m.marker
+          receive(m.key,input.turn)
+        }
+      }
       if(!m.turn||m.state!=='已接收'||!s.history.some(h=>h.turn===m.turn&&h.kind==='回复'))continue
       const r=read(m.key)
       if(r){r.state='已有回复';persist(r)}
     }
   }
-  return {submit,lookup,receive,observe}
+  return {submit,lookup,receive,observe,queued}
 }

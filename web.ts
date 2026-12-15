@@ -1,11 +1,12 @@
+import {openDesk} from './manager.ts'
 import {invalidToken,workspaceAuth} from './auth.ts'
 import {investigation,uncovered} from './audit.ts'
 import {createHub,disconnected} from './bridge.ts'
 import {controls,operation,effective,record,submitting} from './control.ts'
 import { choices, reviewInbox, reviewPrompt } from './review-source.ts'
-import { checks } from './followups.ts'
+import { checks, followUpPrompt, recoveryPrompt } from './followups.ts'
 import { evidence } from './evidence.ts'
-import { lastReply, checkDue, checkReviews, pending, reconcile, watch, routeDelivery, type Project } from './reviews.ts'
+import { lastReply, checkDue, checkReviews, pending, reconcile, watch, send, routeDelivery, type Project } from './reviews.ts'
 import { createServer } from 'node:http'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { openStore } from './store.ts'
@@ -16,7 +17,7 @@ import { changeId, affectedBy, openChanges, reviewHistory } from './changes.ts'
 import { toolEvidence } from './clues.ts'
 import { collectChanges, lookupChange, checkTargets, hasSources, saveSources, sourceSettings } from './inventory.ts'
 
-import { dataDir as dir } from './workspace.ts'
+import { dataDir as dir, ownerGuide } from './workspace.ts'
 mkdirSync(dir, { recursive: true })
 const authorized=workspaceAuth()
 const changes=openChanges(dir)
@@ -24,6 +25,7 @@ const inspectionKey=Symbol('只读盘点')
 const store=openStore(dir)
 const projects=store.get<Project[]>('projects',[])
 function save(){store.put('projects',projects)}
+const desk=openDesk(store,projects,changes.view)
 const control=controls(store,projects,save,async body=>body.action==='reviewed'
   ?audit.reviewed(body.token,body.note,body.source):action(body))
 const audit=investigation(store,async(id,cursor,limit)=>where(id)?
@@ -81,21 +83,27 @@ function rememberLast(id:string,s:Snapshot){
 async function snapshot(id:string,display=false,device=where(id)):Promise<Snapshot>{
   try {
     const p=owner(id)
+    const mail=desk.pending(id).map(r=>r.s)
     const jobs=changes.view().jobs.filter(j=>j.owner===id)
     const session=device?await hub.call<Snapshot>(device,'read',{
-      id,display,cursor:p?.observedReply,turns:[...p?.messages?.filter(m=>m.state==='已接收').map(m=>m.turn)||[],...p?.awaiting?.map(a=>a.turn)||[],...jobs.map(j=>j.turn)],
-      markers:[...(p?pending(p).map(w=>w.marker):[]),...jobs.map(j=>j.turn)]
+      id,display,cursor:p?.observedReply,turns:[...mail.flatMap(s=>s.turn?[s.turn]:[]),...p?.messages?.filter(m=>m.state==='已接收').map(m=>m.turn)||[],...p?.awaiting?.map(a=>a.turn)||[],...jobs.map(j=>j.turn)],
+      markers:[...mail.flatMap(s=>s.marker?[s.marker]:[]),...(p?pending(p).map(w=>w.marker):[]),...jobs.map(j=>j.turn),...p?.messages?.flatMap(m=>m.marker?[m.marker]:[])||[]]
     }):await localRead(id,display)
-    if(p&&p.id===id)control.observe(p,session)
+    if(p&&p.id===id){
+      control.observe(p,session)
+      if(desk.observe(p,session))save()
+    }
     if(device&&p)rememberLast(id,session)
     for (const job of jobs) {
-      const turn=job.turn.startsWith('[PMC-review-')
-        ? session.history.find(h=>h.kind==='委托'&&h.trigger==='queue'&&h.text.startsWith(job.turn+' '))?.turn
-        : job.turn
+      const turn=job.turn.startsWith('[PMC-work-')
+        ? mail.find(s=>s.marker===job.turn)?.turn
+        : job.turn.startsWith('[PMC-review-')
+          ? session.history.find(h=>h.kind==='委托'&&h.trigger==='queue'&&h.text.startsWith(job.turn+' '))?.turn
+          : job.turn
       if (!turn) continue
       const reply=session.history.find(h=>h.kind==='回复'&&h.turn===turn)
       if (reply) changes.receive(id,job.turn,reply.text,turn)
-      else if(session.turn===turn&&session.phase==='aborted')changes.receive(id,job.turn,'',turn)
+      else if(session.recent.some(r=>r.turn===turn&&r.phase!=='running'))changes.receive(id,job.turn,'',turn)
     }
     return session
   } catch (e) { cache.delete(id); throw e }
@@ -144,6 +152,7 @@ async function list() {
     const stale=linked.filter(r=>r.stale||r.changed).length
     const project=(offline=false,lastSeen?:number)=>({
       id:p.id,name:p.name,device:p.device||'server',offline,lastSeen,
+      manager:p.id===desk.view().manager,work:desk.view().items.filter(w=>w.manager===p.id),
       findings:findings.filter(r=>r.project===p.id),decisions:p.decisions,reports:p.reports,messages:p.messages,
       reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,
       followups:p.followups,dismissedTurn:p.dismissedTurn,
@@ -400,19 +409,22 @@ async function checkProject(p:Project, startup:boolean, retry:boolean) {
     if(!runs.get(id)?.running&&(!p.device||hub.online(p.device))&&reconcile(p,await snapshot(id)))save()
     await registerRequested(p,id,retry)
     if(p.device&&!hub.online(p.device)){
+      for(const {s} of desk.pending(id))if(!s.marker)s.status='原设备离线，待重新核实'
+      desk.save()
       await checkReviews(p,async()=>{throw Error(disconnected)},()=>disconnected,save,undefined,changes,true)
       save()
       return
     }
     let hold=''
     const busy=()=>hold||p.recovery?.state==='pending'||p.id!==id||!projects.includes(p)||starting.has(id)||!!runs.get(id)?.running
-    const read=async(delivering=false)=>{
+    const read=async(delivering=false):Promise<Snapshot & {blockedGoal?:string}>=>{
       hold=''
       const s=await snapshot(id)
-      if (!delivering || busy() || s.busy || s.phase!=='completed') return s
+      if (!delivering || busy() || s.busy || (s.turn && s.phase!=='completed')) return s
       if (reconcile(p,s)) save()
       // 只在有新消息时查原生状态。旧标记仅约束对应事项，不能凭超时认定已出队。
-      if (pending(p).some(row=>row.delivery!=='failed') && await queueEmpty(id)!==true)
+      if ((pending(p).some(row=>row.delivery!=='failed') || desk.pending(id).some(({s})=>s.marker&&!s.turn) ||
+           p.messages?.some(m=>m.marker&&!m.turn)) && await queueEmpty(id)!==true)
         hold='上一条消息仍在队列或无法核实，请到项目中检查'
       let blockedGoal:string|undefined
       if (!hold) {
@@ -428,18 +440,58 @@ async function checkProject(p:Project, startup:boolean, retry:boolean) {
       if (latest.turn!==s.turn) hold='原会话已有新进展，稍后核对'
       return {...latest,blockedGoal}
     }
-    const markers=(s:Snapshot)=>pending(p)
-      .filter(row=>!(row.cancelled&&('topic' in row||row.receipt?.merged))&&row.queuedFrom===s.turn && !row.received && row.delivery!=='failed')
-      .map(row=>row.marker!)
+    const mail=desk.pending(id).filter(({w,s})=>!w.closed&&s.revision===w.revision).map(r=>r.s)
+    const markers=(s:Snapshot)=>[...pending(p),...p.messages||[],...mail]
+      .filter(row=>!('cancelled' in row&&row.cancelled&&(!('receipt' in row)||row.receipt?.merged))&&row.queuedFrom===s.turn && !row.received && row.delivery!=='failed')
+      .flatMap(row=>row.marker?[row.marker]:[])
     const resume=(s:Snapshot)=>track(p,launch(p,s,'自动接续',0,{mode:'queue',queueMarkers:markers(s)}))
     // 进程可能停在入队与唤起之间。只在启动时核对一次，沿用已有消息。
-    if (startup && pending(p).some(row=>row.queuedFrom)) {
+    if (startup && [...pending(p),...p.messages||[],...mail].some(row=>row.marker&&row.queuedFrom!==undefined)) {
       const s=await read()
       if (reconcile(p,s)) save()
-      if (!s.busy && s.phase==='completed' && markers(s).length) {
+      if (!s.busy && (!s.turn||s.phase==='completed') && markers(s).length) {
         const marker=await queuedMarker(id)
         if (marker && markers(s).includes(marker) && !busy()) resume(s)
       }
+    }
+    const outstanding=desk.pending(id)
+    const next=outstanding.find(({s,w})=>!s.marker&&!w.closed)
+    if(next){
+      const {s,w}=next
+      const current=await read(true)
+      if(!busy()&&!current.busy&&!s.cancelled&&!w.closed&&(!current.turn||current.phase==='completed')){
+        const marker='[PMC-work-'+crypto.randomUUID().replaceAll('-','')+']'
+        let inspection
+        if(s.ids){
+          try{
+            const archive=await priorReplies(s.ids,true)
+            inspection=changes.prepare(s.ids,false,archive,!!p.device)
+          }catch(e){
+            s.cancelled=true
+            s.status=w.warning='未启动复核 · '+(e as Error).message
+            desk.save()
+            return
+          }
+          if(s.cancelled||w.closed)return
+          changes.expect(inspection,p.id,marker)
+        }
+        const body=inspection?inspection.text:desk.prompt(w,s)+
+          (s.role==='交办'?followUpPrompt+(hasSources()?reviewPrompt:'')+(current.blockedGoal?recoveryPrompt:''):'')
+        const payload=marker+' '+s.role+' · '+w.goal.split('\n')[0].slice(0,180)+'\n'+body
+        Object.assign(s,{marker,queuedFrom:current.turn,blockedGoal:current.blockedGoal,delivery:'unknown',status:'投递待核实'})
+        desk.save()
+        const result=await send(p,current,payload,()=>snapshot(id),()=>!w.closed&&!s.turn,
+          after=>track(p,launch(p,after,'接收委托',null,{mode:'queue',queueMarkers:[marker]})))
+        if(!s.turn)Object.assign(s,result)
+        if(!s.turn&&result.delivery==='failed'){
+          desk.failed(w,s)
+          if(inspection)changes.receive(id,marker,'')
+        }
+        desk.save()
+        return
+      }
+      if(!s.cancelled)s.status=hold||(current.phase==='aborted'?'原回合已中断，请核对原会话':'等待原会话空闲')
+      desk.save()
     }
     await checkReviews(p,read,busy,save,resume,changes)
     await checkDue(p,read,busy,save,resume)
@@ -448,16 +500,20 @@ async function checkProject(p:Project, startup:boolean, retry:boolean) {
   } catch (e) { console.error('评审跟进未完成', (e as Error).message) }
 }
 // 只检查已选评审、到期事项和指明的作业。无事时不调用模型。
-function scan(startup=false){
-  for(const p of projects){
-    const work=p.awaiting?.length||p.recovery?.state==='pending'||p.reviewRequests?.some(row=>!row.error)||
+async function scan(startup=false){
+  const started=Date.now()
+  await Promise.all(projects.map(async p=>{
+    const work=desk.pending(p.id).length||p.messages?.some(m=>m.marker)||p.awaiting?.length||p.recovery?.state==='pending'||p.reviewRequests?.some(row=>!row.error)||
       p.reviews?.some(w=>w.marker||!w.receipt?.merged)||checks(p).some(c=>c.marker||!c.sent&&(c.job||c.at!<=Date.now()))
-    if(work||p.device&&hub.online(p.device))void check(p,startup)
+    if(work||p.device&&hub.online(p.device))await check(p,startup)
     else if(!p.device&&!runs.get(p.id)?.running){
       // 没有待办时只补查可增量读取的原生日志，避免定时重读分页历史。
-      try{if(sessionFile(p.id))void check(p,startup)}catch(e){console.error((e as Error).message)}
+      try{if(sessionFile(p.id))await check(p,startup)}catch(e){console.error((e as Error).message)}
     }
-  }
+  }))
+  // 这次核对新产生的交办或回传，合并后就交给接收方，不额外等一轮。
+  for(const p of projects)
+    if(desk.pending(p.id).some(({s})=>!s.marker&&s.at>=started&&s.status==='待送达'))void check(p)
 }
 setInterval(scan,60000).unref()
 scan(true)
@@ -470,11 +526,22 @@ async function action(body: any) {
     return
   }
   if (body.action === 'bind') {
-    const name = body.name.trim()
-    if (!name) throw Error('请填写项目名')
-    const device=body.device&&body.device!=='server'?String(body.device):undefined
-    const baseline=await snapshot(id,false,device)
     const project=owner(id)
+    let device=body.device&&body.device!=='server'?String(body.device):undefined
+    let baseline:Snapshot
+    if(device==='auto'&&!project){
+      const matches=await Promise.allSettled([undefined,...hub.names()].map(async d=>({device:d,session:await snapshot(id,false,d)})))
+      const hits=matches.flatMap(r=>r.status==='fulfilled'?[r.value]:[])
+      if(!hits.length)throw Error('在线设备未读到这个会话，请核对链接或接入原设备。')
+      if(hits.length>1)throw Error('多台设备都有此会话，请展开「指定设备」选择原机。')
+      device=hits[0].device
+      baseline=hits[0].session
+    }else{
+      if(device==='auto')device=project?.device
+      baseline=await snapshot(id,false,device)
+    }
+    const name=body.name?.trim()||project?.name||
+      (baseline.objective||baseline.request||baseline.result).replace(/^【[^】]+】/,'').split('\n')[0].slice(0,38).trim()||'Codex · '+id.slice(0,8)
     if(project&&(project.device!==device||project.id!==id))throw Error('原会话已绑定，不能更换设备或重复接管。')
     if(device)rememberLast(id,baseline)
     if (project) project.name = name
@@ -545,16 +612,17 @@ async function action(body: any) {
     return
   }
   if(body.action==='check') return check(project,false,true)
-  const run = runs.get(id)
+  const previousRun = runs.get(id)
   if (starting.has(id)) throw Error('正在连接原会话')
-  if (run?.running) {
-    if (body.action === 'steer') return run.steer(body.task.trim(),body.turnId)
-    if (body.action === 'pause') return run.pause()
-    if (body.action === 'approve') return run.approve(body.request,body.accept===true)
+  if (previousRun?.running) {
+    if (body.action === 'steer') return previousRun.steer(body.task.trim(),body.turnId)
+    if (body.action === 'pause') return previousRun.pause()
+    if (body.action === 'approve') return previousRun.approve(body.request,body.accept===true)
     throw Error('项目已有运行中的委托')
   }
   if (body.action === 'steer') throw Error('原回合已结束，请核对进展后再发送。')
   if (body.action === 'remove') {
+    if(desk.inUse(id))throw Error('仍有委托交由这个会话负责，请先核对待办。')
     projects.splice(index,1)
     for(const source of project.past||[])cache.delete(source)
     cache.delete(id)
@@ -564,6 +632,7 @@ async function action(body: any) {
     return
   }
   const handoff=body.action==='handoff'
+  if(handoff&&desk.inUse(id))throw Error('尚有未结委托，请先核对原会话。')
   if(handoff && (body.task?.length>2000||!body.turn))throw Error('请把交接控制在 2000 字符内并核对原回合。')
   const message = body.action === 'message'
   const resume = body.action==='resume' ? body.status : undefined
@@ -586,6 +655,26 @@ async function action(body: any) {
     if (session.busy) throw Error('未读到原回合结束记录，请核对原会话。')
     if((resume || message || body.action==='start') && body.turn && session.turn!==body.turn) throw Error('原会话已有新进展，请核对后再发送。')
     if(handoff && (session.turn!==body.turn||!session.cwd))throw Error('原会话已变化或缺少工作目录，请重新核对。')
+    // 普通追加不争抢 App 的写入权。唯有队列中那一条消息进入了原线程，才能改为已接收。
+    if(message&&body[operation]){
+      const goal=await nativeGoal(id)
+      if(goal&&!['complete','blocked'].includes(goal.status))throw Error('原目标状态为 '+goal.status+'，未发送。')
+      const note=project.messages!.find(m=>m.key===body[operation])!
+      const marker='[PMC-note-'+crypto.randomUUID().replaceAll('-','')+']'
+      const blockedGoal=goal?.status==='blocked'&&goal.key===project.managedGoal?goal.key:undefined
+      const payload=marker+' '+task.trim()+'\n'+ownerGuide+followUpPrompt+(hasSources()?reviewPrompt:'')+
+        (blockedGoal?recoveryPrompt:'')+'\n## 本次委托\n'+task.trim()
+      Object.assign(note,{marker,queuedFrom:session.turn,blockedGoal})
+      save()
+      body[submitting](true)
+      const result=await send(project,session,payload,()=>snapshot(id),()=>!!note.marker,
+        s=>track(project,launch(project,s,'接收补充',null,{mode:'queue',queueMarkers:[marker]})))
+      if(result.delivery==='queued'&&previousRun?.info.error&&runs.get(id)===previousRun)runs.delete(id)
+      if(result.delivery==='failed')delete note.marker
+      Object.assign(note,result)
+      control.queued(note.key,result)
+      return
+    }
     const run=launch(project,session,task.trim(),budget,{
       review:body[inspectionKey],key:body[operation],onNotSent:()=>body[submitting]?.(false),
       mode:handoff?'handoff':message?'message':'goal',resume,reminded:resume && runs.get(id)?.info.reminded
@@ -638,7 +727,7 @@ async function changeAction(body:any){
   }
   if(body.action==='refresh'){
     const {rows,coverage}=await collectChanges(changes.view().items)
-    if(!coverage.length)throw Error('请先设置 GitLab 或 Gerrit 来源，也可以直接导入清单。')
+    if(!coverage.length)throw Error('请先在「设置来源」填写 GitLab 或 Gerrit 地址。')
     changes.ingest(rows,'本人变更',coverage,version)
   }else if(body.action==='lookup'){
     const row=await lookupChange(body.uri)
@@ -692,10 +781,30 @@ const server = createServer(async (req,res) => {
       if(req.method==='POST'&&req.headers['content-type']==='application/json'){
         let raw=''
         for await(const c of req.setEncoding('utf8'))raw+=c
-        const result=await control.submit(JSON.parse(raw))
+        const body=JSON.parse(raw)
+        if(['manager','ask','delegate','close'].includes(body.action)){
+          if(body.action==='ask'&&desk.view().manager&&typeof body.task==='string'){
+            const links=new Set(body.task.match(/codex:\/\/threads\/[a-f0-9-]{36}/gi)||[])
+            for(const link of links){
+              const id=threadId(String(link))
+              if(!owner(id))await action({action:'bind',id,device:'auto'})
+            }
+          }
+          const work=desk.submit(body)
+          if(work&&!work.closed){
+            const target=owner(work.steps.at(-1)!.to)
+            if(target)await check(target,false,true)
+          }
+          return res.end(JSON.stringify({manager:desk.view().manager,work}))
+        }
+        const result=await control.submit(body)
         return res.end(JSON.stringify(result))
       }
       if(req.method!=='GET')return res.writeHead(405).end()
+      if(q.has('work')){
+        const key=q.get('work')
+        return res.end(JSON.stringify(key?desk.view().items.find(w=>w.id===key)||null:desk.view()))
+      }
       if(q.has('findings'))return res.end(JSON.stringify(audit.notes()))
       if(q.has('receipt'))return res.end(JSON.stringify(control.lookup(q.get('receipt')!)))
       if(q.has('project')){
@@ -716,7 +825,7 @@ const server = createServer(async (req,res) => {
         return res.end(JSON.stringify({...effective(p),findings:audit.notes().filter(r=>r.project===p.id),online,at,
           last:last&&{turn:last.turn,time:last.time,result:last.result.slice(0,2000),next:last.next,delivery:last.delivery}}))
       }
-      return res.end(JSON.stringify({devices:['server',...hub.names()],
+      return res.end(JSON.stringify({manager:desk.view().manager,devices:['server',...hub.names()],
         projects:projects.map(p=>({id:p.id,name:p.name,device:p.device||'server',online:!p.device||hub.online(p.device)}))}))
     }
     if(url.pathname==='/changes'){

@@ -46,6 +46,7 @@ function status(p: ProjectView): Status {
   if (p.canResume) return 'interrupted'
   if (p.error || state?.status === 'error') return 'error'
   if (last.handoff === 'action' && p.dismissedTurn === last.turn) return 'replied'
+  if (last.result&&last.handoff==='unmarked'&&p.work?.some(w=>w.closed&&w.steps.some(s=>s.to===p.id&&s.turn===last.turn&&s.reply?.includes('【收尾】'))))return 'replied'
   if (last.result) return last.handoff
   return statusName(key) ? (key as Status) : 'unknown'
 }

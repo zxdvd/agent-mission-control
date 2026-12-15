@@ -1,3 +1,4 @@
+import { Desk } from './desk'
 import { Access, Brand, signOut } from './access'
 import { render } from 'preact'
 import { useState, useEffect, useMemo } from 'preact/hooks'
@@ -17,13 +18,13 @@ function Connect({ run, close }: { run: Run; close: () => void }) {
   useEffect(()=>{api.workspace().then(r=>setDevices(r.devices)).catch(e=>setError(e.message))},[])
   async function submit(form: FormData) {
     const success = await run(
-      { action: 'bind', id: String(form.get('link')).trim(), name: String(form.get('name')).trim(), device:String(form.get('device')||'server') },
+      { action: 'bind', id: String(form.get('link')).trim(), name: String(form.get('name')).trim(), device:String(form.get('device')||'auto') },
       setError
     )
     if (success) close()
   }
   return (
-    <Modal id="modal" title="连接已有项目" close={close}>
+    <Modal id="modal" title="接入 Codex 会话" close={close}>
       <form
         id="bind"
         onSubmit={(e) => {
@@ -31,14 +32,17 @@ function Connect({ run, close }: { run: Run; close: () => void }) {
           submit(new FormData(e.currentTarget))
         }}
       >
-        <label for="name">项目名称</label>
-        <input id="name" name="name" autoFocus required placeholder="项目名" maxLength={60} />
-        <label for="device">原会话所在设备</label>
-        <select name="device" id="device">{devices.map(name=>
-          <option key={name} value={name}>{name==='server'?'中心服务器':name}</option>)}</select>
-        <small>仅列出在线设备。其他设备先接通工作区，再运行 <code>node cli.ts device 设备名</code>。</small>
         <label for="link">Codex 会话链接或 UUID</label>
-        <input id="link" name="link" required placeholder="codex://threads/…" autoComplete="off" />
+        <input id="link" name="link" autoFocus required placeholder="codex://threads/…" autoComplete="off" />
+        <small>自动查找在线设备，按原会话内容命名。接入时只读。</small>
+        <details>
+          <summary>指定设备或名称</summary>
+          <label for="device">原会话所在设备</label>
+          <select name="device" id="device"><option value="auto">自动查找</option>{devices.map(name=>
+            <option key={name} value={name}>{name==='server'?'中心服务器':name}</option>)}</select>
+          <label for="name">会话名称</label>
+          <input id="name" name="name" placeholder="沿用原会话内容" maxLength={60} />
+        </details>
         <p id="problem" role="alert">
           {error}
         </p>
@@ -46,7 +50,7 @@ function Connect({ run, close }: { run: Run; close: () => void }) {
           <button type="button" id="cancel" onClick={close}>
             取消
           </button>
-          <button class="primary">连接项目</button>
+          <button class="primary">接入会话</button>
         </footer>
       </form>
     </Modal>
@@ -85,15 +89,15 @@ function App() {
             搜索历史
           </button>
           <button id="add" disabled={offline} onClick={() => setDialog('connect')}>
-            ＋ 连接项目
+            ＋ 接入会话
           </button>
           <button id="logout" title="清除本浏览器保存的 Token" onClick={signOut}>退出</button>
         </div>
       </header>
       <main class={changes?'review-page':''}>
         <aside>
-          <div class="meta">我的项目</div>
-          <nav id="projects" aria-label="项目导航">
+          <div class="meta">已接入的 Codex 会话</div>
+          <nav id="projects" aria-label="工作区导航">
             <button class={!project&&!changes ? 'selected' : ''} onClick={() => select('')}>
               工作台
             </button>
@@ -125,15 +129,16 @@ function App() {
           {loaded && !projects.length && !offline && !changes && (
             <div id="empty">
               <h1>从一个已有会话开始</h1>
-              <p>选择原设备，贴入 Codex 会话链接，就能看到最近进展。连接时只读，不会启动新任务。</p>
+              <p>贴入 Codex 会话链接，就能看到最近进展。连接时只读，不会启动新任务。</p>
               <button class="primary" id="connect" onClick={() => setDialog('connect')}>
-                连接第一个项目
+                接入第一个会话
               </button>
               <ReviewActions projects={projects} select={select} />
             </div>
           )}
-          {changes&&loaded&&<Changes key={current} projects={projects} projectId={current.split('/')[1]} offline={offline}/>}
+          {changes&&loaded&&<Changes key={current} projects={projects} run={run} projectId={current.split('/')[1]} offline={offline}/>}
           <div hidden={!!project || !projects.length || changes}>
+            {!!projects.length&&<Desk projects={projects} run={run} offline={offline}/>}
             <Overview active={!changes && !project && !!projects.length} offline={offline} projects={projects} select={select} review={() => setDialog('deliveries')} />
           </div>
           {project && (

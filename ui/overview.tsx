@@ -30,7 +30,7 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
       if (/^【交付】/.test(line) && last.delivery?.turn === last.turn) return false
       if (/^【下一步】/.test(line) && last.next) return false
       if (/^【等待(?:外部|作业)】[^｜|]+[｜|]/.test(line) && p.followups) return false
-      if (/^【(?:跟进评审|取消合入后|决定)】|^【已结】[^｜|]+$/.test(line)) return false
+      if (/^【(?:交办|核对变更|跟进评审|取消合入后|决定)】|^【已结】[^｜|]+$/.test(line)) return false
       if (/^【复查】/.test(line) && p.followups) return false
       return !(
         /^【需要你】[^｜|]+[｜|]/.test(line) &&
@@ -40,12 +40,13 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
     .join('\n')
     .replace(/^\s*【(?:需要你|等待外部|等待作业|无需你)】\s*/, '')
     .trim()
+  const atDesk=p.work?.some(w=>w.summary&&w.steps.some(s=>s.to===p.id&&s.turn===last?.turn&&s.reply&&s.revision===w.revision))
   const content =
     state?.approvals[0]?.text ||
     p.error ||
     state?.error ||
     last?.progress ||
-    (!state?.running && result) ||
+    (!state?.running && (atDesk?'本轮结论见 Manager 委托':result)) ||
     (!last?.result && last?.objective && '原目标 · ' + last.objective) ||
     (!last?.result && last?.request) ||
     state?.task ||
@@ -79,7 +80,7 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
         </div>
       ))}
       {recoveryIssue && <p class="decision">{recoveryNote}</p>}
-      {content && <Copy value={content.replace(/^【盘点】.*$/gm,'').trim()} origin={last && content === result ? { source: p.id, turn: last.turn } : undefined} />}
+      {content && <Copy rich={content===result} value={content.replace(/^【盘点】.*$/gm,'').trim()} origin={last && content === result ? { source: p.id, turn: last.turn } : undefined} />}
       {!!p.changeIds?.length&&<a class="change-link" href={'#changes/'+p.id}>本项目变更 {p.changeIds.length}{p.stale?' · '+p.stale+' 条变化':''} ›</a>}
       {blockNotice ? <p class="waiting">{blockNotice}</p> : kind === 'waiting' && !waiting.length && !scheduled.length && (
         <small>未记录这项等待的唤醒条件</small>

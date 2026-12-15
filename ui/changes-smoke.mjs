@@ -9,6 +9,13 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { chromium } from 'playwright-core'
 
+async function seed(page,body){
+  const res=await fetch(new URL('/changes',page.url()),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  assert.ok(res.ok)
+  await page.reload()
+  await page.locator('.coverage').waitFor()
+}
+
 test('分次整理，复核末项影响，保留原问题决定，用同一份跨仓成果准备发布',async t=>{
   const root=mkdtempSync(join(tmpdir(),'pmc-inventory-ui-'))
   const owner=randomUUID()
@@ -88,13 +95,27 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
     {title:'仅导出已选报名人',repo:'demo/forms',uri:'https://git.example.org/demo/forms/-/merge_requests/23'},
     {title:'确认页沿用原格式',repo:'demo/display',uri:'https://git.example.org/demo/display/-/merge_requests/23'},
     {title:'切换到新导出入口',repo:'demo/export',uri:'https://review.example.org/c/demo/export/+/19'}
-  ].map((r,i)=>({...r,state:'open',branch:'develop',revision:'a9be25a'+i}))
-  const load=async data=>page.getByLabel('导入 JSON').setInputFiles({
-    name:'list.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
+  ].map((r,i)=>({...r,state:'open',branch:'develop',revision:'a9be25a'+i,observed:i===2?undefined:new Date(Date.now()-i*20*86400000).toISOString()}))
+  const load=async data=>seed(page,{action:'import',rows:data})
   await launch()
   await load(rows)
   await has('.change-title',rows[0].title)
   assert.equal((await state()).items.length,3)
+  assert.equal(await page.getByRole('button',{name:/按链接补入|导入清单/}).count(),0)
+  await page.locator('.topic').first().click()
+  assert.equal(await page.locator('.change-row').count(),2)
+  await page.locator('.topic').first().click()
+  for(const tab of ['待核 3','未表态 3']){
+    await click(tab)
+    await click('近期 1')
+    await has('.change-row',rows[0].title)
+    await click('久未更新 1')
+    await has('.change-row',rows[1].title)
+    await click('时间未知 1')
+    await has('.change-row',rows[2].title)
+    assert.equal(await page.locator('.change-row').count(),1)
+  }
+  await click('全部 3')
   await page.click('.prior-replies > summary')
   await has('.prior-replies .relation','早期报名方案')
   await page.click('.prior-replies .original summary')
@@ -240,16 +261,12 @@ test('空目录从网页设置平台，界面同时展示成功来源、登录�
   await page.getByRole('button',{name:'我的变更'}).click()
   await page.locator('.change-detail',{hasText:'会场安排 · 等待新评论'}).waitFor()
   assert.equal(readFileSync(log,'utf8'),initial)
-  await page.getByRole('button',{name:'按链接补入'}).click()
-  await page.fill('.lookup [name=uri]','https://review.example.org/c/hall/+/7')
-  await page.getByRole('button',{name:'读取这一条'}).click()
-  await page.locator('.lookup').waitFor({state:'hidden'})
+  await seed(page,{action:'lookup',uri:'https://review.example.org/c/hall/+/7'})
   await page.getByText('发起人 planner').waitFor()
   assert.equal(await page.locator('.change-row').count(),1)
   assert.equal(readFileSync(log,'utf8'),initial)
   const past={title:'上一季安排',repo:'hall',uri:'https://review.example.org/c/hall/+/6',state:'abandoned'}
-  await page.getByLabel('导入 JSON').setInputFiles({
-    name:'list.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify([past]))})
+  await seed(page,{action:'import',rows:[past]})
   await page.locator('.change-row',{hasText:past.title}).waitFor()
   await page.getByText('整理待核与变化 1',{exact:true}).waitFor()
   await page.getByText('待核 1',{exact:true}).waitFor()
@@ -295,7 +312,7 @@ test('只收起已在目标分支核实覆盖的旧项，回退时浮出受影�
   await page.locator('.covered').click()
   assert.equal(await page.locator('.change-row').count(),7)
   const rollback=[{...rows.at(-1),tip:'fe654321'}]
-  await page.getByLabel('导入 JSON').setInputFiles({name:'rollback.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(rollback))})
+  await seed(page,{action:'import',rows:rollback})
   await page.locator('.return-changes',{hasText:'5 项需要重看'}).waitFor()
   await page.reload()
   await page.locator('.change-row').first().waitFor()
@@ -303,5 +320,5 @@ test('只收起已在目标分支核实覆盖的旧项，回退时浮出受影�
   assert.equal(await page.locator('.change-row').count(),7)
   assert.match(await page.innerText('.change-detail'),/原判断待复核/)
   assert.equal(await page.locator('.change-row .caution').count(),5)
-  assert.equal(posts,1)
+  assert.equal(posts,0)
 })

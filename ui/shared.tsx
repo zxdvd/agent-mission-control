@@ -1,3 +1,4 @@
+import {markdown} from './markdown'
 import type { HistoryPage, ProjectView } from '../web.ts'
 import type { ToolEvidence } from '../clues.ts'
 import type { ComponentChildren } from 'preact'
@@ -50,22 +51,18 @@ function Evidence({ origin, name, close }: { origin: Origin; name: string; close
   )
 }
 
-export function Copy({ id, value = '', reviews, origin }: {
-  id?: string; value?: string; reviews?: ProjectView['reviews']; origin?: Origin
+export function Copy({ id, value = '', reviews, origin, rich=false }: {
+  id?: string; value?: string; rich?:boolean; reviews?: ProjectView['reviews']; origin?: Origin
 }) {
   const [opened, setOpened] = useState<{ origin: Origin; name: string }>()
-  const text = /^\[PMC-(review|check|job)-/.test(value)
-    ? value.split('\n')[0].replace(/^\[PMC-(review|check|job)-[a-f0-9]+\] /, '')
+  const text = /^\[PMC-(review|check|job|note|work)-/.test(value)
+    ? value.split('\n')[0].replace(/^\[PMC-(review|check|job|note|work)-[a-f0-9]+\] /, '')
     : value
   function linkLabel(url: string) {
     const title = reviews?.find(w => w.uri === url)?.title
     return title && !reviews?.some(w => w.title === title && w.uri !== url) ? title : url
   }
-  const parts = references(text)
-  return (
-    <>
-      <div class="copy" id={id}>
-        {parts.map((part, i) =>
+  const inline=(value:string)=>references(value).map((part, i) =>
           typeof part === 'string' ? part : part.url !== undefined ? (
             <a key={i} href={part.url} target="_blank" rel="noreferrer" title={part.url}>
               {part.label || linkLabel(part.url)}
@@ -73,7 +70,11 @@ export function Copy({ id, value = '', reviews, origin }: {
           ) : origin ? (
             <button key={i} class="file-link" onClick={() => setOpened({ origin, name: part.file })} title={part.file}>{part.label}</button>
           ) : part.raw
-        )}
+        )
+  return (
+    <>
+      <div class={rich?'copy prose':'copy'} id={id}>
+        {rich?markdown(text,inline):inline(text)}
       </div>
       {opened && <Evidence {...opened} close={() => setOpened(undefined)} />}
     </>
@@ -85,7 +86,7 @@ type Hit = HistoryPage['hits'][number]
 export function Reply({ row }: { row: Hit }) {
   return (
     <>
-      <Copy value={row.reply || row.text} origin={row} />
+      <Copy rich value={row.reply || row.text} origin={row} />
       {row.request && <div class="prompt"><small>当时的输入</small><Copy value={row.request} /></div>}
     </>
   )

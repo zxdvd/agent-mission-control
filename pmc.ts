@@ -111,7 +111,7 @@ export function nativeGoal(id:string, emptyTurn?:string) {
 export function soleMarker(page: {data?:{input?:{type:string,text?:string}[]}[],nextCursor?:string|null}) {
   if (page.nextCursor!==null || page.data?.length!==1) return
   const input=page.data[0].input
-  if (input?.length===1 && input[0].type==='text') return input[0].text?.match(/^(\[PMC-(?:review|check|job)-[a-f0-9]+\]) /)?.[1]
+  if (input?.length===1 && input[0].type==='text') return input[0].text?.match(/^(\[PMC-(?:review|check|job|note|work)-[a-f0-9]+\]) /)?.[1]
 }
 
 export async function queuedMarker(id:string) {
@@ -192,7 +192,7 @@ const phases = { unknown:'', running:'未完成', aborted:'已中断', completed
 // 队列原消息留给核销。回看只展示当时送到负责人的材料，不用今天的评审详情覆盖旧版本。
 export function visibleInput(text: string) {
   if (text.startsWith('---\nname: pmc-review-changes\n')) return text.split('\n## 本次盘点\n').at(-1)?.split('\n')[0]||'只读核对变更'
-  const match = /^\[PMC-(review|check|job)-[a-f0-9]+\] ([^\n]*)/.exec(text)
+  const match = /^\[PMC-(review|check|job|note|work)-[a-f0-9]+\] ([^\n]*)/.exec(text)
   if (!match) return text
   if (match[1] !== 'review') return match[2]
   const fallback = match[2] + '（回执摘录不完整）'

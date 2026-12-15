@@ -47,7 +47,7 @@ function select(s:Snapshot,a:any){
   }
   const rows=tail.map(({cwd,request,...h})=>{
     if(h.kind!=='委托')return h
-    const marker=/^\[PMC-(?:review|job|check)-[a-f0-9]+\] /.exec(h.text)
+    const marker=/^\[PMC-(?:review|job|check|note|work)-[a-f0-9]+\] /.exec(h.text)
     if(marker)return {...h,text:marker[0]+visibleInput(h.text),queuedDigest:createHash('sha256').update(h.text).digest('hex')}
     return {...h,text:h.text.startsWith('---\nname: pmc-review-changes')?'---\nname: pmc-review-changes\n':visibleInput(h.text)}
   })

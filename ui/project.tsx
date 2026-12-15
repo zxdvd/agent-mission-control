@@ -22,7 +22,8 @@ function Shared({project:p,run}:Pick<Props,'project'|'run'>){
   const pending=p.messages?.filter(m=>m.state==='待确认'&&m!==latest)||[]
   return <section class="common">
     {latest&&<div class="last-operation">
-      <strong>最近交代 · {latest.state}</strong> {latest.title}
+      <strong>最近交代 · {latest.state==='已入队'?'已入队，未见开跑':latest.state==='已接收'?'原会话已接收并开跑':latest.state==='未执行'?'未送达':latest.state}</strong> {latest.title}
+      {latest.warning&&<small>{latest.warning}，请先核对原会话，勿重发。</small>}
       {latest.error&&<small>{latest.error} · {latest.state==='未执行'?'未发出，可重新提交':'核对原会话，勿换入口重发'}</small>}
       {p.reviews?.some(w=>w.afterMerge&&!w.receipt?.merged)&&
         !p.decisions?.some(d=>d.uri&&d.at>=latest.at)&&
@@ -314,7 +315,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
             <h2 id="heading">{p.error ? '未能推进' : last?.result ? '本轮结果' : last?.previous ? '上轮结果' : '会话记录'}</h2>
             <small id="stamp">{when(p.error || last?.result ? last?.time : last?.previousTime)}</small>
           </div>
-          <Copy id="output" value={result?.replace(/^【盘点】.*$/gm,'').trim() || '尚无已完成的回复。'}
+          <Copy rich id="output" value={result?.replace(/^【盘点】.*$/gm,'').trim() || '尚无已完成的回复。'}
             origin={last && !p.error ? { source: id, turn: last.result ? last.turn : last.previousTurn } : undefined} />
           {previous && !shownAsDelivery && (
             <Original key={previous} id={id} turn={previous} label="查看上一条回复" />

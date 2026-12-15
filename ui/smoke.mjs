@@ -70,6 +70,7 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
         )
         .join('\n') + '\n'
     )
+    await page.click('#bind summary')
     await page.fill('#name', name)
     await page.fill('#link', 'codex://threads/' + id)
     await page.click('#bind .primary')
@@ -102,6 +103,15 @@ test('普通会话从连接到反馈，无仓库、评审服务或模型调用',
     `#!${process.execPath}
 const fs=process.getBuiltinModule('node:fs')
 const root=process.env.PMC_DIR
+if(process.argv[2]==='queue'){
+  const threadId=process.argv[4],message=process.argv[6],blocked=threadId==='${waiting}'
+  fs.writeFileSync(root+'/sent',JSON.stringify({threadId,input:[{text:message}]}))
+  const result=blocked?'【无需你】已确认场地。':'【无需你】已记录周六交接。\\n【需要你】车辆｜确认货车规格 https://example.org/van\\n【等待外部】电梯｜等物业确认预约后通知搬运人员\\n【复查】2099-02-01T08:30:00+08:00 门禁｜查看通行时间'
+  for(const payload of [{type:'task_started',turn_attribution:{turn_trigger:'queue'}},{type:'user_message',message},{type:'task_complete',last_agent_message:result}]){
+    fs.appendFileSync(root+'/sessions/rollout-demo-'+threadId+'.jsonl',JSON.stringify({type:'event_msg',payload:{turn_id:'new',...payload}})+'\\n')
+  }
+  process.exit(0)
+}
 process.getBuiltinModule('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const {method,id,params}=JSON.parse(line)
   const reply=result=>console.log(JSON.stringify({id,result}))
@@ -138,6 +148,7 @@ process.getBuiltinModule('node:readline').createInterface({input:process.stdin})
   await page.click('#once')
   await page.click('#start')
   await page.locator('#output', { hasText: '已记录周六交接' }).waitFor()
+  assert.equal(await page.inputValue('#task'), '')
   const sent = JSON.parse(readFileSync(join(root, 'sent'), 'utf8'))
   assert.equal(sent.threadId, id)
   assert.match(sent.input[0].text, /周六上午可以交接。/)
@@ -754,7 +765,7 @@ test('工作台失联时能回原会话，重连后只读回交付和待办，�
   await signIn(page)
   page.setDefaultTimeout(7000)
   const id = randomUUID()
-  const project = { id, name: '名册核验', state: { running: true, inTurn: true, turnId: 'a', status: 'active', approvals: [] },
+  const project = { id, name: '名册核验', work: [], state: { running: true, inTurn: true, turnId: 'a', status: 'active', approvals: [] },
     last: { turn: 'a', busy: true, recent: [], objective: '核实人数', earlierDeliveries: [] } }
   let offline = false, writes = 0
   await page.route('http://127.0.0.1/**', route => {

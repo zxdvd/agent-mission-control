@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from 'preact/hooks'
 import type {ProjectView} from '../web.ts'
 import type {Change, ChangeView, ReviewHistory} from '../changes.ts'
 import {Copy, Original, ToolClues, when} from './shared'
-import {api, type Sources} from './client'
+import {api, type Run, type Sources} from './client'
 
 type Write = (body:{action:string;[key:string]:unknown})=>Promise<boolean>
 const states:Record<string,string>={open:'开放',draft:'草稿',merged:'已合入',closed:'已关闭',abandoned:'已撤回',unknown:'状态待核'}
@@ -181,7 +181,7 @@ function Release({db,write,busy}:{db:ChangeView;write:Write;busy:boolean}){
   </div>
 }
 
-export function Changes({projects,projectId,offline}:{projects:ProjectView[];projectId?:string;offline:boolean}){
+export function Changes({projects,projectId,offline,run}:{run:Run;projects:ProjectView[];projectId?:string;offline:boolean}){
   const [db,setDb]=useState<ChangeView>()
   const [error,setError]=useState('')
   const [busy,setBusy]=useState('')
@@ -189,10 +189,11 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
   const [q,setQ]=useState('')
   const [owner,setOwner]=useState(projectId||'')
   const [settings,setSettings]=useState(false)
-  const [lookup,setLookup]=useState(false)
+  const [collapsed,setCollapsed]=useState<string[]>([])
+  const [period,setPeriod]=useState('全部时间')
+  const manager=projects.find(p=>p.manager)
   const [expanded,setExpanded]=useState(false)
   const list=useRef<HTMLDivElement>(null)
-  const file=useRef<HTMLInputElement>(null)
   const reading=useRef(0)
   const writing=useRef(false)
   const viewKey=projects.map(p=>[p.id,p.last?.turn,p.last?.phase,p.stale,p.reviews?.map(w=>w.status)]).join('|')
@@ -224,11 +225,6 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
     catch(e){setError((e as Error).message);return false}
     finally{writing.current=false;setBusy('')}
   }
-  async function loadFile(f?:File){
-    if(!f)return
-    try{await write({action:'import',rows:JSON.parse(await f.text())})}
-    catch{setError('无法解析清单，请选择包含评审记录的 JSON 文件。')}
-  }
   const project=projects.find(p=>p.id===projectId)
   const selected=projects.find(p=>p.id===owner)
   const disabled=!!busy||offline
@@ -237,11 +233,6 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
     <div class="line">
       <button disabled={disabled} onClick={()=>setSettings(!settings)}>设置来源</button>
       <button class="primary" disabled={disabled} onClick={()=>write({action:'refresh'})}>读取变更</button>
-      <button disabled={disabled} onClick={()=>setLookup(!lookup)}>按链接补入</button>
-      <button disabled={disabled} onClick={()=>file.current?.click()}>导入清单</button>
-      <input hidden ref={file} type="file" accept=".json,application/json" aria-label="导入 JSON" onChange={e=>{
-        void loadFile(e.currentTarget.files?.[0]);e.currentTarget.value=''
-      }}/>
     </div>
   </div>
   const message=error?<p class="caution" role="alert">{error}</p>:busy&&busy!=='position'?<small role="status">{busy==='refresh'?'正在读取来源，保留上次记录…':'正在处理…'}</small>:null
@@ -250,7 +241,14 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
   const groups:Record<string,Change[]>={全部:items,待核:items.filter(r=>!background(r)&&pending(r)),判断变化:items.filter(r=>r.stale||r.changed),未表态:items.filter(r=>!r.mark&&!background(r)),
     已有取舍:items.filter(r=>r.mark),发布准备:items.filter(r=>db.batch.includes(r.id))}
   if(project)groups['本项目']=items.filter(r=>project.changeIds.includes(r.id))
-  const filtered=(groups[tab]||items).filter(r=>[r.uri,r.title,short(r),r.repo,r.branch,r.assessment?.group,r.assessment?.answer,r.mark?.note,r.mark?.choice].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
+  const matches=(groups[tab]||items).filter(r=>[r.uri,r.title,short(r),r.repo,r.branch,r.assessment?.group,r.assessment?.answer,r.mark?.note,r.mark?.choice].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
+  const split=tab==='待核'||tab==='未表态'
+  const cutoff=Date.now()-14*86400000
+  const age=(r:Change)=>{
+    const t=Date.parse(r.observed||'')
+    return !Number.isFinite(t)?'时间未知':t>=cutoff?'近期':'久未更新'
+  }
+  const filtered=split&&period!=='全部时间'?matches.filter(r=>age(r)===period):matches
   const folded=tab==='全部'&&!q.trim()?filtered.filter(covered):[]
   const topics=Map.groupBy(expanded?filtered:filtered.filter(r=>!folded.includes(r)),group)
   const rows=[...topics.values()].flat()
@@ -260,6 +258,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
   const inProgress=!!selected?.offline||!!selected?.state?.running||!!selected?.last?.busy||!selected?.last
   const inspect=(rows:Change[],release=false)=>write({action:'inspect',owner,turn:selected?.last?.turn,ids:rows.map(r=>r.id),release})
   function jump(r:Change){
+    setCollapsed(names=>names.filter(n=>n!==group(r)))
     if(!rows.includes(r)){setTab('全部');setQ('');setExpanded(true)}
     void write({action:'position',id:r.id})
   }
@@ -270,24 +269,29 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
   const fresh=rows.filter(r=>r.stale || pending(r)&&(!background(r)||q.trim())&&
     (!r.mark||r.mark.choice==='已看未定'||tab==='已有取舍'))
   const problems=items.filter(r=>r.stale||r.changed)
-  async function include(uri:string){
-    if(await write({action:'lookup',uri})){
-      setTab('全部');setQ('');setExpanded(true);setLookup(false)
-    }
+  const manual=<div class="line inspect">
+        <select aria-label="核对会话" value={owner} onChange={e=>setOwner(e.currentTarget.value)}>
+          <option value="">选择已有会话</option>
+          {projects.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}
+        </select>
+        {isBatch?<button disabled={disabled||inProgress||!db.batch.length} onClick={()=>inspect([],true)}>核对整批</button>:
+          <button disabled={disabled||inProgress||!fresh.length} onClick={()=>inspect(fresh)}>整理待核与变化 {fresh.length}</button>}
+        {item&&<button disabled={disabled||inProgress} onClick={()=>inspect([item])}>复核本条</button>}
+        {item&&topics.get(group(item))!.length>1&&<button disabled={disabled||inProgress} onClick={()=>inspect(topics.get(group(item))!)}>复核本组 {topics.get(group(item))!.length}</button>}
+        <small>{!projects.length?'可先连接已有项目。浏览无需会话。':owner&&inProgress?'当前会话不可用，可选其他空闲会话只读核对。':'任一空闲会话可只读核对一轮，附历史依据，不改变分工或跟进。'}</small>
+      </div>
+  async function ask(){
+    if(!manager||!fresh.length||disabled)return
+    setBusy('ask');setError('')
+    try{
+      const ok=await run({action:'ask',id:manager.id,ids:fresh.map(r=>r.id),
+        task:'只读整理这 '+fresh.length+' 条变更。找回原问题，判断现在不合会少什么、哪些值得继续，核对相互替代、配套和冲突，给我依据和需要决定的事。'},setError)
+      if(ok)location.hash=''
+    }finally{setBusy('')}
   }
   return <div class="inventory">
     {header}
     {settings&&<SourceSettings write={write} busy={disabled} close={()=>setSettings(false)}/>}
-    {lookup&&<form class="lookup" onSubmit={e=>{
-      e.preventDefault()
-      void include(String(new FormData(e.currentTarget).get('uri')||'').trim())
-    }}>
-      <label>按原链接查一条配套变更，可来自同事或更早的版本
-        <input required type="url" name="uri" placeholder="GitLab MR 或 Gerrit CR 原链接"/>
-      </label>
-      <div class="line"><button class="primary" disabled={disabled}>读取这一条</button>
-        <small>只存本次读到的事实，不接管或订阅。</small></div>
-    </form>}
     {!!missing.length&&<div class="source-gaps" role="status">
       {missing.map(s=><p key={s.name}><strong>{s.name} · {countLabel(s)}</strong>　{s.warning}</p>)}
     </div>}
@@ -300,9 +304,8 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
     {message}
     {!items.length?<article class="start-review">
       <h2>从本人已经提出的 MR 和 CR 开始</h2>
-      <p>使用中心配置的 GitLab 和 Gerrit 账号读取本人全部开放项，并核对近 30 天更新的合入、关闭和撤回。更早的配套项可按原链接补入。</p>
-      <p>也可导入 JSON 数组，每项包含 uri、repo、title、state。建议一并提供 branch 和 revision。</p>
-      <small>浏览和导入不会给原会话发消息，也不会订阅评审。</small>
+      <p>使用中心配置的 GitLab 和 Gerrit 账号读取本人全部开放项，并核对近 30 天更新的合入、关闭和撤回。</p>
+      <small>浏览和读取不会给原会话发消息，也不会订阅评审。</small>
     </article>:<>
       {problems.length>0&&tab!=='判断变化'&&<div class="return-changes">
         <strong>有 {problems.length} 项需要重看</strong>
@@ -313,24 +316,23 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
         </div>)}
       </div>}
       <div class="line tabs">
-        {Object.entries(groups).map(([t,rows])=><button key={t} aria-pressed={tab===t} onClick={()=>{setTab(t);setQ('')}}>{t} {rows.length}</button>)}
+        {Object.entries(groups).map(([t,rows])=><button key={t} aria-pressed={tab===t} onClick={()=>{setTab(t);setQ('');setPeriod('全部时间')}}>{t} {rows.length}</button>)}
         <input type="search" aria-label="查找变更" placeholder="标题、仓库、取舍…" value={q} onInput={e=>setQ(e.currentTarget.value)}/>
       </div>
+      {split&&<div class="line periods">
+        {['全部时间','近期','久未更新','时间未知'].map(name=><button key={name}
+          aria-pressed={period===name} onClick={()=>setPeriod(name)}>{name} {name==='全部时间'?matches.length:matches.filter(r=>age(r)===name).length}</button>)}
+        <small>按平台更新时间，近 14 天为近期</small>
+      </div>}
       {folded.length>0&&<button class="covered" onClick={()=>setExpanded(!expanded)}>
         {expanded?'收起':'展开'}已核实替代的 {folded.length} 项
       </button>}
       {isBatch&&<Release key={db.scope} db={db} write={write} busy={disabled}/>}
-      <div class="line inspect">
-        <select aria-label="核对会话" value={owner} onChange={e=>setOwner(e.currentTarget.value)}>
-          <option value="">选择已有会话</option>
-          {projects.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}
-        </select>
-        {isBatch?<button disabled={disabled||inProgress||!db.batch.length} onClick={()=>inspect([],true)}>核对整批</button>:
-          <button disabled={disabled||inProgress||!fresh.length} onClick={()=>inspect(fresh)}>整理待核与变化 {fresh.length}</button>}
-        {item&&<button disabled={disabled||inProgress} onClick={()=>inspect([item])}>复核本条</button>}
-        {item&&topics.get(group(item))!.length>1&&<button disabled={disabled||inProgress} onClick={()=>inspect(topics.get(group(item))!)}>复核本组 {topics.get(group(item))!.length}</button>}
-        <small>{!projects.length?'可先连接已有项目。浏览无需会话。':owner&&inProgress?'当前会话不可用，可选其他空闲会话只读核对。':'任一空闲会话可只读核对一轮，附历史依据，不改变分工或跟进。'}</small>
-      </div>
+      {manager&&!isBatch&&<div class="line manager-review">
+        <button class="primary" disabled={disabled||!fresh.length} onClick={ask}>交给 Manager 整理 {fresh.length}</button>
+        <small>只读核对待核与变化，说明现在不合会少什么。</small>
+      </div>}
+      {manager&&!isBatch?<details><summary>手动选择核对会话</summary>{manual}</details>:manual}
       {db.jobs.map(job=><div class="line notice" key={job.turn}>
         <small>等 {projects.find(p=>p.id===job.owner)?.name||'原会话'} 返回 {job.ids.length} 条判断</small>
         <button disabled={disabled} title="不停止原会话" onClick={()=>write({action:'dismiss',id:job.turn})}>停止等待这次整理</button>
@@ -340,8 +342,11 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
       {!item?<p class="meta">{isBatch&&!db.batch.length?'在变更详情点「加入发布」，可将不同项目放进同一批。':folded.length?'当前范围已全部覆盖，可展开查看依据。':'当前范围没有匹配项。'}</p>:<div class="panes">
         <div class="change-list" ref={list} aria-label="变更列表">
           {[...topics].map(([name,entries])=><div key={name}>
-            <div class="topic">{name} <small>{entries.length}</small></div>
-            {entries.map(r=><button class="change-row" disabled={disabled} aria-current={item===r?'true':undefined} key={r.id} onClick={()=>jump(r)}>
+            <button class="topic" aria-expanded={!collapsed.includes(name)}
+              onClick={()=>setCollapsed(names=>names.includes(name)?names.filter(n=>n!==name):[...names,name])}>
+              <span>{name}</span><small>{entries.length} {collapsed.includes(name)?'▸':'▾'}</small>
+            </button>
+            {!collapsed.includes(name)&&entries.map(r=><button class="change-row" disabled={disabled} aria-current={item===r?'true':undefined} key={r.id} onClick={()=>jump(r)}>
               <small>{short(r)} · {target(r)} · {states[r.state]}{r.conflict&&' · 代码冲突'}</small>
               <span>{r.title}</span>
               <small>{r.stale?<b class="caution">待复核 </b>:r.changed?<b class="caution">判断有更新 </b>:background(r)?'历史依据 ':pending(r)?'待核 ':''}{[r.mark?.choice,db.batch.includes(r.id)&&'发布'].filter(Boolean).join(' · ')}</small>
@@ -357,6 +362,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
           </div>
           <div class="line change-id"><a target="_blank" rel="noreferrer" href={item.uri}>{item.repo} {short(item)} ↗</a>
             <small>→ {target(item)} · {states[item.state]}</small>
+            {item.observed&&Number.isFinite(Date.parse(item.observed))&&<small>平台更新 {when(Date.parse(item.observed))}</small>}
             {item.author&&<small>发起人 {item.author}</small>}
             {item.conflict?<small class="caution">平台报告代码冲突</small>:item.ready&&item.state==='open'&&<small>平台显示可合入</small>}
           </div>
@@ -373,7 +379,7 @@ export function Changes({projects,projectId,offline}:{projects:ProjectView[];pro
           <Decision key={item.mark?.at||'new'} item={item} write={write} busy={disabled}/>
           <small>{item.source} · {when(item.checked)}</small>
           {watches.length?watches.map(({p,w})=><p class="meta" key={p.id}>{p.name} · {w.status}{w.afterMerge?' · 合入后 '+w.afterMerge:''}</p>):
-            <p class="meta">未在 PMC 登记自动跟进。主动补查或导入后更新。</p>}
+            <p class="meta">未在 PMC 登记自动跟进。重新读取后更新。</p>}
           {projects.filter(p=>p.changeIds.includes(item.id)).map(p=><a class="change-link" key={p.id} href={'#'+p.id}>{p.name} ›</a>)}
         </article>
       </div>}

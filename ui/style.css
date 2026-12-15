@@ -1001,7 +1001,7 @@ a.change-link {
   .review-page section {padding: 20px 14px 40px}
 }
 
-.inventory .lookup,.inventory .return-changes,.inventory .group-findings {
+.inventory .return-changes,.inventory .group-findings {
   margin: 14px 0;
   padding: 12px 16px;
   background: #f0f6f2;
@@ -1009,7 +1009,7 @@ a.change-link {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-.inventory .lookup input,.inventory .group-findings input { margin: 8px 0; font-size: 14px }
+.inventory .group-findings input { margin: 8px 0; font-size: 14px }
 .inventory .return-changes { background: #fff6e8 }
 .inventory .return-changes button,.inventory .peer button,.inventory .covered {
   white-space:normal;
@@ -1078,4 +1078,61 @@ a.change-link {
   header .brand small {display: none}
   header .brand {font-size: 18px}
   header .brand svg {width: 25px}
+}
+
+/* 委托与原会话分开阅读。经过按需展开，正文保留原生证据入口。 */
+#bind details {margin:14px 0;font-size:14px}
+.desk {padding-bottom:24px;margin-bottom:24px;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
+.desk > .row {flex-wrap:wrap}
+.desk > .row > div {display:flex;flex-wrap:wrap;align-items:center;max-width:100%;gap:6px}
+.desk > .row h2 {font-size:22px;letter-spacing:-.5px}
+.desk select {max-width:min(320px,100%);min-width:0;text-overflow:ellipsis}
+.desk > .meta,.desk .closed {margin-top:12px}
+.desk form {margin-top:12px;padding:12px 16px}
+.desk #brief {margin:0 0 10px;padding:8px 2px;min-height:66px;border:none;background:white}
+.desk #brief:focus-visible {outline-offset:2px}
+.desk form .row small {flex:1 1 160px}
+.desk form .primary {flex:none}
+.work-row {margin-top:14px}
+.work-row > .row:first-child {align-items:baseline}
+.work-row > .row small {flex:none;color:var(--green)}
+.work-row details {margin-top:12px;font-size:14px}
+.work-row a {white-space:normal;padding:0}
+.work-step {padding:12px 0 6px 16px;border-left:2px solid var(--edge);margin:10px 0}
+.work-step > small,.work-pending small {display:block}
+.work-step > .copy {max-height:24vh}
+.work-pending {background:#f1f6f2;padding:9px 14px;margin:10px 0;border-radius:8px;font-size:14px}
+.work-pending a {font-weight:650}
+.work-buttons {justify-content:end;gap:4px;margin-top:6px}
+.work-buttons button {font-size:13px;color:var(--muted);padding:6px 8px}
+.copy.prose {white-space:normal}
+.prose :is(h1,h2,h3,h4,h5,h6) {font-size:1.06em;margin:1em 0 .45em;line-height:1.5;letter-spacing:0}
+.prose h1 {font-size:1.19em}
+.prose > :first-child {margin-top:0}
+.prose p+p,.prose :is(ul,ol,pre,blockquote) {margin:.65em 0}
+.prose :is(ul,ol) {padding-left:1.5em}
+.prose blockquote {padding-left:1em;border-left:3px solid #b2d2c6;color:#465e56}
+.prose pre,.prose code {background:#f3f6f4;border-radius:4px;font-size:.92em}
+.prose pre {padding:12px;overflow:auto}
+.prose code {padding:.14em .3em}
+.prose pre code {font-size:inherit;padding:0}
+.prose .table-scroll {overflow-x:auto;border:1px solid var(--edge);border-radius:8px;margin:10px 0}
+.prose table {border-collapse:collapse;min-width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+.prose :is(td,th) {padding:7px 14px;vertical-align:top;min-width:6em}
+.prose th {background:#eff5f0;color:#2d5145}
+.prose td {border-top:1px solid var(--edge)}
+.inventory .topic {text-align:left;width:100%;border-radius:0}
+.inventory .topic small {flex:none}
+.inventory .periods button {font-size:13px;padding:5px 10px}
+.inventory .manager-review {margin-top:15px}
+.inventory .periods button[aria-pressed=true] {background:#e4f1e9;color:var(--green)}
+@media(max-width:720px){
+  .desk select {max-width:52vw}
+  nav button:nth-child(-n+2) {min-width:auto}
+  nav button {max-width:65vw}
+  .desk > .row {gap:6px}
+  .work-row .row {gap:5px}
+  .desk #brief {font-size:16px}
+  .desk form {padding:10px 12px}
+  .work-row > .row:first-child h2 {width:100%}
 }

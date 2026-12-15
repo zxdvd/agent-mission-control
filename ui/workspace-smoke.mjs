@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {existsSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
+import {appendFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {chromium} from 'playwright-core'
 import {fixtureURI,configure,putReview} from '../test-platform.ts'
 
@@ -39,6 +39,7 @@ test('从两个独立浏览器接入原机，改接续范围，离线看证据�
   }
   await first.goto(url)
   await first.click('#add')
+  await first.click('#bind summary')
   await first.selectOption('#device','随身电脑')
   await first.fill('#name','现场入口')
   await first.fill('#link',id)
@@ -146,4 +147,66 @@ test('Token 首次验证后跨标签页共用，更换后清除旧值，退出�
   assert.ok(requests.every(r=>r.method==='GET'&&!r.url.includes(token)&&!r.url.includes(next)))
   assert.ok(requests.some(r=>r.url.endsWith('/api')&&r.auth==='Bearer '+next))
   assert.ok(requests.every(r=>!r.url.endsWith('.js')||!r.auth))
+})
+
+test('只粘原会话链接就能交代，手机可看 Manager 回传和 Markdown 表格，不需要先填项目名',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pmc-desk-'))
+  const id=crypto.randomUUID()
+  mkdirSync(join(root,'sessions'))
+  const reply='## 性能对照\n\n**样本一致** [报告](report.md)\n\n| 项目 | 耗时 |\n|---|---:|\n| 导出 | 82ms |\n\n<script>window.unexpected=true</script>'
+  const file=join(root,'sessions','rollout-demo-'+id+'.jsonl')
+  writeFileSync(file,[{type:'task_started'},{type:'user_message',message:'整理服务成本'},{type:'task_complete',last_agent_message:reply}]
+    .map(payload=>JSON.stringify({type:'event_msg',payload:{turn_id:'old',...payload}})+'\n').join(''))
+  writeFileSync(join(root,'codex'),'#!'+process.execPath+'\n'+String.raw`
+const fs=require('node:fs')
+if(process.argv[2]==='queue')fs.writeFileSync(process.env.PMC_DIR+'/accepted',process.argv[6])
+else require('node:readline').createInterface({input:process.stdin}).on('line',l=>{
+  const {method,id}=JSON.parse(l)
+  if(id)console.log(JSON.stringify({id,result:method==='thread/goal/get'?{goal:null}:{data:[],nextCursor:null}}))
+})
+`,{mode:0o700})
+  const server=spawn(process.execPath,['web.ts'],{env:{HOME:root,PATH:root,CODEX_HOME:root,PMC_DIR:root,PMC_TOKEN:testToken,PORT:'0'}})
+  const base=(await once(server.stdout,'data'))[0].toString().trim().split(' ').at(-1)
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||
+    ['/usr/bin/chromium','/usr/bin/google-chrome','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)})
+  t.after(async()=>{server.kill();await browser.close();rmSync(root,{recursive:true,force:true})})
+  const page=await browser.newPage({viewport:{width:375,height:812}})
+  await signIn(page)
+  page.setDefaultTimeout(6500)
+  await page.goto(base)
+  await page.click('#connect')
+  await page.fill('#link','codex://threads/'+id)
+  await page.click('#bind .primary')
+  await page.locator('#output td',{hasText:'82ms'}).waitFor()
+  assert.equal(await page.innerText('#output strong'),'样本一致')
+  assert.equal(await page.innerText('#output h2'),'性能对照')
+  assert.equal(await page.locator('#output .file-link').count(),1)
+  assert.equal(await page.evaluate(()=>window.unexpected),undefined)
+  assert.ok(await page.locator('link[rel=icon]').count())
+  await page.getByRole('button',{name:'工作台',exact:true}).click()
+  await page.getByLabel('选择 Manager').selectOption(id)
+  await page.getByLabel('交给 Manager').fill('只查这周改善了什么')
+  await page.getByRole('button',{name:'交代',exact:true}).click()
+  await page.locator('.work-row',{hasText:'已入队'}).first().waitFor()
+  await page.reload()
+  await page.locator('.work-row',{hasText:'只查这周改善了什么'}).first().waitFor()
+  assert.ok(existsSync(join(root,'accepted')))
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  const message=readFileSync(join(root,'accepted'),'utf8')
+  appendFileSync(file,[{type:'task_started',turn_attribution:{turn_trigger:'queue'}},{type:'user_message',message},
+    {type:'task_complete',last_agent_message:'【收尾】已核对原始依据。\n\n'+reply}]
+    .map(payload=>JSON.stringify({type:'event_msg',payload:{turn_id:'answer',...payload}})+'\n').join(''))
+  await page.reload()
+  await page.locator('.work-row .prose td',{hasText:'82ms'}).first().waitFor()
+  assert.doesNotMatch(await page.innerText('#cards'),/【收尾】|82ms/)
+  assert.equal(await page.getByRole('button',{name:'待查看 0'}).count(),1)
+  if(process.env.PMC_SHOTS)await page.screenshot({path:join(process.env.PMC_SHOTS,'desk.png'),fullPage:true})
+  const r=await fetch(base+'/changes',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:'import',rows:[{uri:'https://git.example.org/demo/usage/-/merge_requests/4',repo:'demo/usage',title:'统计修正',state:'open'}]})})
+  assert.ok(r.ok)
+  await page.getByRole('button',{name:'我的变更'}).click()
+  await page.getByRole('button',{name:'交给 Manager 整理 1'}).click()
+  await page.locator('.work-row',{hasText:'现在不合会少什么'}).first().waitFor()
+  assert.match(readFileSync(join(root,'accepted'),'utf8'),/统计修正/)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
 })

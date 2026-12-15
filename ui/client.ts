@@ -12,6 +12,8 @@ async function commandKey(command:object){
 }
 
 type Action =
+  | { action: 'manager' }
+  | { action: 'ask' | 'close'; task:string; work?:string; ids?:string[] }
   | { action: 'retire'; marker: string; verified: boolean }
   | { action: 'dismiss'; topic: string; turn: string }
   | { action: 'bind'; name: string; device?: string }
@@ -135,7 +137,15 @@ export function useProjects(select: (id: string) => void) {
     }
     revision.current++
     try {
-      const rows = await request<ProjectView[]>('/api', cmd)
+      const desk=['manager','ask','close'].includes(cmd.action)
+      if(desk){
+        const key=await commandKey(cmd)
+        const token=sessionStorage.getItem(key)||requestId()
+        sessionStorage.setItem(key,token)
+        await request('/workspace',{...cmd,request:token})
+        sessionStorage.removeItem(key)
+      }
+      const rows = await request<ProjectView[]>('/api',desk?undefined:cmd)
       setProjects(rows)
       setLoaded(true)
       setOffline(false)

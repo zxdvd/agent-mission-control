@@ -15,7 +15,15 @@ const stub=String.raw`
 const fs=require('node:fs'),root=process.env.PMC_DIR
 const log=(k,text)=>fs.appendFileSync(root+'/'+k,text+'\n')
 if(process.argv[2]==='queue'){
-  log('sent',JSON.stringify(process.argv.slice(2)))
+  const threadId=process.argv[4],message=process.argv[6]
+  if(!message.startsWith('[PMC-note-'))log('sent',JSON.stringify(process.argv.slice(2)))
+  else{
+    log('tasks',JSON.stringify({message,threadId}))
+    for(const payload of [{type:'task_started',turn_attribution:{turn_trigger:'queue'}},{type:'user_message',message},{type:'task_complete',last_agent_message:
+      '【无需你】限定到预览环境\n【交付】[原始依据](proof.md)\n【决定】验证范围｜只核对预览环境'}]){
+      log('sessions/rollout-demo-'+threadId+'.jsonl',JSON.stringify({type:'event_msg',timestamp:new Date().toISOString(),payload:{turn_id:'received',...payload}}))
+    }
+  }
 }else require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const {id,method,params}=JSON.parse(line)
   if(!id)return

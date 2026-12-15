@@ -1,7 +1,8 @@
 import { checks, jobPrompt, links, remember, recoveryPrompt, recoveryRequest, replyLines, type Recovery, type Delivery, type FollowUp } from './followups.ts'
 import { readJob } from './inventory.ts'
 import { bindAcceptance, rememberDecisions, type Decision } from './decisions.ts'
-import { continuationGuide, workspaceInstructions, scopeHint } from './workspace.ts'
+import {dataDir, continuationGuide, workspaceInstructions, scopeHint } from './workspace.ts'
+import {join} from 'node:path'
 import { detail, reviewLookup, type Review, type Feedback } from './review-source.ts'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -52,6 +53,11 @@ export async function watch(link:string,afterMerge?:string,followCI=false):Promi
 export async function enqueue(id:string, message:string) {
   const remote=process.env.PMC_CODEX_REMOTE
   const local=[workspaceInstructions,message.includes('【核对生效范围】')?scopeHint(id):''].filter(Boolean)
+  if(message.startsWith('[PMC-work-')){
+    local.push('需要查证时使用本机工作区 CLI。以下命令只读，按需将 list 换成 search 关键词、show 会话UUID、history 会话UUID --turn 回合、evidence 会话UUID 回合 文件名、work、changes 或 changes --refresh。'+
+      ' PMC_URL='+JSON.stringify(process.env.PMC_URL||'http://127.0.0.1:4317')+' PMC_DIR='+JSON.stringify(dataDir)+
+      ' node '+JSON.stringify(join(import.meta.dirname,'cli.ts'))+' list')
+  }
   if(local.length)message=message.replace('\n',()=> '\n'+local.join('\n')+'\n')
   const {stderr}=await exec('codex',['queue','--thread',id,'--message',message,'--resume',...(remote?['--remote',remote]:[])],
     {timeout:30000,maxBuffer:1024*1024})
@@ -62,6 +68,12 @@ export async function enqueue(id:string, message:string) {
 type Forward=(device:string,id:string,turn:string,message:string)=>ReturnType<typeof enqueue>
 let forward:Forward|undefined
 export function routeDelivery(deliver:Forward){forward=deliver}
+// 工作区入队的每条消息只认原线程的精确标记。分页历史没有触发信息时还要核对投递全文。
+export function queuedInput(s:Session,m:Pick<Delivery,'marker'|'queuedFrom'|'queuedHash'>){
+  if(!m.marker)return
+  return s.history.find(h=>h.kind==='委托' && h.turn!==m.queuedFrom && h.text.startsWith(m.marker+' ') &&
+    (h.trigger==='queue'||(!h.trigger&&m.queuedHash&&m.queuedHash===(h.queuedDigest||digest(h.text)))))
+}
 export function pending(p:Project) {
   return [...checks(p),...p.reviews||[]].filter(row=>row.marker)
 }
@@ -171,7 +183,7 @@ function collectReplies(p:Project,s:Session,queued:Map<string,Receipt>) {
   for (let i=start; i<s.history.length; i++) {
     const item=s.history[i]
     // 项目也可以直接通知原会话。只有 PMC 自己的投递必须匹配未结的消息标记。
-    if (item.kind==='委托' && !/^\[PMC-(review|check|job)-|^---\nname: pmc-review-changes\n/.test(item.text))
+    if (item.kind==='委托' && !/^\[PMC-(review|check|job|note|work)-|^---\nname: pmc-review-changes\n/.test(item.text))
       directTurn=item.turn
     if (item.kind!=='回复') continue
     inherit(item)
@@ -297,7 +309,7 @@ ${JSON.stringify(changes).slice(0,16000)}`
   save()
 }
 
-async function send(project:Project,session:Session,message:string,read:()=>Promise<Session>,canResume:()=>boolean,resume?:(s:Session)=>void) {
+export async function send(project:Project,session:Session,message:string,read:()=>Promise<Session>,canResume:()=>boolean,resume?:(s:Session)=>void):Promise<Delivery> {
   let result
   try {
     if(project.device&&!forward)throw Error('原设备未连接')
@@ -311,8 +323,8 @@ async function send(project:Project,session:Session,message:string,read:()=>Prom
   }
   let {status,noDaemon}=result
   if (noDaemon && resume) {
-    const after=await read()
-    if (!after.busy && after.turn===session.turn && canResume()) {
+    const after=await read().catch(()=>undefined)
+    if (after && !after.busy && after.turn===session.turn && canResume()) {
       resume(after)
       status='已入队，本机正在恢复原会话'
     }
