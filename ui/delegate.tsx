@@ -129,6 +129,16 @@ export function Delegate({
           <textarea
             ref={input}
             id="task"
+            title="Enter 发送，Ctrl+Enter 换行"
+            onKeyDown={e=>{
+              if(e.key!=='Enter'||e.isComposing)return
+              e.preventDefault()
+              const input=e.currentTarget
+              if(e.ctrlKey){
+                input.setRangeText('\n',input.selectionStart,input.selectionEnd,'end')
+                input.dispatchEvent(new Event('input',{bubbles:true}))
+              }else if(!e.repeat)input.form?.requestSubmit()
+            }}
             value={draft.text}
             required
             disabled={sending}

@@ -40,13 +40,12 @@ function Card({ project: p, select, offline }: { project: ProjectView; select: S
     .join('\n')
     .replace(/^\s*【(?:需要你|等待外部|等待作业|无需你)】\s*/, '')
     .trim()
-  const atDesk=p.work?.some(w=>w.summary&&w.steps.some(s=>s.to===p.id&&s.turn===last?.turn&&s.reply&&s.revision===w.revision))
   const content =
     state?.approvals[0]?.text ||
     p.error ||
     state?.error ||
     last?.progress ||
-    (!state?.running && (atDesk?'本轮结论见 Manager 委托':result)) ||
+    (!state?.running && result) ||
     (!last?.result && last?.objective && '原目标 · ' + last.objective) ||
     (!last?.result && last?.request) ||
     state?.task ||
@@ -155,7 +154,7 @@ export function Overview({
   return (
     <div id="overview">
       <div class="row">
-        <h1>工作台</h1>
+        <h1>已连接的对话</h1>
         <button id="outcomes" disabled={offline} onClick={review}>
           交付回顾 ↗
         </button>

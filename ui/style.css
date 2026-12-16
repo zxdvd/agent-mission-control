@@ -82,48 +82,13 @@ button:disabled {
   background: #07533f;
 }
 main {
-  display: grid;
-  max-width: 1240px;
-  grid-template-columns: 245px minmax(0, 1fr);
+  max-width: 990px;
   margin: 0 auto;
   min-height: calc(100vh - 74px);
 }
-aside {
-  padding: 36px 20px;
-  border-right: 1px solid var(--edge);
-}
-nav button {
-  width: 100%;
-  display: block;
-  text-align: left;
-  margin: 6px 0;
-  overflow-wrap: anywhere;
-  padding: 12px 14px;
-}
-nav button.selected {
-  background: #e4f1e9;
-  color: var(--green);
-}
-nav small {
-  display: block;
-  margin-top: 4px;
-}
-.dot:before {
-  content: '';
-  display: inline-block;
-  background: #9ba9a3;
-  width: 7px;
-  height: 7px;
-  border-radius: 100%;
-  margin-right: 7px;
-  vertical-align: 2px;
-}
-.live:before {
-  background: #0b9871;
-}
-.warn:before {
-  background: #d68a16;
-}
+.home-link { padding:0 }
+.return-link { display:inline-block; margin-bottom:12px; color:var(--green); padding-left:0 }
+.switch-view a { color:var(--green); padding:6px }
 section {
   padding: 38px clamp(20px, 5vw, 72px) 60px;
   min-width: 0;
@@ -428,23 +393,6 @@ footer {
   font-size: 13px;
 }
 @media (max-width: 720px) {
-  main {
-    display: block;
-  }
-  aside {
-    border: 0;
-    padding: 12px 15px 0;
-  }
-  nav {
-    display: flex;
-    overflow: auto;
-    gap: 6px;
-  }
-  nav button {
-    min-width: 145px;
-    width: auto;
-    flex: none;
-  }
   section {
     padding-top: 22px;
   }
@@ -454,9 +402,6 @@ footer {
   }
   h1 {
     font-size: 22px;
-  }
-  aside > .meta {
-    display: none;
   }
   header {
     padding: 12px 16px;
@@ -483,7 +428,7 @@ footer {
   color: #884016;
 }
 #cards button:focus-visible,
-nav button:focus-visible {
+a.home-link:focus-visible {
   outline-offset: -2px;
 }
 .timeline > div + div {
@@ -746,7 +691,6 @@ nav button:focus-visible {
 /* 集中整理时把宽度留给问题、证据和关联项。 */
 .review-page {
   max-width: 1470px;
-  grid-template-columns: 212px minmax(0,1fr);
 }
 .review-page section {
   padding: 32px clamp(18px,3vw,46px) 54px;
@@ -988,8 +932,6 @@ a.change-link {
   font-size: 14px;
 }
 @media(max-width:960px) {
-  .review-page {grid-template-columns: 155px minmax(0,1fr)}
-  .review-page aside {padding-inline: 10px}
   .inventory .panes {gap: 12px}
 }
 @media(max-width:850px) {
@@ -1082,29 +1024,6 @@ a.change-link {
 
 /* 委托与原会话分开阅读。经过按需展开，正文保留原生证据入口。 */
 #bind details {margin:14px 0;font-size:14px}
-.desk {padding-bottom:24px;margin-bottom:24px;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
-.desk > .row {flex-wrap:wrap}
-.desk > .row > div {display:flex;flex-wrap:wrap;align-items:center;max-width:100%;gap:6px}
-.desk > .row h2 {font-size:22px;letter-spacing:-.5px}
-.desk select {max-width:min(320px,100%);min-width:0;text-overflow:ellipsis}
-.desk > .meta,.desk .closed {margin-top:12px}
-.desk form {margin-top:12px;padding:12px 16px}
-.desk #brief {margin:0 0 10px;padding:8px 2px;min-height:66px;border:none;background:white}
-.desk #brief:focus-visible {outline-offset:2px}
-.desk form .row small {flex:1 1 160px}
-.desk form .primary {flex:none}
-.work-row {margin-top:14px}
-.work-row > .row:first-child {align-items:baseline}
-.work-row > .row small {flex:none;color:var(--green)}
-.work-row details {margin-top:12px;font-size:14px}
-.work-row a {white-space:normal;padding:0}
-.work-step {padding:12px 0 6px 16px;border-left:2px solid var(--edge);margin:10px 0}
-.work-step > small,.work-pending small {display:block}
-.work-step > .copy {max-height:24vh}
-.work-pending {background:#f1f6f2;padding:9px 14px;margin:10px 0;border-radius:8px;font-size:14px}
-.work-pending a {font-weight:650}
-.work-buttons {justify-content:end;gap:4px;margin-top:6px}
-.work-buttons button {font-size:13px;color:var(--muted);padding:6px 8px}
 .copy.prose {white-space:normal}
 .prose :is(h1,h2,h3,h4,h5,h6) {font-size:1.06em;margin:1em 0 .45em;line-height:1.5;letter-spacing:0}
 .prose h1 {font-size:1.19em}
@@ -1124,15 +1043,37 @@ a.change-link {
 .inventory .topic {text-align:left;width:100%;border-radius:0}
 .inventory .topic small {flex:none}
 .inventory .periods button {font-size:13px;padding:5px 10px}
-.inventory .manager-review {margin-top:15px}
 .inventory .periods button[aria-pressed=true] {background:#e4f1e9;color:var(--green)}
-@media(max-width:720px){
-  .desk select {max-width:52vw}
-  nav button:nth-child(-n+2) {min-width:auto}
-  nav button {max-width:65vw}
-  .desk > .row {gap:6px}
-  .work-row .row {gap:5px}
-  .desk #brief {font-size:16px}
-  .desk form {padding:10px 12px}
-  .work-row > .row:first-child h2 {width:100%}
+
+/* 工作台与方向页共用事项、来源和回执。 */
+#work-board { overflow-wrap:anywhere }
+#work-board .row { gap:12px; flex-wrap:wrap }
+.coverage-panel { color:var(--muted); font-size:14px; margin:15px 0 26px }
+.coverage-panel.incomplete summary { color:#8a521b }
+.coverage-panel p { margin:6px 0 0 16px }
+.work-filters { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-bottom:28px }
+.work-filters button { padding:14px 18px; border:1px solid var(--edge); text-align:left; font-weight:500 }
+.work-filters button[aria-pressed=true] { border-color:var(--green); background:#eaf4ee }
+.work-filters b { display:block; color:var(--green); font-size:26px; line-height:1.25; margin-top:6px }
+.work-directions,.work-tags,.session-line { display:flex; gap:8px 14px; align-items:center; flex-wrap:wrap }
+.work-directions { margin:0 0 22px }
+.work-directions [aria-current] { font-weight:700 }
+.work-item { margin:12px 0 20px }
+.work-item h2 { font-size:20px; margin:6px 0 12px }
+.work-item p { margin:5px 0 }
+.work-item b,.work-item .route-link { font-size:14px }
+.work-item .decide { color:#844710 }
+.work-tags { margin:12px 0; gap:6px }
+.work-tags > * { background:#f1f4f2; border-radius:5px; padding:2px 8px; font-size:13px }
+.work-tags strong { color:var(--green); background:#e2f2eb }
+.work-proof { margin:12px 0 }
+.work-item details,.fact,.session-line { padding:10px 0 0; margin-top:10px; border-top:1px solid var(--edge) }
+.work-item summary,.session-line { font-size:14px }
+.fact small { display:block }
+.unlinked { margin-top:22px }
+@media(max-width:600px){
+  .work-filters { gap:5px }
+  .work-filters button { padding:10px 6px; font-size:13px }
+  .work-filters b { font-size:21px }
+  .work-item h2 { font-size:18px }
 }

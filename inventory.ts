@@ -4,7 +4,7 @@ import {promisify} from 'node:util'
 import {existsSync,readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {join} from 'node:path'
 import {dataDir} from './workspace.ts'
-import {changeId,type Fact,type Source} from './changes.ts'
+import {changeId,olderFact,type Fact,type Source} from './changes.ts'
 
 const exec=promisify(execFile)
 const limit={timeout:25000,maxBuffer:16*1024*1024}
@@ -46,6 +46,7 @@ export function saveSources(settings:Settings) {
   writeFileSync(file+'.tmp',JSON.stringify(clean,null,2))
   renameSync(file+'.tmp',file)
 }
+export const connectedPlatforms=()=>Object.entries(sources()).filter(([,c])=>c.url).map(([name])=>name==='gitlab'?'GitLab':'Gerrit')
 export const hasSources=()=>Object.values(sources()).some(c=>c.url)
 const matches=(c:Config,r:Fact)=>!c.projects?.trim()||c.projects.split(',').some(p=>p.trim()===r.repo)
 class SourceProblem extends Error {}
@@ -85,6 +86,7 @@ function gitlab(c:Config) {
     if(new URL(m.web_url).origin!==base.origin||!m.iid)throw Error('无法确认 GitLab 来源')
     const revision=m.sha||m.diff_refs?.head_sha
     return {uri:m.web_url,title:m.title,author:m.author?.username,conflict:m.has_conflicts||m.detailed_merge_status==='conflict'?true:m.has_conflicts,repo:repository(m.web_url),branch:m.target_branch,revision,
+      review:m.blocking_discussions_resolved===false?'有未解决讨论':m.detailed_merge_status==='not_approved'?'待批准':m.detailed_merge_status==='discussions_not_resolved'?'讨论未解决':undefined,
       base:m.diff_refs?.base_sha,observed:m.updated_at,
       ci:revision&&revision===m.head_pipeline?.sha?m.head_pipeline.status:undefined,
       ready:m.detailed_merge_status?m.detailed_merge_status==='mergeable'&&!m.draft&&!m.has_conflicts:undefined,
@@ -168,6 +170,7 @@ function gerrit(c:Config) {
     const uri=r.url&&new URL(r.url).origin===new URL(base).origin?r.url:base+'/c/'+r.project+'/+/'+r.number
     const votes=(r.currentPatchSet?.approvals||[]).filter((a:any)=>a.type==='Verified')
     return {uri,title:r.subject,author:r.owner?.username||r.owner?.email,conflict:typeof r.mergeable==='boolean'?!r.mergeable:undefined,repo:r.project,branch:r.branch,patchset:Number(r.currentPatchSet?.number)||undefined,
+      review:r.currentPatchSet?.approvals?.filter((a:any)=>a.type==='Code-Review').map((a:any)=>'CR '+a.value).join(' / ')||undefined,
       revision:r.currentPatchSet?.revision,observed:r.lastUpdated?new Date(+r.lastUpdated*1000).toISOString():undefined,
       ci:votes.some((a:any)=>+a.value<0)?'failed':votes.some((a:any)=>+a.value>0)?'success':undefined,
       ready:r.submitRecords?.length&&r.mergeable!=null?r.mergeable&&!r.wip&&r.submitRecords.every((s:any)=>s.status==='OK'):undefined,
@@ -292,7 +295,7 @@ export async function collectChanges(previous:Fact[]){
   const all=new Map(open.rows.map(r=>[changeId(r.uri),r]))
   for(const row of history.rows){
     const key=changeId(row.uri),prior=all.get(key)
-    if(!prior||row.observed&&(!prior.observed||Date.parse(row.observed)>Date.parse(prior.observed)))all.set(key,row)
+    if(!prior||!olderFact(prior,row))all.set(key,row)
   }
   return {rows:[...all.values()],coverage:[...open.coverage,...history.coverage]}
 }

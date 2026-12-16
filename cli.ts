@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 
 const base=process.env.PMC_URL||'http://127.0.0.1:4317'
 const {positionals:[cmd,id,a,b],values:v}=parseArgs({allowPositionals:true,options:{
-  refresh:{type:'boolean'},work:{type:'string'},device:{type:'string'},request:{type:'string'},ci:{type:'boolean'},after:{type:'string'},
+  refresh:{type:'boolean'},device:{type:'string'},request:{type:'string'},ci:{type:'boolean'},after:{type:'string'},
   version:{type:'string'},turn:{type:'string'},reason:{type:'string'},source:{type:'string'},limit:{type:'string'}
 }})
 async function api(path:string,body?:object){
@@ -19,6 +19,7 @@ async function api(path:string,body?:object){
 }
 async function main(){
   if(cmd==='device')return (await import('./device.ts')).connectDevice(base,id)
+  if(cmd==='board')return api('/workspace?board')
   if(cmd==='list')return api('/workspace')
   if(cmd==='show')return api('/workspace?project='+encodeURIComponent(id))
   if(cmd==='receipt')return api('/workspace?receipt='+encodeURIComponent(id))
@@ -29,12 +30,9 @@ async function main(){
   if(cmd==='history')return api('/history?'+new URLSearchParams({id,q:a||'',turn:v.turn||''}))
   if(cmd==='audit')return api('/audit?'+new URLSearchParams({id:id||'',limit:v.limit||'10'}))
   const request=v.request||crypto.randomUUID()
-  if(cmd==='work')return api('/workspace?work='+encodeURIComponent(id||''))
-  if(cmd==='manager')return api('/workspace',{action:cmd,id})
-  if(cmd==='ask'||cmd==='delegate'||cmd==='close')return api('/workspace',{action:cmd,request,
-    id:cmd==='delegate'?id:undefined,task:cmd==='ask'?id:a,work:cmd==='close'?id:v.work})
   let change
   switch(cmd){
+    case 'item':change={action:cmd,key:id,patch:JSON.parse(a==='-'?readFileSync(0,'utf8'):a)};break
     case 'bind':change={action:cmd,id,name:a,device:v.device||'auto'};break
     case 'tell':case 'start':change={action:cmd==='tell'?'message':'start',id,task:a,turn:v.turn};break
     case 'watch':change={action:cmd,id,reviews:[a],afterMerge:v.after,followCI:v.ci};break
@@ -49,8 +47,7 @@ async function main(){
       console.log('PMC_URL='+base+'\n'+[
         '使用 PMC_TOKEN 或本机 PMC_DIR/token 连接工作区。',
         'list | show 会话 | history 会话 [关键词] | search 关键词 | evidence 会话 回合 文件名 | changes [--refresh] | receipt 请求号',
-        'manager 会话 | ask 一句话 [--work 委托号] | work [委托号] | close 委托号 原因',
-        'delegate 原负责人会话 要求 [--work 委托号]  从日常 Manager 对话直接交办',
+        'board | item 事项标识 JSON或-  更新已核实的事项与关联，不触发执行',
         'device 设备名 | bind 会话 [名称] [--device 设备名]',
         'tell 会话 补充 [--turn 回合] | start 会话 目标 | check 会话',
         'watch 会话 链接 [--ci] [--after 合入后动作]',

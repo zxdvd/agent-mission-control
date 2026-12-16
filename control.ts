@@ -1,3 +1,4 @@
+import {saveItem} from './board.ts'
 import {queuedInput} from './reviews.ts'
 import type {Delivery} from './followups.ts'
 import {createHash} from 'node:crypto'
@@ -9,8 +10,8 @@ import {threadId} from './pmc.ts'
 
 export const operation=Symbol('本次操作')
 export const submitting=Symbol('向原会话提交')
-type Receipt={key:string;id:string;action:string;hash:string;at:number;state:'待确认'|'已生效'|'已提交'|'已入队'|'已接收'|'已有回复'|'未执行';turn?:string;warning?:string;error?:string;backup?:string}
-export type Notice=Pick<Receipt,'key'|'state'|'turn'|'at'|'error'|'warning'> & Partial<Delivery> & {title:string}
+type Receipt={key:string;id:string;action:string;hash:string;at:number;state:'待确认'|'已生效'|'已提交'|'已入队'|'已接收'|'已有回复'|'未执行';turn?:string;delivered?:boolean;warning?:string;error?:string;backup?:string}
+export type Notice=Pick<Receipt,'key'|'state'|'turn'|'at'|'delivered'|'error'|'warning'> & Partial<Delivery> & {title:string}
 export const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 export function effective(p:Project){
@@ -53,7 +54,7 @@ export function controls(store:Store,projects:Project[],save:()=>void,action:(bo
   function read(key:string){return store.get<Receipt|undefined>(keyFor(key),undefined)}
   function persist(r:Receipt){
     const msg=find(r.id)?.messages?.find(m=>m.key===r.key)
-    if(msg){Object.assign(msg,{state:r.state,turn:r.turn,error:r.error,warning:r.warning});save()}
+    if(msg){Object.assign(msg,{state:r.state,turn:r.turn,delivered:r.delivered,error:r.error,warning:r.warning});save()}
     store.put(keyFor(r.key),r)
   }
   function lookup(key:string){
@@ -72,7 +73,7 @@ export function controls(store:Store,projects:Project[],save:()=>void,action:(bo
       if(prior.hash!==hash)throw Error('请求号已用于其他内容，请核对原回执。')
       return lookup(key)
     }
-    const id=['backup','reviewed'].includes(b.action)?'':threadId(b.id)
+    const id=['backup','reviewed','item'].includes(b.action)?'':threadId(b.id)
     const r:Receipt={key,id,hash,action:b.action,at:Date.now(),state:'待确认'}
     const p=find(id)
     const sending=['message','start','steer'].includes(b.action)
@@ -80,6 +81,7 @@ export function controls(store:Store,projects:Project[],save:()=>void,action:(bo
     persist(r)
     try{
       if(b.action==='backup')r.backup=store.backup()
+      else if(b.action==='item')saveItem(store,b.key,b.patch)
       else if(p&&p.id===id&&record(p,b,b.entry==='web'?'工作台':'CLI'))save()
       else {
         if(sending&&p){
@@ -141,9 +143,11 @@ export function controls(store:Store,projects:Project[],save:()=>void,action:(bo
           receive(m.key,input.turn)
         }
       }
-      if(!m.turn||m.state!=='已接收'||!s.history.some(h=>h.turn===m.turn&&h.kind==='回复'))continue
+      if(!m.turn||m.state!=='已接收')continue
+      const reply=s.history.find(h=>h.turn===m.turn&&h.kind==='回复')
+      if(!reply)continue
       const r=read(m.key)
-      if(r){r.state='已有回复';persist(r)}
+      if(r){r.state='已有回复';r.delivered=!!reply.deliveries?.length;persist(r)}
     }
   }
   return {submit,lookup,receive,observe,queued}

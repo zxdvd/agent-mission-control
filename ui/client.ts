@@ -12,8 +12,6 @@ async function commandKey(command:object){
 }
 
 type Action =
-  | { action: 'manager' }
-  | { action: 'ask' | 'close'; task:string; work?:string; ids?:string[] }
   | { action: 'retire'; marker: string; verified: boolean }
   | { action: 'dismiss'; topic: string; turn: string }
   | { action: 'bind'; name: string; device?: string }
@@ -54,6 +52,7 @@ export type ReviewChoices = {items:ReviewOption[];warnings:string[]}
 export type Sources = ReturnType<typeof import('../inventory.ts').sourceSettings>
 
 export const api = {
+  board: () => request<import('../board.ts').Board>('/workspace?board'),
   receipt: (key:string) => request<{receipt:{state:string}}>('/workspace?receipt='+encodeURIComponent(key)),
   workspace: () => request<{devices:string[]}>('/workspace'),
   changes: (body?:object) => request<import('../changes.ts').ChangeView>('/changes',body),
@@ -137,15 +136,7 @@ export function useProjects(select: (id: string) => void) {
     }
     revision.current++
     try {
-      const desk=['manager','ask','close'].includes(cmd.action)
-      if(desk){
-        const key=await commandKey(cmd)
-        const token=sessionStorage.getItem(key)||requestId()
-        sessionStorage.setItem(key,token)
-        await request('/workspace',{...cmd,request:token})
-        sessionStorage.removeItem(key)
-      }
-      const rows = await request<ProjectView[]>('/api',desk?undefined:cmd)
+      const rows = await request<ProjectView[]>('/api',cmd)
       setProjects(rows)
       setLoaded(true)
       setOffline(false)

@@ -191,7 +191,6 @@ export function Changes({projects,projectId,offline,run}:{run:Run;projects:Proje
   const [settings,setSettings]=useState(false)
   const [collapsed,setCollapsed]=useState<string[]>([])
   const [period,setPeriod]=useState('全部时间')
-  const manager=projects.find(p=>p.manager)
   const [expanded,setExpanded]=useState(false)
   const list=useRef<HTMLDivElement>(null)
   const reading=useRef(0)
@@ -280,15 +279,6 @@ export function Changes({projects,projectId,offline,run}:{run:Run;projects:Proje
         {item&&topics.get(group(item))!.length>1&&<button disabled={disabled||inProgress} onClick={()=>inspect(topics.get(group(item))!)}>复核本组 {topics.get(group(item))!.length}</button>}
         <small>{!projects.length?'可先连接已有项目。浏览无需会话。':owner&&inProgress?'当前会话不可用，可选其他空闲会话只读核对。':'任一空闲会话可只读核对一轮，附历史依据，不改变分工或跟进。'}</small>
       </div>
-  async function ask(){
-    if(!manager||!fresh.length||disabled)return
-    setBusy('ask');setError('')
-    try{
-      const ok=await run({action:'ask',id:manager.id,ids:fresh.map(r=>r.id),
-        task:'只读整理这 '+fresh.length+' 条变更。找回原问题，判断现在不合会少什么、哪些值得继续，核对相互替代、配套和冲突，给我依据和需要决定的事。'},setError)
-      if(ok)location.hash=''
-    }finally{setBusy('')}
-  }
   return <div class="inventory">
     {header}
     {settings&&<SourceSettings write={write} busy={disabled} close={()=>setSettings(false)}/>}
@@ -328,11 +318,7 @@ export function Changes({projects,projectId,offline,run}:{run:Run;projects:Proje
         {expanded?'收起':'展开'}已核实替代的 {folded.length} 项
       </button>}
       {isBatch&&<Release key={db.scope} db={db} write={write} busy={disabled}/>}
-      {manager&&!isBatch&&<div class="line manager-review">
-        <button class="primary" disabled={disabled||!fresh.length} onClick={ask}>交给 Manager 整理 {fresh.length}</button>
-        <small>只读核对待核与变化，说明现在不合会少什么。</small>
-      </div>}
-      {manager&&!isBatch?<details><summary>手动选择核对会话</summary>{manual}</details>:manual}
+      <details><summary>按需核对变更</summary>{manual}</details>
       {db.jobs.map(job=><div class="line notice" key={job.turn}>
         <small>等 {projects.find(p=>p.id===job.owner)?.name||'原会话'} 返回 {job.ids.length} 条判断</small>
         <button disabled={disabled} title="不停止原会话" onClick={()=>write({action:'dismiss',id:job.turn})}>停止等待这次整理</button>

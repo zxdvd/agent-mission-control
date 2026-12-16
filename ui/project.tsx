@@ -15,14 +15,14 @@ interface Props {
   change: (draft: Draft) => void
 }
 
-function Shared({project:p,run}:Pick<Props,'project'|'run'>){
+function Shared({project:p}:Pick<Props,'project'>){
   const latest=p.messages?.at(-1)
   const decision=p.decisions?.at(-1)
   const report=p.reports?.at(-1)
   const pending=p.messages?.filter(m=>m.state==='待确认'&&m!==latest)||[]
   return <section class="common">
     {latest&&<div class="last-operation">
-      <strong>最近交代 · {latest.state==='已入队'?'已入队，未见开跑':latest.state==='已接收'?'原会话已接收并开跑':latest.state==='未执行'?'未送达':latest.state}</strong> {latest.title}
+      <strong>最近交代 · {latest.state==='已入队'?'已入队，未见开跑':latest.state==='已接收'?'原会话已接收并开跑':latest.state==='未执行'?'未送达':latest.delivered?'已交付':latest.state}</strong> {latest.title}
       {latest.warning&&<small>{latest.warning}，请先核对原会话，勿重发。</small>}
       {latest.error&&<small>{latest.error} · {latest.state==='未执行'?'未发出，可重新提交':'核对原会话，勿换入口重发'}</small>}
       {p.reviews?.some(w=>w.afterMerge&&!w.receipt?.merged)&&
@@ -49,24 +49,6 @@ function Shared({project:p,run}:Pick<Props,'project'|'run'>){
       <summary>调查线索 · {p.findings.length} 条，未改变原约定</summary>
       {p.findings.toReversed().map((r,i)=><div key={i}><Copy value={r.note}/><small>出处 · {r.source} · {when(r.at)}</small></div>)}
     </details>}
-    <details>
-      <summary>记录决定或保存短报告</summary>
-      <form onSubmit={async e=>{
-        e.preventDefault()
-        const form=e.currentTarget, data=new FormData(form)
-        const title=String(data.get('title')).trim(),text=String(data.get('text')).trim()
-        const ok=data.get('kind')==='report'?await run({id:p.id,action:'report',title,text,version:String(data.get('version')||'')}):
-          await run({id:p.id,action:'decide',topic:title,reason:text})
-        if(ok)form.reset()
-      }}>
-        <select name="kind" aria-label="记录类型"><option value="decide">决定</option><option value="report">短报告</option></select>
-        <input name="title" required maxLength={120} placeholder="决定或报告标题"/>
-        <textarea name="text" required placeholder="理由和依据，或短报告正文" maxLength={12000}/>
-        <input name="version" placeholder="报告适用版本（可选）"/>
-        <small>仅保存到工作区。更改评审安排请在「评审跟进」中操作。</small>
-        <button>保存记录</button>
-      </form>
-    </details>
   </section>
 }
 
@@ -184,7 +166,7 @@ export function Project({ project: p, offline, projects, run, draft, change }: P
         {offline ? '上次记录 · 当前状态未知' : details}
         {!!p.changeIds?.length&&<a class="change-link" href={'#changes/'+p.id}>本项目变更 {p.changeIds.length}{p.stale?' · '+p.stale+' 条变化':''} ›</a>}
       </div>
-      <Shared project={p} run={run} />
+      <Shared project={p} />
       {recoveryNote && <p class={recoveryIssue ? 'decision' : 'meta'}>{recoveryNote}</p>}
       {approval && !offline && (
         <div id="ask">

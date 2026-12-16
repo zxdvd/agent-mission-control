@@ -7,7 +7,7 @@ import type {ToolEvidence} from './clues.ts'
 
 export type Fact = {
   uri:string; title:string; repo:string; branch?:string; revision?:string; base?:string; tip?:string
-  state:string; author?:string; ready?:boolean; conflict?:boolean; patchset?:number; ci?:string; observed?:string; warning?:string
+  state:string; review?:string; author?:string; ready?:boolean; conflict?:boolean; patchset?:number; ci?:string; observed?:string; warning?:string
 }
 export type Source = {name:string; at:number; count:number|null; scope:string; warning?:string}
 type Link = {id:string; kind:string; why:string; uri?:string}
@@ -112,10 +112,18 @@ function required(v:unknown) {
   if (typeof v!=='string' || !v.trim()) throw Error('缺少非空文本')
   return v.trim()
 }
+export function olderFact(old:Fact,f:Fact){
+  if(old.state==='merged'&&f.state!=='merged')return true
+  if(old.patchset&&f.patchset&&old.patchset>f.patchset)return true
+  const before=Date.parse(old.observed||''),after=Date.parse(f.observed||'')
+  if(Number.isFinite(before)&&Number.isFinite(after))return after<before
+  return Number.isFinite(before)&&f.state!=='merged'&&
+    (old.revision!==f.revision||old.state!==f.state)
+}
 function normalize(row:Fact):Fact {
   const fact:Fact={uri:link(row.uri),repo:required(row.repo),title:required(row.title),state:required(row.state)}
   if(!['open','draft','closed','merged','abandoned','unknown'].includes(fact.state)) throw Error('未知评审状态')
-  for(const field of ['author','branch','revision','base','tip','ci','observed','warning'] as const)
+  for(const field of ['author','review','branch','revision','base','tip','ci','observed','warning'] as const)
     if(row[field]!=null && row[field]!=='') fact[field]=required(row[field])
   if(typeof row.conflict==='boolean')fact.conflict=row.conflict
   if(typeof row.ready==='boolean')fact.ready=row.ready
@@ -203,22 +211,16 @@ export function openChanges(dir:string) {
     }
   }
   function ingest(rows:Fact[],source:string,coverage?:Source[],startVersion=db.version) {
-    const entries=rows.map(normalize)
-    const ids=entries.map(r=>changeId(r.uri))
-    if (new Set(ids).size!==ids.length) throw Error('同一份快照里存在重复评审，请按原链接核对。')
+    // 同一评审的长短链接、分页重叠和迟到的旧快照共享一行。
+    const entries=new Map<string,Fact>()
+    for(const f of rows.map(normalize)){
+      const id=changeId(f.uri),prior=entries.get(id)
+      if(!prior||!olderFact(prior,f))entries.set(id,f)
+    }
     const now=Date.now()
-    for(const [index,f] of entries.entries()){
-      const id=ids[index], old=byId.get(id)
-      if(old && old.version>startVersion) continue
-      const prior=old?.observed && Date.parse(old.observed)
-      if (old && prior && f.observed && prior>Date.parse(f.observed)) {
-        if(f.tip&&f.tip!==old.tip&&f.branch===old.branch){
-          old.tip=f.tip
-          old.version=++db.version
-          invalidate(old,'本地目标分支改变 · '+old.title)
-        }
-        continue
-      }
+    for(const [id,f] of entries){
+      const old=byId.get(id)
+      if(old && (old.version>startVersion||olderFact(old,f)))continue
       if(!old){
         const item={...f,id,source,checked:now,version:++db.version,verdict:verdict(f.ci)}
         db.items.push(item)
@@ -229,7 +231,7 @@ export function openChanges(dir:string) {
       const before=signature(old)
       const targetChanged=!!(f.branch&&old.branch!==f.branch)
       if (targetChanged) {delete old.tip;delete old.base}
-      if (f.revision&&old.revision!==f.revision) {delete old.ci;delete old.verdict;delete old.ready;delete old.conflict;delete old.base;delete old.patchset}
+      if (f.revision&&old.revision!==f.revision) {delete old.ci;delete old.review;delete old.verdict;delete old.ready;delete old.conflict;delete old.base;delete old.patchset}
       delete old.warning
       Object.assign(old,f,{source,checked:now})
       old.verdict=verdict(old.ci)||old.verdict
@@ -238,7 +240,7 @@ export function openChanges(dir:string) {
         invalidate(old,(targetChanged?'目标分支改变':'版本、状态或依据改变')+' · '+old.title)
       }
     }
-    for(const c of coverage||[{name:source,at:now,count:entries.length,scope:'本次提供的记录'}])
+    for(const c of coverage||[{name:source,at:now,count:entries.size,scope:'本次提供的记录'}])
       db.sources=[c,...db.sources.filter(o=>o.name!==c.name)]
     save()
   }
@@ -357,7 +359,7 @@ export function openChanges(dir:string) {
     const old=byId.get(changeId(f.uri))
     if(!old)return
     const row=normalize(f)
-    if(row.ci&&row.ci!==old.ci || signature({...old,warning:undefined,...row})!==signature(old))
+    if(row.review!==old.review||row.observed!==old.observed||row.ci&&row.ci!==old.ci || signature({...old,warning:undefined,...row})!==signature(old))
       ingest([row],'评审动态',[])
   }
   // 复用原有的回执和同一轮回复。没有订阅或原负责人不匹配时只撤回旧判断。

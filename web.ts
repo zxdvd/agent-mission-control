@@ -1,4 +1,4 @@
-import {openDesk} from './manager.ts'
+import {board} from './board.ts'
 import {invalidToken,workspaceAuth} from './auth.ts'
 import {investigation,uncovered} from './audit.ts'
 import {createHub,disconnected} from './bridge.ts'
@@ -15,7 +15,7 @@ import { runGoal } from './goal.ts'
 import { connectCodex, localSocket } from './native.ts'
 import { changeId, affectedBy, openChanges, reviewHistory } from './changes.ts'
 import { toolEvidence } from './clues.ts'
-import { collectChanges, lookupChange, checkTargets, hasSources, saveSources, sourceSettings } from './inventory.ts'
+import { connectedPlatforms, collectChanges, lookupChange, checkTargets, hasSources, saveSources, sourceSettings } from './inventory.ts'
 
 import { dataDir as dir, ownerGuide } from './workspace.ts'
 mkdirSync(dir, { recursive: true })
@@ -25,7 +25,6 @@ const inspectionKey=Symbol('只读盘点')
 const store=openStore(dir)
 const projects=store.get<Project[]>('projects',[])
 function save(){store.put('projects',projects)}
-const desk=openDesk(store,projects,changes.view)
 const control=controls(store,projects,save,async body=>body.action==='reviewed'
   ?audit.reviewed(body.token,body.note,body.source):action(body))
 const audit=investigation(store,async(id,cursor,limit)=>where(id)?
@@ -83,21 +82,17 @@ function rememberLast(id:string,s:Snapshot){
 async function snapshot(id:string,display=false,device=where(id)):Promise<Snapshot>{
   try {
     const p=owner(id)
-    const mail=desk.pending(id).map(r=>r.s)
     const jobs=changes.view().jobs.filter(j=>j.owner===id)
     const session=device?await hub.call<Snapshot>(device,'read',{
-      id,display,cursor:p?.observedReply,turns:[...mail.flatMap(s=>s.turn?[s.turn]:[]),...p?.messages?.filter(m=>m.state==='已接收').map(m=>m.turn)||[],...p?.awaiting?.map(a=>a.turn)||[],...jobs.map(j=>j.turn)],
-      markers:[...mail.flatMap(s=>s.marker?[s.marker]:[]),...(p?pending(p).map(w=>w.marker):[]),...jobs.map(j=>j.turn),...p?.messages?.flatMap(m=>m.marker?[m.marker]:[])||[]]
+      id,display,cursor:p?.observedReply,turns:[...p?.messages?.filter(m=>m.state==='已接收').map(m=>m.turn)||[],...p?.awaiting?.map(a=>a.turn)||[],...jobs.map(j=>j.turn)],
+      markers:[...(p?pending(p).map(w=>w.marker):[]),...jobs.map(j=>j.turn),...p?.messages?.flatMap(m=>m.marker?[m.marker]:[])||[]]
     }):await localRead(id,display)
     if(p&&p.id===id){
       control.observe(p,session)
-      if(desk.observe(p,session))save()
     }
     if(device&&p)rememberLast(id,session)
     for (const job of jobs) {
-      const turn=job.turn.startsWith('[PMC-work-')
-        ? mail.find(s=>s.marker===job.turn)?.turn
-        : job.turn.startsWith('[PMC-review-')
+      const turn=/^\[PMC-(review|work)-/.test(job.turn)
           ? session.history.find(h=>h.kind==='委托'&&h.trigger==='queue'&&h.text.startsWith(job.turn+' '))?.turn
           : job.turn
       if (!turn) continue
@@ -152,7 +147,6 @@ async function list() {
     const stale=linked.filter(r=>r.stale||r.changed).length
     const project=(offline=false,lastSeen?:number)=>({
       id:p.id,name:p.name,device:p.device||'server',offline,lastSeen,
-      manager:p.id===desk.view().manager,work:desk.view().items.filter(w=>w.manager===p.id),
       findings:findings.filter(r=>r.project===p.id),decisions:p.decisions,reports:p.reports,messages:p.messages,
       reviewAvailable,recovery:p.recovery,past:p.past,reviewRequests:p.reviewRequests,
       followups:p.followups,dismissedTurn:p.dismissedTurn,
@@ -409,8 +403,6 @@ async function checkProject(p:Project, startup:boolean, retry:boolean) {
     if(!runs.get(id)?.running&&(!p.device||hub.online(p.device))&&reconcile(p,await snapshot(id)))save()
     await registerRequested(p,id,retry)
     if(p.device&&!hub.online(p.device)){
-      for(const {s} of desk.pending(id))if(!s.marker)s.status='原设备离线，待重新核实'
-      desk.save()
       await checkReviews(p,async()=>{throw Error(disconnected)},()=>disconnected,save,undefined,changes,true)
       save()
       return
@@ -423,7 +415,7 @@ async function checkProject(p:Project, startup:boolean, retry:boolean) {
       if (!delivering || busy() || s.busy || (s.turn && s.phase!=='completed')) return s
       if (reconcile(p,s)) save()
       // 只在有新消息时查原生状态。旧标记仅约束对应事项，不能凭超时认定已出队。
-      if ((pending(p).some(row=>row.delivery!=='failed') || desk.pending(id).some(({s})=>s.marker&&!s.turn) ||
+      if ((pending(p).some(row=>row.delivery!=='failed') ||
            p.messages?.some(m=>m.marker&&!m.turn)) && await queueEmpty(id)!==true)
         hold='上一条消息仍在队列或无法核实，请到项目中检查'
       let blockedGoal:string|undefined
@@ -440,13 +432,12 @@ async function checkProject(p:Project, startup:boolean, retry:boolean) {
       if (latest.turn!==s.turn) hold='原会话已有新进展，稍后核对'
       return {...latest,blockedGoal}
     }
-    const mail=desk.pending(id).filter(({w,s})=>!w.closed&&s.revision===w.revision).map(r=>r.s)
-    const markers=(s:Snapshot)=>[...pending(p),...p.messages||[],...mail]
+    const markers=(s:Snapshot)=>[...pending(p),...p.messages||[]]
       .filter(row=>!('cancelled' in row&&row.cancelled&&(!('receipt' in row)||row.receipt?.merged))&&row.queuedFrom===s.turn && !row.received && row.delivery!=='failed')
       .flatMap(row=>row.marker?[row.marker]:[])
     const resume=(s:Snapshot)=>track(p,launch(p,s,'自动接续',0,{mode:'queue',queueMarkers:markers(s)}))
     // 进程可能停在入队与唤起之间。只在启动时核对一次，沿用已有消息。
-    if (startup && [...pending(p),...p.messages||[],...mail].some(row=>row.marker&&row.queuedFrom!==undefined)) {
+    if (startup && [...pending(p),...p.messages||[]].some(row=>row.marker&&row.queuedFrom!==undefined)) {
       const s=await read()
       if (reconcile(p,s)) save()
       if (!s.busy && (!s.turn||s.phase==='completed') && markers(s).length) {
@@ -454,56 +445,29 @@ async function checkProject(p:Project, startup:boolean, retry:boolean) {
         if (marker && markers(s).includes(marker) && !busy()) resume(s)
       }
     }
-    const outstanding=desk.pending(id)
-    const next=outstanding.find(({s,w})=>!s.marker&&!w.closed)
-    if(next){
-      const {s,w}=next
-      const current=await read(true)
-      if(!busy()&&!current.busy&&!s.cancelled&&!w.closed&&(!current.turn||current.phase==='completed')){
-        const marker='[PMC-work-'+crypto.randomUUID().replaceAll('-','')+']'
-        let inspection
-        if(s.ids){
-          try{
-            const archive=await priorReplies(s.ids,true)
-            inspection=changes.prepare(s.ids,false,archive,!!p.device)
-          }catch(e){
-            s.cancelled=true
-            s.status=w.warning='未启动复核 · '+(e as Error).message
-            desk.save()
-            return
-          }
-          if(s.cancelled||w.closed)return
-          changes.expect(inspection,p.id,marker)
-        }
-        const body=inspection?inspection.text:desk.prompt(w,s)+
-          (s.role==='交办'?followUpPrompt+(hasSources()?reviewPrompt:'')+(current.blockedGoal?recoveryPrompt:''):'')
-        const payload=marker+' '+s.role+' · '+w.goal.split('\n')[0].slice(0,180)+'\n'+body
-        Object.assign(s,{marker,queuedFrom:current.turn,blockedGoal:current.blockedGoal,delivery:'unknown',status:'投递待核实'})
-        desk.save()
-        const result=await send(p,current,payload,()=>snapshot(id),()=>!w.closed&&!s.turn,
-          after=>track(p,launch(p,after,'接收委托',null,{mode:'queue',queueMarkers:[marker]})))
-        if(!s.turn)Object.assign(s,result)
-        if(!s.turn&&result.delivery==='failed'){
-          desk.failed(w,s)
-          if(inspection)changes.receive(id,marker,'')
-        }
-        desk.save()
-        return
-      }
-      if(!s.cancelled)s.status=hold||(current.phase==='aborted'?'原回合已中断，请核对原会话':'等待原会话空闲')
-      desk.save()
-    }
     await checkReviews(p,read,busy,save,resume,changes)
     await checkDue(p,read,busy,save,resume)
     save()
     await recover(p)
   } catch (e) { console.error('评审跟进未完成', (e as Error).message) }
 }
-// 只检查已选评审、到期事项和指明的作业。无事时不调用模型。
+// 与手动刷新共用一次平台读取。采集仅更新事实，不进入投递路径。
+let collecting:Promise<void>|undefined,lastCollection=0
+function refreshChanges(){
+  if(collecting)return collecting
+  const {version,items}=changes.view()
+  lastCollection=Date.now()
+  collecting=collectChanges(items).then(({rows,coverage})=>{
+    if(!coverage.length)throw Error('请先在「设置来源」填写 GitLab 或 Gerrit 地址。')
+    changes.ingest(rows,'本人变更',coverage,version)
+  }).finally(()=>{collecting=undefined})
+  return collecting
+}
 async function scan(startup=false){
   const started=Date.now()
+  if(!startup&&started-lastCollection>=300000&&hasSources())void refreshChanges().catch(e=>console.error(e.message))
   await Promise.all(projects.map(async p=>{
-    const work=desk.pending(p.id).length||p.messages?.some(m=>m.marker)||p.awaiting?.length||p.recovery?.state==='pending'||p.reviewRequests?.some(row=>!row.error)||
+    const work=p.messages?.some(m=>m.marker)||p.awaiting?.length||p.recovery?.state==='pending'||p.reviewRequests?.some(row=>!row.error)||
       p.reviews?.some(w=>w.marker||!w.receipt?.merged)||checks(p).some(c=>c.marker||!c.sent&&(c.job||c.at!<=Date.now()))
     if(work||p.device&&hub.online(p.device))await check(p,startup)
     else if(!p.device&&!runs.get(p.id)?.running){
@@ -511,9 +475,6 @@ async function scan(startup=false){
       try{if(sessionFile(p.id))await check(p,startup)}catch(e){console.error((e as Error).message)}
     }
   }))
-  // 这次核对新产生的交办或回传，合并后就交给接收方，不额外等一轮。
-  for(const p of projects)
-    if(desk.pending(p.id).some(({s})=>!s.marker&&s.at>=started&&s.status==='待送达'))void check(p)
 }
 setInterval(scan,60000).unref()
 scan(true)
@@ -533,7 +494,7 @@ async function action(body: any) {
       const matches=await Promise.allSettled([undefined,...hub.names()].map(async d=>({device:d,session:await snapshot(id,false,d)})))
       const hits=matches.flatMap(r=>r.status==='fulfilled'?[r.value]:[])
       if(!hits.length)throw Error('在线设备未读到这个会话，请核对链接或接入原设备。')
-      if(hits.length>1)throw Error('多台设备都有此会话，请展开「指定设备」选择原机。')
+      if(hits.length>1)throw Error('多台设备都有此会话，请用 --device 指定原机。')
       device=hits[0].device
       baseline=hits[0].session
     }else{
@@ -622,7 +583,6 @@ async function action(body: any) {
   }
   if (body.action === 'steer') throw Error('原回合已结束，请核对进展后再发送。')
   if (body.action === 'remove') {
-    if(desk.inUse(id))throw Error('仍有委托交由这个会话负责，请先核对待办。')
     projects.splice(index,1)
     for(const source of project.past||[])cache.delete(source)
     cache.delete(id)
@@ -632,7 +592,6 @@ async function action(body: any) {
     return
   }
   const handoff=body.action==='handoff'
-  if(handoff&&desk.inUse(id))throw Error('尚有未结委托，请先核对原会话。')
   if(handoff && (body.task?.length>2000||!body.turn))throw Error('请把交接控制在 2000 字符内并核对原回合。')
   const message = body.action === 'message'
   const resume = body.action==='resume' ? body.status : undefined
@@ -726,9 +685,7 @@ async function changeAction(body:any){
     return
   }
   if(body.action==='refresh'){
-    const {rows,coverage}=await collectChanges(changes.view().items)
-    if(!coverage.length)throw Error('请先在「设置来源」填写 GitLab 或 Gerrit 地址。')
-    changes.ingest(rows,'本人变更',coverage,version)
+    await refreshChanges()
   }else if(body.action==='lookup'){
     const row=await lookupChange(body.uri)
     changes.ingest([row],'按原链接核对',[],version)
@@ -782,29 +739,11 @@ const server = createServer(async (req,res) => {
         let raw=''
         for await(const c of req.setEncoding('utf8'))raw+=c
         const body=JSON.parse(raw)
-        if(['manager','ask','delegate','close'].includes(body.action)){
-          if(body.action==='ask'&&desk.view().manager&&typeof body.task==='string'){
-            const links=new Set(body.task.match(/codex:\/\/threads\/[a-f0-9-]{36}/gi)||[])
-            for(const link of links){
-              const id=threadId(String(link))
-              if(!owner(id))await action({action:'bind',id,device:'auto'})
-            }
-          }
-          const work=desk.submit(body)
-          if(work&&!work.closed){
-            const target=owner(work.steps.at(-1)!.to)
-            if(target)await check(target,false,true)
-          }
-          return res.end(JSON.stringify({manager:desk.view().manager,work}))
-        }
         const result=await control.submit(body)
         return res.end(JSON.stringify(result))
       }
       if(req.method!=='GET')return res.writeHead(405).end()
-      if(q.has('work')){
-        const key=q.get('work')
-        return res.end(JSON.stringify(key?desk.view().items.find(w=>w.id===key)||null:desk.view()))
-      }
+      if(q.has('board'))return res.end(JSON.stringify(board(store,changes.view(),projects,hub.names(),connectedPlatforms())))
       if(q.has('findings'))return res.end(JSON.stringify(audit.notes()))
       if(q.has('receipt'))return res.end(JSON.stringify(control.lookup(q.get('receipt')!)))
       if(q.has('project')){
@@ -825,7 +764,7 @@ const server = createServer(async (req,res) => {
         return res.end(JSON.stringify({...effective(p),findings:audit.notes().filter(r=>r.project===p.id),online,at,
           last:last&&{turn:last.turn,time:last.time,result:last.result.slice(0,2000),next:last.next,delivery:last.delivery}}))
       }
-      return res.end(JSON.stringify({manager:desk.view().manager,devices:['server',...hub.names()],
+      return res.end(JSON.stringify({devices:['server',...hub.names()],
         projects:projects.map(p=>({id:p.id,name:p.name,device:p.device||'server',online:!p.device||hub.online(p.device)}))}))
     }
     if(url.pathname==='/changes'){
@@ -863,6 +802,7 @@ const server = createServer(async (req,res) => {
   } catch (e) { res.writeHead(400).end(JSON.stringify({error:(e as Error).message})) }
 })
 hub.attach(server,name=>{
+  store.put('connections',{...store.get('connections',{}),[name]:Date.now()})
   for(const p of projects.filter(p=>p.device===name)){
     goals.delete(p.id)
     void check(p,true,true)
