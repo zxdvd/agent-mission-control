@@ -1,4 +1,4 @@
-import {board} from './board.ts'
+import {board,workContext} from './board.ts'
 import {invalidToken,workspaceAuth} from './auth.ts'
 import {investigation,uncovered} from './audit.ts'
 import {createHub,disconnected} from './bridge.ts'
@@ -775,7 +775,7 @@ const server = createServer(async (req,res) => {
         for await(const c of req.setEncoding('utf8'))raw+=c
         await changeAction(JSON.parse(raw))
       }else if(req.method!=='GET')return res.writeHead(405).end()
-      return res.end(JSON.stringify(changes.view()))
+      return res.end(JSON.stringify({...changes.view(),...workContext(store),configured:hasSources()}))
     }
     if (url.pathname==='/api' && url.searchParams.has('queue')) {
       const id=threadId(url.searchParams.get('queue')!)

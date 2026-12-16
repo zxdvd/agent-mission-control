@@ -400,10 +400,21 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
   mkdirSync(join(root, 'sessions'))
   mkdirSync(join(root, 'app-server-control'))
   const server = createServer()
-  const wss = new WebSocketServer({ server })
   const socket = join(root, 'app-server-control', 'app-server-control.sock')
-  server.listen(socket)
-  await once(server, 'listening')
+  const args = []
+  try {
+    server.listen(socket)
+    await once(server, 'listening')
+  } catch (error) {
+    if (error.code !== 'EPERM') throw error
+    // 有些云端只能监听回环端口。仍检查客户端选择了测试目录里的原服务，复用同一套消息与断言。
+    t.diagnostic('环境不允许监听 Unix 套接字，模拟服务改用本地回环 WebSocket。')
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    writeFileSync(socket, String(server.address().port))
+    args.push('--require', './ui/test-loopback.cjs')
+  }
+  const wss = new WebSocketServer({ server })
   const ids = ['ready', 'paused', 'other', 'more', 'changed'].map(() => randomUUID())
   const marker = '[PMC-check-abc]'
   const projects = ids.map((id) => {
@@ -471,7 +482,7 @@ test('重启时沿用本机 Codex，只接续已入队的原消息，不新建�
     })
   )
   // PATH 内没有 CLI。如果尝试另开执行进程，无法通过。
-  const web = spawn(process.execPath, ['web.ts'], {
+  const web = spawn(process.execPath, [...args, 'web.ts'], {
     env: { PMC_TOKEN:testToken,PORT: '0', CODEX_HOME: root, PMC_DIR: root, PATH: root }
   })
   t.after(async () => {

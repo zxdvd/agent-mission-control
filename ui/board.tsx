@@ -1,56 +1,45 @@
 import {useEffect,useState} from 'preact/hooks'
 import type {Board} from '../board.ts'
 import type {ProjectView} from '../web.ts'
-import {ThreadLink,Copy,when} from './shared'
+import {when} from './shared'
 import {api} from './client'
+import {direction,ReviewLink,states,WorkDrawer,type Item} from './work'
 
-type Item=Board['items'][number]
 type Change=Board['changes'][number]
-const state:Record<string,string>={open:'开放',closed:'已关闭',draft:'草稿',merged:'已合入',abandoned:'已撤回',unknown:'未核实'}
-const direction=(name:string)=>'#directions/'+encodeURIComponent(name)
-function RecordLink({row,uri}:{row?:Change;uri:string}){
-  return <div class="fact">
-    <a href={row?.uri||uri} target="_blank" rel="noreferrer">{row?.title||uri} ↗</a>
-    {row?<small>{[row.repo,state[row.state],row.patchset&&'PS '+row.patchset,row.revision?.slice(0,8),row.review,row.ci&&'CI '+row.ci,row.warning].filter(Boolean).join(' · ')}
-      {' · 核对于 '+when(row.checked)}</small>:<small>尚未采集 · 未覆盖</small>}
-  </div>
+const sections=['需要你判断','进行中 / 等待','最近交付','下一步']
+function section(w:Item){
+  if(w.decision)return 0
+  if(w.waiting)return 1
+  if(w.stage==='已交付'||w.acceptance==='已验收')return 2
+  return w.stage==='下一步'?3:1
 }
 
-function Session({id,p,offline}:{id:string;p?:ProjectView;offline:boolean}){
-  const msg=p?.messages?.at(-1)
-  const status=!p?'未接入':offline?'连接待核':p.offline?'已断线':p.error?'未读到':p.state?.running||p.last?.busy?'运行中':'已连接'
-  const stage=msg?.state==='已入队'?'已入队，未见开跑':msg?.state==='已接收'?'已开跑':
-    msg?.state==='已有回复'?(msg.delivered?'已交付':'已有回复，未确认交付'):msg?.state==='未执行'?'未送达':msg?.state
-  return <div class="session-line">
-    <ThreadLink thread={id}>打开 Codex 对话 · {p?.name||id.slice(0,8)} ↗</ThreadLink>
-    <small>{[p?.device==='server'?'中心':p?.device,status,p?.offline&&when(p.lastSeen)].filter(Boolean).join(' · ')}</small>
-    {p&&<a href={'#'+id}>查看记录</a>}
-    {msg&&<small>对话最近交代 · {stage}{msg.warning?' · '+msg.warning:''} · {msg.title}</small>}
-  </div>
-}
-
-function Work({w,byId,projects,offline}:{w:Item;byId:Map<string,Change>;projects:ProjectView[];offline:boolean}){
-  const states=w.changes.map(r=>state[byId.get(r.id)?.state||'']||'未覆盖')
-  const tags=Array.from(new Set(states)).map(s=>states.filter(t=>t===s).length+' '+s)
-  return <article class="work-item">
-    <div class="row"><a class="route-link" href={direction(w.direction)}>{w.direction} ›</a>
-      <small>跟进人 · {w.owner||'未确认'}</small></div>
-    <h2>{w.title}</h2>
-    {w.decision&&<p class="decide"><b>需要我决定</b>　{w.decision}</p>}
-    {w.next&&<p><b>下一步</b>　{w.next}</p>}
-    {w.waiting&&<p><b>等待</b>　{w.waiting}</p>}
+function Work({w,byId,open,overview}:{w:Item;byId:Map<string,Change>;open:()=>void;overview:boolean}){
+  const visible=w.changes.filter(r=>byId.get(r.id)?.state!=='merged')
+  const merged=w.changes.length-visible.length
+  const status=w.acceptance||(w.decision?'待你决定':w.waiting?'等待中':w.stage||'状态未知')
+  return <div class="work-item">
     <div class="work-tags">
-      {w.acceptance&&<strong>{w.acceptance}</strong>}
-      {tags.map(s=><span key={s}>{s}</span>)}
-      {w.device&&<span>{w.device}</span>}
+      {overview&&<a class="route-link" href={direction(w.direction)}>{w.direction} ›</a>}
+      <button type="button" class="text-link" onClick={open}>{w.title}</button>
+      <span class={w.decision?'tag attention':'tag'}>{status}</span>
     </div>
-    {w.evidence&&<div class="work-proof"><b>依据</b><Copy value={w.evidence}/></div>}
-    <details>
-      <summary>查看详情　<small>事项更新于 {when(w.updated)}</small></summary>
-      {w.sessions.map(id=><Session key={id} id={id} p={projects.find(p=>p.id===id||p.past?.includes(id))} offline={offline}/>)}
-      {w.changes.map(r=><RecordLink key={r.id} row={byId.get(r.id)} uri={r.uri}/>)}
-    </details>
-  </article>
+    <div class="work-result">
+      {w.decision&&<p class="decide">{w.decision}</p>}
+      <p class={w.result?'':'meta'}>{w.result||'结果未知'}</p>
+      {w.waiting&&<p class="meta">等待 · {w.waiting}</p>}
+    </div>
+    <div class="work-owner"><b>{w.owner||'负责人未知'}</b><p>{w.next||'下一步未知'}</p></div>
+    <div class="work-links">
+      {visible.map(r=>{
+        const row=byId.get(r.id)
+        return <span key={r.id}><ReviewLink uri={row?.uri||r.uri} title={row?.title}/>
+          {row?.state!=='open'&&<small> {row?states[row.state]:'未覆盖'}</small>}</span>
+      })}
+      {!!merged&&<button class="text-link" onClick={open}>已合入 {merged}</button>}
+      {!w.changes.length&&<small>尚无已确认关联</small>}
+    </div>
+  </div>
 }
 
 const filters:[string,(w:Item)=>boolean][]=[
@@ -60,6 +49,7 @@ export function WorkBoard({route,projects,offline}:{route:string;projects:Projec
   const [data,setData]=useState<Board>()
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
+  const [detail,setDetail]=useState('')
   const [filter,setFilter]=useState('')
   const [reload,setReload]=useState(0)
   useEffect(()=>{
@@ -76,6 +66,11 @@ export function WorkBoard({route,projects,offline}:{route:string;projects:Projec
     document.addEventListener('visibilitychange',load)
     return ()=>{active=false;clearInterval(timer);document.removeEventListener('visibilitychange',load)}
   },[reload])
+  // 默认打开的方向也写入地址，避免其他方向更新把当前页切走。
+  useEffect(()=>{
+    if(route==='directions'&&data?.directions.length&&location.hash==='#directions')
+      location.replace(direction(data.directions[0].name))
+  },[route,data])
   async function refresh(){
     setBusy(true)
     try{await api.changes({action:'refresh'});setReload(v=>v+1)}
@@ -85,22 +80,16 @@ export function WorkBoard({route,projects,offline}:{route:string;projects:Projec
   if(!data)return <div role="status">{error||'正在读取工作事项…'}</div>
   const byId=new Map(data.changes.map(r=>[r.id,r]))
   const linked=new Set(data.items.flatMap(i=>i.changes.map(r=>r.id)))
-  const other=data.changes.filter(r=>!linked.has(r.id))
+  const other=data.changes.filter(r=>!linked.has(r.id)&&r.state!=='merged')
   const gaps=offline||error||!data.configured||data.sources.some(s=>s.warning)||data.devices.some(d=>d.status!=='在线')||
-    data.items.some(w=>w.changes.some(r=>!byId.has(r.id))||w.sessions.some(id=>!projects.some(p=>p.id===id&&!p.error&&!p.offline)))
+    data.items.some(w=>w.changes.some(r=>!byId.has(r.id))||w.sessions.some(id=>!projects.some(p=>(p.id===id||p.past?.includes(id))&&!p.error&&!p.offline)))
   const grouped=route.startsWith('directions')
-  const groups=Array.from(new Set(data.items.map(w=>w.direction)))
-  const group=groups.find(g=>direction(g)==='#'+route)
-  const active=filters.find(([name])=>name===filter)
-  const work=(w:Item)=><Work key={w.key} w={w} byId={byId} projects={projects} offline={offline}/>
+  const group=grouped?(data.directions.find(g=>direction(g.name)==='#'+route)||data.directions[0]):undefined
+  const active=!grouped&&filters.find(([name])=>name===filter)
+  const rows=data.items.filter(w=>group?w.direction===group.name:!active||active[1](w))
+  const detailItem=data.items.find(w=>w.key===detail)
   return <div id="work-board">
-    <div class="row">
-      <h1>{group||(grouped?'按方向':'工作台')}</h1>
-      <div class="switch-view">
-        <a href={grouped?'#':'#directions'}>{grouped?'返回工作台':'按方向查看'} ›</a>
-        <a href="#changes">我的变更 ›</a>
-      </div>
-    </div>
+    <h1>{grouped?'工作方向'+(group?' / '+group.name:''):'总览'}</h1>
     {error&&<p role="alert">{error}</p>}
     <details class={'coverage-panel'+(gaps?' incomplete':'')}>
       <summary>{gaps?'部分未覆盖':'设备与来源'} · {data.devices.map(d=>(d.name==='server'?'中心':d.name)+' '+(offline||error?'状态待核':d.status)).join('、')}
@@ -111,27 +100,39 @@ export function WorkBoard({route,projects,offline}:{route:string;projects:Projec
       <a href="#sessions">查看已连接的对话</a>
       {data.configured?<button onClick={refresh} disabled={busy||offline}>{busy?'正在读取…':'刷新变更'}</button>:<a href="#changes">设置来源</a>}
     </details>
-    {!grouped&&<>
-      <div class="work-filters">{filters.map(([name,test])=>
-        <button key={name} aria-pressed={name===filter} onClick={()=>setFilter(name===filter?'':name)}>
-          {name}<b>{data.items.filter(test).length||(gaps?'—':0)}</b>
-        </button>)}</div>
-      <div class="row"><h2>{filter||'全部事项'}</h2>{filter&&<button onClick={()=>setFilter('')}>查看全部</button>}</div>
-      {data.items.filter(active?.[1]||(()=>true)).map(work)}
-      {active&&!data.items.some(active[1])&&<p>已核实的事项中没有这一类记录。</p>}
+    {group&&<>
+      <div class="work-directions" aria-label="切换工作方向">
+        {data.directions.map(g=><a key={g.name} aria-current={g===group?'page':undefined} href={direction(g.name)}>{g.name}</a>)}
+      </div>
+      {route.includes('/')&&direction(group.name)!=='#'+route&&<p>未找到这个方向，已显示 {group.name}。</p>}
+      <div class="brief">
+        <p><b>目标</b>{group.goal||'未知'}</p><p><b>当前阶段</b>{group.phase||'未知'}</p>
+      </div>
     </>}
-    {grouped&&<>
-      <div class="work-directions"><a href="#directions">全部方向</a>{groups.map(g=><a key={g} aria-current={group===g?'page':undefined} href={direction(g)}>{g}</a>)}</div>
-      {groups.filter(g=>!group||group===g).map(g=><div key={g}>
-        {!group&&<h2>{g}</h2>}{data.items.filter(w=>w.direction===g).map(work)}
-      </div>)}
-      {route.includes('/')&&!group&&<p>未找到这个方向，已列出全部方向。</p>}
-    </>}
+    {!grouped&&<div class="work-filters">{filters.map(([name,test])=>
+      <button key={name} aria-pressed={name===filter} onClick={()=>setFilter(name===filter?'':name)}>
+        {name} <b>{data.items.filter(test).length||(gaps?'—':0)}</b>
+      </button>)}
+      {filter&&<button onClick={()=>setFilter('')}>查看全部</button>}
+    </div>}
+    {!!data.items.length&&sections.map((label,i)=>{
+      const subset=rows.filter(w=>section(w)===i)
+      if(!subset.length&&(!grouped||active))return null
+      return <div class="work-section" key={label}>
+        <h2>{label} <span>{subset.length|| (gaps?'—':0)}</span></h2>
+        {subset.map(w=><Work key={w.key} w={w} byId={byId} open={()=>setDetail(w.key)} overview={!grouped}/>)}
+        {!subset.length&&<p class="empty-row">{gaps?'暂无已确认记录，覆盖不完整。':i===0?'暂无必须由你决定的事项。':'暂无已确认记录。'}</p>}
+      </div>
+    })}
+    {active&&!rows.length&&<p>已核实的事项中没有这一类记录。</p>}
     {!data.items.length&&<article><h2>尚无已确认的工作事项</h2>
       <p>可先查看<a href="#sessions">已连接的对话</a>或<a href="#changes">已采集的变更</a>。</p></article>}
-    {!!other.length&&!group&&<details class="unlinked">
+    {!!other.length&&!grouped&&<details class="unlinked">
       <summary>未关联的变更 · 已知 {other.length} 条 · 跟进人未确认</summary>
-      {other.map(row=><RecordLink key={row.id} row={row} uri={row.uri}/>)}
+      {other.map(row=><div class="fact" key={row.id}><ReviewLink uri={row.uri} label={row.title}/> <ReviewLink uri={row.uri}/>
+        <small>{row.repo} · {states[row.state]}</small></div>)}
     </details>}
+    {detailItem&&<WorkDrawer item={detailItem} directions={data.directions} changes={data.changes} projects={projects}
+      offline={offline||!!error} close={()=>setDetail('')}/>}
   </div>
 }

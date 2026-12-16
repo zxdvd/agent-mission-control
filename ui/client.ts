@@ -55,7 +55,7 @@ export const api = {
   board: () => request<import('../board.ts').Board>('/workspace?board'),
   receipt: (key:string) => request<{receipt:{state:string}}>('/workspace?receipt='+encodeURIComponent(key)),
   workspace: () => request<{devices:string[]}>('/workspace'),
-  changes: (body?:object) => request<import('../changes.ts').ChangeView>('/changes',body),
+  changes: (body?:object) => request<import('../changes.ts').ChangeView & ReturnType<typeof import('../board.ts').workContext> & {configured:boolean}>('/changes',body),
   priorReplies: (id:string) => request<import('../changes.ts').ReviewHistory>('/changes?evidence='+encodeURIComponent(id)),
   inbox: () => request<ReviewInbox>('/reviews?inbox'),
   sources: () => request<Sources>('/sources'),

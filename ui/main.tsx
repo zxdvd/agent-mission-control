@@ -18,7 +18,6 @@ function App() {
   function select(id: string) {
     if (id !== location.hash.slice(1)) location.hash = id
     setCurrent(id)
-    window.scrollTo(0, 0)
   }
   useEffect(() => {
     const back = () => setCurrent(location.hash.slice(1))
@@ -33,21 +32,31 @@ function App() {
   const home=!changes&&!project&&!sessions
   const directions=current==='directions'||current.startsWith('directions/')
   const close = () => setDialog(null)
+  useEffect(() => { window.scrollTo(0, 0) }, [current])
   useEffect(() => {
-    document.title = (offline ? '离线 · ' : '') + 'PMC · ' + (changes?'我的变更':directions?'按方向':project?.name || '工作台')
-  }, [offline, project?.name, changes, directions])
+    document.title = (offline ? '离线 · ' : '') + 'PMC · ' + (changes?'我的变更':directions?'工作方向':project?.name || (sessions?'已连接的对话':'总览'))
+  }, [offline, project?.name, changes, directions, sessions])
   return (
-    <>
-      <header>
+    <div class="workspace">
+      <aside class="rail">
         <a class="home-link" href="#" aria-label="工作台"><Brand /></a>
-        <div>
-          <button id="find" disabled={offline} onClick={() => setDialog('history')}>
-            搜索历史
+        <nav aria-label="主导航">
+          <a href="#" aria-current={home&&!directions?'page':undefined}>总览</a>
+          <a href="#directions" aria-current={directions?'page':undefined}>工作方向</a>
+          <a href="#changes" aria-current={changes?'page':undefined}>我的变更</a>
+        </nav>
+        <div class="rail-actions">
+          <button id="find" aria-label="搜索历史" title="搜索历史" disabled={offline} onClick={() => setDialog('history')}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+            <span>搜索历史</span>
           </button>
-          <button id="logout" title="清除本浏览器保存的 Token" onClick={signOut}>退出</button>
+          <button id="logout" aria-label="退出" title="清除本浏览器保存的 Token" onClick={signOut}>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3H4v18h6M9 12h12m-5-5 5 5-5 5"/></svg>
+            <span>退出</span>
+          </button>
         </div>
-      </header>
-      <main class={changes?'review-page':''}>
+      </aside>
+      <main class={changes||home?'desk-page':''}>
         <section>
           {offline ? (
             <div id="error" role="alert">
@@ -66,7 +75,7 @@ function App() {
             <p>连接后可在这里核对进展和回执。</p>
             {!offline&&<ReviewActions projects={projects} select={select} />}
           </div>}
-          {changes&&loaded&&<Changes key={current} projects={projects} run={run} projectId={current.split('/')[1]} offline={offline}/>}
+          {changes&&loaded&&<Changes key={current} projects={projects} projectId={current.split('/')[1]} offline={offline}/>}
           <div hidden={!sessions || !projects.length}>
             <Overview active={sessions && !!projects.length} offline={offline} projects={projects} select={select} review={() => setDialog('deliveries')} />
           </div>
@@ -93,7 +102,7 @@ function App() {
           close={close}
         />
       )}
-    </>
+    </div>
   )
 }
 render(<Access><App /></Access>, document.getElementById('app')!)
