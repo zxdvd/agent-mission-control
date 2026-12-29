@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": "./src", "outDir": "." },
+  "include": ["./src/*.mts"],
+  "exclude": ["node_modules","web","dist","release"]
+}

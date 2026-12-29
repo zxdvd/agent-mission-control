@@ -1,0 +1,248 @@
+{
+  "schema": 1,
+  "work": [
+    {
+      "id": "lc18",
+      "project": "Atlas",
+      "title": "研发周报增量查询",
+      "owner": "原评审会话",
+      "goal": "test",
+      "env": "staging2"
+    },
+    {
+      "id": "lc35",
+      "project": "Atlas",
+      "title": "核对兼容性意见",
+      "owner": "原评审会话",
+      "goal": "analysis"
+    },
+    {
+      "id": "night",
+      "project": "Harbor 性能",
+      "title": "高峰前采样",
+      "owner": "DSH 原计划",
+      "goal": "schedule"
+    },
+    {
+      "id": "runtime",
+      "project": "Atlas",
+      "title": "低频运行服务",
+      "owner": "运行服务会话",
+      "goal": "production",
+      "env": "staging2",
+      "windows": 2
+    },
+    {
+      "id": "api",
+      "project": "Atlas",
+      "title": "后端接口",
+      "owner": "后端会话",
+      "goal": "production",
+      "env": "staging2"
+    }
+  ],
+  "batches": [
+    {
+      "id": "ship",
+      "project": "Atlas",
+      "owner": "发布会话",
+      "title": "一次发布，分项验收",
+      "items": [
+        "runtime",
+        "api"
+      ],
+      "closeAt": "2026-01-12T10:45:03.000Z"
+    }
+  ],
+  "events": [
+    {
+      "id": "gitlab_bd9610a64368297aa011a41d6a345acfe72eeb89fbfa2a6de9130ec72b8cece4",
+      "ref": "lc18",
+      "at": "2026-01-12T10:05:03.000Z",
+      "kind": "comment",
+      "note": "GitLab MR !18 有新评论",
+      "origin": "gitlab_e9f79a47dafae0748fd1093d01225a0be64a103cc525bcebb03d190f66c24069"
+    },
+    {
+      "id": "lc18-6",
+      "ref": "lc18",
+      "at": "2026-01-12T10:06:03.000Z",
+      "kind": "started",
+      "for": "gitlab_bd9610a64368297aa011a41d6a345acfe72eeb89fbfa2a6de9130ec72b8cece4",
+      "note": "核对增量与全量样本"
+    },
+    {
+      "id": "lc18-7",
+      "ref": "lc18",
+      "at": "2026-01-12T10:07:03.000Z",
+      "kind": "resolved",
+      "for": "gitlab_bd9610a64368297aa011a41d6a345acfe72eeb89fbfa2a6de9130ec72b8cece4",
+      "note": "已处理增量边界"
+    },
+    {
+      "id": "lc18-8",
+      "ref": "lc18",
+      "at": "2026-01-12T10:08:03.000Z",
+      "kind": "revision",
+      "rev": "r52"
+    },
+    {
+      "id": "lc18-9",
+      "ref": "lc18",
+      "at": "2026-01-12T10:09:03.000Z",
+      "kind": "ci",
+      "rev": "r52",
+      "origin": "gitlab_e9f79a47dafae0748fd1093d01225a0be64a103cc525bcebb03d190f66c24069"
+    },
+    {
+      "id": "lc18-10",
+      "ref": "lc18",
+      "at": "2026-01-12T10:10:03.000Z",
+      "kind": "stage",
+      "rev": "r52",
+      "env": "staging2",
+      "origin": "gitlab_e9f79a47dafae0748fd1093d01225a0be64a103cc525bcebb03d190f66c24069"
+    },
+    {
+      "id": "lc18-11",
+      "ref": "lc18",
+      "at": "2026-01-12T10:11:03.000Z",
+      "kind": "test",
+      "rev": "r52",
+      "env": "staging2",
+      "note": "环境内的实际增量与全量一致"
+    },
+    {
+      "id": "lc35-5",
+      "ref": "lc35",
+      "at": "2026-01-12T10:05:03.000Z",
+      "kind": "listening"
+    },
+    {
+      "id": "night-5",
+      "ref": "night",
+      "at": "2026-01-12T10:05:03.000Z",
+      "kind": "scheduled",
+      "due": "2026-01-12T10:33:03.000Z"
+    },
+    {
+      "id": "night-32",
+      "ref": "night",
+      "at": "2026-01-12T10:32:03.000Z",
+      "kind": "run",
+      "for": "night-5",
+      "result": "ok"
+    },
+    {
+      "id": "runtime-6",
+      "ref": "runtime",
+      "at": "2026-01-12T10:06:03.000Z",
+      "kind": "revision",
+      "rev": "r18"
+    },
+    {
+      "id": "runtime-7",
+      "ref": "runtime",
+      "at": "2026-01-12T10:07:03.000Z",
+      "kind": "ci",
+      "rev": "r18"
+    },
+    {
+      "id": "runtime-8",
+      "ref": "runtime",
+      "at": "2026-01-12T10:08:03.000Z",
+      "kind": "stage",
+      "rev": "r18",
+      "env": "staging2"
+    },
+    {
+      "id": "runtime-9",
+      "ref": "runtime",
+      "at": "2026-01-12T10:09:03.000Z",
+      "kind": "test",
+      "rev": "r18",
+      "env": "staging2"
+    },
+    {
+      "id": "api-6",
+      "ref": "api",
+      "at": "2026-01-12T10:06:03.000Z",
+      "kind": "revision",
+      "rev": "a32"
+    },
+    {
+      "id": "api-7",
+      "ref": "api",
+      "at": "2026-01-12T10:07:03.000Z",
+      "kind": "ci",
+      "rev": "a32"
+    },
+    {
+      "id": "api-8",
+      "ref": "api",
+      "at": "2026-01-12T10:08:03.000Z",
+      "kind": "stage",
+      "rev": "a32",
+      "env": "staging2"
+    },
+    {
+      "id": "api-9",
+      "ref": "api",
+      "at": "2026-01-12T10:09:03.000Z",
+      "kind": "test",
+      "rev": "a32",
+      "env": "staging2"
+    },
+    {
+      "id": "ship-11",
+      "ref": "ship",
+      "at": "2026-01-12T10:11:03.000Z",
+      "kind": "approve",
+      "until": "2026-01-12T10:40:03.000Z",
+      "builds": {
+        "runtime": "r18",
+        "api": "a32"
+      }
+    },
+    {
+      "id": "ship-18",
+      "ref": "ship",
+      "at": "2026-01-12T10:18:03.000Z",
+      "kind": "released",
+      "builds": {
+        "runtime": "r18",
+        "api": "a32"
+      }
+    },
+    {
+      "id": "runtime-19",
+      "ref": "runtime",
+      "at": "2026-01-12T10:19:03.000Z",
+      "kind": "listening"
+    },
+    {
+      "id": "runtime-20",
+      "ref": "runtime",
+      "at": "2026-01-12T10:20:03.000Z",
+      "kind": "sample",
+      "rev": "r18",
+      "env": "production",
+      "window": "first",
+      "requests": 0,
+      "complete": true,
+      "result": "ok"
+    },
+    {
+      "id": "api-20",
+      "ref": "api",
+      "at": "2026-01-12T10:20:03.000Z",
+      "kind": "sample",
+      "rev": "a32",
+      "env": "production",
+      "window": "first",
+      "requests": 76,
+      "complete": true,
+      "result": "ok"
+    }
+  ]
+}

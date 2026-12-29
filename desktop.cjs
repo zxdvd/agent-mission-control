@@ -1,0 +1,684 @@
+// Package-level smoke test. Always use a fresh home and a disposable local DB.
+const { chromium } = require('playwright')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const { execFileSync, spawn } = require('node:child_process')
+const path = require('node:path')
+const os = require('node:os')
+const net = require('node:net')
+const { once } = require('node:events')
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmc-accept-'))
+const app = path.join(dir, 'app')
+const shot = process.env.PMC_SCREENSHOTS || path.join(__dirname, 'tmp', 'screens')
+fs.mkdirSync(shot, { recursive: true })
+fs.cpSync(process.argv[2] || path.join(__dirname, 'release'), app, { recursive: true })
+const db = path.join(dir, 'test.sqlite')
+const bin = path.join(dir, 'fake-codex.mjs')
+const log = path.join(dir, 'queue.jsonl')
+const sessionId = '00000000-0000-4000-8000-000000000015'
+fs.writeFileSync(
+  bin,
+  `#!${process.execPath}
+import {appendFileSync} from 'node:fs'
+import {createInterface} from 'node:readline'
+if(process.argv[2]==='queue' && process.argv[3]==='--help'){
+  console.log('--thread --message --resume')
+}else if(process.argv[2]==='app-server' && process.argv[3]==='daemon' && process.argv[4]==='version'){
+  console.log(JSON.stringify({status:'running',cliVersion:'0.172.0-alpha.2'}))
+}else if(process.argv[2]==='app-server'){
+  for await(const line of createInterface({input:process.stdin})){
+    const msg=JSON.parse(line)
+    if(msg.id===1)console.log(JSON.stringify({id:1,result:{}}))
+    if(msg.id===2&&msg.method==='thread/turns/list'){
+      console.log(JSON.stringify({id:2,result:{data:[{itemsView:'notLoaded',items:[],status:'completed',completedAt:Math.floor(Date.now()/1000)}]}}))
+    }else if(msg.id===2)console.log(JSON.stringify({id:2,result:{data:[{id:'${sessionId}',cwd:msg.params.cwd,source:'cli',name:'Atlas · 本周交付',status:{type:'idle'},updatedAt:Math.floor(Date.now()/1000),preview:'never expose this'}]}}))
+  }
+}else appendFileSync(${JSON.stringify(log)},JSON.stringify(process.argv.slice(2))+'\\n')
+`,
+  { mode: 0o700 },
+)
+const calls = () =>
+  fs.existsSync(log)
+    ? fs
+        .readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+    : []
+const env = { HOME: dir, PATH: path.dirname(process.execPath), PMC_DB: db, PMC_CODEX_BIN: bin, LANG: 'C.UTF-8' }
+const cli = (...args) =>
+  execFileSync(process.execPath, ['pmc.mjs', ...args], { env, cwd: app, encoding: 'utf8' })
+const add = (data) =>
+  execFileSync(process.execPath, ['pmc.mjs', 'ingest', '-'], {
+    env,
+    cwd: app,
+    input: JSON.stringify(data),
+    encoding: 'utf8',
+  })
+const port = async () => {
+  const temp = net.createServer()
+  temp.listen(0, '127.0.0.1')
+  await once(temp, 'listening')
+  const val = temp.address().port
+  temp.close()
+  await once(temp, 'close')
+  return val
+}
+const output = () => JSON.parse(cli('export'))
+async function boot(originalPort) {
+  const p = originalPort || (await port())
+  const srv = spawn(process.execPath, ['pmc.mjs', 'serve', '--port', String(p)], {
+    env,
+    cwd: app,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  srv.stderr.on('data', (x) => process.stderr.write(x))
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      srv.kill()
+      reject(new Error('Startup timeout'))
+    }, 8000)
+    srv.stdout.on('data', (buf) => {
+      if (String(buf).includes('127.0.0.1:')) {
+        clearTimeout(timeout)
+        resolve()
+      }
+    })
+    srv.once('exit', () => {
+      clearTimeout(timeout)
+      reject(new Error('Server exited'))
+    })
+  })
+  return { srv, url: 'http://127.0.0.1:' + p }
+}
+;(async () => {
+  let session,
+    b,
+    plannedOutage = false
+  const errors = [],
+    outside = []
+  const stop = async () => {
+    if (session?.srv?.exitCode === null && !session.srv.killed) {
+      session.srv.kill()
+      await once(session.srv, 'exit')
+    }
+  }
+  try {
+    assert.equal(fs.existsSync(path.join(app, 'node_modules')), false)
+    assert.equal(fs.existsSync(path.join(app, 'src')), false)
+    session = await boot()
+    b = await chromium.launch({
+      executablePath: process.env.BROWSER_PATH || '/usr/bin/chromium',
+      headless: true,
+      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    })
+    const page = async (width, height) => {
+      const ctx = await b.newContext({ viewport: { width, height }, timezoneId: 'Asia/Shanghai' })
+      const pg = await ctx.newPage()
+      pg.setDefaultTimeout(4600)
+      pg.on('pageerror', (e) => errors.push(e.message))
+      pg.on('console', (c) => {
+        if (plannedOutage && c.text().includes('net::ERR_CONNECTION_REFUSED')) return
+        if (c.type() === 'error' && !c.text().includes('409')) errors.push(c.text())
+      })
+      pg.on('request', (r) => {
+        if (!r.url().startsWith('http://127.0.0.1:') && !r.url().startsWith('data:')) outside.push(r.url())
+      })
+      await pg.goto(session.url)
+      await pg.locator('.shell').waitFor()
+      return pg
+    }
+    const a = await page(1440, 913),
+      c = await page(1230, 780)
+    const hit = (p, name) => p.getByRole('button', { name, exact: true }).first().click()
+    const snap = (p, file) => p.screenshot({ path: path.join(shot, file + '.png'), animations: 'disabled' })
+    const ready = async (p) => p.locator('dialog').waitFor({ state: 'hidden' })
+    const find = async (p, t) => p.getByText(t, { exact: false }).first().waitFor()
+    await snap(a, 'empty')
+    await hit(a, '建立第一个项目')
+    await a.fill('dialog [name="project"]', 'Atlas')
+    await hit(a, '建立项目')
+    await ready(a)
+    await hit(a, '新事项')
+    await a.fill('[name="title"]', '研发周报增量查询')
+    await a.fill('[name="owner"]', '周报 Agent')
+    await a.fill('[name="id"]', 'report')
+    await a.selectOption('[name="goal"]', 'test')
+    await a.fill('[name="env"]', 'staging2')
+    await hit(a, '登记事项')
+    await ready(a)
+    assert.equal(output().work[0].goal, 'test')
+    await c.reload()
+    await find(c, '研发周报增量查询')
+    await hit(c, '新事项')
+    await c.fill('[name="title"]', '核对增量查询的旧记录')
+    await c.fill('[name="id"]', 'second')
+    await hit(a, '主会话')
+    await a.fill('.composer textarea', '纳入增量核对，要在 staging2 实测。')
+    await hit(a, '保存笔记')
+    await find(a, '纳入增量核对，要在 staging2 实测。')
+    await hit(c, '登记事项')
+    await find(c, '工作台状态已变化')
+    assert.equal(await c.inputValue('dialog [name="title"]'), '核对增量查询的旧记录')
+    await c.locator('.failure button').click()
+    await hit(c, '登记事项')
+    await ready(c)
+    await hit(c, '主会话')
+    await find(c, '纳入增量核对，要在 staging2 实测。')
+    await c.fill('.composer textarea', '手边没写完的草稿')
+    await c.locator('.navbtn').first().click()
+    await c.keyboard.press('Escape')
+    assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
+    const tm = (n) => new Date(Date.now() - 86400000 + n * 60000).toISOString()
+    const event = (id, ref, kind, n, x = {}) => ({ id, ref, kind, at: tm(n), ...x })
+    const row = (id, project, goal, title, owner, extra = {}) => ({ id, title, project, goal, owner, ...extra })
+    const lc = 'Atlas',
+      po = 'Harbor 性能',
+      qa = '工程质量',
+      bu = 'Orbit Chat',
+      cliP = 'Orbit CLI',
+      ai = '模型治理'
+    const work = [
+      row('buddy', bu, 'shared', '下一轮试点开放到哪个组？', '试点负责人', { parties: ['试点负责人'] }),
+      row('alert', po, 'schedule', '夜间 P99 采样', 'DSH · 原计划'),
+      row('alert2', po, 'watch', '慢请求现场留样', '现场分析 Agent', { rev: 'p2', windows: 2 }),
+      row('cli2', cliP, 'task', 'Linux 安装升级和回退验证', '原发版会话'),
+      row('quality', qa, 'analysis', '核对回退报告中的一条新评论', '质量负责人'),
+      row('model', ai, 'follow', '按有效交付重算单件成本', '成本核算 Agent'),
+      row('stable', lc, 'watch', '低频运行服务的 503 观察', '线上观察 Agent', { rev: 'p2', windows: 2 }),
+      row('night', lc, 'schedule', '部署回执例行核查', '原 DSH 任务'),
+      row('deprecated', lc, 'analysis', '已停用的旧入口', '原评审会话'),
+    ]
+    const ci = 'r52'
+    const sample = { env: 'production', requests: 0, complete: true, result: 'ok', window: 'first', rev: 'p2' }
+    const events = [
+      event('q', 'buddy', 'question', 1, {
+        until: new Date(Date.now() + 3600000).toISOString(),
+        fallback: '维持当前试点范围',
+        note: '只做双人内测，还是邀请第二组？',
+      }),
+      event('s', 'alert', 'scheduled', 1, { due: tm(42) }),
+      event('l', 'alert2', 'listening', 1),
+      event('s1', 'alert2', 'sample', 4, sample),
+      event('r', 'cli2', 'started', 1, { note: '已拿到新包，正在核对用户配置能否完整回退。' }),
+      event('mr', 'quality', 'comment', 1, { note: '请核对是否在目标环境实际回退。' }),
+      event('cost', 'model', 'result', 1, { note: '验收清单已重核，单件成本改为 20 元。' }),
+      event('listen', 'stable', 'listening', 1),
+      event('win', 'stable', 'sample', 1, { ...sample, requests: 23 }),
+      event('win2', 'stable', 'sample', 2, { ...sample, window: 'second' }),
+      event('t', 'night', 'scheduled', 1, { due: tm(15) }),
+      event('done', 'night', 'run', 11, { for: 't', result: 'ok' }),
+      event('old', 'deprecated', 'stop', 1, { note: '入口已下线，停止该评审' }),
+      event('ack', 'deprecated', 'stopped', 2, { for: 'old' }),
+      event('late', 'deprecated', 'comment', 3, { note: '旧评审的迟到消息' }),
+      event('note', 'report', 'comment', 2, { note: '新评论要求对照全量结果。' }),
+      event('solved', 'report', 'resolved', 4, { for: 'note' }),
+      event('rev', 'report', 'revision', 6, { rev: ci }),
+      event('ci', 'report', 'ci', 8, { rev: ci }),
+      event('stage', 'report', 'stage', 9, {
+        rev: ci,
+        env: 'staging2',
+        evidenceUrl: 'https://ci.example.invalid/build/52',
+      }),
+    ]
+    // Keep the same 148 names as the replay. All progress here is synthetic.
+    const fixtures = JSON.parse(fs.readFileSync(path.join(__dirname, 'sample.json'), 'utf8')).work
+    const progress = {
+      lc03: '已定位到两个同名制品，正比对来源仓库和构建号。',
+      lc04: '已取到网关请求编号，正在和后端日志逐条对齐。',
+      lc10: '正在检查超时后再试一次会不会产生重复写入。',
+      lc11: '正用跨周需求核对父项与子项的工时合计。',
+      lc16: '已分开统计缓存命中时的查询，正采集高峰期对照。',
+      lc17: '正在复核跨项目拆分的计量口径。',
+      lc24: '已拿到首批试点记录，正在核对次周是否仍在使用。',
+      lc25: '按失败原因归类后，正在排除已重新提审的记录。',
+    }
+    for (const name of [lc, po, qa, bu, cliP, ai]) {
+      const group = fixtures
+        .filter((it) => it.project === name)
+        .sort(
+          (a, b) =>
+            Number(/增量查询|未合评审|低频运行服务|旧项目历史/.test(b.title)) -
+            Number(/增量查询|未合评审|低频运行服务|旧项目历史/.test(a.title)),
+        )
+      const skip = work.filter((it) => it.project === name).length + (name === lc ? 2 : 0)
+      for (const [i, t] of group.slice(skip).entries()) {
+        const goal = i % 6 < 2 ? 'task' : 'follow'
+        work.push({ ...t, goal })
+        const kind = i % 6 < 2 ? 'started' : i % 6 === 2 ? 'listening' : 'result'
+        const at = new Date(Date.now() - (i + 4) * 8 * 3600000).toISOString()
+        const note =
+          kind === 'started'
+            ? progress[t.id] || '正在核对「' + t.title + '」的原始记录。'
+            : kind === 'result'
+              ? '本轮核对已有结果，沿用约定的范围。'
+              : undefined
+        events.push({ ref: t.id, id: 'evt-' + t.id, kind, at, note })
+      }
+    }
+    add({ work, events })
+    add({ events })
+    assert.equal(output().work.length, 148)
+    assert.equal(output().events.length, events.length)
+    await a.reload()
+    await a.locator('.project').first().waitFor()
+    await hit(a, '所有项目')
+    await find(a, '1 件事等你定')
+    await hit(a, '2 项评审待接手')
+    assert.equal(await a.locator('.work').count(), 2)
+    await find(a, '未连接原评审会话')
+    await hit(a, '2 项评审待接手')
+    await a
+      .getByRole('button', { name: /研发周报增量查询/ })
+      .first()
+      .click()
+    assert.equal(
+      await a.locator('.info .proofLink').first().getAttribute('href'),
+      'https://ci.example.invalid/build/52',
+    )
+    await snap(a, 'six')
+    await a.locator('.navbtn').first().click()
+    await a.fill('input[name="text"]', '只试两个人')
+    await hit(a, '记录决定')
+    await ready(a)
+    await a
+      .getByRole('button', { name: /回看变化/ })
+      .first()
+      .click()
+    await hit(a, '近 7 天')
+    assert.equal(await a.locator('.since').count(), 6)
+    await a.locator('.toast').waitFor({ state: 'hidden', timeout: 8000 })
+    await snap(a, 'week')
+    await a.locator('.since').filter({ hasText: 'Atlas' }).getByText('研发周报增量查询').waitFor()
+    await a.locator('.since').filter({ hasText: 'Atlas' }).click()
+    await find(a, '项目概览')
+    await a.locator('.info h2').filter({ hasText: '研发周报增量查询' }).waitFor()
+    assert.equal(output().events.at(-1).kind, 'answer')
+    await a.keyboard.press('Control+k')
+    await a.fill('.query', '旧入口')
+    await a.locator('.hit').filter({ hasText: '已停用的旧入口' }).first().click()
+    await find(a, '停止决定之后的信号')
+    await a.keyboard.press('Control+k')
+    await a.fill('.query', '研发周报')
+    await a.locator('.hit').filter({ hasText: 'report' }).first().click()
+    await hit(a, '停止跟进')
+    await a.selectOption('dialog [name="scope"]', 'verification')
+    await hit(a, '只停止验证')
+    await ready(a)
+    assert.equal(output().events.at(-1).scope, 'verification')
+    await find(a, '评审评论照常跟进')
+    await hit(a, '停止跟进')
+    await hit(a, '只停止本项')
+    await ready(a)
+    await a
+      .locator('.info')
+      .getByText(/未确认|尚未确认/)
+      .first()
+      .waitFor()
+    for (const width of [1024, 1280, 1500]) {
+      await a.setViewportSize({ width, height: 760 })
+      const overflow = await a.evaluate(() =>
+        [...document.querySelectorAll('.shell,main,.top,.filters,.nav,.inspector,.worklist')]
+          .filter((el) => el.scrollWidth > el.clientWidth + 2)
+          .map((el) => el.className),
+      )
+      assert.deepEqual(overflow, [])
+    }
+    await hit(a, '主会话')
+    await a.locator('.sideRow').filter({ hasText: '核对增量查询的旧记录' }).click()
+    await a.locator('.inspectorTitle').getByRole('button', { name: '项目进展' }).click()
+    await hit(a, '连接原会话')
+    await hit(a, '检查主机')
+    await find(a, '本机服务正在运行')
+    assert.equal(calls().length, 0)
+    await a.fill('dialog [name="cwd"]', dir)
+    await hit(a, '查找会话')
+    await a.locator('.candidateList button').click()
+    assert.equal(await a.inputValue('dialog [name="session"]'), sessionId)
+    assert.ok(!(await a.locator('dialog').innerText()).includes('never expose this'))
+    await a.check('dialog [name="investigate"]')
+    await a.locator('dialog .primary').click()
+    await ready(a)
+    await find(a, '管理连接')
+    assert.equal(calls().length, 0)
+    await hit(a, '帮我接入已有工作')
+    assert.match(await a.inputValue('.composer textarea'), /不要另开会话/)
+    await a.fill('.composer textarea', '核对下本周的实测情况，先说缺口。')
+    await hit(a, '发送')
+    await find(a, '已入队，尚需原会话接手')
+    const savedAfterMessage = output().revision
+    await hit(a, '查看会话最近一轮')
+    await find(a, '本项仍以回执为准')
+    assert.equal(output().revision, savedAfterMessage)
+    await find(a, '已入队，尚需原会话接手')
+    const noteId = output().notes.find((n) => n.text === '核对下本周的实测情况，先说缺口。').id
+    const reply =
+      '增量查询的 r52 已部署到 staging2，还缺实测结果。工作台已停止续派，原会话还没确认停下。低频服务的 503 观察照常，两个时段里只有一个有请求。'
+    cli('note', '--project', 'Atlas', '--reply-to', noteId, '--text', reply)
+    assert.equal(calls().length, 1)
+    assert.equal(calls()[0][2], sessionId)
+    await a.reload()
+    await find(a, reply)
+    await find(a, '项目会话已回复')
+    await a.setViewportSize({ width: 1460, height: 898 })
+    await snap(a, 'chat')
+    await a.locator('.sideRow').filter({ hasText: '核对增量查询的旧记录' }).click()
+    await hit(a, '交给项目会话')
+    await find(a, '已入队，原会话接手未确认')
+    assert.equal(calls().length, 2)
+    assert.equal(output().events.at(-1).state, 'queued')
+    await c.reload()
+    await find(c, '管理连接')
+    await c.locator('.sideRow').filter({ hasText: '核对增量查询的旧记录' }).click()
+    assert.equal(await c.getByRole('button', { name: '交给项目会话' }).count(), 0)
+    assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
+    const startAt = new Date().toISOString()
+    add({
+      events: [1, 2].map((n) => ({
+        id: 'night-plan-' + n,
+        kind: 'scheduled',
+        ref: 'night',
+        at: startAt,
+        due: new Date(Date.now() + n * 3600000).toISOString(),
+      })),
+    })
+    await a.reload()
+    await a.locator('.sideRow').filter({ hasText: '部署回执例行核查' }).click()
+    await hit(a, '停止跟进')
+    await hit(a, '只跳过这一次')
+    await ready(a)
+    const cancellation = output().events.at(-1)
+    assert.equal(cancellation.kind, 'stop')
+    assert.equal(cancellation.for, 'night-plan-1')
+    add({
+      events: [
+        {
+          id: 'confirm-skip',
+          ref: 'night',
+          kind: 'stopped',
+          for: cancellation.id,
+          at: new Date().toISOString(),
+        },
+      ],
+    })
+    const plan = JSON.parse(cli('show', 'night', '--json')).item
+    assert.equal(plan.status, 'wait')
+    assert.equal(plan.nextPlan.id, 'night-plan-2')
+    const take = ['launch', 'timing']
+    const deadline = new Date(Date.now() + 3600000).toISOString()
+    add({
+      work: take.map((id, n) =>
+        row(id, n ? qa : po, 'shared', n ? '是否扩大验证范围？' : '是否保留高峰期现场？', '原负责人', {
+          parties: ['原负责人'],
+        }),
+      ),
+      events: take.map((ref, n) => ({
+        id: 'question-' + n,
+        ref,
+        kind: 'question',
+        note: n ? '当前有两名试点用户。' : '现场还有一个小时。',
+        fallback: '沿用原安排',
+        at: new Date().toISOString(),
+        until: deadline,
+        options: ['沿用原安排', '推迟一轮'],
+        recommended: '沿用原安排',
+      })),
+    })
+    await c.locator('.sync').click()
+    await c.locator('.navbtn .num').filter({ hasText: '2' }).waitFor()
+    await c.locator('.navbtn').first().click()
+    assert.equal(await c.locator('.askCard').count(), 2)
+    const answers = output().events.filter((e) => e.kind === 'answer').length
+    await c.locator('.askCard').last().locator('input[name="text"]').fill('只核对前两名')
+    await c
+      .locator('.askCard')
+      .first()
+      .getByRole('button', { name: /推迟一轮/ })
+      .click()
+    assert.equal(output().events.filter((e) => e.kind === 'answer').length, answers)
+    await hit(c, '记录决定')
+    await c.locator('.askCard').nth(1).waitFor({ state: 'detached' })
+    assert.equal(await c.inputValue('.askCard input'), '只核对前两名')
+    await hit(c, '记录决定')
+    await ready(c)
+    assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
+    assert.equal(output().events.filter((e) => e.kind === 'answer').length, answers + 2)
+    const prior = output()
+    const portBefore = Number(new URL(session.url).port)
+    plannedOutage = true
+    await stop()
+    await c.locator('.sync').click()
+    await find(c, '连接中断')
+    assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
+    session = await boot(portBefore)
+    await c.locator('.sync').click()
+    await find(c, '已同步')
+    await a.locator('.sync').click()
+    await find(a, '已同步')
+    plannedOutage = false
+    assert.deepEqual(output().events, prior.events)
+    assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
+    // The importer is a separate process and the desk stays open throughout.
+    const ref = 'handoff'
+    add({ work: [row(ref, lc, 'test', '原会话收到只停止实测的要求', '验收会话', { env: 'staging2' })] })
+    const batchFile = path.join(dir, 'connections.json')
+    fs.writeFileSync(
+      batchFile,
+      JSON.stringify({
+        project: lc,
+        items: [
+          {
+            ref,
+            session: sessionId,
+            cwd: dir,
+            review: { source: 'gitlab', host: 'gitlab.example.invalid', project: '88', number: '25' },
+          },
+        ],
+      }),
+    )
+    assert.equal(JSON.parse(cli('connect', batchFile, '--json')).added, 1)
+    await a.locator('.sync').click()
+    await a.keyboard.press('Control+k')
+    await a.fill('.query', ref)
+    await a.locator('.hit').filter({ hasText: '只停止实测' }).click()
+    await find(a, '管理评审连接')
+    await find(a, 'GitLab MR !25')
+    await hit(a, '停止跟进')
+    await a.selectOption('dialog [name="scope"]', 'verification')
+    await a.check('dialog [name="notifyStop"]')
+    const beforeStop = calls().length
+    await hit(a, '只停止验证')
+    await ready(a)
+    await find(a, '停止验证的要求已入队')
+    assert.equal(calls().length, beforeStop + 1)
+    const stopSent = output().events.find((e) => e.ref === ref && e.kind === 'stop')
+    assert.ok(calls().at(-1)[4].includes(stopSent.id))
+    assert.equal(JSON.parse(cli('show', ref, '--json')).item.reviewOnly, 'requested')
+    cli(
+      'event',
+      JSON.stringify({ id: 'ack-now', kind: 'stopped', at: new Date().toISOString(), ref, for: stopSent.id }),
+      '--passive',
+    )
+    await c.locator('.sync').click()
+    await c.keyboard.press('Control+k')
+    await c.fill('.query', ref)
+    await c.locator('.hit').filter({ hasText: '只停止实测' }).click()
+    await find(c, '原端已停止验证')
+    assert.equal(calls().length, beforeStop + 1)
+    await hit(a, '所有项目')
+    await a.locator('.sync').click()
+    const until = '连续两轮都没有稳定提速就停'
+    await hit(a, '新事项')
+    await a.fill('dialog [name="title"]', '改善部署页面首屏')
+    await a.check('dialog [name="explore"]')
+    await a.fill('dialog [name="exploreUntil"]', until)
+    await a.fill('dialog [name="id"]', 'perf')
+    await hit(a, '登记事项')
+    await ready(a)
+    await find(a, until)
+    assert.equal(output().work.find((w) => w.id === 'perf').exploreUntil, until)
+    assert.equal(calls().length, beforeStop + 1)
+    // A decision in a different project's Inbox never deploys code. The real
+    // release signal arrives independently and its observers report separately.
+    const titles = [
+      '低频服务网关超时',
+      '项目筛选条件',
+      '成本报表汇总',
+      '构建号展示',
+      '空结果分页',
+      '检索缓存',
+      '表格导出',
+      '日志去重',
+      '部署记录查询',
+      '重复提交保护',
+    ]
+    const children = titles.map((title, i) =>
+      row('change-' + i, lc, 'production', title, '核查会话 ' + (i + 1), {
+        env: 'staging2',
+        windows: i === 0 ? 2 : 1,
+      }),
+    )
+    const items = children.map((w) => w.id)
+    const builds = Object.fromEntries(items.map((k, i) => [k, 'r' + (70 + i)]))
+    const batchId = 'evening'
+    const trialTime = () => new Date().toISOString()
+    const beforeBatch = calls().length
+    add({
+      work: children,
+      batches: [
+        {
+          id: batchId,
+          project: lc,
+          title: '今晚的 Atlas 变更',
+          owner: '发布负责人',
+          items,
+          closeAt: deadline,
+        },
+      ],
+      events: items.flatMap((ref) =>
+        ['revision', 'ci', 'stage', 'test'].map((kind, i) =>
+          event(ref + '-' + kind, ref, kind, 355 + i, {
+            rev: builds[ref],
+            ...(i >= 2 ? { env: 'staging2' } : {}),
+            ...(i === 3 ? { evidenceUrl: 'https://checks.example.invalid/' + builds[ref] } : {}),
+          }),
+        ),
+      ),
+    })
+    const observers = items.map((ref, i) => ({
+      ref,
+      session: sessionId.slice(0, -3) + String(400 + i),
+      cwd: dir,
+    }))
+    fs.writeFileSync(batchFile, JSON.stringify({ project: lc, items: observers }))
+    assert.equal(JSON.parse(cli('connect', batchFile, '--json')).added, 10)
+    await c.locator('.project').filter({ hasText: bu }).first().click()
+    await hit(c, '主会话')
+    await c.fill('.composer textarea', '留在这个项目的讨论里')
+    await c.locator('.sync').click()
+    await c.locator('.navbtn .num').filter({ hasText: '1' }).waitFor()
+    await c.locator('.navbtn').first().click()
+    await find(c, '今晚的 Atlas 变更')
+    assert.equal(await c.locator('.askCard').count(), 1)
+    assert.equal(await c.locator('.askCard li').count(), 10)
+    await c.locator('.toast').waitFor({ state: 'hidden', timeout: 8500 })
+    await hit(c, '看依据')
+    await c
+      .locator('.askCard .included')
+      .getByText(/staging2/)
+      .first()
+      .waitFor()
+    assert.equal(await c.locator('.askCard .included a').count(), 10)
+    assert.equal(
+      await c.locator('.askCard .included a').first().getAttribute('href'),
+      'https://checks.example.invalid/r70',
+    )
+    await snap(c, 'batch')
+    await hit(c, '收起依据')
+    await hit(c, '只放行这 10 项')
+    await ready(c)
+    assert.equal(await c.inputValue('.composer textarea'), '留在这个项目的讨论里')
+    const approvals = output().events.filter((e) => e.ref === batchId && e.kind === 'approve')
+    assert.equal(approvals.length, 1)
+    assert.deepEqual(approvals[0].builds, builds)
+    assert.equal(calls().length, beforeBatch)
+    assert.equal(JSON.parse(cli('show', batchId, '--json')).item.status, 'wait')
+    const released = {
+      id: 'actual-batch',
+      ref: batchId,
+      kind: 'released',
+      at: trialTime(),
+      builds,
+      evidenceUrl: 'https://deployment.example.invalid/42',
+    }
+    add({ events: [released] })
+    add({ events: [released] })
+    const probes = calls().slice(beforeBatch)
+    assert.equal(probes.length, 10)
+    assert.deepEqual(probes.map((p) => p[2]).sort(), observers.map((x) => x.session).sort())
+    const seen = trialTime()
+    add({
+      events: items.flatMap((ref, i) => [
+        { id: ref + '-began', ref, kind: 'started', for: released.id, at: seen, note: '已开始核对本项' },
+        { id: ref + '-watch', ref, kind: 'listening', at: seen, note: '已在原处等采样' },
+        {
+          id: ref + '-check',
+          ref,
+          kind: 'sample',
+          at: seen,
+          ...sample,
+          rev: builds[ref],
+          requests: i ? 60 : 0,
+        },
+      ]),
+    })
+    const afterBatch = JSON.parse(cli('status', '--json')).items.filter((i) => items.includes(i.id))
+    assert.equal(afterBatch.filter((i) => i.status === 'done').length, 9)
+    assert.equal(afterBatch.find((i) => i.id === items[0]).status, 'wait')
+    await a.locator('.sync').click()
+    await a.keyboard.press('Control+k')
+    await a.fill('.query', titles[0])
+    await a.locator('.hit').filter({ hasText: titles[0] }).first().click()
+    await a
+      .locator('.info')
+      .getByText(/有效时段 0 \/ 2/)
+      .first()
+      .waitFor()
+    const record = a.locator('.info .fact').filter({ hasText: '生产实际部署' }).first()
+    assert.equal(await record.locator('a').getAttribute('href'), released.evidenceUrl)
+    assert.match(await record.innerText(), /r70/)
+    assert.doesNotMatch(await record.innerText(), /r71/)
+    assert.equal(calls().length, beforeBatch + 10)
+    await a.context().close()
+    await c.context().close()
+    if (process.env.SELF_RECORDS) {
+      const records = JSON.parse(fs.readFileSync(process.env.SELF_RECORDS, 'utf8'))
+      const toSel = path.join(dir, 'self.sqlite')
+      execFileSync(process.execPath, ['pmc.mjs', '--db', toSel, 'ingest', '-'], {
+        cwd: app,
+        env,
+        input: JSON.stringify(records),
+      })
+      await stop()
+      env.PMC_DB = toSel
+      session = await boot()
+      const z = await page(1456, 936)
+      await z.locator('.project').first().click()
+      await z.locator('.filters button').last().click()
+      await z.locator('.work', { hasText: '把新评论' }).first().click()
+      await snap(z, 'self')
+    }
+    assert.deepEqual(errors, [])
+    assert.deepEqual(outside, [])
+    console.log(
+      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, Inbox, week, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks. No non-local requests.',
+    )
+  } finally {
+    if (b) await b.close()
+    await stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})().catch((e) => {
+  console.error(e)
+  process.exitCode = 1
+})

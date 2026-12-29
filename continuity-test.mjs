@@ -1,0 +1,103 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { replay } from './engine.mjs'
+
+const at = (day) => new Date(Date.UTC(2026, 0, 2) + day * 86400000).toISOString()
+const w = (goal, extra = {}) => ({
+  id: 'work',
+  project: 'Atlas',
+  owner: '原会话',
+  title: '跟进',
+  goal,
+  ...extra,
+})
+const event = (day, kind, extra = {}, id = 'e' + day) => ({ ref: 'work', id, at: at(day), kind, ...extra })
+const check = (work, events, day = 12) => replay({ schema: 1, work: [work], events, asOf: at(day) }).items[0]
+
+test('已接手但七天没回报列为待核对。旧通知和无效证据不能把时间刷新', () => {
+  const work = w('analysis')
+  const events = [
+    event(0, 'comment', { note: '待处理' }),
+    event(1, 'started', { for: 'e0', note: '已在核对' }),
+    event(7, 'started', { for: 'e0', note: '重复回执' }),
+    event(8, 'delivery', { for: 'e0', state: 'queued' }),
+  ]
+  assert.equal(check(work, events, 7).silentDays, undefined)
+  const stale = check(work, events, 9)
+  assert.equal(stale.silentDays, 8)
+  assert.equal(stale.lastEvidenceAt, at(1))
+  assert.match(stale.next, /不重复派工/)
+  assert.equal(stale.status, 'active')
+  events.push(event(10, 'resolved', { for: 'e0', note: '已有分析' }))
+  assert.equal(check(work, events).silentDays, undefined)
+  assert.equal(check(work, events).status, 'done')
+})
+
+test('登记等待后不算失去回音，实际接手再计时', () => {
+  const events = [event(0, 'started', { note: '复查中' }), event(1, 'listening', { note: '交由原 CI 回调' })]
+  assert.equal(check(w('task'), events).status, 'wait')
+  events.push(event(11, 'started', { note: '重新接手' }))
+  assert.equal(check(w('task'), events).status, 'active')
+  assert.equal(check(w('task'), events).silentDays, undefined)
+})
+
+test('一次成功只覆盖当轮。明确的下一次日期和逾期回执分别可查', () => {
+  const work = w('schedule')
+  const events = [event(0, 'scheduled', { due: at(1) }), event(1, 'run', { result: 'ok', for: 'e0' })]
+  assert.match(check(work, events).detail, /后续计划未登记/)
+  events.push(event(1, 'scheduled', { due: at(2) }, 'next'))
+  assert.equal(check(work, events, 1).nextPlan.id, 'next')
+  assert.equal(check(work, events, 12).status, 'gap')
+})
+
+const sample = (n, result, extra = {}) =>
+  event(n, 'sample', {
+    rev: 'new',
+    env: 'production',
+    requests: 100,
+    window: 'w' + n,
+    complete: true,
+    result,
+    ...extra,
+  })
+const watch = w('watch', { rev: 'new', windows: 2 })
+const recheck = (n, extra = {}) =>
+  event(n, 'recheck', { for: 'e2', rev: 'new', note: '上游已回退，重新留样', ...extra })
+
+test('已知异常必须在处置后重新取样。空时段、旧时段和错版本不累计', () => {
+  const events = [
+    event(0, 'listening'),
+    sample(1, 'ok'),
+    sample(2, 'issue'),
+    sample(3, 'ok'),
+    event(4, 'result', { note: '已找到原因', for: 'e2' }),
+  ]
+  assert.equal(check(watch, events).status, 'gap')
+  events.push(
+    recheck(5),
+    sample(6, 'ok', { requests: 0 }),
+    sample(7, 'ok', { rev: 'old' }),
+    sample(8, 'ok', { window: 'w1' }),
+    sample(9, 'ok', { complete: false }),
+    sample(10, 'ok'),
+  )
+  assert.equal(check(watch, events).status, 'wait')
+  assert.match(check(watch, events).detail, /复验.*1 \/ 2/)
+  events.push(sample(11, 'ok'))
+  assert.equal(check(watch, events).status, 'done')
+  events.push(sample(12, 'issue'))
+  assert.equal(check(watch, events).incident, 'e12')
+})
+
+test('不能以旧异常、不可见的异常或错版作为复验依据', () => {
+  for (const e of [recheck(4, { rev: 'old' }), recheck(4, { for: 'e1' }), recheck(3)]) {
+    const events = [
+      sample(1, 'issue'),
+      { ...sample(2, 'issue'), seenAt: at(4) },
+      e,
+      sample(7, 'ok'),
+      sample(8, 'ok'),
+    ]
+    assert.notEqual(check(watch, events).status, 'done')
+  }
+})

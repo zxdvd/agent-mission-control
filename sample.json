@@ -1,0 +1,1043 @@
+{
+  "schema": 1,
+  "work": [
+    {
+      "id": "lc01",
+      "title": "服务端偶发错误排查",
+      "owner": "线上观察 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc02",
+      "title": "低频运行服务",
+      "owner": "线上观察 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc03",
+      "title": "构建归档文件重名",
+      "owner": "交付 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc04",
+      "title": "预览页渲染错误",
+      "owner": "看板负责人",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc05",
+      "title": "旧项目历史模板导入",
+      "owner": "流程 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc06",
+      "title": "新模板预览",
+      "owner": "流程测试 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc07",
+      "title": "重试时保留草稿",
+      "owner": "表单 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc08",
+      "title": "新模板的送审与同步",
+      "owner": "工时集成负责人",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc09",
+      "title": "批量同步对账",
+      "owner": "工时同事",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc10",
+      "title": "同步失败后的安全重试",
+      "owner": "工时修复 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc11",
+      "title": "子任务的工时汇总",
+      "owner": "核算 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc12",
+      "title": "自定义映射的恢复",
+      "owner": "工时配置同事",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc13",
+      "title": "部署页按需加载",
+      "owner": "性能 Agent · L3",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc14",
+      "title": "详情页返回位置",
+      "owner": "性能验证 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc15",
+      "title": "常用图表快捷入口",
+      "owner": "看板 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc16",
+      "title": "数据更新后的查询成本",
+      "owner": "性能 Agent · L3",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc17",
+      "title": "用量计量汇总",
+      "owner": "计量 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc18",
+      "title": "研发周报增量查询",
+      "owner": "周报 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc19",
+      "title": "部署结果补记",
+      "owner": "交付 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc20",
+      "title": "双人确认提醒",
+      "owner": "审批同事",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc21",
+      "title": "旧入口的未合评审",
+      "owner": "原评审负责人",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc22",
+      "title": "候选版本一致性核查",
+      "owner": "发布准备 Agent",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc23",
+      "title": "命令行工具跨平台验证",
+      "owner": "CLI 同事",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc24",
+      "title": "试点小组留存",
+      "owner": "产品同事",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc25",
+      "title": "核对提审失败的工作",
+      "owner": "周报分析同事",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "lc26",
+      "title": "第二组试用扩展",
+      "owner": "接入同事",
+      "project": "Atlas",
+      "goal": "background"
+    },
+    {
+      "id": "bu01",
+      "title": "下一轮试点范围",
+      "owner": "试点负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu02",
+      "title": "双人同时操作",
+      "owner": "试点负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu03",
+      "title": "试点反馈访谈",
+      "owner": "试点负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu04",
+      "title": "任务认领成功率",
+      "owner": "试点负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu05",
+      "title": "跨团队模板",
+      "owner": "试点负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu06",
+      "title": "重复提醒合并",
+      "owner": "协作负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu07",
+      "title": "发言归属",
+      "owner": "协作负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu08",
+      "title": "离线消息补发",
+      "owner": "协作负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu09",
+      "title": "引用原问题",
+      "owner": "协作负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu10",
+      "title": "静默群接手",
+      "owner": "协作负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu11",
+      "title": "代办人变更",
+      "owner": "协作负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu12",
+      "title": "单人群回顾",
+      "owner": "会话负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu13",
+      "title": "对话摘要时效",
+      "owner": "会话负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu14",
+      "title": "同名项目区分",
+      "owner": "会话负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu15",
+      "title": "文件引用过期",
+      "owner": "会话负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu16",
+      "title": "群间记忆共享",
+      "owner": "会话负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu17",
+      "title": "会话归档搜索",
+      "owner": "会话负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu18",
+      "title": "新人指引试读",
+      "owner": "体验负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu19",
+      "title": "移交卡可读性",
+      "owner": "体验负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu20",
+      "title": "请求失败重投",
+      "owner": "体验负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu21",
+      "title": "反馈标签归类",
+      "owner": "体验负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu22",
+      "title": "机器人回复时延",
+      "owner": "体验负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu23",
+      "title": "私聊转群确认",
+      "owner": "体验负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "bu24",
+      "title": "任务到期提醒",
+      "owner": "体验负责人",
+      "project": "Orbit Chat",
+      "goal": "background"
+    },
+    {
+      "id": "cli01",
+      "title": "Linux 包通知",
+      "owner": "发版负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli02",
+      "title": "Linux 升级冒烟",
+      "owner": "发版负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli03",
+      "title": "Linux 回退演练",
+      "owner": "发版负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli04",
+      "title": "macOS 签名校验",
+      "owner": "发版负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli05",
+      "title": "Windows 增量更新",
+      "owner": "发版负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli06",
+      "title": "版本兼容清单",
+      "owner": "发版负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli07",
+      "title": "帮助示例校对",
+      "owner": "体验负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli08",
+      "title": "参数补全覆盖",
+      "owner": "体验负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli09",
+      "title": "管道输出稳定性",
+      "owner": "体验负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli10",
+      "title": "交互式向导",
+      "owner": "体验负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli11",
+      "title": "错误信息分组",
+      "owner": "体验负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli12",
+      "title": "断线续接",
+      "owner": "执行负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli13",
+      "title": "工作目录迁移",
+      "owner": "执行负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli14",
+      "title": "远端队列超时",
+      "owner": "执行负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli15",
+      "title": "退出码一致性",
+      "owner": "执行负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli16",
+      "title": "任务产物下载",
+      "owner": "执行负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli17",
+      "title": "多仓工作目录",
+      "owner": "执行负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli18",
+      "title": "内网代理配置",
+      "owner": "平台负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli19",
+      "title": "容器路径映射",
+      "owner": "平台负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli20",
+      "title": "全新安装时长",
+      "owner": "平台负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli21",
+      "title": "包索引刷新",
+      "owner": "平台负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli22",
+      "title": "旧配置迁移",
+      "owner": "平台负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "cli23",
+      "title": "历史发行包清理",
+      "owner": "平台负责人",
+      "project": "Orbit CLI",
+      "goal": "background"
+    },
+    {
+      "id": "po01",
+      "title": "大客户慢请求对照",
+      "owner": "性能负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po02",
+      "title": "高峰期 P99",
+      "owner": "性能负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po03",
+      "title": "批量查询超时",
+      "owner": "性能负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po04",
+      "title": "首次加载瀑布图",
+      "owner": "性能负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po05",
+      "title": "请求排队时长",
+      "owner": "性能负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po06",
+      "title": "跨区链路采样",
+      "owner": "性能负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po07",
+      "title": "索引调整对照",
+      "owner": "数据负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po08",
+      "title": "分页末尾耗时",
+      "owner": "数据负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po09",
+      "title": "聚合查询耗时",
+      "owner": "数据负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po10",
+      "title": "导出查询分布",
+      "owner": "数据负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po11",
+      "title": "冗余字段裁剪",
+      "owner": "数据负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po12",
+      "title": "宽表分拆评估",
+      "owner": "数据负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po13",
+      "title": "热点命中率",
+      "owner": "服务负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po14",
+      "title": "租户预热",
+      "owner": "服务负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po15",
+      "title": "缓存过期抖动",
+      "owner": "服务负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po16",
+      "title": "导航树缓存",
+      "owner": "服务负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po17",
+      "title": "失效广播",
+      "owner": "服务负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po18",
+      "title": "大对象缓存",
+      "owner": "服务负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po19",
+      "title": "长列表滚动",
+      "owner": "前端负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po20",
+      "title": "仪表盘首绘",
+      "owner": "前端负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po21",
+      "title": "字体阻塞时间",
+      "owner": "前端负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po22",
+      "title": "导航预取",
+      "owner": "前端负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po23",
+      "title": "动画降级",
+      "owner": "前端负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po24",
+      "title": "低配电脑渲染",
+      "owner": "前端负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po25",
+      "title": "页面恢复用时",
+      "owner": "前端负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "po26",
+      "title": "编辑器按需加载",
+      "owner": "前端负责人",
+      "project": "Harbor 性能",
+      "goal": "background"
+    },
+    {
+      "id": "ai01",
+      "title": "调研模型预算",
+      "owner": "成本负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai02",
+      "title": "有效交付成本",
+      "owner": "成本负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai03",
+      "title": "无效重试成本",
+      "owner": "成本负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai04",
+      "title": "长上下文成本",
+      "owner": "成本负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai05",
+      "title": "批处理折扣",
+      "owner": "成本负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai06",
+      "title": "复用上下文收益",
+      "owner": "成本负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai07",
+      "title": "默认模型稳定性",
+      "owner": "路由负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai08",
+      "title": "复杂任务识别",
+      "owner": "路由负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai09",
+      "title": "请求降级时机",
+      "owner": "路由负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai10",
+      "title": "新模型大范围替换",
+      "owner": "路由负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai11",
+      "title": "图像任务选择",
+      "owner": "路由负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai12",
+      "title": "并发上限",
+      "owner": "路由负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai13",
+      "title": "长任务续接质量",
+      "owner": "评测负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai14",
+      "title": "同题异模对比",
+      "owner": "评测负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai15",
+      "title": "代码建议采纳率",
+      "owner": "评测负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai16",
+      "title": "生成摘要准确性",
+      "owner": "评测负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai17",
+      "title": "多轮纠错效果",
+      "owner": "评测负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai18",
+      "title": "文档分类回归",
+      "owner": "评测负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai19",
+      "title": "调用限额告警",
+      "owner": "平台负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai20",
+      "title": "计费单位归一",
+      "owner": "平台负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai21",
+      "title": "长周期任务统计",
+      "owner": "平台负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai22",
+      "title": "取消任务归因",
+      "owner": "平台负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai23",
+      "title": "低成本检查比例",
+      "owner": "平台负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "ai24",
+      "title": "旧规则清理",
+      "owner": "平台负责人",
+      "project": "模型治理",
+      "goal": "background"
+    },
+    {
+      "id": "qa01",
+      "title": "自动验收撤回",
+      "owner": "质量负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa02",
+      "title": "验收结果清单",
+      "owner": "质量负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa03",
+      "title": "环境版本核对",
+      "owner": "质量负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa04",
+      "title": "空窗口误判复盘",
+      "owner": "质量负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa05",
+      "title": "部署回执格式",
+      "owner": "质量负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa06",
+      "title": "低频故障关闭标准",
+      "owner": "质量负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa07",
+      "title": "双人审批用例",
+      "owner": "回归负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa08",
+      "title": "并行测试污染",
+      "owner": "回归负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa09",
+      "title": "失败重跑分组",
+      "owner": "回归负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa10",
+      "title": "回滚验证覆盖",
+      "owner": "回归负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa11",
+      "title": "测试环境覆盖",
+      "owner": "回归负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa12",
+      "title": "慢用例整理",
+      "owner": "回归负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa13",
+      "title": "老版本全量回归",
+      "owner": "回归负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa14",
+      "title": "定时任务漏跑",
+      "owner": "运行负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa15",
+      "title": "事件重复投递",
+      "owner": "运行负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa16",
+      "title": "取消后的晚到事件",
+      "owner": "运行负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa17",
+      "title": "开发机离线恢复",
+      "owner": "运行负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa18",
+      "title": "授权范围检查",
+      "owner": "运行负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa19",
+      "title": "异步回执超时",
+      "owner": "运行负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa20",
+      "title": "重复委托合并",
+      "owner": "改进负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa21",
+      "title": "周报事实抽查",
+      "owner": "改进负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa22",
+      "title": "值守交接耗时",
+      "owner": "改进负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa23",
+      "title": "项目改口传达",
+      "owner": "改进负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa24",
+      "title": "全项目流程统一",
+      "owner": "改进负责人",
+      "project": "工程质量",
+      "goal": "background"
+    },
+    {
+      "id": "qa25",
+      "title": "跨项目复盘材料",
+      "owner": "改进负责人",
+      "project": "工程质量",
+      "goal": "background"
+    }
+  ],
+  "asOf": "2026-12-22T09:20:00+08:00",
+  "events": []
+}

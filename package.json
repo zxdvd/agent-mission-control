@@ -1,0 +1,38 @@
+{
+  "name": "pmc-desk",
+  "description": "个人项目工作台",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc -p tsconfig.json --noEmit",
+    "compile": "tsc -p tsconfig.api.json",
+    "build": "npm run check && npm run compile && vite build && node bundle.mjs",
+    "start": "node pmc.mjs serve",
+    "test": "npm run compile && node --test --test-concurrency=1 challenge.mjs *-test.mjs",
+    "verify": "npm run build && node --test --test-concurrency=1 challenge.mjs *-test.mjs",
+    "verify:desktop": "node desktop.cjs",
+    "verify:client": "npm run build && node native-client.mjs",
+    "verify:all": "npm run verify && npm run verify:desktop",
+    "dev": "npm run build && npm start"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.2.0",
+    "hono": "^5.0.6",
+    "lucide-react": "^1.8.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "esbuild": "^0.27.0",
+    "playwright": "1.62.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0"
+  }
+}

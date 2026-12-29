@@ -1,0 +1,52 @@
+{
+  "projects": [
+    {
+      "enabled": false,
+      "project": "Atlas",
+      "session": "00000000-0000-4000-8000-000000000001",
+      "cwd": "/srv/projects/atlas",
+      "investigateAfter": "2026-12-29T10:00:00+08:00"
+    }
+  ],
+  "bindings": [
+    {
+      "enabled": false,
+      "ref": "lc18",
+      "project": "Atlas",
+      "goal": "test",
+      "review": {
+        "source": "gitlab",
+        "host": "gitlab.example.invalid",
+        "project": "88",
+        "number": "18"
+      },
+      "session": "00000000-0000-4000-8000-000000000002",
+      "after": "2026-12-29T10:00:00+08:00",
+      "cwd": "/srv/projects/atlas"
+    },
+    {
+      "enabled": false,
+      "ref": "lc35",
+      "project": "Atlas",
+      "goal": "analysis",
+      "review": {
+        "source": "gerrit",
+        "host": "review.example.invalid",
+        "project": "platform/tools",
+        "number": "35"
+      },
+      "session": "00000000-0000-4000-8000-000000000003",
+      "after": "2026-12-29T10:00:00+08:00",
+      "cwd": "/srv/projects/atlas"
+    },
+    {
+      "enabled": false,
+      "ref": "runtime",
+      "project": "Atlas",
+      "goal": "production",
+      "session": "00000000-0000-4000-8000-000000000004",
+      "after": "2026-12-29T10:00:00+08:00",
+      "cwd": "/srv/projects/atlas"
+    }
+  ]
+}
