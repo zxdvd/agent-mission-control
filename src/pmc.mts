@@ -38,7 +38,7 @@ const help = `PMC · 项目工作台
   export                                 输出可重新导入的完整 JSON
   help                                   显示本说明
 
-目标  task 一般委托，analysis 只分析评论，test 跟至实测（需 --env），follow 等结果，
+目标  task 一般委托，analysis 只读评审和送审，test 跟至实测（需 --env），follow 等结果，
       schedule 跟原调度，watch 看生产（需 --rev），shared 共用决定
       （每个接收方各加一次 --party），background 仅作背景。
       production 需与 batches 一起通过 ingest 导入。

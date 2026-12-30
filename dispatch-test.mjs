@@ -1500,3 +1500,142 @@ local('原端已有补证安排，不再派发。补证推翻原结论后只交�
   assert.equal(f.inspect().review.step, finding.id)
   assert.equal(f.calls().length, 1)
 })
+
+function analysisReview(f, review, evidenceUrl) {
+  const origin = reviewOrigin(review)
+  f.configure({ ...f.binding, review, origin })
+  const env = { ...process.env, NODE_ENV: 'production' }
+  delete env.NODE_TEST_CONTEXT
+  const cli = (args, data) =>
+    JSON.parse(
+      execFileSync(process.execPath, ['pmc.mjs', '--json', '--db', f.db, ...args], {
+        input: JSON.stringify(data),
+        encoding: 'utf8',
+        env,
+      }),
+    )
+  const offer = {
+    why: '重试可能放大流量',
+    change: '限制重试次数',
+    tests: '已有验证通过',
+    risk: '生产低频 503 仍待观察',
+    suggestion: '请复核重试上限',
+  }
+  return {
+    offer,
+    receive: (data) => cli(['receive', review.source, '-', '--host', review.host], data),
+    status: () => cli(['status', '--project', f.binding.project]),
+    snapshot: (n, patch, extra) =>
+      ev('review', 'read' + n, n, {
+        origin,
+        patch,
+        evidenceUrl,
+        signal: 'snapshot',
+        open: [],
+        authored: true,
+        offer,
+        ...extra,
+      }),
+  }
+}
+
+local(
+  '只读 Gerrit 评审无需测试环境。PS2 可送审，分项负票与 PS3 只撤旧建议，评论只交原会话分析',
+  { goal: 'analysis' },
+  async (f) => {
+    const review = { source: 'gerrit', host: 'review.example.invalid', project: 'org/core', number: '35' }
+    const url = 'https://review.example.invalid/c/org/core/+/35'
+    const { offer, snapshot, receive, status } = analysisReview(f, review, url)
+    const raw = (n, patch, data = {}) => ({
+      type: 'patchset-created',
+      change: { project: review.project, number: 35, url },
+      patchSet: { number: patch },
+      eventCreatedOn: Date.parse(when(n)) / 1000,
+      ...data,
+    })
+    const read = snapshot(5, 'PS2', { votes: ['Verified +1', 'Code-Review +1'] })
+    invoke(f, 'ingest', { events: [read] }, '--passive')
+    const initial = status()
+    assert.equal(f.store.read().work[0].env, undefined)
+    assert.equal(initial.stats.authorReviews, 1)
+    assert.equal(initial.stats.ask, 0)
+    assert.deepEqual(initial.items[0].review.offer, offer)
+    assert.equal(initial.items[0].review.evidenceUrl, url)
+    const unrelated = raw(6, 3, { change: { project: 'org/elsewhere', number: 35, url } })
+    assert.equal(receive(unrelated).ignored, true)
+    assert.equal(status().stats.authorReviews, 1)
+    const checks = raw(7, 2, {
+      type: 'comment-added',
+      comment: 'Patch Set 2: Verified-1',
+      approvals: [{ type: 'Verified', value: '-1' }],
+    })
+    assert.equal(receive(checks).added, 1)
+    assert.equal(status().stats.authorReviews, 0)
+    invoke(f, 'ingest', { events: [snapshot(8, 'PS2', { votes: ['Verified +1'] })] })
+    assert.equal(status().stats.authorReviews, 1)
+    assert.equal(receive(raw(9, 3)).added, 1)
+    invoke(f, 'event', snapshot(10, 'PS2'))
+    const newer = status()
+    assert.equal(newer.stats.authorReviews, 0)
+    assert.equal(newer.items[0].review.patch, 'PS3')
+    assert.equal((await f.send())[0].count, 0)
+    assert.deepEqual(f.calls(), [])
+
+    const note = raw(11, 3, { type: 'comment-added', commentId: 'c93', comment: 'PRIVATE_COMMENT' })
+    assert.equal(receive(note).dispatch[0].state, 'queued')
+    assert.equal(receive(note).duplicates, 1)
+    assert.equal(f.calls().length, 1)
+    const [{ args }] = f.calls()
+    assert.deepEqual(args.slice(0, 3), ['queue', '--thread', session])
+    assert.match(args[4], /分析/)
+    assert.match(args[4], /不能修改|不改|不得修改/)
+    assert.doesNotMatch(args[4], /PRIVATE_COMMENT|跟进到目标测试环境|本轮接着实测|用 revision 记下/)
+  },
+)
+
+local(
+  '只读 GitLab 评审换版与补证只更新事实，原生通知、主动检查和轮末都不派验证',
+  { goal: 'analysis' },
+  async (f) => {
+    const review = { source: 'gitlab', host: 'fixture.example.invalid', project: '88', number: '18' }
+    const evidenceUrl = 'https://fixture.example.invalid/core/-/merge_requests/18'
+    const { snapshot, receive, status } = analysisReview(f, review, evidenceUrl)
+    const first = 'a'.repeat(40)
+    const patch = 'b'.repeat(40)
+    const change = {
+      object_kind: 'merge_request',
+      project: { id: 88 },
+      object_attributes: {
+        iid: 18,
+        action: 'update',
+        oldrev: first,
+        last_commit: { id: patch },
+        updated_at: when(5),
+      },
+    }
+    invoke(f, 'ingest', { events: [snapshot(4, first)] })
+    assert.equal(receive({ ...change, project: { id: 89 } }).ignored, true)
+    assert.equal(status().stats.authorReviews, 1)
+    assert.equal(receive(change).added, 1)
+    assert.equal(receive(change).duplicates, 1)
+    assert.equal(status().stats.authorReviews, 0)
+    invoke(f, 'event', snapshot(6, patch, { reviewed: { patch: first, evidenceUrl } }))
+    assert.equal(status().stats.authorReviews, 1)
+    const missing = ev('review', 'missing', 7, {
+      signal: 'evidence',
+      patch,
+      origin,
+      evidenceUrl,
+      missing: ['d1'],
+      note: '讨论缺少处理依据',
+    })
+    invoke(f, 'ingest', { events: [missing] })
+    const current = status()
+    assert.equal(current.stats.authorReviews, 0)
+    assert.deepEqual(current.items[0].review.missing, ['d1'])
+    assert.equal((await f.send())[0].count, 0)
+    invoke(f, 'turn-end', { threadId: session, turnId: 'review-only' })
+    assert.deepEqual(f.calls(), [])
+    assert.deepEqual(f.receipts(), [])
+  },
+)

@@ -32,7 +32,7 @@ export function routeReview(source: string, raw: unknown, host?: string, ref?: s
   if (!base) return null
   const known = loaded ?? bindings()
   const owner = known.find((b) => b.origin === base.origin)
-  if (signal && owner?.goal !== 'test') return null
+  if (signal && owner?.goal !== 'test' && owner?.goal !== 'analysis') return null
   if (ref) {
     const pinned = known.find((b) => b.ref === ref)
     if ((owner && owner.ref !== ref) || (pinned && pinned.origin !== base.origin))

@@ -889,7 +889,7 @@ async function boot(originalPort) {
         title: '核对边界行为 ' + n,
         project: projects[n % 6],
         owner: '原会话',
-        ...(n < 35 ? { goal: 'test', env: 'stage' } : { goal: 'follow' }),
+        ...(n === 34 ? { goal: 'analysis' } : n < 35 ? { goal: 'test', env: 'stage' } : { goal: 'follow' }),
       }))
       const final = work[34]
       final.title = '修正末页的重复请求'

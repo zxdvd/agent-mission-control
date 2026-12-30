@@ -18,7 +18,7 @@ npm start
 
 打开 [本机工作台](http://127.0.0.1:4317)。构建也会生成可单独复制的 `release/` 目录。接入已有会话、评审和第二台桌面见 [首次接入](START-HERE.md)。前台浏览器每 5 秒只查本机版本和时间边界。默认不安装 Codex 全局钩子。
 
-**从 Inbox 评审自己的改动。** 对已经委托跟到实测的 MR 或 CR，原会话核对当前版本、讨论和处理依据后，把值得看的改动连同风险、建议和原链接递进 Inbox。你在原平台评审。同版凭据回报后，两台桌面都会撤下提醒。换版或出现新意见时先收回旧建议。PMC 依靠原会话或现有接入脚本读回平台状态，不会自行登录评审平台。
+**从 Inbox 评审自己的改动。** 对只读评审或已委托跟到实测的 MR 和 CR，原会话核对当前版本、讨论和处理依据后，把值得看的改动连同风险、建议和原链接递进 Inbox。你在原平台评审。同版凭据回报后，两台桌面都会撤下提醒。换版或出现新意见时先收回旧建议。PMC 依靠原会话或现有接入脚本读回平台状态，不会自行登录评审平台。
 
 ## 日常使用
 
@@ -79,7 +79,7 @@ node review.mjs gerrit --work lc35 --host review.example.invalid cr35.jsonl | no
 
 | 来源 | 要记录的事实 |
 | --- | --- |
-| GitLab / Gerrit | 新评论交回原会话看正文。无可靠评论 ID 时只能近似去重。对 `test` 委托，`receive` 和 HTTP 回调还识别 GitLab MR 创建和提交变更、Gerrit 新补丁集及结构化的分项负票。单独的 `Code-Review -1` 不唤醒会话，附有正文的评论照常接收。这些通知触发核对，不能证明已处理或已评审。 |
+| GitLab / Gerrit | 新评论交回原会话看正文。无可靠评论 ID 时只能近似去重。对已连接的 `analysis` 和 `test` 委托，`receive` 和 HTTP 回调还识别 GitLab MR 创建和提交变更、Gerrit 新补丁集及结构化的分项负票。单独的 `Code-Review -1` 不唤醒会话，附有正文的评论照常接收。换版或分项变化会撤回过时建议。只读评审只自动交回新评论，其他状态由原端读回。 |
 | CI 与测试环境 | `revision` 确认候选版本。`ci`、`stage`、`test` 都要匹配 `rev`，只有部署和实测需要填写 `env`。每一步必须明确写 `result: "ok"` 或 `result: "failed"`，失败附简短依据。缺失结果或含未声明的字段会拒绝写入。没有真实结果时继续等。需要自动接续时还要填 `show ID --json` 返回的 `link.origin`。版本变化后重新验。 |
 | 原定时与监控 | `scheduled` 填约定启动时间 `startAt`、最晚回执时间 `due` 中已知的一项或两项。实际接手写 `started`，结束写 `run`，两条的 `for` 都填该轮 `scheduled.id`。原端确有一次失败后的重试时，`retryOf` 指向前次失败的 `run.id`。`sample` 需要实际构建、环境、时段、请求量、采集完整性和结果。项目开启自动核查后，新失败或可信异常才会唤起一次只读核查。缺回执不能证明漏跑。每次回报时一并登记已经确定的下轮时间。 |
 | 共用决定 | `shared` 的 `parties` 使用接收方完整项目名。`question` 给出问题、时限 `until` 和不答时的 `fallback`。可加字符串数组 `options`，以及其中一个值作为 `recommended`。用户能改写建议，提交后才生效。`answer.for` 指向问题，`receipt.for` 指向本次决定，另填 `party`。 |
@@ -129,7 +129,9 @@ node review.mjs gerrit --work lc35 --host review.example.invalid cr35.jsonl | no
 
 ## 原会话怎样交回评审
 
-只适用于 `goal=test` 的事项。用 `node pmc.mjs --json show ID` 取当前 `link.origin`。Gerrit 的 `patch` 用 PS 加补丁集编号，GitLab 用完整小写提交号，和构建的 `rev` 分开。若 GitLab 已确认换版但没收到原生事件，先写一条同来源的 `review`，填新 `patch`、`signal: "patch"` 和 `note`。不能根据两个提交号的大小判断先后。
+`goal=analysis` 和 `goal=test` 都可递交作者评审。只读评审无需测试环境，每份带 `offer` 的快照须明确 `authored: true`。只有获准跟到实测的 `test` 才自动派发补证、修订范围核对和测试接续。后续上线观察另凭真实部署和样本验收。
+
+用 `node pmc.mjs --json show ID` 取当前 `link.origin`。Gerrit 的 `patch` 用 PS 加补丁集编号，GitLab 用完整小写提交号，和构建的 `rev` 分开。若 GitLab 已确认换版但没收到原生事件，先写一条同来源的 `review`，填新 `patch`、`signal: "patch"` 和 `note`。不能根据两个提交号的大小判断先后。
 
 以下是原会话核实后用 `event -` 交回的一条快照。实际使用时替换示例编号、来源、时间和链接。首次接入用 `--passive`。处理评论的最后一轮可将当前快照和各条 `resolved` 放在同一批 `ingest` 中，供程序检查新增信号。
 

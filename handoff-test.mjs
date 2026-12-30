@@ -31,6 +31,88 @@ const proof = (id, outcome = 'changed') => ({
 const run = (events, minute = 60) => replay({ schema: 1, work, events, asOf: at(minute) })
 const item = (...events) => run(events).items[0]
 
+const analysis = { id: ref, project: 'Atlas', goal: 'analysis', title: '只读评审', owner: '原会话' }
+const readOnly = (events, links = []) =>
+  replay({ schema: 1, work: [analysis], events, asOf: at(60) }, undefined, links)
+
+test('六项只读评审只递交一项。本人同版已评后，其他项目可以继续可选改进', () => {
+  const reviews = Array.from({ length: 6 }, (_, i) => ({ ...analysis, id: 'cr' + i }))
+  const extra = { ...analysis, id: 'perf', project: 'Orbit', goal: 'task', exploreUntil: '对照无收益时停' }
+  const checked = { patch: 'PS2', evidenceUrl: evidenceUrl + '#own-vote' }
+  const snapshot = (i, n, fields) =>
+    review(n, {
+      ref: reviews[i].id,
+      origin: 'gerrit_' + 'abcdef'[i].repeat(64),
+      authored: true,
+      ...fields,
+    })
+  const history = [
+    snapshot(0, 1, { offer, votes: ['Code-Review +1'], reviewed: { ...checked, patch: 'PS1' } }),
+    snapshot(1, 2, { hold: '等对照数据' }),
+    snapshot(2, 3, { closed: true }),
+    snapshot(3, 4, { reviewed: checked }),
+    snapshot(4, 5, { open: ['A'] }),
+    snapshot(4, 6, { offer }),
+    snapshot(5, 7, { authored: false }),
+  ]
+  const show = () => replay({ schema: 1, work: [...reviews, extra], events: history, asOf: at(60) })
+  const first = show()
+  assert.equal(first.stats.authorReviews, 1)
+  assert.deepEqual(
+    first.items.filter((i) => i.review?.offer).map((i) => i.id),
+    ['cr0'],
+  )
+  assert.deepEqual(first.items.find((i) => i.id === 'cr4').review.missing, ['A'])
+  assert.ok(first.items.every((i) => !i.review?.step && !i.checkpoint))
+  assert.equal(first.items.find((i) => i.id === extra.id).pendingReviews, 1)
+  history.push(snapshot(0, 8, { reviewed: checked }), snapshot(0, 9, { offer }))
+  const seen = show()
+  assert.equal(seen.stats.authorReviews, 0)
+  assert.equal(seen.items.find((i) => i.id === extra.id).pendingReviews, undefined)
+})
+
+test('只读送审每次都须确认本人归属，不授予验证、放行或加入生产批次的权限', () => {
+  const own = review(1, { authored: true, offer })
+  assert.deepEqual(readOnly([own]).items[0].review.offer, offer)
+  for (const update of [review(2, { offer }), review(2, { authored: false, offer })])
+    assert.throws(() => readOnly([own, update]), /authored/)
+  const build = { rev: 'build1', origin }
+  for (const update of [
+    event(2, 'revision', build),
+    event(2, 'ci', { ...build, result: 'ok' }),
+    event(2, 'stage', { ...build, env: 'stage', result: 'ok' }),
+    event(2, 'test', { ...build, env: 'stage', result: 'ok' }),
+    event(2, 'approve', { builds: { [ref]: build.rev }, until: at(20) }),
+  ]) {
+    assert.throws(() => readOnly([own, update]), /事件与委托不匹配/)
+  }
+  const batch = { id: 'batch', project: 'Atlas', title: '一批', owner: '负责人', items: [ref], closeAt: at(20) }
+  assert.throws(() => replay({ schema: 1, work: [analysis], batches: [batch], events: [own], asOf: at(60) }))
+})
+
+test('只读评审按真实来源保留连接前读回，换版、旧票、重开和叫停不能复活过期建议', () => {
+  const own = review(1, { authored: true, offer })
+  const foreign = review(2, { origin: 'gerrit_' + 'b'.repeat(64), reviewed: { patch: 'PS2', evidenceUrl } })
+  const link = { ref, origin, project: analysis.project, goal: analysis.goal, after: at(20) }
+  assert.equal(readOnly([own, foreign]).stats.authorReviews, 0)
+  assert.equal(readOnly([own, foreign], [link]).stats.authorReviews, 1)
+  assert.equal(readOnly([own], [{ ...link, origin: foreign.origin }]).stats.authorReviews, 0)
+  const stale = review(10, { authored: true, offer, votes: ['Code-Review +2'] })
+  const changed = readOnly([own, otherPatch, stale])
+  assert.equal(changed.stats.authorReviews, 0)
+  assert.equal(changed.items[0].review.patch, 'PS3')
+  assert.equal(changed.items[0].review.step, undefined)
+  const refreshed = review(11, { patch: 'PS3', authored: true, offer, reviewed: { patch: 'PS2', evidenceUrl } })
+  assert.equal(readOnly([own, otherPatch, stale, refreshed]).stats.authorReviews, 1)
+  for (const update of [
+    review(2, { hold: '待核对' }),
+    review(2, { closed: true }),
+    event(2, 'comment', { origin, note: '需复核' }),
+    event(2, 'stop', { note: '不再跟进' }),
+  ])
+    assert.equal(readOnly([own, update]).stats.authorReviews, 0)
+})
+
 test('作者评审和实测分开，其他人投票不代表作者看过。读回本人同版凭据才撤卡', () => {
   const events = [
     event(0, 'listening'),

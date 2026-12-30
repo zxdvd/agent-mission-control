@@ -168,7 +168,7 @@ export type ReplayResult = { asOf: string; stats: ReplayStats; items: ReplayItem
 
 const allowed: Record<Goal, readonly Kind[]> = {
   task: ['started', 'result', 'delivery'],
-  analysis: ['comment', 'resolved', 'delivery'],
+  analysis: ['comment', 'resolved', 'delivery', 'review'],
   test: [
     'comment',
     'review',
@@ -395,7 +395,11 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
     str(e.origin, 'origin')
   if (kind === 'resolved' && e.rev !== undefined) str(e.rev, 'rev')
   if (kind === 'resolved' && e.patch !== undefined) str(e.patch, 'patch')
-  if (kind === 'review') validateReview(e)
+  if (kind === 'review') {
+    validateReview(e)
+    if (def.goal === 'analysis' && e.offer && e.authored !== true)
+      fail('只读分析也可能涉及他人的改动，送审时须明确确认本人产出 authored=true')
+  }
   if (
     kind === 'stop' &&
     e.scope !== undefined &&
@@ -923,7 +927,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       skip('后续验证已叫停，评审意见照常跟进')
       continue
     }
-    if (d.goal === 'test' && e.kind !== 'resolved' && 'origin' in e && e.origin) {
+    if ((d.goal === 'test' || d.goal === 'analysis') && e.kind !== 'resolved' && 'origin' in e && e.origin) {
       if (s.reviewOrigin === undefined) s.reviewOrigin = e.origin
       else if (s.reviewOrigin !== e.origin) s.reviewOrigin = null
     }
@@ -1089,6 +1093,9 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         s.rev = null
         resetProof(s)
       }
+      // A read-only review may expose an author's offer but a snapshot
+      // cannot grant a new task to a worker or to the project manager.
+      if (d.goal === 'analysis') delete updated.view.step
       s.review = updated
       continue
     }
@@ -1100,7 +1107,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         skip('回复未对应当前版本')
       else {
         s.open.delete(e.for)
-        if (!s.open.size && s.review?.view.action === 'refresh' && !s.review.view.step)
+        if (d.goal === 'test' && !s.open.size && s.review?.view.action === 'refresh' && !s.review.view.step)
           s.review.view.step = e.id
         s.readySeen = Math.max(s.readySeen, seen)
         s.closed = true
@@ -1837,6 +1844,31 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         '原执行者已接手 ' + s.startedComments.size + ' 条评论',
         '等评论处理结果。保留原委托范围',
       )
+    }
+    if (d.goal === 'analysis' && s.review) {
+      const r = s.review.view
+      if (r.offer) return row('wait', r.patch + ' · 已递交本人评审', '在原平台评审，等同版凭据回报')
+      if (r.action) {
+        const reason = {
+          refresh: '需读回当前评审状态',
+          prepare: '需核对是否值得递交本人评审',
+          resolve: r.open.length + ' 条讨论仍未解决',
+          proof: r.missing.length + ' 条讨论缺本版处理依据',
+          assess: '有超出只读委托范围的风险',
+        }[r.action]
+        return row(
+          r.eligibleAt && ts(r.eligibleAt) > end ? 'wait' : 'gap',
+          r.patch + ' · ' + reason,
+          '核对原平台和已有依据。仅分析评审，不自动修订或发起验证',
+        )
+      }
+      if (r.closed || r.reviewed)
+        return row(
+          'done',
+          r.patch + (r.closed ? ' · 评审已关闭' : ' · 本人已评本版'),
+          '仅确认本次评审，部署与观察分别核实',
+        )
+      if (r.hold) return waiting(r.patch + ' · 暂缓递交。' + r.hold, '新的平台记录或处理依据')
     }
     if (s.review?.view.action) {
       const r = s.review.view
