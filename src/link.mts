@@ -32,6 +32,15 @@ export type Binding = {
   | { goal: 'production'; origin?: never; review?: never }
 )
 const validId = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(x)
+// Keep the executor in the address. Route comparisons must distinguish two
+// native sessions even if their clients happen to issue the same UUID.
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+export function sessionAddress(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    uuid.test(value.startsWith('session-') ? value.slice('session-'.length) : value)
+  )
+}
 export function bindings(file = process.env.PMC_RUNNERS): Binding[] {
   if (!file) return []
   if (!isAbsolute(file)) throw Error('PMC_RUNNERS 应为本机授权文件的绝对路径')
@@ -68,8 +77,7 @@ export function bindings(file = process.env.PMC_RUNNERS): Binding[] {
       typeof b.project !== 'string' ||
       !b.project.trim() ||
       !['test', 'analysis', 'production'].includes(b.goal) ||
-      typeof b.session !== 'string' ||
-      !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(b.session) ||
+      !sessionAddress(b.session) ||
       (b.goal !== 'production' &&
         (typeof b.origin !== 'string' || !/^(gitlab|gerrit)_[a-f0-9]{64}$/.test(b.origin))) ||
       typeof b.after !== 'string' ||
@@ -86,7 +94,6 @@ export function bindings(file = process.env.PMC_RUNNERS): Binding[] {
   return chosen
 }
 export type ProjectBinding = { project: string; session: string; cwd?: string; investigateAfter?: string }
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 
 export function projectBindings(file = process.env.PMC_RUNNERS): ProjectBinding[] {
   if (!file) return []
@@ -109,8 +116,7 @@ export function projectBindings(file = process.env.PMC_RUNNERS): ProjectBinding[
       typeof row.project !== 'string' ||
       !row.project.trim() ||
       /[\0\r\n]/.test(row.project) ||
-      typeof row.session !== 'string' ||
-      !uuid.test(row.session) ||
+      !sessionAddress(row.session) ||
       (row.cwd !== undefined && (typeof row.cwd !== 'string' || !isAbsolute(row.cwd) || row.cwd.includes('\0')))
     ) {
       throw Error('请核对项目名、会话 UUID 和工作目录')
@@ -169,8 +175,7 @@ const object = (value: unknown): value is Row =>
 
 function destination(project: string, input: Row) {
   const session = typeof input.session === 'string' ? input.session.trim() : ''
-  if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(session))
-    throw Error('请先选中原会话或输入完整会话 UUID')
+  if (!sessionAddress(session)) throw Error('请填写 Codex 会话 UUID 或 DSH 的 session-UUID')
   const cwd = typeof input.cwd === 'string' ? input.cwd.trim() : ''
   if (
     (input.cwd !== undefined && typeof input.cwd !== 'string') ||

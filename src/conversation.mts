@@ -2,7 +2,7 @@
 // project data never chooses a session, executable, or working directory.
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { bindings, projectBindings, type ProjectBinding } from './link.mjs'
+import { bindings, projectBindings, sessionAddress, type ProjectBinding } from './link.mjs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RevisionConflict, type Note, type Store, type Snapshot } from './store.mjs'
@@ -41,19 +41,27 @@ function prompt(note: Note, path: string): string {
   ].join('\n')
 }
 
-export async function enqueue(binding: ProjectBinding, message: string, path: string): Promise<State> {
-  const configured = process.env.PMC_CODEX_BIN
-  if ((configured && !isAbsolute(configured)) || !path || path === ':memory:') return 'unknown'
+export async function enqueue(
+  binding: ProjectBinding,
+  message: string,
+  path: string,
+  id: string,
+): Promise<State> {
+  if (!sessionAddress(binding.session) || !path || path === ':memory:' || !id) return 'unknown'
+  const dsh = binding.session.startsWith('session-')
+  const bin = dsh ? process.env.PMC_DSH_BIN : process.env.PMC_CODEX_BIN
+  if ((dsh && !bin) || (bin && (!isAbsolute(bin) || bin.includes('\0')))) return 'unknown'
   const policy = fileURLToPath(new URL('./manager-check.md', import.meta.url))
   const instruction =
     '本轮结束前用本机 ' +
     JSON.stringify(policy) +
     ' 核对谁继续、所缺证据和等待条件。先核对当前委托，不另开审批。\n'
-  const args = ['queue', '--thread', binding.session, '--message', instruction + message, '--resume']
+  const sessionId = binding.session
+  const args = dsh ? [] : ['queue', '--thread', sessionId, '--message', instruction + message, '--resume']
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PMC_')))
   return new Promise<State>((finish) => {
     const client = execFile(
-      configured || 'codex',
+      bin || 'codex',
       args,
       {
         cwd: binding.cwd,
@@ -63,7 +71,22 @@ export async function enqueue(binding: ProjectBinding, message: string, path: st
         windowsHide: true,
         encoding: 'utf8',
       },
-      (err, _stdout, stderr) => {
+      (err, stdout, stderr) => {
+        if (dsh) {
+          // A local bridge must confirm the specific persisted message. A
+          // successful process exit by itself does not prove queue acceptance.
+          if (err || stderr.trim()) return finish('unknown')
+          try {
+            const receipt = JSON.parse(stdout)
+            return finish(
+              receipt?.id === id && receipt.sessionId === sessionId && receipt.queued === true
+                ? 'queued'
+                : 'unknown',
+            )
+          } catch {
+            return finish('unknown')
+          }
+        }
         // Exit zero can still mean that the server failed to resume. Never
         // retain raw diagnostics or the local identifiers they may contain.
         if (!err && /message was queued, but could not resume thread\b/i.test(stderr))
@@ -71,7 +94,10 @@ export async function enqueue(binding: ProjectBinding, message: string, path: st
         finish(err || stderr.trim() ? 'unknown' : 'queued')
       },
     )
-    client.stdin?.end()
+    client.stdin?.on('error', () => finish('unknown'))
+    client.stdin?.end(
+      dsh ? JSON.stringify({ id, sessionId, message: instruction + message }) + '\n' : undefined,
+    )
   })
 }
 
@@ -117,7 +143,7 @@ export async function sendNote(
   try {
     const binding = projectBindings().find((b) => b.project === project)
     if (!binding) return { state: 'local' }
-    state = await enqueue(binding, prompt(note, path), path)
+    state = await enqueue(binding, prompt(note, path), path, id)
   } catch {
     // The user note is already durable. No automatic retry on uncertain delivery.
     state = 'unknown'
@@ -224,7 +250,12 @@ export async function delegateTask(
     )
     if (!changed && current?.session === binding.session && current.cwd === binding.cwd) {
       const pending = latest.items.find((i) => i.id === ref)?.pendingReviews
-      state = await enqueue(binding, assignment(ref, item.title, path, item.exploreUntil, pending), path)
+      state = await enqueue(
+        binding,
+        assignment(ref, item.title, path, item.exploreUntil, pending),
+        path,
+        claim.id,
+      )
     }
   } catch {
     // Keep the claim and record uncertainty. A retry must not queue again.
@@ -335,7 +366,7 @@ export async function checkDueTasks(store: Store, path: string) {
       const view = { ...latest, events: latest.events.filter((e) => e.id !== claim.id) }
       const current = taskChecks(store, view, replay(view).items).due.find((c) => c.id === id)
       if (current && taskKey(ref, current.binding) === taskKey(ref, binding))
-        state = await enqueue(binding, checkPrompt(path, ref, id), path)
+        state = await enqueue(binding, checkPrompt(path, ref, id), path, claim.id)
     } catch {
       // Uncertain delivery keeps the claim. Never poll a model to reconcile it.
     }
@@ -463,6 +494,7 @@ export async function notifyDecision(
               binding,
               decisionMessage(path, ref, answerId, party, check.question, check.answer, check.patch),
               path,
+              claim.id,
             )
           }
         } catch {

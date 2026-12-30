@@ -404,11 +404,13 @@ async function boot(originalPort) {
         kind: 'scheduled',
         ref: 'night',
         at: startAt,
-        due: new Date(Date.now() + n * 3600000).toISOString(),
+        [n === 1 ? 'startAt' : 'due']: new Date(Date.now() + n * 3600000).toISOString(),
       })),
     })
     await a.reload()
     await a.locator('.sideRow').filter({ hasText: '部署回执例行核查' }).click()
+    await find(a, '下一轮约定启动')
+    await find(a, '未约定最晚回执')
     await hit(a, '停止跟进')
     await hit(a, '只跳过这一次')
     await ready(a)

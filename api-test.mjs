@@ -309,6 +309,51 @@ test('桌面无变化只读版本，跨桌面更新、到期、迟到回执与�
   assert.equal((await sync(changed)).same, true)
 })
 
+test('两台桌面跨过约定启动时间会刷新。过期弹窗不能跳过下一轮，未约定回执不报超时', async (t) => {
+  const now = Date.parse('2026-11-02T21:34:00+08:00')
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const minute = (n) => new Date(now + n * 60000).toISOString()
+  const { desktop } = sandbox(t)
+  const desk = desktop()
+  const once = { id: 'slot', ref: 'night', kind: 'scheduled', at: minute(0), startAt: minute(1) }
+  const interactive = (revision, events) =>
+    desk.request(
+      '/api/write',
+      { revision, changes: { events }, interactive: true },
+      { 'X-PMC': 'desk', 'Content-Type': 'application/json' },
+    )
+  assert.equal(
+    (
+      await desk.write(0, {
+        work: [{ id: 'night', title: '实际执行', goal: 'schedule', project, owner: '原端' }],
+        events: [once, { ...once, id: 'later', startAt: minute(61), due: minute(81) }],
+      })
+    ).status,
+    200,
+  )
+  const before = await desk.state()
+  assert.equal(before.items[0].nextPlan.id, once.id)
+  t.mock.timers.tick(60000)
+  const after = await (await desk.request('/api/state?sync=' + before.sync)).json()
+  assert.equal(after.items[0].nextPlan.id, 'later')
+  assert.equal(after.items[0].overduePlan, undefined)
+  assert.equal(after.items[0].status, 'gap')
+  const stop = { id: 'skip', kind: 'stop', ref: 'night', for: once.id, note: '仅本次' }
+  assert.equal((await interactive(before.revision, [stop])).status, 409)
+  assert.equal((await interactive(before.revision, [{ ...once, id: 'past' }])).status, 400)
+  assert.equal(
+    (
+      await desktop().write(before.revision, {
+        events: [
+          { id: 'start', ref: 'night', kind: 'started', for: once.id, at: minute(1), note: '原端已接手' },
+        ],
+      })
+    ).status,
+    200,
+  )
+  assert.equal((await desk.state()).items[0].status, 'active')
+})
+
 test('完整响应可压缩，两台桌面独立打开仍可复用同一版本', async (t) => {
   const { desktop } = sandbox(t)
   const desk = desktop()

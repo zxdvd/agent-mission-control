@@ -6,7 +6,7 @@ import {
   sendNote,
   taskChecks,
 } from './conversation.mjs'
-import { candidates, latestTurn, checkClient } from './sessions.mjs'
+import { candidates, latestTurn, checkClient, checkDsh } from './sessions.mjs'
 import { bindings, changeLink, describeReview, loadLinks, projectBindings, type LinkUpdate } from './link.mjs'
 import { Hono } from 'hono'
 import { createAdaptorServer } from '@hono/node-server'
@@ -42,7 +42,10 @@ function nextBoundary(data: Snapshot, items: ReturnType<typeof replay>['items'])
   for (const b of data.batches) at(Date.parse(b.closeAt))
   for (const e of data.events) {
     at(Date.parse(e.seenAt || e.at))
-    if (e.kind === 'scheduled') at(Date.parse(e.due))
+    if (e.kind === 'scheduled') {
+      if (e.startAt) at(Date.parse(e.startAt))
+      if (e.due) at(Date.parse(e.due))
+    }
     if (e.kind === 'listening' && e.checkAt) at(Date.parse(e.checkAt))
     if (e.kind === 'review' && e.signal === 'evidence' && e.eligibleAt) at(Date.parse(e.eligibleAt))
     if ((e.kind === 'question' || e.kind === 'approve') && e.until) at(Date.parse(e.until))
@@ -178,6 +181,7 @@ export function createApp(path: string) {
   })
   app.post('/api/client', async (c) => {
     if (c.req.header('X-PMC') !== 'desk') return c.json({ error: '请从工作台操作' }, 403)
+    if (c.req.query('runner') === 'dsh') return c.json(checkDsh())
     return c.json(await checkClient())
   })
   app.post('/api/sessions', async (c) => {
@@ -201,6 +205,8 @@ export function createApp(path: string) {
         ? bindings().find((b) => b.ref === ref && b.project === item?.project && b.goal === item?.goal)
         : data.projects.some((p) => p.name === project) && projectBindings().find((b) => b.project === project)
       if (!binding) return c.json({ error: '请先连接该会话' }, 404)
+      if (binding.session.startsWith('session-'))
+        return c.json({ error: '请在 DSH 原会话中核对最近一轮。' }, 400)
       return c.json({ turn: await latestTurn(binding.session) })
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : '请到原会话核对' }, 400)
@@ -295,8 +301,8 @@ export function createApp(path: string) {
           if (e.scope === 'verification' && (existing.reviewOnly || existing.kind !== 'test'))
             return c.json({ error: '原委托已变化，请核对当前范围' }, 409)
         }
-        if (e.kind === 'scheduled' && Date.parse(e.due) <= Date.parse(current.asOf))
-          return c.json({ error: '请选择未来的核对时间' }, 400)
+        if (e.kind === 'scheduled' && Date.parse(e.startAt ?? e.due ?? '') <= Date.parse(current.asOf))
+          return c.json({ error: '请选择未来的启动或最晚回执时间' }, 400)
         if (['answer', 'approve', 'decline'].includes(e.kind) && existing?.status !== 'ask')
           return c.json({ error: '原问题已过期或已有结果，请检查最新状态' }, 409)
         if (

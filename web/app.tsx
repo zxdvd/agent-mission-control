@@ -211,7 +211,10 @@ const shortFact = (e: TimelineRow, item?: Item) => {
       }[e.state]
   if (e.kind === 'stop' && e.scope === 'verification') a = '仅停止验证 · ' + a
   if (e.kind === 'stop' && e.for) a = '仅一次原定时 · ' + a
-  if (e.kind === 'scheduled') a = '预计在 ' + stamp(e.due) + ' 前收到结果'
+  if (e.kind === 'scheduled')
+    a =
+      (e.startAt ? '约定 ' + stamp(e.startAt) + ' 启动 · ' : '') +
+      (e.due ? '预计在 ' + stamp(e.due) + ' 前收到结果' : '未约定最晚回执')
   if (e.kind === 'run') a = e.result === 'ok' ? '运行成功' : '运行失败'
   if (e.kind === 'sample')
     a +=
@@ -708,10 +711,20 @@ function App() {
         ...(goal === 'task' && explore ? { exploreUntil: field('exploreUntil') } : {}),
         ...(goal === 'watch' ? { rev: field('rev'), windows: Number(field('windows')) } : {}),
       }
-      const events =
-        goal === 'schedule'
-          ? [{ id: id(), ref: key, at: now(), kind: 'scheduled', due: new Date(field('due')).toISOString() }]
-          : []
+      const events = []
+      if (goal === 'schedule') {
+        const startAt = field('startAt'),
+          due = field('due')
+        if (!startAt && !due) return setError('请至少填写约定启动时间或最晚回执时间。')
+        events.push({
+          id: id(),
+          ref: key,
+          at: now(),
+          kind: 'scheduled',
+          ...(startAt ? { startAt: new Date(startAt).toISOString() } : {}),
+          ...(due ? { due: new Date(due).toISOString() } : {}),
+        })
+      }
       if (await save({ work: [w], events }, '已登记事项'))
         go(d.projects.find((p) => p.name === projectName)?.id || '', key)
     }
@@ -1046,7 +1059,13 @@ function App() {
               最早缺回执的计划　{stamp(focus.overduePlan.due)} · {focus.overduePlan.id}
             </p>
           )}
-          {focus.nextPlan && <p>下一轮最晚回执　{stamp(focus.nextPlan.due)}</p>}
+          {focus.nextPlan?.startAt && (
+            <p>
+              下一轮约定启动　{stamp(focus.nextPlan.startAt)}
+              {!focus.nextPlan.due && ' · 未约定最晚回执'}
+            </p>
+          )}
+          {focus.nextPlan?.due && <p>下一轮最晚回执　{stamp(focus.nextPlan.due)}</p>}
           {focus.taskCheck && (
             <p>
               单次复查　{stamp(focus.taskCheck.at)}
@@ -1876,17 +1895,16 @@ function App() {
                 </div>
               )}
               {goal === 'schedule' && (
-                <label>
-                  原定时本轮最晚回执时间
-                  <input
-                    name="due"
-                    type="datetime-local"
-                    min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
-                      .toISOString()
-                      .slice(0, 16)}
-                    required
-                  />
-                </label>
+                <>
+                  <label>
+                    原定时本轮约定启动时间
+                    <input name="startAt" type="datetime-local" />
+                  </label>
+                  <label>
+                    原定时本轮最晚回执时间
+                    <input name="due" type="datetime-local" />
+                  </label>
+                </>
               )}
               <label>
                 事项编号 <small>可留空自动生成</small>
@@ -1894,7 +1912,7 @@ function App() {
               </label>
               <p className="muted">
                 {goal === 'schedule'
-                  ? '登记已有安排的核对时间，不会另建定时任务。'
+                  ? '按本机时区填已约定的时间，至少填一项。只登记，不另建定时任务。'
                   : '这里只登记工作。原会话接手、实测与停止分别以回执为准。'}
               </p>
               <button className="primary" disabled={busy}>
@@ -1909,7 +1927,15 @@ function App() {
                 <label>
                   范围
                   <select name="scope" value={stopScope} onChange={(e) => setStopScope(e.target.value)}>
-                    {stopPlan && <option value="once">只跳过 {stamp(stopPlan.due)} 这一次，后续照常</option>}
+                    {stopPlan && (
+                      <option value="once">
+                        只跳过{' '}
+                        {stopPlan.startAt
+                          ? stamp(stopPlan.startAt) + ' 启动'
+                          : stamp(stopPlan.due!) + ' 前应回执'}{' '}
+                        这一次，后续照常
+                      </option>
+                    )}
                     {focus.kind === 'test' && !focus.reviewOnly && (
                       <option value="verification">后续验证停下，评审评论照跟</option>
                     )}

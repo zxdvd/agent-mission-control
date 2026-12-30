@@ -62,6 +62,7 @@ const local = (name, t, run) =>
     const env = {
       PMC_RUNNERS: file,
       PMC_CODEX_BIN: cli,
+      PMC_DSH_BIN: join(root, 'dsh.mjs'),
       PMC_TEST_PRIVATE: 'never-forward-this',
       PATH: root,
       HOME: root,
@@ -169,6 +170,58 @@ local(
     assert.ok(!f.calls()[1].args.join(' ').includes(first.id))
   },
 )
+
+local('独立 CLI 接收评审和例行失败，经同一 DSH 投递器转给原会话和项目主会话', { goal: 'test' }, async (f) => {
+  const log = join(f.root, 'inbox.jsonl')
+  const main = '00000000-0000-4000-8000-000000000027'
+  writeFileSync(
+    process.env.PMC_DSH_BIN,
+    `#!${process.execPath}
+import { readFileSync, appendFileSync } from 'node:fs'
+const job = JSON.parse(readFileSync(0, 'utf8'))
+appendFileSync(${JSON.stringify(log)}, JSON.stringify(job)+'\\n')
+console.log(JSON.stringify({id:job.id, sessionId:job.sessionId, queued:true}))
+`,
+    { mode: 0o700 },
+  )
+  const { project } = f.binding
+  writeFileSync(
+    process.env.PMC_RUNNERS,
+    JSON.stringify({
+      bindings: [{ ...f.binding, session: 'session-' + session }],
+      projects: [{ project, session: 'session-' + main, investigateAfter: when(1) }],
+    }),
+  )
+  const plan = { id: 'night1', ref: 'perf', kind: 'scheduled', at: when(2), due: when(10) }
+  const run = { id: 'failure', ref: 'perf', kind: 'run', at: when(5), for: plan.id, result: 'failed' }
+  f.store.append({
+    work: [{ id: 'perf', owner: 'job', goal: 'schedule', project, title: 'Perf' }],
+    events: [plan],
+  })
+  const payload = { events: [comment(), run] }
+  invoke(f, 'ingest', payload)
+  invoke(f, 'ingest', payload)
+  const sent = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(sent.length, 2)
+  assert.deepEqual(
+    sent.map((e) => e.id).sort(),
+    f
+      .receipts()
+      .filter((e) => e.state === 'claimed')
+      .map((e) => e.id)
+      .sort(),
+  )
+  assert.ok(sent.find((e) => e.sessionId === 'session-' + session).message.includes(comment().id))
+  assert.ok(sent.find((e) => e.sessionId === 'session-' + main).message.includes(run.id))
+  assert.equal(f.receipts().filter((e) => e.state === 'queued').length, 2)
+  assert.equal(f.calls().length, 0)
+  assert.equal(invoke(f, 'turn-end', { threadId: session, turnId: 't1' }).checked, 0)
+  assert.equal(invoke(f, 'turn-end', { threadId: 'session-' + session, turnId: 't2' }).checked, 1)
+  assert.equal(
+    f.store.read().events.some((e) => e.kind === 'started' || e.kind === 'result'),
+    false,
+  )
+})
 
 local('Only matching execution evidence upgrades queued to started, then resolved', {}, async (f) => {
   const item = comment()
@@ -921,7 +974,10 @@ local(
 local('Gerrit project routing never assumes a common change number is a match', {}, async (f) => {
   const { routeReview } = await import('./dispatch.mjs')
   const { origin: _old, ...rest } = f.binding
-  f.configure({ ...rest, review: { source: 'gerrit', host: 'review.example.invalid', project: 'org/repo', number: '35' } })
+  f.configure({
+    ...rest,
+    review: { source: 'gerrit', host: 'review.example.invalid', project: 'org/repo', number: '35' },
+  })
   const raw = {
     type: 'comment-added',
     change: { project: 'org/repo', number: 35, url: 'https://review.example.invalid/35' },

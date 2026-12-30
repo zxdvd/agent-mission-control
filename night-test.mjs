@@ -2,6 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { replay } from './engine.mjs'
+import { openStore } from './store.mjs'
 
 // Relative to 22:00 in Shanghai. The scheduler's receipt is due by 22:15.
 const time = (minute) => new Date(Date.UTC(2026, 11, 21, 14, minute)).toISOString()
@@ -266,6 +267,128 @@ const skipTonight = { ...pause, for: plan.id }
 const booked = { ...tomorrow, at: time(-90) }
 const nextRun = signal('tomorrow-ok', 'run', 1444, { for: tomorrow.id, result: 'ok' })
 const slot = ({ id, due }) => ({ id, due })
+const taking = signal('taking', 'started', 1, { for: plan.id, note: '性能会话正在取样' })
+const evening = signal('tonight', 'scheduled', -60, { startAt: '2026-12-21T21:35:00+08:00' })
+
+test('已有例行委托只约了启动时间。到点核对接手，不能捏造最晚回执或据此补跑', (t) => {
+  const store = openStore(':memory:')
+  t.after(() => store.close())
+  store.append({ work })
+  store.append({ events: [evening] })
+  const current = (minute) => replay(store.read(), time(minute)).items.find((i) => i.id === evening.ref)
+  assert.deepEqual(current(-26).nextPlan, { id: evening.id, startAt: evening.startAt })
+  assert.equal(current(-26).status, 'wait')
+  const atStart = current(-25)
+  assert.equal(atStart.status, 'gap')
+  assert.equal(atStart.nextPlan, undefined)
+  assert.equal(atStart.overduePlan, undefined)
+  assert.equal(atStart.incident, undefined)
+  assert.match(atStart.detail, /已到约定启动时间.*接手/)
+  assert.doesNotMatch(atStart.detail, /超时|失败|已过约定回执/)
+  assert.match(atStart.next, /不补跑/)
+  store.append({ events: [taking] })
+  assert.equal(current(1440).status, 'active')
+  assert.equal(current(1440).overduePlan, undefined)
+  store.append({ events: [{ ...run, seenAt: time(1441) }] })
+  assert.equal(current(1441).status, 'done')
+})
+
+test('下一轮按启动时间优先排序。已接手的轮次不可再跳过，有回执时限才判逾期', () => {
+  const both = { ...evening, due: time(40) }
+  const other = { ...plan, id: 'other' }
+  const events = [other, both]
+  assert.deepEqual(read(events, -26).regular.nextPlan, { id: both.id, startAt: both.startAt, due: both.due })
+  assert.deepEqual(read(events, -25).regular.nextPlan, slot(other))
+  assert.deepEqual(read([...events, { ...taking, at: time(-28) }], -26).regular.nextPlan, slot(other))
+  assert.deepEqual(read([plan, taking, booked], 2).regular.nextPlan, slot(booked))
+  assert.equal(read([both, taking], 39).regular.status, 'active')
+  assert.deepEqual(read([both, taking], 40).regular.overduePlan, slot(both))
+  assert.deepEqual(read([both], 40).regular.overduePlan, slot(both))
+  for (const fields of [
+    {},
+    { startAt: '21:35' },
+    { startAt: time(-61) },
+    { startAt: time(1), due: time(0) },
+    { due: time(-61) },
+  ])
+    assert.throws(() => read([signal('invalid', 'scheduled', -60, fields)]), /时间|时区/)
+})
+
+test('只有启动时间的轮次可以单独跳过。缺接手或停后接手不能盖掉次晚独立失败', () => {
+  const failNext = { ...nextRun, result: 'failed' }
+  const base = [evening, booked, failNext]
+  const gap = read(base, 1450).regular
+  assert.equal(gap.status, 'gap')
+  assert.match(gap.detail, /启动时间/)
+  assert.equal(gap.incident, failNext.id)
+  assert.equal(gap.overduePlan, undefined)
+  const skipped = [...base, skipTonight, paused]
+  assert.deepEqual(read(skipped, 1).regular.nextPlan, slot(booked))
+  assert.equal(read(skipped, 1450).regular.incident, failNext.id)
+  const risk = read([...skipped, taking], 1450).regular
+  assert.equal(risk.status, 'risk')
+  assert.equal(risk.incident, failNext.id)
+  assert.equal(read([evening, failure]).regular.incident, failure.id)
+})
+
+test('原端接手本轮仅证明已开始。到期仍缺回执，实际结果到达后才结束本轮', (t) => {
+  const store = openStore(':memory:')
+  t.after(() => store.close())
+  const current = (minute) => replay(store.read(), time(minute)).items.find((i) => i.id === plan.ref)
+  store.append({ work, events: [plan, booked] })
+  store.append({ events: [taking] })
+  assert.equal(store.append({ events: [{ ...taking, seenAt: time(3) }] }).duplicates, 1)
+  const active = current(3)
+  assert.equal(active.status, 'active')
+  assert.match(active.detail, /原 DSH 调度器.*已接手.*性能会话正在取样/)
+  assert.match(active.next, /等待.*回执/)
+  assert.equal(active.incident, undefined)
+  const overdue = current(15)
+  assert.equal(overdue.status, 'gap')
+  assert.deepEqual(overdue.overduePlan, slot(plan))
+  assert.match(overdue.detail, /未收到回执.*性能会话正在取样/)
+  assert.deepEqual(overdue.nextPlan, slot(booked))
+  store.append({ events: [{ ...run, seenAt: time(18) }] })
+  assert.equal(current(17).status, 'gap')
+  assert.equal(current(18).status, 'wait')
+  assert.doesNotMatch(current(18).detail, /正在取样/)
+  const offline = read([plan, taking, signal('lost', 'offline', 2)], 3).regular
+  assert.equal(offline.status, 'gap')
+  assert.match(offline.detail, /失联/)
+})
+
+test('跳过或整项停止后仍接手立即报风险。停前接手仅在停后送达，不报风险', () => {
+  for (const stop of [pause, skipTonight]) {
+    const base = [plan, booked, stop, paused]
+    const late = { ...taking, at: time(-40), seenAt: time(8) }
+    assert.equal(read([...base, late], 10).regular.status, stop.for ? 'wait' : 'stop')
+    const violation = read([...base, taking], 10).regular
+    assert.equal(violation.status, 'risk')
+    assert.match(violation.detail, /仍有接手记录/)
+    assert.doesNotMatch(violation.detail, /执行记录|成功/)
+    assert.match(read([...base, taking, run], 10).regular.detail, /仍有执行记录/)
+    assert.equal(violation.nextPlan?.id, stop.for ? booked.id : undefined)
+  }
+})
+
+test('本轮接手和前轮异常核查分别显示。接手不吞掉另一轮的失败或漏报', () => {
+  const busy = signal('busy', 'started', 1440, { for: booked.id, note: '次晚取样' })
+  const events = [plan, booked, busy]
+  const missed = read(events, 1441).regular
+  assert.equal(missed.status, 'gap')
+  assert.deepEqual(missed.overduePlan, slot(plan))
+  assert.match(missed.detail, /次晚取样/)
+  const fresh = read([...events, failure], 1441).regular
+  assert.equal(fresh.incident, failure.id)
+  assert.match(fresh.detail, /次晚取样/)
+  const investigating = check(failure, 'started', 9, { note: '复核首晚超时' })
+  const current = read([...events, failure, investigating], 1441).regular
+  assert.equal(current.incident, undefined)
+  assert.match(current.detail, /复核首晚超时.*次晚取样/)
+  const done = read([...events, failure, investigating, nextRun], 1445).regular
+  assert.match(done.detail, /复核首晚超时/)
+  assert.doesNotMatch(done.detail, /次晚取样/)
+})
 
 test('前夜的排查和待确认的跳过都不能盖住另一次逾期，迟到只补原轮次', () => {
   const busy = check(failure, 'started', 10, { note: '核对前夜日志' })

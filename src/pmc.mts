@@ -20,7 +20,7 @@ const help = `PMC · 项目工作台
 数据库优先使用 --db，其次 PMC_DB，默认 ~/.pmc/pmc.sqlite。
 
   serve [--port 4317]                     启动本机工作台
-  doctor                                 检查 Codex 队列与本机服务，不启动会话
+  doctor [dsh]                           检查 Codex 队列与本机服务，或检查 DSH 投递程序，不启动会话
   connect 文件.json|- [--passive]           一次接入同项目的原会话，--passive 只预检
   projects                               列出项目
   project add 名称                        登记项目
@@ -136,7 +136,12 @@ function commandLine() {
       if (used.has(name) && name !== 'party') fail('重复选项 --' + name)
       used.add(name)
     }
-    const badCount = command === 'dispatch' ? positionals.length > 1 : positionals.length !== length
+    const badCount =
+      command === 'dispatch'
+        ? positionals.length > 1
+        : command === 'doctor'
+          ? positionals.length > 1 || (positionals.length === 1 && positionals[0] !== 'dsh')
+          : positionals.length !== length
     if (badCount || (['work', 'project'].includes(command) && positionals[0] !== 'add')) {
       fail('请检查 ' + command + ' 的参数。运行 node pmc.mjs help 查看用法')
     }
@@ -247,6 +252,12 @@ function detailText(i: ReplayItem) {
     (i.coverage ? '\n  本机接续　' + i.coverage : '') +
     (i.evidenceUrl ? '\n  原始依据　' + i.evidenceUrl : '') +
     (i.overduePlan ? '\n  最早缺失的回执　' + i.overduePlan.id + ' · ' + i.overduePlan.due : '') +
+    (i.nextPlan
+      ? '\n  下一轮　' +
+        i.nextPlan.id +
+        (i.nextPlan.startAt ? ' · 约定启动 ' + i.nextPlan.startAt : '') +
+        (i.nextPlan.due ? ' · 最晚回执 ' + i.nextPlan.due : ' · 未约定最晚回执')
+      : '') +
     (i.taskCheck
       ? '\n  单次复查　' +
         i.taskCheck.at +
@@ -349,7 +360,11 @@ async function main() {
   const output = (data: unknown, text: string) => console.log(opt.json ? JSON.stringify(data) : text)
   if (command === 'help') return output({ help }, help)
   if (command === 'doctor') {
-    const { checkClient } = await import('./sessions.mjs')
+    const { checkClient, checkDsh } = await import('./sessions.mjs')
+    if (args[0] === 'dsh') {
+      const info = checkDsh()
+      return output(info, info.message)
+    }
     const info = await checkClient()
     return output(info, (info.version ? 'Codex ' + info.version + '　' : '') + info.message)
   }

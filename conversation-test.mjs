@@ -44,6 +44,7 @@ function local(title, fn) {
     const isolated = {
       PMC_RUNNERS: settings,
       PMC_CODEX_BIN: mock,
+      PMC_DSH_BIN: join(root, 'bridge.mjs'),
       PMC_DB: join(root, 'wrong.sqlite'),
       PMC_HOOK_TOKEN: 'test-token',
       PATH: root,
@@ -100,6 +101,70 @@ if (${JSON.stringify(mode)} === 'exit') process.exitCode = 17
     await fn({ root, path, store, configure, trace, send, fake, t })
   })
 }
+
+function dshFixture(f) {
+  const file = join(f.root, 'inbox.jsonl')
+  f.configure({ projects: [{ project, session: 'session-' + session, cwd: f.root }] })
+  writeFileSync(
+    process.env.PMC_DSH_BIN,
+    `#!${process.execPath}
+import { readFileSync, appendFileSync } from 'node:fs'
+const {id, sessionId, message} = JSON.parse(readFileSync(0, 'utf8'))
+const leaked = Object.keys(process.env).filter(k => k.startsWith('PMC_'))
+appendFileSync(${JSON.stringify(file)}, JSON.stringify({ id, sessionId, message, args: process.argv.slice(2), leaked })+'\\n')
+if (id === 'exit') process.exit(4)
+if (id === 'empty') process.exit(0)
+if (id === 'warning') console.error('private diagnostics')
+console.log(JSON.stringify({ id: id === 'wrong' ? 'other' : id, sessionId: id === 'other-session' ? 'unrelated' : sessionId, queued: id !== 'rejected' }))
+`,
+    { mode: 0o700 },
+  )
+  return () => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [])
+}
+
+local('DSH 与 Codex 可共用相同编号。项目留言、轮末通知和投递检查各走原端', async (f) => {
+  const calls = dshFixture(f)
+  const address = 'session-' + session
+  f.configure({
+    projects: [
+      { project, session: address },
+      { project: 'Other', session },
+    ],
+  })
+  const doctor = () => JSON.parse(execFileSync(process.execPath, [cli, '--json', 'doctor', 'dsh']))
+  assert.equal(doctor().executable, true)
+  assert.equal(calls().length, 0)
+  assert.equal((await f.send()).state, 'queued')
+  assert.equal((await f.send()).state, 'duplicate')
+  assert.equal((await f.send({ ...note, id: 'codex', project: 'Other' })).state, 'queued')
+  assert.equal(f.trace().length, 1)
+  assert.equal(calls().length, 1)
+  const [{ message, ...data }] = calls()
+  assert.deepEqual(data, { id: note.id, sessionId: address, args: [], leaked: [] })
+  assert.ok(message.endsWith(note.text) && message.includes('manager-check.md'))
+  const notify = { type: 'agent-turn-complete', 'thread-id': session, 'turn-id': 'turn1' }
+  assert.deepEqual((await checkTurn(f.path, notify)).gaps, [{ ref: 'codex', kind: 'reply' }])
+  assert.deepEqual((await checkTurn(f.path, { threadId: address, turnId: 'turn2' })).gaps, [
+    { ref: note.id, kind: 'reply' },
+  ])
+  await assert.rejects(checkTurn(f.path, { ...notify, 'thread-id': address }))
+  delete process.env.PMC_DSH_BIN
+  assert.equal(doctor().executable, false)
+})
+
+local('DSH 只采信同一投递与会话的入队回执，异常不转投 Codex 或反复提交', async (f) => {
+  const calls = dshFixture(f)
+  const ids = ['empty', 'wrong', 'other-session', 'rejected', 'exit', 'warning', 'relative', 'missing']
+  for (const id of ids) {
+    if (id === 'relative') process.env.PMC_DSH_BIN = './bridge.mjs'
+    if (id === 'missing') delete process.env.PMC_DSH_BIN
+    assert.equal((await f.send({ ...note, id })).state, 'unknown', id)
+    assert.equal((await f.send({ ...note, id })).state, 'duplicate', id)
+  }
+  assert.equal(f.trace().length, 0)
+  assert.equal(calls().length, 6)
+  assert.doesNotMatch(JSON.stringify(f.store.read()), /private diagnostics/)
+})
 
 local('未配置或未绑定只保存用户笔记，后来添加绑定也不重发旧消息', async (f) => {
   f.configure({ bindings: [] })
@@ -179,6 +244,8 @@ local('同一个旧版本下的不同消息发生冲突，不能误投或覆盖'
 local('配置无效、同名多会话或会话跨项目复用都拒绝投递', async (f) => {
   const groups = [
     [{ project, session: 'not-a-uuid' }],
+    [{ project, session: 'SESSION-' + session }],
+    [{ project, session: 'session-' }],
     [
       { project, session },
       { project, session: second },
@@ -238,6 +305,29 @@ async function beginWait(f) {
   f.store.append({ events: [signal('started', 'started')] })
   f.t.mock.timers.tick(10)
 }
+
+local('DSH 原会话接到一次到期核查，同编号改绑至 Codex 后旧约定不派', async (f) => {
+  const calls = dshFixture(f)
+  await beginWait(f)
+  const request = check()
+  f.store.append({ events: [request] }, undefined, live())
+  f.t.mock.timers.tick(60000)
+  f.configure({ projects: [{ project, session, cwd: f.root }] })
+  await checkDueTasks(f.store, f.path)
+  assert.equal(f.trace().length, 0)
+  assert.equal(calls().length, 1)
+  f.configure({ projects: [{ project, session: 'session-' + session, cwd: f.root }] })
+  await checkDueTasks(f.store, f.path)
+  await checkDueTasks(f.store, f.path)
+  const claims = f.store.read().events.filter((e) => e.state === 'claimed')
+  assert.deepEqual(
+    calls().map((c) => c.id),
+    claims.map((e) => e.id),
+  )
+  assert.equal(calls().length, 2)
+  assert.match(calls()[1].message, /一次复查/)
+  assert.equal(currentTask(f.store).taskCheck.delivery, 'queued')
+})
 
 local('明确登记的一次复查，跨重启和并发只唤起交办时的原项目。核查不等于交付', async (f) => {
   await beginWait(f)

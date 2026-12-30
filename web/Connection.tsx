@@ -25,15 +25,19 @@ export function Connection({ project, workId, production, finish, request }: Opt
   const [dir, setDir] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const [hostStatus, setHostStatus] = useState('')
+  const [hostStatus, setHostStatus] = useState<{ dsh: boolean; text: string }>()
   const [checking, setChecking] = useState(false)
+  const dsh = session.trim().startsWith('session-')
   async function checkHost() {
     setChecking(true)
     try {
-      const status = await request('/api/client', {})
-      setHostStatus((status.version ? 'Codex ' + status.version + ' · ' : '') + status.message)
+      const status = await request(dsh ? '/api/client?runner=dsh' : '/api/client', {})
+      setHostStatus({ dsh, text: (status.version ? 'Codex ' + status.version + ' · ' : '') + status.message })
     } catch {
-      setHostStatus('暂时无法确认主机状态。可在主机运行 node pmc.mjs doctor。')
+      setHostStatus({
+        dsh,
+        text: '暂时无法确认主机状态。可在主机运行 node pmc.mjs doctor' + (dsh ? ' dsh' : '') + '。',
+      })
     } finally {
       setChecking(false)
     }
@@ -200,7 +204,10 @@ export function Connection({ project, workId, production, finish, request }: Opt
                   type="button"
                   key={c.id}
                   className={'hit ' + (session === c.id ? 'selected' : '')}
-                  onClick={() => setSession(c.id)}
+                  onClick={() => {
+                    setHostStatus(undefined)
+                    setSession(c.id)
+                  }}
                 >
                   <span>
                     {c.name}
@@ -218,10 +225,14 @@ export function Connection({ project, workId, production, finish, request }: Opt
             <input
               name="session"
               value={session}
-              onChange={(e) => setSession(e.target.value)}
+              onChange={(e) => {
+                setHostStatus(undefined)
+                setSession(e.target.value)
+              }}
               required
-              placeholder="选择上方会话或输入 UUID"
+              placeholder="Codex 填 UUID，DSH 填 session-UUID"
             />
+            <small>查找只列出 Codex 会话。DSH 请粘贴完整的 session-UUID。</small>
           </label>
           {!workId && (
             <label className="toggle">
@@ -237,9 +248,9 @@ export function Connection({ project, workId, production, finish, request }: Opt
           {workId && !production && (
             <p className="muted">仍需原系统转入评论和验证事件。这里不创建平台 Webhook。</p>
           )}
-          {hostStatus && (
+          {hostStatus?.dsh === dsh && (
             <p className="muted" role="status">
-              {hostStatus}
+              {hostStatus.text}
             </p>
           )}
           {message && (

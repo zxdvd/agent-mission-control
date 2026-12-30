@@ -59,6 +59,7 @@ type Builds = Record<string, string>
 
 // Each payload type carries its own mandatory proof fields.
 type Ticket = { system: string; id: string }
+type PlanTimes = { startAt: string; due?: string } | { startAt?: undefined; due: string }
 export type QueueResult = 'queued' | 'unknown' | 'resume_failed'
 const resumeIssue = '已入队，但原会话未能恢复'
 const resumeNext = '用同一账号核对主机上的 Codex 服务和原会话队列，不重复发送'
@@ -80,7 +81,7 @@ type Payloads = {
   approve: { builds: Builds; until: string }
   decline: object
   revoke: { for: string }
-  scheduled: { due: string }
+  scheduled: PlanTimes
   run: { for: string; result: 'ok' | 'failed'; retryOf?: string; ticket?: Ticket }
   released: { builds: Builds }
   recheck: { for: string; rev: string; note: string }
@@ -138,7 +139,7 @@ export type ReplayItem = Identity & {
   incident?: string
   otherIncidents?: string[]
   releaseCheck?: string
-  nextPlan?: { id: string; due: string }
+  nextPlan?: { id: string } & PlanTimes
   overduePlan?: { id: string; due: string }
   reviewOnly?: 'requested' | 'confirmed'
   lastEvidenceAt?: string
@@ -425,7 +426,14 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
       : def.goal === 'shared' && def.parties.includes(str(e.party, 'party')))
   )
     fail('未知接收方')
-  if (kind === 'scheduled') ts(e.due)
+  if (kind === 'scheduled') {
+    if (e.startAt === undefined && e.due === undefined)
+      fail('定时登记需要约定启动时间 startAt 或最晚回执时间 due')
+    const registered = ts(e.at)
+    const start = e.startAt === undefined ? registered : ts(e.startAt)
+    if (start < registered) fail('定时登记不能晚于约定启动时间')
+    if (e.due !== undefined && ts(e.due) < start) fail('最晚回执时间不能早于登记或约定启动时间')
+  }
   if (kind === 'listening' && e.checkAt !== undefined) {
     if (def.goal !== 'task' || e.id === e.ref) fail('单次复查仅供一般委托使用，等待编号须独立')
     str(e.note, 'note')
@@ -468,6 +476,7 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
 
 interface Schedule {
   plan: EventOf<'scheduled'>
+  started?: string
   run?: EventOf<'run'>
   extraRun?: boolean
   incident?: string
@@ -512,7 +521,7 @@ interface State {
   closed?: boolean
   schedules: Map<string, Schedule>
   incidents: Map<string, Incident>
-  ranAfterStop?: boolean
+  afterStop?: 'started' | 'run'
   question?: EventOf<'question'>
   answer?: EventOf<'answer'>
   issue?: { id: string; seen: number }
@@ -752,22 +761,30 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       assigned.set(e.for, { id: e.for, seen, delivery: 'unknown' })
     }
     if (e.kind === 'scheduled') {
-      if (occurred > ts(e.due)) fail('定时登记不能晚于本次到期点')
       // Retain the identity even after a stop. It may later prove that the
       // external scheduler ran despite the request, never that it should run.
       s.schedules.set(e.id, { plan: e })
       if (s.stop) skip('叫停后的调度登记仅留作核查，不恢复执行')
       continue
     }
-    if (e.kind === 'run') {
-      const plan = s.schedules.get(e.for)
+    // A handoff names the scheduled slot. A failure investigation instead
+    // names a specific run, and must stay separate from the next slot.
+    if (e.kind === 'run' || (e.kind === 'started' && e.for && s.schedules.has(e.for))) {
+      const plan = s.schedules.get(e.for!)
       if (!plan) {
         skip('未匹配到原调度登记')
         continue
       }
       if (s.stop || plan.stop) {
-        s.ranAfterStop = true
-        skip('叫停后仍有执行记录，核对生效范围')
+        if (s.afterStop !== 'run') s.afterStop = e.kind
+        skip(e.kind === 'run' ? '叫停后仍有执行记录，核对生效范围' : '叫停后仍有接手记录，核对生效范围')
+        continue
+      }
+      if (e.kind === 'started') {
+        if (!plan.run) {
+          plan.started = e.note
+          s.wired = true
+        }
         continue
       }
       if ((plan.run || e.retryOf) && (plan.run?.result !== 'failed' || e.retryOf !== plan.run.id)) {
@@ -878,9 +895,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       else if (s.reviewOrigin !== e.origin) s.reviewOrigin = null
     }
     if (
-      (e.kind === 'delivery' ||
-        e.kind === 'result' ||
-        (e.kind === 'started' && e.for && !s.schedules.has(e.for))) &&
+      (e.kind === 'delivery' || e.kind === 'result' || (e.kind === 'started' && e.for)) &&
       (d.goal === 'watch' ||
         d.goal === 'schedule' ||
         (d.goal === 'production' && (e.kind === 'result' || (e.for && s.incidents.has(e.for)))))
@@ -978,11 +993,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         }
         const check =
           d.goal === 'task' && s.listening?.checkAt && e.for === s.listening.id && s.deliveries.has(e.for)
-        if (
-          e.for &&
-          !check &&
-          !(d.goal === 'task' ? e.for === d.id : s.open.has(e.for) || s.schedules.has(e.for))
-        ) {
+        if (e.for && !check && !(d.goal === 'task' ? e.for === d.id : s.open.has(e.for))) {
           skip('未对应当前工作')
           continue
         }
@@ -1371,11 +1382,19 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       p = parent ? state(parent) : undefined
     const mixedReview = s.review && s.reviewOrigin === null
     let nextPlan: ReplayItem['nextPlan']
-    if (d.goal === 'schedule' && !s.stop)
-      for (const { plan, run, stop, extraRun } of s.schedules.values()) {
-        if (!run && !stop && !extraRun && ts(plan.due) > end && (!nextPlan || ts(plan.due) < ts(nextPlan.due)))
-          nextPlan = { id: plan.id, due: plan.due }
+    if (d.goal === 'schedule' && !s.stop) {
+      let earliest = Infinity
+      for (const { plan, started, run, stop, extraRun } of s.schedules.values()) {
+        if (started || run || stop || extraRun) continue
+        const when = ts(plan.startAt ?? plan.due)
+        if (when <= end || when >= earliest) continue
+        earliest = when
+        nextPlan =
+          plan.startAt === undefined
+            ? { id: plan.id, due: plan.due }
+            : { id: plan.id, startAt: plan.startAt, ...(plan.due ? { due: plan.due } : {}) }
       }
+    }
     const base = {
       id: d.id,
       title: d.title,
@@ -1504,8 +1523,9 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     }
     if (d.goal === 'background')
       return row('idle', '只保留事项名称和原负责人', '本轮未提供动态证据，不能判定进展')
-    if (s.ranAfterStop && s.stop)
-      return row('risk', '已要求停止，原端仍有执行记录', '核对执行时间与暂停是否生效。不要补跑', {
+    const afterStop = s.afterStop === 'started' ? '原端仍有接手记录' : s.afterStop && '原端仍有执行记录'
+    if (afterStop && s.stop)
+      return row('risk', '已要求停止，' + afterStop, '核对实际时间与暂停是否生效。不要补跑', {
         stopKind: s.stopped ? 'confirmed' : 'requested',
       })
     if (s.stop) {
@@ -1583,7 +1603,18 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         conflicts.flatMap((p) => (p.incident && s.incidents.has(p.incident) ? p.incident : [])),
       )
       const pending = plans.filter((p) => !p.run && !p.stop && !p.extraRun)
-      const overdue = pending.filter((p) => ts(p.plan.due) <= end)
+      // A planned start is not a deadline for a result. In particular an
+      // accepted run can remain in progress without a promised finish time.
+      const overdue = pending.flatMap(({ plan: { id, due } }) => (due && ts(due) <= end ? [{ id, due }] : []))
+      const missingStart = pending.filter(
+        ({ plan, started }) =>
+          !started && plan.startAt && ts(plan.startAt) <= end && (!plan.due || ts(plan.due) > end),
+      )
+      const active = pending.filter((p) => p.started)
+      const started = active.length
+        ? `${d.owner} 已接手 ${active[0].plan.id}，${active[0].started}` +
+          (active.length > 1 ? '。另有 ' + (active.length - 1) + ' 轮已接手' : '')
+        : ''
       const failed =
         s.incidents.size > disputed.size
           ? investigation(
@@ -1596,35 +1627,42 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       // A previous investigation can continue while another run is overdue.
       // Preserve the specific failure eligible for routing, never infer that
       // the missing run itself failed or needs to execute again.
-      if (overdue.length || unconfirmed.length || conflicts.length || s.ranAfterStop) {
-        const first = overdue.sort((a, b) => ts(a.plan.due) - ts(b.plan.due))[0]?.plan
+      if (overdue.length || missingStart.length || unconfirmed.length || conflicts.length || afterStop) {
+        const first = overdue.sort((a, b) => ts(a.due) - ts(b.due))[0]
         const detail = [
-          s.ranAfterStop && '已要求跳过，原端仍有执行记录',
+          afterStop && '已要求跳过，' + afterStop,
           conflicts.length ? conflicts.length + ' 次计划的运行记录无法对应' : '',
           first && overdue.length + ' 次已过约定回执时间，未收到回执',
+          missingStart.length ? missingStart.length + ' 轮已到约定启动时间，尚未收到接手或运行记录' : '',
           unconfirmed.length ? unconfirmed.length + ' 次已要求跳过，原调度尚未确认' : '',
           failed?.detail,
+          started,
         ]
           .filter(Boolean)
           .join('。')
         const next = [
-          s.ranAfterStop && '核对跳过是否生效，不补跑',
+          afterStop && '核对跳过是否生效，不补跑',
           conflicts.length ? '核实是否重跑，保留原调度，不另建任务' : '',
           first && '先查原调度是否执行，区分漏跑与通知未送达，不补跑',
+          missingStart.length ? '核对原执行端的接手情况，不补跑' : '',
           unconfirmed.length ? '只核对指定轮次是否跳过，其他计划照常' : '',
           failed?.next,
         ]
           .filter(Boolean)
           .join('。')
-        return row(s.ranAfterStop ? 'risk' : 'gap', detail, next, {
-          ...(first ? { overduePlan: { id: first.id, due: first.due } } : {}),
+        return row(afterStop ? 'risk' : 'gap', detail, next, {
+          ...(first ? { overduePlan: first } : {}),
           ...(failed?.incident ? { incident: failed.incident } : {}),
           ...(failed?.otherIncidents ? { otherIncidents: failed.otherIncidents } : {}),
         })
       }
-      if (failed) return failed
+      if (failed) return started ? { ...failed, detail: failed.detail + '。' + started } : failed
       const skipped = plans.filter((p) => p.stopped).length
       const prefix = skipped ? '原调度已确认跳过 ' + skipped + ' 次。' : ''
+      if (started)
+        return s.wired === false
+          ? row('gap', prefix + started + '。原跟进已失联', '先核对原端，不重复派工')
+          : row('active', prefix + started, '等待本轮运行回执，不重复派工')
       const lastRun = plans
         .map((p) => p.run)
         .filter((r) => !!r)
@@ -1633,8 +1671,13 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       if (pending.length)
         return row(
           'wait',
-          prefix + (lastRun ? success + '。下一轮已登记' : '原定时已登记，尚未到核对时间'),
-          '等原调度回执。到期没有回执再核查',
+          prefix +
+            (lastRun
+              ? success + '。下一轮已登记'
+              : nextPlan?.startAt
+                ? '原定时已登记，尚未到约定启动时间'
+                : '原定时已登记，尚未到核对时间'),
+          nextPlan?.startAt ? '等待原执行端接手或回报运行结果' : '等原调度回执。到期没有回执再核查',
         )
       if (skipped === plans.length)
         return row('done', prefix + '未见后续安排', '只跳过指定轮次。由原调度回报下一次已知计划')

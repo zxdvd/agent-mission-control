@@ -1,5 +1,6 @@
 // One App Server handshake and one scoped read. Never forward raw rows or diagnostics.
 import { execFile, spawn } from 'node:child_process'
+import { accessSync, constants, statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 
 type Candidate = { id: string; name: string; updatedAt: string; status: string }
@@ -14,6 +15,22 @@ const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const unavailable = () => new Error('当前主机无法列出 Codex 会话，请手动绑定原会话 UUID。')
 const noTurn = () => new Error('当前版本无法只读核对此会话，请在原会话确认最近一轮。')
+
+// Probe the local bridge file only. Starting it without a real delivery
+// would not tell us whether DSH can queue a message for this session.
+export function checkDsh() {
+  const bin = process.env.PMC_DSH_BIN
+  if (bin && isAbsolute(bin)) {
+    try {
+      accessSync(bin, constants.X_OK)
+      if (statSync(bin).isFile())
+        return { executable: true, message: 'DSH 投递程序可执行。仍需用原会话回执确认接手。' }
+    } catch {
+      // Keep the file path and driver details local.
+    }
+  }
+  return { executable: false, message: '请在主机设置 PMC_DSH_BIN，指向可执行的 DSH 投递程序绝对路径。' }
+}
 
 function client() {
   const bin = process.env.PMC_CODEX_BIN || 'codex'

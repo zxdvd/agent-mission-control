@@ -198,7 +198,7 @@ export async function checkIncidents(
           current.cwd === binding.cwd &&
           current.investigateAfter === binding.investigateAfter
         ) {
-          state = await enqueue(binding, message(path, ref, id, kind), path)
+          state = await enqueue(binding, message(path, ref, id, kind), path, claim.id)
         }
       } catch {
         // A missing transport response must not start a second investigation.

@@ -1,12 +1,11 @@
 import { DatabaseSync } from 'node:sqlite'
 import { dispatch } from './dispatch.mjs'
-import { bindings, projectBindings, type Binding } from './link.mjs'
+import { bindings, projectBindings, sessionAddress, type Binding } from './link.mjs'
 import { replay, type ReplayItem, type TimelineRow } from './engine.mjs'
 import { openStore, type Note } from './store.mjs'
 
 type Gap = { ref: string; kind: 'reply' | 'start' | 'result' }
 type Message = Note & { author?: string; replyTo?: string; local?: boolean }
-const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
 
 // A Stop hook's session_id can refer to a session tree. Never use it, a
 // display name, or a value extracted from a transcript as a thread address.
@@ -19,8 +18,8 @@ function thread(value: unknown): string {
   const id = notify ? v['thread-id'] : v.threadId
   const turn = notify ? v['turn-id'] : v.turnId
   if (
-    typeof id !== 'string' ||
-    !uuid.test(id) ||
+    !sessionAddress(id) ||
+    (notify && id.startsWith('session-')) ||
     typeof turn !== 'string' ||
     !/^[a-zA-Z0-9_.:-]{1,160}$/.test(turn)
   )

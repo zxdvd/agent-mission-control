@@ -187,3 +187,39 @@ test('两轮独立计划。前夜叫停、迟跑或重复都不能吞掉下一�
     if (!stopped && b === '已查') assert.match(item.detail, /已定位/)
   })
 })
+
+test('例行接手按实际发生时间核对停令，迟报、重复和倒序不改变判断', (t) => {
+  const work = [{ ...owner, id: 'w', goal: 'schedule', title: '例行取样' }]
+  const times = [{ due: at(9) }, { startAt: at(6) }, { startAt: at(6), due: at(9) }]
+  const cases = product(
+    times,
+    ['继续', '跳过', '整停'],
+    [3, 4, 5],
+    [5, 10],
+    [5, 6, 10],
+    [false, true],
+    [false, true],
+  )
+  check(t, cases, (timing, scope, started, seen, cutoff, ack, reversed) => {
+    const plan = event('plan', 'scheduled', 0, timing)
+    const take = event('take', 'started', started, { for: plan.id, note: '正在取样', seenAt: at(seen) })
+    const events = [plan, take]
+    if (scope !== '继续') {
+      events.push(event('stop', 'stop', 4, { note: scope, ...(scope === '跳过' ? { for: plan.id } : {}) }))
+      if (ack) events.push(event('ack', 'stopped', 5, { for: 'stop' }))
+    }
+    if (reversed) events.reverse().push(take)
+    const [item] = replay({ schema: 1, work, events, asOf: at(cutoff) }).items
+    const visible = seen <= cutoff
+    if (scope === '继续') {
+      const overdue = timing.due && cutoff >= 9
+      const missing = timing.startAt && cutoff >= 6 && !visible
+      const future = !visible && cutoff < (timing.startAt ? 6 : 9)
+      assert.equal(item.status, overdue || missing ? 'gap' : visible ? 'active' : 'wait')
+      assert.equal(item.overduePlan?.id, overdue ? plan.id : undefined)
+      assert.deepEqual(item.nextPlan, future ? { id: plan.id, ...timing } : undefined)
+    } else if (visible && started >= 4) assert.equal(item.status, 'risk')
+    else assert.equal(item.status, !ack ? 'gap' : scope === '跳过' ? 'done' : 'stop')
+    assert.equal(item.incident, undefined)
+  })
+})

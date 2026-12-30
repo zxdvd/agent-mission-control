@@ -335,9 +335,12 @@ async function one(
       return { ref: b.ref, state: 'conflict', count: 0, reason: '写入期间委托更新，未投递。请核对原会话' }
     // A verification stop can leave the exact same comment IDs eligible.
     // Compose the message from the latest scope, not the pre-claim scope.
-    const state = await enqueue(recipient.target, prompt(path, b, ids, phase, after.reviewOnly), path).catch(
-      () => 'unknown' as const,
-    )
+    const state = await enqueue(
+      recipient.target,
+      prompt(path, b, ids, phase, after.reviewOnly),
+      path,
+      claims[0].id,
+    ).catch(() => 'unknown' as const)
     const resultAt = new Date(Math.max(Date.now(), Date.parse(at) + 1)).toISOString()
     store.append({ events: claims.map((c) => ({ ...c, id: c.id + '_out', at: resultAt, state })) })
     return { ref: b.ref, state, count: ids.length }

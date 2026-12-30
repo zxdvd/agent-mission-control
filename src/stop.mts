@@ -72,7 +72,7 @@ export async function notifyStop(path: string, store: Store, ref: string, stopId
       const latest = current(store.read(), ref, stopId, claim.id)
       if ('state' in latest) received = latest.state === 'received'
       else if (isDeepStrictEqual(target, latest))
-        state = await enqueue(target.binding, message(path, ref, stopId, target.verification), path)
+        state = await enqueue(target.binding, message(path, ref, stopId, target.verification), path, claim.id)
     } catch {
       // A claim with an uncertain outcome must never trigger an automatic retry.
     }
