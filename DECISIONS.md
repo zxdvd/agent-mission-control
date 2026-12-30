@@ -20,7 +20,7 @@
 
 ## v11 的选择
 
-个人使用，公司一台常在线主机，跨两台桌面，不考虑手机。TypeScript、Hono、React/Vite、Node.js 24 和 SQLite。沿用执行工具的权限，工具可换。全局由已有 Codex 通过 CLI 查询。先用 PMC 管自己的开发，原执行者交回证据，主 Agent 把握方向和纠偏。
+个人使用，公司一台常在线主机，两台桌面通过内网地址直连，各用同一枚固定工作台令牌登录一次，无需 SSH 转发。不考虑手机。TypeScript、Hono、React/Vite、Node.js 24 和 SQLite。沿用执行工具的权限，工具可换。全局由已有 Codex 通过 CLI 查询。先用 PMC 管自己的开发，原执行者交回证据，主 Agent 把握方向和纠偏。
 
 ## 从新委托验收
 

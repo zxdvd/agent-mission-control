@@ -28,6 +28,8 @@ function sandbox(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const db = join(dir, '试用', 'pmc.sqlite')
   const env = { ...process.env, HOME: dir, USERPROFILE: dir, PMC_DB: db }
+  delete env.PMC_HOST
+  delete env.PMC_WEB_TOKEN
   const run = (args, input = '', success = true) => {
     const child = spawnSync(process.execPath, [cli, ...args], {
       cwd: dir,
@@ -43,8 +45,21 @@ function sandbox(t) {
   }
   const json = (args, stdin) => JSON.parse(run(['--json', ...args], stdin))
   const publish = (record) => json(['event', '-'], JSON.stringify(record))
-  return { dir, db, run, json, publish }
+  return { dir, db, run, json, publish, env }
 }
+
+test('工作台开放内网必须有固定令牌，错误配置在打开数据库前就报错', (t) => {
+  const { env, db, run } = sandbox(t)
+  const failed = (...args) => run(['serve', ...args], '', false)
+  assert.match(failed('--host', '::'), /PMC_WEB_TOKEN/)
+  env.PMC_HOST = '::'
+  assert.match(failed(), /PMC_WEB_TOKEN/)
+  env.PMC_WEB_TOKEN = '  '
+  assert.match(failed(), /PMC_WEB_TOKEN/)
+  env.PMC_WEB_TOKEN = 'test-only'
+  assert.match(failed('--host', 'pmc.example.invalid'), /监听 IP/)
+  assert.ok(!existsSync(db))
+})
 
 test('原始依据和单次验证链接可回读，不接受脚本或明文账号', (t) => {
   const { json, run, publish } = sandbox(t)

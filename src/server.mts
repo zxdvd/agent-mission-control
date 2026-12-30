@@ -10,8 +10,10 @@ import {
   type LinkUpdate,
 } from './link.mjs'
 import { Hono } from 'hono'
+import { deleteCookie, getSignedCookie, setSignedCookie } from 'hono/cookie'
 import { createAdaptorServer } from '@hono/node-server'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
 import { compress } from 'hono/compress'
 import { bodyLimit } from 'hono/body-limit'
 import { readFileSync, existsSync } from 'node:fs'
@@ -64,14 +66,30 @@ function configKey() {
     return 'unavailable'
   }
 }
+function accessToken() {
+  const token = process.env.PMC_WEB_TOKEN?.trim()
+  if (token === '') throw Error('PMC_WEB_TOKEN 不能是空值')
+  return token
+}
+const cookie = 'pmc_desk'
+function matchesToken(value: unknown, token: string) {
+  if (typeof value !== 'string') return false
+  const expected = Buffer.from(token)
+  const supplied = Buffer.from(value)
+  return expected.length === supplied.length && timingSafeEqual(expected, supplied)
+}
 export function createApp(path: string) {
+  const token = accessToken()
   const store = openStore(path)
   const app = new Hono()
   app.use('*', async (c, next) => {
     const host = c.req.header('Host') || ''
     const origin = c.req.header('Origin')
-    if (!/^(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(host) || (origin && origin !== 'http://' + host))
-      return c.text('请通过本机地址或 SSH 转发访问', 403)
+    const allowed = token
+      ? /^(?:[a-z0-9._-]+|\[[0-9a-f:]+\])(:\d{1,5})?$/i
+      : /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/
+    if (!allowed.test(host) || (origin && origin !== 'http://' + host && origin !== 'https://' + host))
+      return c.text('请从工作台所在地址访问', 403)
     // A local CLI can attach the first set of threads while the desk is open.
     if (!process.env.PMC_RUNNERS && path !== ':memory:' && existsSync(resolve(path) + '.runners.json'))
       process.env.PMC_RUNNERS = resolve(path) + '.runners.json'
@@ -85,6 +103,36 @@ export function createApp(path: string) {
     )
   })
   app.use('*', bodyLimit({ maxSize: 4 * 1024 * 1024 }))
+  // Only the static sign-in screen and the separately authenticated review
+  // callbacks are public. The same check covers exports and both local and LAN clients.
+  if (token) {
+    app.post('/api/login', async (c) => {
+      if (c.req.header('X-PMC') !== 'desk') return c.json({ error: '请从工作台登录' }, 403)
+      const body = await c.req.json<{ token?: unknown }>()
+      if (!matchesToken(body?.token, token)) return c.json({ error: '访问令牌不正确，请检查后重试。' }, 401)
+      await setSignedCookie(c, cookie, 'desk:' + c.req.header('Host'), token, {
+        path: '/api',
+        sameSite: 'Strict',
+        httpOnly: true,
+        secure: c.req.header('Origin')?.startsWith('https://') ?? false,
+        maxAge: 365 * 24 * 3600,
+      })
+      return c.json({ ok: true })
+    })
+    app.use('/api/*', async (c, next) => {
+      const auth = c.req.header('Authorization')
+      const valid = auth
+        ? matchesToken(auth, 'Bearer ' + token)
+        : (await getSignedCookie(c, token, cookie)) === 'desk:' + c.req.header('Host')
+      if (!valid) return c.json({ error: '请用工作台访问令牌登录' }, 401)
+      await next()
+    })
+    app.post('/api/logout', (c) => {
+      if (c.req.header('X-PMC') !== 'desk') return c.json({ error: '请从工作台退出' }, 403)
+      deleteCookie(c, cookie, { path: '/api' })
+      return c.json({ ok: true })
+    })
+  }
   let checkpoint: { revision: number; config: string; sync: string; from: number; until: number } | undefined
   app.use('/api/state', compress())
   app.get('/api/state', (c) => {
@@ -162,6 +210,7 @@ export function createApp(path: string) {
     return c.json({
       asOf,
       sync: checkpoint!.sync,
+      requiresToken: !!token,
       revision: data.revision,
       projects: data.projects,
       notes: data.notes,
@@ -400,9 +449,21 @@ export function createApp(path: string) {
   app.onError((_err, c) => c.json({ error: '请求格式或内容不适用，请检查项目和来源记录' }, 400))
   return { app, close: () => store.close(), sweep: () => checkDueTasks(store, path), version: store.version }
 }
-export function serve({ path, port }: { path: string; port: number }) {
+export function serve({
+  path,
+  port,
+  host = process.env.PMC_HOST ?? '127.0.0.1',
+}: {
+  path: string
+  port: number
+  host?: string
+}) {
+  if (host === 'localhost') host = '127.0.0.1'
+  if (!isIP(host)) throw Error('请用 --host 或 PMC_HOST 指定监听 IP 地址')
+  if (host !== '127.0.0.1' && host !== '::1' && !accessToken())
+    throw Error('对其他设备开放工作台前，请先设置 PMC_WEB_TOKEN')
   const { app, close, sweep, version } = createApp(path)
-  const server = createAdaptorServer({ fetch: app.fetch, hostname: '127.0.0.1' })
+  const server = createAdaptorServer({ fetch: app.fetch, hostname: host })
   // Check one integer while idle. Only a new database revision or a due
   // check requires reading the log. Restart picks up any elapsed checks.
   let pending: { revision: number; next: number } | undefined
@@ -443,9 +504,10 @@ export function serve({ path, port }: { path: string; port: number }) {
     close()
     process.exitCode = 1
   })
-  server.listen(port, '127.0.0.1', () => {
+  server.listen(port, host, () => {
     const bound = server.address()
-    console.log('PMC  http://127.0.0.1:' + (bound && typeof bound !== 'string' ? bound.port : port))
+    const address = isIP(host) === 6 ? '[' + host + ']' : host
+    console.log('PMC  http://' + address + ':' + (bound && typeof bound !== 'string' ? bound.port : port))
     void tick()
   })
   return server

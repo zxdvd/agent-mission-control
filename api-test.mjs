@@ -59,12 +59,13 @@ function sandbox(t) {
     assert.equal(result.status, 0, result.stderr)
     return JSON.parse(result.stdout)
   }
-  function desktop() {
+  function desktop(address = host) {
+    const base = 'http://' + address
     const instance = createApp(path)
     apps.push(instance)
     const request = (route, payload, headers = {}) =>
-      instance.app.request(origin + route, {
-        headers: { Host: host, ...headers },
+      instance.app.request(base + route, {
+        headers: { Host: address, ...headers },
         ...(payload === undefined ? {} : { method: 'POST', body: JSON.stringify(payload) }),
       })
     async function get(route) {
@@ -77,7 +78,7 @@ function sandbox(t) {
     const post = (route, payload, headers) =>
       request(route, payload, { 'Content-Type': 'application/json', ...headers })
     const write = (revision, changes) =>
-      post('/api/write', { revision, changes }, { Origin: origin, 'X-PMC': 'desk' })
+      post('/api/write', { revision, changes }, { Origin: base, 'X-PMC': 'desk' })
     const hook = (body, ref = 'report', secret = token) =>
       post('/hooks/gitlab/' + ref, body, { 'X-Gitlab-Token': secret })
     return { request, write, hook, state: () => get('/api/state'), dump: () => get('/api/export') }
@@ -242,6 +243,74 @@ test('桌面写入需要本地来源和版本，拒绝的请求不更改数据',
   assert.equal(result.revision, 0)
   assert.deepEqual(result.projects, [])
   assert.deepEqual(result.notes, [])
+})
+
+function tokenDesk(t) {
+  const { desktop, cli } = sandbox(t)
+  const address = 'desk.example.invalid:4317'
+  const headers = { Origin: 'http://' + address, 'X-PMC': 'desk', 'Content-Type': 'application/json' }
+  const web = randomUUID()
+  process.env.PMC_WEB_TOKEN = web
+  t.after(() => {
+    delete process.env.PMC_WEB_TOKEN
+  })
+  return { web, headers, cli, open: () => desktop(address) }
+}
+
+test('内网工作台登录后能读写和导出，原口令重启仍有效，退出清除凭据，换口令后旧登录失效', async (t) => {
+  const { web, headers, open } = tokenDesk(t)
+  const desk = open()
+  for (const route of ['/api/state', '/api/links', '/api/export'])
+    assert.equal((await desk.request(route)).status, 401, route)
+  for (const route of ['client?runner=dsh', 'sessions', 'turn', 'links', 'note', 'delegate', 'write', 'logout'])
+    assert.equal((await desk.request('/api/' + route, {}, headers)).status, 401, route)
+  assert.equal((await desk.request('/api/login', { token: web }, { Origin: headers.Origin })).status, 403)
+  const login = (token) => desk.request('/api/login', { token }, headers)
+  const wrong = await login(token)
+  assert.equal(wrong.status, 401)
+  assert.ok(!(await wrong.text()).includes(token))
+  const ok = await login(web)
+  assert.equal(ok.status, 200)
+  const cookie = ok.headers.get('set-cookie')
+  assert.match(cookie, /HttpOnly/i)
+  assert.match(cookie, /SameSite=Strict/i)
+  assert.match(cookie, /Max-Age=[1-9]|Expires=/i)
+  assert.ok(!cookie.includes(web) && !(await ok.text()).includes(web))
+
+  const auth = { ...headers, Cookie: cookie.split(';')[0] }
+  const changes = notes('from-office')
+  const save = (h) => desk.request('/api/write', { revision: 0, changes }, h)
+  assert.equal((await save({ ...auth, Origin: 'http://other.example.invalid' })).status, 403)
+  assert.equal((await save(auth)).status, 200)
+  const restarted = open()
+  for (const route of ['/api/state', '/api/export']) {
+    const result = await restarted.request(route, undefined, auth)
+    assert.equal(result.status, 200)
+    const data = await result.json()
+    assert.deepEqual(data.notes, changes.notes)
+    assert.ok(!JSON.stringify(data).includes(web))
+  }
+  const logout = await restarted.request('/api/logout', {}, auth)
+  assert.ok(logout.ok)
+  assert.match(logout.headers.get('set-cookie'), /Max-Age=0|Expires=.*1970/i)
+  process.env.PMC_WEB_TOKEN = randomUUID()
+  assert.equal((await open().request('/api/state', undefined, auth)).status, 401)
+})
+
+test('脚本可用工作台口令读状态，评审回调和工作台各用自己的口令', async (t) => {
+  const { web, open, cli } = tokenDesk(t)
+  cli(register)
+  const desk = open()
+  const read = (key) => desk.request('/api/state', undefined, { Authorization: 'Bearer ' + key })
+  assert.equal((await read(token)).status, 401)
+  assert.equal((await desk.hook(comment(712), 'report', web)).status, 403)
+  assert.equal((await desk.hook(comment(712))).status, 200)
+  const state = await read(web)
+  assert.equal(state.status, 200)
+  assert.deepEqual(
+    (await state.json()).timeline.map((e) => e.kind),
+    ['comment'],
+  )
 })
 
 test('未绑定主会话时只保存本地消息，重试不会重发或覆盖另一桌面的新消息', async (t) => {

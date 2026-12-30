@@ -40,6 +40,7 @@ import './styles.css'
 type Dialog = 'connection' | 'project' | 'work' | 'search' | 'stop' | 'guide' | 'import' | 'inbox' | 'update'
 type Message = Note & { author?: string; replyTo?: string; state?: string; local?: boolean }
 type Data = ReplayResult & {
+  requiresToken: boolean
   projects: Project[]
   notes: Message[]
   revision: number
@@ -66,7 +67,26 @@ const goals: Record<Goal, string> = {
   shared: '共用决定',
   background: '背景资料',
 }
-const id = () => crypto.randomUUID()
+// On a plain HTTP intranet origin the browser only exposes getRandomValues.
+const id = () =>
+  crypto.randomUUID?.() ??
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) => v.toString(16).padStart(2, '0')).join('')
+async function copyText(value: string) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(value)
+  const previous = document.activeElement
+  const field = document.createElement('textarea')
+  field.className = 'copySource'
+  field.readOnly = true
+  field.value = value
+  document.body.append(field)
+  try {
+    field.select()
+    if (!document.execCommand('copy')) throw Error('无法复制')
+  } finally {
+    field.remove()
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true })
+  }
+}
 const now = () => new Date().toISOString()
 const stamp = (s: string) =>
   new Intl.DateTimeFormat('zh-CN', {
@@ -164,6 +184,9 @@ function Overlay({ title, children, close }: { title: string; children: ReactNod
     </dialog>
   )
 }
+function lockDesk() {
+  window.dispatchEvent(new Event('pmc-lock'))
+}
 async function request(url: string, body?: unknown) {
   const r = await fetch(
     url,
@@ -175,6 +198,7 @@ async function request(url: string, body?: unknown) {
           body: JSON.stringify(body),
         },
   )
+  if (r.status === 401 && url !== '/api/login') lockDesk()
   const out = await r.json().catch(() => ({ error: '工作台服务暂时不可用' }))
   if (!r.ok) throw new Error(out.error || '暂时无法连接')
   return out
@@ -442,6 +466,67 @@ function Conversation({
       </form>
     </section>
   )
+}
+function SignIn({ enter }: { enter: () => void }) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (busy) return
+    const input = e.currentTarget.elements.namedItem('token') as HTMLInputElement
+    setBusy(true)
+    setError('')
+    try {
+      await request('/api/login', { token: input.value.trim() })
+      enter()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '暂时连不上工作台，请重试。')
+      input.select()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <main className="signin">
+      <form onSubmit={submit}>
+        <div className="brand">
+          <span>
+            <Layers size={21} />
+          </span>
+          <strong>PMC</strong>
+          <em>项目工作台</em>
+        </div>
+        <h1>登录工作台</h1>
+        <p className="muted">{window.location.host}</p>
+        <label>
+          访问令牌
+          <input
+            type="password"
+            name="token"
+            required
+            autoFocus
+            autoComplete="current-password"
+            placeholder="输入工作台的固定令牌"
+            aria-invalid={!!error}
+          />
+        </label>
+        {error && <p role="alert">{error}</p>}
+        <button className="primary" disabled={busy}>
+          {busy ? '正在登录…' : '进入工作台'} <ArrowRight size={16} />
+        </button>
+        <small>这个浏览器会记住登录。换设备时再输入一次。</small>
+      </form>
+    </main>
+  )
+}
+function Root() {
+  const [locked, setLocked] = useState(false)
+  useEffect(() => {
+    const lock = () => setLocked(true)
+    window.addEventListener('pmc-lock', lock)
+    return () => window.removeEventListener('pmc-lock', lock)
+  }, [])
+  return locked ? <SignIn enter={() => setLocked(false)} /> : <App />
 }
 function App() {
   const [data, setData] = useState<Data>()
@@ -1026,8 +1111,7 @@ function App() {
           className="icon"
           title="复制事项编号"
           onClick={() =>
-            navigator.clipboard
-              .writeText(focus.id)
+            copyText(focus.id)
               .then(() => tip('已复制事项编号'))
               .catch(() => tip('编号 ' + focus.id))
           }
@@ -1139,8 +1223,7 @@ function App() {
                   '，决定 ' +
                   decision.id +
                   '。请在确认接手后以 receipt 回写，party 填项目名称，for 填决定编号。'
-                navigator.clipboard
-                  .writeText(text)
+                copyText(text)
                   .then(() => tip('已复制决定和回报说明'))
                   .catch(() => tip('请从依据与回执中查看原决定'))
               }}
@@ -2043,6 +2126,18 @@ function App() {
                 <button className="secondary" onClick={() => open('import')}>
                   <FileInput size={16} />从 JSON 接续
                 </button>
+                {d.requiresToken && (
+                  <button
+                    className="quiet"
+                    onClick={() =>
+                      request('/api/logout', {})
+                        .then(lockDesk)
+                        .catch(() => setError('退出失败，请检查连接后重试。'))
+                    }
+                  >
+                    退出登录
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -2090,6 +2185,6 @@ function App() {
 }
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <Root />
   </StrictMode>,
 )

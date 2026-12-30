@@ -2,6 +2,7 @@
 const { chromium } = require('playwright')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const { randomUUID } = require('node:crypto')
 const { execFileSync, spawn } = require('node:child_process')
 const path = require('node:path')
 const os = require('node:os')
@@ -110,22 +111,31 @@ async function boot(originalPort) {
     b = await chromium.launch({
       executablePath: process.env.BROWSER_PATH || '/usr/bin/chromium',
       headless: true,
-      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      args: [
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        '--no-proxy-server',
+        '--host-resolver-rules=MAP pmc.example.invalid 127.0.0.1',
+      ],
     })
-    const page = async (width, height) => {
+    const page = async (width, height, lan = false) => {
+      const origin = lan ? session.url.replace('127.0.0.1', 'pmc.example.invalid') : session.url
       const ctx = await b.newContext({ viewport: { width, height }, timezoneId: 'Asia/Shanghai' })
       const pg = await ctx.newPage()
       pg.setDefaultTimeout(4600)
       pg.on('pageerror', (e) => errors.push(e.message))
       pg.on('console', (c) => {
         if (plannedOutage && c.text().includes('net::ERR_CONNECTION_REFUSED')) return
+        if (lan && c.text().includes('401') && /\/api\/(state|login|export)\b/.test(c.location().url)) return
         if (c.type() === 'error' && !c.text().includes('409')) errors.push(c.text())
       })
       pg.on('request', (r) => {
-        if (!r.url().startsWith('http://127.0.0.1:') && !r.url().startsWith('data:')) outside.push(r.url())
+        if (lan && r.url().includes(env.PMC_WEB_TOKEN)) errors.push('访问令牌出现在 URL 中')
+        if (!r.url().startsWith(origin + '/') && !r.url().startsWith('data:'))
+          outside.push(new URL(r.url()).origin)
       })
-      await pg.goto(session.url)
-      await pg.locator('.shell').waitFor()
+      await pg.goto(origin)
+      await (lan ? pg.getByLabel('访问令牌') : pg.locator('.shell')).waitFor()
       return pg
     }
     const a = await page(1440, 913),
@@ -1077,11 +1087,76 @@ async function boot(originalPort) {
       await z.locator('.filters button').last().click()
       await z.locator('.work', { hasText: '把新评论' }).first().click()
       await snap(z, 'self')
+      await z.context().close()
+    }
+    {
+      // A plain HTTP LAN origin exercises browser APIs unavailable off localhost.
+      await stop()
+      env.PMC_DB = path.join(dir, 'lan.sqlite')
+      env.PMC_WEB_TOKEN = randomUUID()
+      session = await boot()
+      const left = await page(1440, 900, true)
+      assert.equal(await left.evaluate(() => window.isSecureContext), false)
+      assert.equal(await left.getByLabel('访问令牌').getAttribute('type'), 'password')
+      await snap(left, 'lan-login')
+      const enter = async (p, token) => {
+        await p.getByLabel('访问令牌').fill(token)
+        await hit(p, '进入工作台')
+      }
+      const exportStatus = (p) => p.evaluate(async () => (await fetch('/api/export')).status)
+      await enter(left, 'wrong-token')
+      await find(left, '令牌不正确')
+      assert.equal(await exportStatus(left), 401)
+      await enter(left, env.PMC_WEB_TOKEN)
+      await left.locator('.shell').waitFor()
+      await left.reload()
+      await left.locator('.shell').waitFor()
+      const right = await page(1250, 820, true)
+      assert.equal(await exportStatus(right), 401)
+      await enter(right, env.PMC_WEB_TOKEN)
+      await right.locator('.shell').waitFor()
+      await hit(left, '建立第一个项目')
+      await left.fill('dialog [name="project"]', 'Atlas')
+      await hit(left, '建立项目')
+      await ready(left)
+      await hit(left, '新事项')
+      const title = '回看昨日的部署验证'
+      await left.fill('dialog [name="title"]', title)
+      await hit(left, '登记事项')
+      await ready(left)
+      const workId = output().work[0].id
+      assert.match(workId, /^w-[a-f0-9]{8}$/)
+      await left.getByTitle('复制事项编号').click()
+      await find(left, '已复制事项编号')
+      await left.keyboard.press('Control+k')
+      await left.locator('.query').press('Control+v')
+      assert.equal(await left.inputValue('.query'), workId)
+      await left.keyboard.press('Escape')
+      await right.locator('.sync').click()
+      await find(right, title)
+      await hit(left, '接入与备份')
+      await hit(left, '退出登录')
+      await left.getByLabel('访问令牌').waitFor()
+      assert.equal(await exportStatus(left), 401)
+      assert.equal(await exportStatus(right), 200)
+      await right.reload()
+      await find(right, title)
+      await left.context().close()
+      plannedOutage = true
+      await stop()
+      env.PMC_WEB_TOKEN = randomUUID()
+      session = await boot(Number(new URL(session.url).port))
+      plannedOutage = false
+      await right.getByLabel('访问令牌').waitFor({ timeout: 12000 })
+      assert.equal(await exportStatus(right), 401)
+      await enter(right, env.PMC_WEB_TOKEN)
+      await find(right, title)
+      await right.context().close()
     }
     assert.deepEqual(errors, [])
     assert.deepEqual(outside, [])
     console.log(
-      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, Inbox, week, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks, author review and withdrawn advice after new evidence, direct access to the 35th of 35 reviews across 156 items. No non-local requests.',
+      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, Inbox, week, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks, author review and withdrawn advice after new evidence, direct access to the 35th of 35 reviews across 156 items, LAN login and independent logout. No non-local requests.',
     )
   } finally {
     if (b) await b.close()

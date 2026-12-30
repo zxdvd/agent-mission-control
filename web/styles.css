@@ -254,6 +254,47 @@ main,
   font-size: 12px;
   color: var(--muted);
 }
+.signin {
+  min-height: 100vh;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(ellipse at 50% 35%, #e6f2ed, #f5f7f6 66%);
+}
+.signin form {
+  width: 414px;
+  margin: 24px;
+  padding: 36px;
+  border: 1px solid #dce6e1;
+  border-radius: 18px;
+  background: white;
+  box-shadow: 0 14px 48px #0c291f0c;
+}
+.signin .brand {
+  height: auto;
+  padding: 0;
+  margin-bottom: 28px;
+}
+.signin label {
+  margin: 24px 0 10px;
+}
+.signin [role='alert'] {
+  font-size: 13px;
+  color: #a0382e;
+}
+.signin .primary {
+  width: 100%;
+  padding: 10px;
+  margin: 19px 0 12px;
+  font-size: 14px;
+}
+.signin small {
+  display: block;
+  text-align: center;
+}
+.copySource {
+  position: fixed;
+  left: -10000px;
+}
 .navbtn {
   padding: 11px 13px;
   justify-content: flex-start;

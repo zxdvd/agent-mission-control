@@ -19,7 +19,7 @@ const help = `PMC · 项目工作台
 用法  node pmc.mjs [--db 路径] [--json] 命令
 数据库优先使用 --db，其次 PMC_DB，默认 ~/.pmc/pmc.sqlite。
 
-  serve [--port 4317]                     启动本机工作台
+  serve [--host IP] [--port 4317]          启动工作台，默认本机。内网直连需设置 PMC_WEB_TOKEN
   doctor [dsh]                           检查 Codex 队列与本机服务，或检查 DSH 投递程序，不启动会话
   claim 文件.json|- [--passive]             外部执行端按当前时间窗和容量领取一轮，--passive 只预检
   connect 文件.json|- [--passive]           一次接入同项目的原会话，--passive 只预检
@@ -115,7 +115,7 @@ function commandLine() {
     connect: [1, 'passive'],
     'turn-end': [1, 'passive'],
     receive: [2, 'host', 'passive'],
-    serve: [0, 'port'],
+    serve: [0, 'port', 'host'],
     projects: [0],
     project: [2],
     work: [2, 'project', 'title', 'owner', 'goal', 'env', 'rev', 'windows', 'party', 'explore-until', 'link'],
@@ -410,7 +410,7 @@ async function main() {
     const port = number(opt.port ?? '4317', '--port', 65535)
     const { serve } = await import('./server.mjs')
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    return serve({ path, port })
+    return serve({ path, port, host: opt.host })
   }
   let payload: Payload | null
   let skipped = 0
