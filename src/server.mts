@@ -7,7 +7,15 @@ import {
   taskChecks,
 } from './conversation.mjs'
 import { candidates, latestTurn, checkClient, checkDsh } from './sessions.mjs'
-import { bindings, changeLink, describeReview, loadLinks, projectBindings, type LinkUpdate } from './link.mjs'
+import {
+  bindings,
+  changeLink,
+  describeReview,
+  isObserver,
+  loadLinks,
+  projectBindings,
+  type LinkUpdate,
+} from './link.mjs'
 import { Hono } from 'hono'
 import { createAdaptorServer } from '@hono/node-server'
 import { createHash, randomUUID } from 'node:crypto'
@@ -17,7 +25,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { openStore, RevisionConflict, type Snapshot } from './store.mjs'
-import { names, labels, replay } from './engine.mjs'
+import { deploymentFor, names, labels, replay } from './engine.mjs'
 import { dispatch, liveRoute, routeReview, SourceMismatch } from './dispatch.mjs'
 import { attachCoverage } from './coverage.mjs'
 import { notifyStop } from './stop.mjs'
@@ -130,16 +138,17 @@ export function createApp(path: string) {
         }
         linked.push(b.ref)
         if (b.review) reviews[b.ref] = describeReview(b.review)
+        const item = items.find((i) => i.id === b.ref)
         const match = timeline.findLast(
           (e) =>
             !e.reason &&
-            Date.parse(e.at) >= Date.parse(b.after) &&
-            (b.goal === 'production'
-              ? (e.kind === 'released' &&
-                  e.ref === items.find((i) => i.id === b.ref)?.parent &&
-                  Object.hasOwn(e.builds, b.ref)) ||
-                (e.kind === 'sample' && e.ref === b.ref)
-              : e.ref === b.ref && 'origin' in e && e.origin === b.origin),
+            (isObserver(b.goal)
+              ? Date.parse(e.at) > Date.parse(b.after) &&
+                ((item && deploymentFor(e, item)) || (e.kind === 'sample' && e.ref === b.ref))
+              : Date.parse(e.at) >= Date.parse(b.after) &&
+                e.ref === b.ref &&
+                'origin' in e &&
+                e.origin === b.origin),
         )
         if (match) signals[b.ref] = match.seenAt
       }

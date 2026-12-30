@@ -2,15 +2,15 @@ import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { enqueue } from './conversation.mjs'
-import { bindings, projectBindings } from './link.mjs'
-import { replay, type QueueResult, type EngineEvent, type Work } from './engine.mjs'
+import { bindings, isObserver, projectBindings } from './link.mjs'
+import { deploymentFor, replay, type QueueResult, type EngineEvent, type Work } from './engine.mjs'
 import { openStore, RevisionConflict, type Snapshot } from './store.mjs'
 
 type Result = { ref: string; state: QueueResult; count: number }
 function routes() {
   return {
     projects: projectBindings().filter((b) => b.investigateAfter),
-    observers: bindings().filter((b) => b.goal === 'production'),
+    observers: bindings().filter((b) => isObserver(b.goal)),
   }
 }
 
@@ -42,18 +42,14 @@ function candidate(data: Snapshot, arriving: Set<string>, targets: ReturnType<ty
     // A delayed exception belongs to the original observer. Never fan it
     // out to the entire batch or silently fall back to the project manager.
     let binding = targets.projects.find((b) => b.project === item.project)
-    if (item.kind === 'production') {
-      const observer = targets.observers.find((b) => b.ref === item.id && b.project === item.project)
+    const observing = isObserver(item.kind)
+    if (observing) {
+      const observer = targets.observers.find(
+        (b) => b.ref === item.id && b.project === item.project && b.goal === item.kind,
+      )
       if (
         !observer ||
-        !timeline.some(
-          (e) =>
-            !e.reason &&
-            e.kind === 'released' &&
-            e.ref === item.parent &&
-            e.builds[item.id] === item.deployed &&
-            Date.parse(e.at) > Date.parse(observer.after),
-        )
+        !timeline.some((e) => deploymentFor(e, item) && Date.parse(e.at) > Date.parse(observer.after))
       )
         continue
       binding = { ...observer, investigateAfter: observer.after }
@@ -62,7 +58,7 @@ function candidate(data: Snapshot, arriving: Set<string>, targets: ReturnType<ty
     const ref = item.id
     const event = timeline.find((e) => e.ref === ref && e.id === id && !e.reason)
     if (!event || Date.parse(event.at) <= Date.parse(binding.investigateAfter)) continue
-    if (item.kind === 'watch' || item.kind === 'production') {
+    if (item.kind === 'watch' || observing) {
       const work = data.work.find((w) => w.id === ref)
       const rev = work?.goal === 'watch' ? work.rev : item.deployed
       if (
@@ -89,7 +85,7 @@ function candidate(data: Snapshot, arriving: Set<string>, targets: ReturnType<ty
               binding.investigateAfter,
               event.ticket.system,
               event.ticket.id,
-              ...(item.kind === 'production' ? ['production'] : []),
+              ...(observing ? ['production'] : []),
             ]),
           )
           .digest('hex')
@@ -99,7 +95,7 @@ function candidate(data: Snapshot, arriving: Set<string>, targets: ReturnType<ty
     // in event time. The real queue attempt still owns the ticket.
     const earlier = claimId && timeline.find((e) => e.id === claimId && e.kind === 'delivery')
     const from = earlier && earlier.kind === 'delivery' ? earlier.for : undefined
-    return { ref, id, binding, kind: item.kind === 'production' ? 'production' : event.kind, claimId, from }
+    return { ref, id, binding, kind: observing ? 'production' : event.kind, claimId, from }
   }
 }
 

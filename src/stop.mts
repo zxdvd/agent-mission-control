@@ -12,7 +12,7 @@ type Target = { binding: Binding; verification: boolean }
 
 function current(db: Snapshot, ref: string, stopId: string, ownClaim?: string): Target | Notice {
   const work = db.work.find((w) => w.id === ref)
-  if (!work || !['analysis', 'test', 'production'].includes(work.goal)) return { state: 'local' }
+  if (!work || !['analysis', 'test', 'production', 'follow'].includes(work.goal)) return { state: 'local' }
   const history = replay(db).timeline.filter((e) => e.ref === ref && !e.reason)
   const stop = history.findLast((e) => e.kind === 'stop')
   if (!stop || stop.id !== stopId || stop.for !== undefined) return { state: 'local' }

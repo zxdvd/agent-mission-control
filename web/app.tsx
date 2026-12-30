@@ -200,6 +200,7 @@ const shortFact = (e: TimelineRow, item?: Item) => {
       .join(' · ')
   }
   if ('rev' in e) a = [e.rev, 'env' in e ? e.env : '', a].filter(Boolean).join(' · ')
+  if (e.kind === 'deployed') a = e.change + ' 已包含在 ' + a + ' · 约定 ' + e.windows + ' 个时段'
   if (e.kind === 'delivery')
     a =
       (e.party ? e.party + ' · ' : '') +
@@ -524,7 +525,7 @@ function App() {
     setConnection({
       project,
       workId,
-      production: d.items.some((i) => i.id === workId && i.kind === 'production'),
+      production: d.items.some((i) => i.id === workId && (i.kind === 'production' || i.kind === 'follow')),
     })
     open('connection')
   }
@@ -600,7 +601,7 @@ function App() {
               : k === 'active'
                 ? i.status === 'active' && !i.silentDays
                 : k === 'night'
-                  ? ['schedule', 'watch'].includes(i.kind) || (i.kind === 'production' && !!i.deployed)
+                  ? ['schedule', 'watch'].includes(i.kind) || !!i.deployed
                   : i.status === k,
     )
   const activeTab = project ? tab : 'board'
@@ -1001,7 +1002,8 @@ function App() {
     !focus.stopKind &&
     focus.kind !== 'batch' &&
     (isOpen(focus) || (focus.status === 'done' && ['analysis', 'test', 'schedule'].includes(focus.kind)))
-  const mayLog = focus && ['task', 'follow'].includes(focus.kind) && isOpen(focus) && !focus.stopKind
+  const mayLog =
+    focus && ['task', 'follow'].includes(focus.kind) && isOpen(focus) && !focus.stopKind && !focus.deployed
   const endInfo = entries.length === 0 && rows.length > 0
   const total = rows.filter((i) => i.kind !== 'batch').length
   const visibleProjects = d.projects.length
@@ -1157,12 +1159,14 @@ function App() {
             。评审评论照常跟进。
           </p>
         )}
-        {focus.kind === 'production' && (!focus.stopKind || d.linked.includes(focus.id)) && (
-          <button className="link connect" onClick={() => connect(focus.project, focus.id)}>
-            <Link2 size={14} />
-            {d.linked.includes(focus.id) ? '管理核查连接' : '连接上线后核查会话'}
-          </button>
-        )}
+        {(focus.kind === 'production' ||
+          (focus.kind === 'follow' && (focus.deployed || d.linked.includes(focus.id)))) &&
+          ((!focus.stopKind && isOpen(focus)) || d.linked.includes(focus.id)) && (
+            <button className="link connect" onClick={() => connect(focus.project, focus.id)}>
+              <Link2 size={14} />
+              {d.linked.includes(focus.id) ? '管理核查连接' : '连接上线后核查会话'}
+            </button>
+          )}
         {['test', 'analysis'].includes(focus.kind) && (!focus.stopKind || d.linked.includes(focus.id)) && (
           <button className="link connect" onClick={() => connect(focus.project, focus.id)}>
             <Link2 size={14} />

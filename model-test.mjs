@@ -41,6 +41,56 @@ const proof = ['ci', 'stage', 'test'].map((kind, i) =>
 )
 const approve = event('yes', 'approve', 7, { ref: 'batch', builds, until: at(12) })
 const released = event('ship', 'released', 9, { ref: 'batch', builds })
+test('外部生产凭据仅接续原跟进一次。首次异常、乱序重报、已有接手和冲突不能伪造交付', (t) => {
+  const work = [{ ...owner, id: 'w', goal: 'follow', title: '核对外部上线后的请求' }]
+  const receipt = event('first', 'deployed', 4, {
+    seenAt: at(6),
+    change: 'merged',
+    rev: 'r8',
+    env: 'production',
+    windows: 1,
+    evidenceUrl: 'https://deployment.example.invalid/8',
+    note: '核实线上构建包含该变更',
+  })
+  const cases = product(
+    ['原件', '重报', '迟报', '构建冲突'],
+    ['未派', '入队', '已接', '监听', '撤回', '失联'],
+    ['未采', '有效', '异常', '空窗', '采集不全', '错版', '测试环境'],
+    [false, true],
+  )
+  check(t, cases, (copy, state, sample, reversed) => {
+    const events = [receipt, event('before', 'listening', 5)]
+    if (copy !== '原件')
+      events.push({
+        ...receipt,
+        id: 'another',
+        at: at(copy === '迟报' ? 3 : 8),
+        seenAt: at(12),
+        rev: copy === '构建冲突' ? 'r9' : 'r8',
+      })
+    if (state === '入队') events.push(event('queue', 'delivery', 7, { for: 'first', state: 'queued' }))
+    if (state === '已接') events.push(event('own', 'started', 7, { for: 'first', note: '接手' }))
+    if (state === '监听') events.push(event('wait', 'listening', 7))
+    if (state === '撤回') events.push(event('stop', 'stop', 7, { note: '停止本项' }))
+    if (state === '失联') events.push(event('lost', 'offline', 7))
+    if (sample !== '未采')
+      events.push(
+        event('sample', 'sample', 9, {
+          window: 'hour',
+          requests: sample === '空窗' ? 0 : 10,
+          complete: sample !== '采集不全',
+          env: sample === '测试环境' ? 'stage' : 'production',
+          rev: sample === '错版' ? 'r7' : 'r8',
+          result: sample === '异常' ? 'issue' : 'ok',
+        }),
+      )
+    const [item] = replay({ schema: 1, asOf: at(20), work, events: reversed ? events.reverse() : events }).items
+    const eligible = copy !== '构建冲突' && state !== '撤回'
+    assert.equal(item.status === 'done', eligible && sample === '有效')
+    assert.equal(item.releaseCheck, eligible && state === '未派' && sample !== '有效' ? 'first' : undefined)
+    assert.equal(item.incident, eligible && state === '监听' && sample === '异常' ? 'sample' : undefined)
+  })
+})
 const versions = ['A', 'B', 'AA', 'AB', 'BA', 'BB', 'ABA', 'BAB', 'ABB', 'BAA']
 test('单次复查须已接手且约定唯一。同刻的两种等待不能由事件编号决定是否唤起', (t) => {
   const work = [{ ...owner, id: 'w', goal: 'task', title: '核对下一个采样窗口' }]

@@ -484,7 +484,9 @@ async function main() {
         e.kind === 'scheduled' ? [e.id] : e.kind === 'run' && e.result === 'failed' ? [e.for] : [],
       )
       const signals = live.fresh
-        .filter((e) => ['comment', 'review', 'resolved', 'ci', 'stage', 'test', 'released'].includes(e.kind))
+        .filter((e) =>
+          ['comment', 'review', 'resolved', 'ci', 'stage', 'test', 'released', 'deployed'].includes(e.kind),
+        )
         .map((e) => e.id)
       const revisit = live.fresh
         .filter((e) => ['review', 'resolved', 'revision', 'ci', 'stage', 'test'].includes(e.kind))

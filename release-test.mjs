@@ -161,3 +161,103 @@ test('已处理的旧评审不冒充上线验收，关联错误的接手和投�
   assert.equal(current.item(ref).releaseCheck, release.id)
   assert.equal(current.stats.ignored, 2)
 })
+
+const ref = 'merged'
+const merged = { id: ref, project: 'Atlas', owner: '原会话', title: '跟进已合入的改动', goal: 'follow' }
+const follow = (...events) => replay({ schema: 1, work: [merged], events, asOf: at(90) }).items[0]
+const deployed = event(ref, 'deployed', 5, {
+  change: 'merge-v2',
+  rev: 'build73',
+  env: 'production',
+  windows: 2,
+  evidenceUrl: 'https://deploy.example.invalid/build/73',
+  note: '生产部署清单确认 build73 包含 merge-v2',
+})
+const observed = (minute, extra) => sample(ref, minute, { rev: deployed.rev, ...extra })
+const again = { ...deployed, id: 'again', at: at(12) }
+
+test('外部合入跟进必须有完整生产部署依据才能转入只读观察，不能自行测试、放行或发布', () => {
+  const waiting = follow(event(ref, 'listening', 1), observed(2), observed(3))
+  assert.equal(waiting.status, 'wait')
+  assert.equal(waiting.releaseCheck, undefined)
+  for (const key of ['change', 'rev', 'env', 'windows', 'evidenceUrl', 'note']) {
+    const incomplete = { ...deployed }
+    delete incomplete[key]
+    assert.throws(() => follow(incomplete), key)
+  }
+  for (const invalid of [
+    { change: ' ' },
+    { rev: ' ' },
+    { env: 'staging' },
+    { windows: 0 },
+    { windows: 1.5 },
+    { evidenceUrl: '不是链接' },
+    { note: ' ' },
+    { result: 'ok' },
+  ])
+    assert.throws(() => follow({ ...deployed, ...invalid }), JSON.stringify(invalid))
+  for (const action of [ready[3], approval, release])
+    assert.throws(() => follow(deployed, { ...action, ref, at: at(9) }), action.kind)
+})
+
+test('部署清除先前等待，原会话只接一次。普通结果不能代替同构建两个有流量的完整生产时段', () => {
+  const events = [event(ref, 'listening', 1), observed(2), deployed]
+  const pending = follow(...events, again)
+  assert.equal(pending.status, 'go')
+  assert.equal(pending.releaseCheck, deployed.id)
+  assert.equal(pending.deployed, deployed.rev)
+  events.push(event(ref, 'delivery', 6, { for: deployed.id, state: 'queued' }))
+  assert.equal(follow(...events, again).releaseCheck, undefined)
+  events.push(event(ref, 'started', 7, { for: deployed.id, note: '已接手核对生产指标' }))
+  assert.equal(follow(...events).status, 'active')
+  events.push(
+    event(ref, 'listening', 8),
+    event(ref, 'result', 9, { note: '已检查' }),
+    again,
+    observed(13, { rev: deployed.change }),
+    observed(14, { env: 'staging' }),
+    observed(15, { requests: 0 }),
+    observed(16, { complete: false }),
+    observed(17),
+    observed(18, { window: 'w17' }),
+  )
+  assert.equal(follow(...events).status, 'wait')
+  assert.equal(follow(...events, observed(19)).status, 'done')
+})
+
+test('迟报不能顶替已派出的观察，也不能重开核实前已交付的跟进', () => {
+  const backfill = { ...again, at: at(4) }
+  const delayed = { ...backfill, seenAt: at(10) }
+  const queued = event(ref, 'delivery', 6, { for: deployed.id, state: 'queued' })
+  const finished = event(ref, 'result', 6, { note: '原约定已交付' })
+  assert.equal(follow(deployed, queued, delayed).releaseCheck, undefined)
+  assert.equal(follow(deployed, queued, backfill).releaseCheck, undefined)
+  assert.equal(follow(event(ref, 'listening', 8), delayed).releaseCheck, delayed.id)
+  assert.equal(follow(finished, delayed).status, 'done')
+})
+
+test('部署依据冲突时停止派工和验收，已停止或已交付的跟进不重开', () => {
+  for (const conflict of [{ change: 'merge-v3' }, { rev: 'build74' }, { windows: 1 }]) {
+    const events = [deployed, { ...again, ...conflict }]
+    assert.equal(follow(...events).releaseCheck, undefined)
+    assert.equal(follow(...events, observed(13), observed(14)).status, 'gap')
+  }
+  const stop = event(ref, 'stop', 1, { note: '停止跟进' })
+  assert.equal(follow(stop, deployed).releaseCheck, undefined)
+  assert.equal(follow(stop, event(ref, 'stopped', 2, { for: stop.id }), deployed).status, 'stop')
+  const finished = follow(event(ref, 'result', 2, { note: '已完成原约定' }), deployed)
+  assert.equal(finished.status, 'done')
+  assert.equal(finished.deployed, undefined)
+})
+
+test('外部部署异常须对应原异常和生产构建复验，旧窗口重报不计入新一轮', () => {
+  const issue = observed(8, { result: 'issue' })
+  const events = [deployed, event(ref, 'listening', 6), observed(7), issue]
+  assert.equal(follow(...events).incident, issue.id)
+  const retry = event(ref, 'recheck', 10, { for: issue.id, rev: deployed.rev, note: '上游已恢复，重新留样' })
+  for (const wrong of [{ for: deployed.id }, { rev: deployed.change }])
+    assert.notEqual(follow(...events, { ...retry, ...wrong }, observed(11), observed(12)).status, 'done')
+  events.push(retry, observed(11, { window: 'w7' }), observed(12))
+  assert.equal(follow(...events).status, 'wait')
+  assert.equal(follow(...events, observed(13)).status, 'done')
+})

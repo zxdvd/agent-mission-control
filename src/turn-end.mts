@@ -1,6 +1,6 @@
 import { dispatch } from './dispatch.mjs'
-import { bindings, projectBindings, sessionAddress, type Binding } from './link.mjs'
-import { replay, type ReplayItem, type TimelineRow } from './engine.mjs'
+import { bindings, isObserver, projectBindings, sessionAddress, type Binding } from './link.mjs'
+import { deploymentFor, replay, type ReplayItem, type TimelineRow } from './engine.mjs'
 import { openExistingStore, type Note } from './store.mjs'
 
 type Gap = { ref: string; kind: 'reply' | 'start' | 'result' }
@@ -97,7 +97,7 @@ function outstanding(
       if (item.kind === 'watch') return !own.some((r) => r.kind === 'result' && r.for === e.for)
     }
     if (!bound || Date.parse(e.at) < Date.parse(bound.after)) return false
-    if (bound.goal === 'production') {
+    if (isObserver(bound.goal)) {
       if (own.some((r) => r.kind === 'sample' && r.id === e.for))
         return !own.some(
           (r) =>
@@ -105,7 +105,7 @@ function outstanding(
             (r.kind === 'recheck' && Date.parse(r.at) >= Date.parse(e.at)),
         )
       return (
-        rows.some((r) => !r.reason && r.kind === 'released' && r.ref === item.parent && r.id === e.for) &&
+        rows.some((r) => r.id === e.for && deploymentFor(r, item)) &&
         !own.some((r) => r.kind === 'listening' && Date.parse(r.at) >= Date.parse(e.at))
       )
     }

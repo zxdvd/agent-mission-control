@@ -1639,3 +1639,138 @@ local(
     assert.deepEqual(f.receipts(), [])
   },
 )
+
+// These changes were already merged elsewhere. There is no PMC release batch
+// or staging assignment, and the project manager is not their observer.
+function merged(f, ids) {
+  const project = f.binding.project
+  const work = ids.map((id) => ({ id, project, goal: 'follow', owner: '原会话', title: '等部署 ' + id }))
+  f.store.append({ work })
+  const items = ids.map((ref, i) => ({ ref, session: session.slice(0, -3) + String(200 + i), cwd: f.root }))
+  const projects = [{ project, session, investigateAfter: when(1) }]
+  const configure = (bindings) =>
+    writeFileSync(process.env.PMC_RUNNERS, JSON.stringify({ projects, bindings }))
+  configure(items.map((b) => ({ ...b, enabled: true, project, goal: 'follow', after: when(5) })))
+  return { project, items, configure }
+}
+
+const deployed = (ref, n = 8) =>
+  ev('deployed', 'deployment-' + ref, n, {
+    ref,
+    change: 'merged-' + ref,
+    rev: 'app-72',
+    env: 'production',
+    windows: 2,
+    evidenceUrl: 'https://deploy.example.invalid/app/72',
+    note: 'PRIVATE_MANIFEST 记录了该合入修订与构建的对应关系',
+  })
+
+local('三项已合入的跟进只绑定原会话，部署实际包含哪项就只唤起哪项', {}, async (f) => {
+  const { project, items, configure } = merged(f, ['first', 'second', 'third'])
+  configure([])
+  const links = { project, items }
+  const review = { source: 'gitlab', host: 'fixture.example.invalid', project: '88', number: '18' }
+  assert.equal(invoke(f, 'connect', { project, items: [{ ...items[0], review }] }).skipped, 1)
+  assert.equal(invoke(f, 'connect', { project, items: [{ ...items[0], origin }] }).skipped, 1)
+  assert.equal(invoke(f, 'connect', links, '--passive').wouldAdd, 3)
+  assert.equal(bindings().length, 0)
+  assert.equal(invoke(f, 'connect', links).added, 3)
+  assert.ok(bindings().every((b) => b.goal === 'follow' && !b.review && !b.origin))
+  assert.equal(invoke(f, 'connect', links).unchanged, 3)
+  const { ref, session: observer } = items[1]
+  invoke(f, 'event', ev('listening', 'waiting', 6, { ref, note: '已合入，等实际部署' }))
+  assert.deepEqual(f.calls(), [])
+  const event = { ...deployed(ref), at: new Date().toISOString() }
+  assert.equal(invoke(f, 'event', event).dispatch[0].state, 'queued')
+  assert.equal(invoke(f, 'event', event).duplicates, 1)
+  assert.equal(f.calls().length, 1)
+  const [{ args }] = f.calls()
+  assert.deepEqual(args.slice(0, 3), ['queue', '--thread', observer])
+  for (const token of [ref, event.id, '只读', 'started', 'sample']) assert.ok(args[4].includes(token))
+  assert.doesNotMatch(args[4], /PRIVATE_MANIFEST|目标测试环境|请.*合入代码/)
+  assert.deepEqual(
+    f.receipts().map((e) => [e.ref, e.for, e.state]),
+    [
+      [ref, event.id, 'claimed'],
+      [ref, event.id, 'queued'],
+    ],
+  )
+  const data = f.store.read()
+  assert.equal(data.batches.length, 0)
+  assert.ok(data.events.every((e) => ['listening', 'deployed', 'delivery'].includes(e.kind)))
+})
+
+local('导入、历史重放、授权前及同刻部署、停止、普通评论和合入结果都不能触发核查', {}, async (f) => {
+  const { items } = merged(f, ['passive', 'snapshot', 'early', 'equal', 'stopped', 'commented', 'merged'])
+  const passive = deployed('passive')
+  const snapshot = deployed('snapshot')
+  invoke(f, 'event', passive, '--passive')
+  invoke(f, 'ingest', { ...f.store.read(), events: [snapshot] })
+  invoke(f, 'ingest', {
+    events: [
+      passive,
+      snapshot,
+      { ...deployed('early', 3), seenAt: when(10) },
+      deployed('equal', 5),
+      ev('stop', 'stop-follow', 7, { ref: 'stopped', note: '停止跟进' }),
+      deployed('stopped'),
+      ev('comment', 'message', 9, { ref: 'commented', note: '评论提到已部署' }),
+      ev('result', 'merge-only', 9, { ref: 'merged', note: '已合入，暂无部署依据' }),
+    ],
+  })
+  invoke(f, 'turn-end', { threadId: items[0].session, turnId: 'unrelated' })
+  assert.deepEqual(f.calls(), [])
+  assert.deepEqual(f.receipts(), [])
+})
+
+local('合入后原会话已接手并等待，第三天有流量的 503 只唤起原观察者一次', {}, async (f) => {
+  const { items } = merged(f, ['latency', 'other'])
+  const { ref, session: observer } = items[0]
+  const event = deployed(ref)
+  invoke(f, 'event', event)
+  invoke(f, 'ingest', {
+    events: [
+      ev('started', 'taking', 10, { ref, for: event.id, note: '核对生产构建' }),
+      ev('listening', 'armed', 11, { ref, note: '等网关实际流量' }),
+    ],
+  })
+  const sample = (id, n, extra) =>
+    ev('sample', id, n, {
+      ref,
+      rev: event.rev,
+      env: 'production',
+      window: id,
+      result: 'issue',
+      requests: 51,
+      complete: true,
+      ...extra,
+    })
+  invoke(f, 'ingest', {
+    events: [
+      sample('empty', 12, { requests: 0 }),
+      sample('wrong', 13, { rev: 'app-71' }),
+      sample('normal', 14, { result: 'ok' }),
+    ],
+  })
+  assert.equal(f.calls().length, 1)
+  const issue = sample('gateway-503', dayThree)
+  invoke(f, 'event', issue)
+  invoke(f, 'event', issue)
+  invoke(f, 'event', sample('still-failing', dayThree + 1))
+  assert.deepEqual(
+    f.calls().map((call) => call.args[2]),
+    [observer, observer],
+  )
+  assert.ok(f.calls()[1].args[4].includes(issue.id))
+  assert.match(f.calls()[1].args[4], /只读/)
+  assert.deepEqual(
+    f
+      .receipts()
+      .filter((e) => e.state === 'queued')
+      .map((e) => e.for),
+    [event.id, issue.id],
+  )
+  const gaps = (threadId) => invoke(f, 'turn-end', { threadId, turnId: 'after-503' }, '--passive').gaps
+  assert.deepEqual(gaps(observer), [{ ref, kind: 'start' }])
+  assert.deepEqual(gaps(session), [])
+})

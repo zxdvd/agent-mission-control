@@ -29,6 +29,7 @@ export const names = {
   scheduled: '原调度已登记',
   run: '原调度运行结果',
   released: '生产实际部署',
+  deployed: '核实外部生产部署',
   sample: '收到生产观察',
   recheck: '登记复验起点',
   stop: '本地已要求停止',
@@ -84,6 +85,14 @@ type Payloads = {
   scheduled: PlanTimes
   run: { for: string; result: 'ok' | 'failed'; retryOf?: string; ticket?: Ticket }
   released: { builds: Builds }
+  deployed: {
+    change: string
+    rev: string
+    env: 'production'
+    windows: number
+    evidenceUrl: string
+    note: string
+  }
   recheck: { for: string; rev: string; note: string }
   sample: {
     ticket?: Ticket
@@ -154,6 +163,17 @@ export type ReplayItem = Identity & {
   stopKind?: 'requested' | 'confirmed' | 'authorization'
 }
 export type TimelineRow = EngineEvent & { seenAt: string; reason: string }
+// A receipt shared by a batch and one supplied by an outside release
+// owner are distinct. Both must identify this exact item and deployed build.
+export function deploymentFor(e: TimelineRow, item: ReplayItem) {
+  if (e.reason || !item.deployed) return false
+  return item.kind === 'follow'
+    ? e.kind === 'deployed' && e.ref === item.id && e.rev === item.deployed
+    : item.kind === 'production' &&
+        e.kind === 'released' &&
+        e.ref === item.parent &&
+        e.builds[item.id] === item.deployed
+}
 export type ReplayStats = Record<Status, number> & {
   work: number
   batches: number
@@ -200,7 +220,7 @@ const allowed: Record<Goal, readonly Kind[]> = {
   ],
   watch: ['sample', 'delivery', 'result', 'recheck', 'joined'],
   shared: ['question', 'answer', 'receipt', 'delivery'],
-  follow: ['result', 'comment'],
+  follow: ['result', 'comment', 'deployed', 'sample', 'recheck', 'delivery', 'joined'],
   background: [],
   batch: ['approve', 'released', 'revoke', 'decline'],
   schedule: ['scheduled', 'run', 'delivery', 'result', 'joined'],
@@ -366,6 +386,30 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
   if (kind === 'recheck') {
     key(e.for, 'for')
     str(e.note, 'note')
+  }
+  if (kind === 'deployed') {
+    str(e.change, 'change')
+    str(e.rev, 'rev')
+    str(e.note, 'note')
+    if (e.env !== 'production' || !e.evidenceUrl)
+      fail('外部部署需要实际生产环境 env=production 和本项变更已上线的凭据 evidenceUrl')
+    if (typeof e.windows !== 'number' || !Number.isSafeInteger(e.windows) || e.windows < 1)
+      fail('请按原约定填写生产观察时段数 windows 正整数')
+    const fields = [
+      'id',
+      'ref',
+      'kind',
+      'at',
+      'seenAt',
+      'note',
+      'evidenceUrl',
+      'rev',
+      'env',
+      'change',
+      'windows',
+    ]
+    const extra = Object.keys(e).find((field) => !fields.includes(field))
+    if (extra !== undefined) fail('已核实的部署凭据不接受字段 ' + extra)
   }
   if (['ci', 'stage', 'test', 'revision', 'withdraw', 'sample', 'recheck'].includes(kind)) str(e.rev, 'rev')
   if (['stage', 'test', 'sample'].includes(kind)) str(e.env, 'env')
@@ -556,6 +600,8 @@ interface State {
   lastApproval?: { at: number; builds: Builds; until: number; conflict?: boolean }
   revoked?: boolean
   shipped?: EventOf<'released'>
+  external?: EventOf<'deployed'>
+  disputedDeployment?: boolean
   authorized?: boolean
   deployed?: string
   after?: string
@@ -580,6 +626,9 @@ function emptyState(d: Definition): State {
 }
 function ready(s: State): boolean {
   return Boolean(s.rev && s.ci && s.stage && s.test && !s.open.size && !s.stop)
+}
+function observationWindows(d: Definition, s: State) {
+  return s.external?.windows ?? (((d.goal === 'watch' || d.goal === 'production') && d.windows) || 1)
 }
 function reviewQuestion(s: State) {
   const v = s.review?.view
@@ -679,6 +728,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     test: -7,
     approve: -6,
     released: -5,
+    deployed: -5,
     run: -5,
     sample: -4,
     delivery: -3,
@@ -716,7 +766,20 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
   // Different builds at the same instant have no authoritative ordering.
   // Mark every side of the conflict, including the first one in the trail.
   const heads = new Map<string, { rev: string; origin?: string; seen: number } | null>()
+  // A delayed release can predate a result already received on this desk.
+  // Preserve the first known outcome, including a real handoff that a
+  // backfilled copy without a seenAt would otherwise displace.
+  const firstFollow = new Map<
+    string,
+    { receipt: EventOf<'deployed'> | EventOf<'result'>; seen: number; taken: boolean }
+  >()
   for (const { e, occurred, seen } of ordered) {
+    if (e.kind === 'deployed' || (e.kind === 'result' && !e.for && defBy(e.ref).goal === 'follow')) {
+      const prior = firstFollow.get(e.ref)
+      const taken = e.kind === 'deployed' && handoffs.has(e.ref + '/' + e.id)
+      if (!prior || (taken && !prior.taken) || (taken === prior.taken && seen < prior.seen))
+        firstFollow.set(e.ref, { receipt: e, seen, taken })
+    }
     if (e.kind !== 'revision' || outsideSource(e)) continue
     const key = e.ref + '/' + occurred
     const previous = heads.get(key)
@@ -780,7 +843,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     // event time. Its real delivery claim still prevents re-sending this
     // ticket. Without a valid live investigation it proves no outcome.
     if (
-      (d.goal === 'schedule' || d.goal === 'watch' || d.goal === 'production') &&
+      (d.goal === 'schedule' || d.goal === 'watch' || d.goal === 'production' || s.external) &&
       e.kind === 'delivery' &&
       e.state === 'claimed' &&
       !assigned.has(e.for) &&
@@ -935,7 +998,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       (e.kind === 'delivery' || e.kind === 'result' || (e.kind === 'started' && e.for)) &&
       (d.goal === 'watch' ||
         d.goal === 'schedule' ||
-        (d.goal === 'production' && (e.kind === 'result' || (e.for && s.incidents.has(e.for)))))
+        ((d.goal === 'production' || s.external) && (e.kind === 'result' || (e.for && s.incidents.has(e.for)))))
     ) {
       const check = e.for && s.incidents.get(e.for)
       if (check && e.kind === 'delivery') assigned.set(e.for, check)
@@ -1012,6 +1075,10 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         delete s.listening
         continue
       }
+      if (s.external) {
+        skip('核查接手须对应实际部署或本次异常')
+        continue
+      }
       if (d.goal === 'analysis' || d.goal === 'test' || d.goal === 'production') {
         if (!e.for || !s.open.has(e.for)) {
           skip('未匹配当前未处理的评论')
@@ -1042,6 +1109,10 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'listening') {
+      if (s.external && occurred < events.get(s.external.id)!.seen) {
+        skip('登记时尚未获知实际部署，不能代替上线后的观察')
+        continue
+      }
       if (e.checkAt && (!s.started || s.result || events.get(s.started.id)!.seen > occurred)) {
         skip('先确认本项已接手且仍欠交付，才能约定复查')
         continue
@@ -1181,6 +1252,10 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'result') {
+      if (d.goal === 'follow' && firstFollow.get(e.ref)?.receipt.kind === 'deployed') {
+        skip('已转入生产观察，须回报实际生产样本')
+        continue
+      }
       if (d.goal === 'task' && e.for && e.for !== d.id) {
         skip('单次复查不能充当委托交付，请按事实回报新的等待或本项目标的实际结果')
         continue
@@ -1252,6 +1327,26 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       }
       continue
     }
+    // An external deployment is a fact for this one follow-up, never a
+    // request or permission to publish. Prior waiting was for the deployment.
+    if (e.kind === 'deployed') {
+      const first = firstFollow.get(e.ref)!.receipt
+      if (first.kind === 'result' || s.result) skip('已交付的跟进不重新开启')
+      else if (first.id !== e.id) {
+        const { change, rev, windows } = first
+        if (e.change !== change || e.rev !== rev || e.windows !== windows) {
+          s.disputedDeployment = true
+          skip('外部生产部署或观察范围冲突')
+        } else skip('同一项的部署已有记录')
+      } else {
+        s.external = e
+        s.deployed = e.rev
+        s.checkpoint = { id: e.id }
+        delete s.listening
+        delete s.started
+      }
+      continue
+    }
     if (e.kind === 'released') {
       if (d.goal !== 'batch') fail('部署记录不属于批次')
       if (s.shipped) {
@@ -1279,7 +1374,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'recheck') {
-      const rev = d.goal === 'production' ? s.deployed : s.rev
+      const rev = d.goal === 'watch' ? s.rev : s.deployed
       if (!s.issue || s.issue.id !== e.for || e.rev !== rev || s.issue.seen > occurred || s.conflict) {
         skip('复验起点需要匹配已经可见的最近异常和实际构建')
         continue
@@ -1295,7 +1390,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'sample') {
-      const rev = d.goal === 'production' ? s.deployed : s.rev
+      const rev = d.goal === 'watch' ? s.rev : s.deployed
       if (!rev || e.rev !== rev || e.env !== 'production') {
         skip('没有匹配的生产部署或版本')
         continue
@@ -1314,15 +1409,14 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       // A sample seen during an active turn, or after acceptance, is evidence
       // for review but must not start a second investigation.
       const batch = groups.get(e.ref)
-      const shipment = batch && state(batch).shipped
+      const shipment = s.external || (batch && state(batch).shipped)
       const waitingForSample =
-        d.goal === 'production' &&
         shipment &&
         s.listening &&
         ts(s.listening.at) >= events.get(shipment.id)!.seen &&
         events.get(s.listening.id)!.seen <= occurred &&
         (!s.checkpoint?.state || s.checkpoint.state === 'started') &&
-        s.accepted.size < (d.windows || 1)
+        s.accepted.size < observationWindows(d, s)
       if (
         (d.goal === 'watch' || waitingForSample || s.incidents.size) &&
         e.result === 'issue' &&
@@ -1561,7 +1655,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       return row(
         'gap',
         detail,
-        d.goal === 'watch' || d.goal === 'production'
+        d.goal === 'watch' || s.deployed
           ? '仍需同一构建有真实流量的完整生产记录，不能据此判定恢复'
           : '原计划仍未成功。核对后续实际运行记录，不自动补跑',
       )
@@ -1820,11 +1914,11 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         '由发布负责人核对实际版本，放行本身不能证明已上线',
       )
     }
-    if (d.goal === 'follow')
+    if (d.goal === 'follow' && !s.external)
       return s.result
         ? row('done', s.result, '只确认本次约定的结果')
         : waiting('原工作还没有返回结果', '原执行者的下一份实际结果')
-    if (s.open.size) {
+    if (s.open.size && d.goal !== 'follow') {
       const fresh = s.open.size - s.startedComments.size - s.deliveries.size
       if (fresh > 0) {
         const other = fresh < s.open.size ? '。只接续新增意见，已有接手或投递记录的不要重派' : ''
@@ -1943,36 +2037,46 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         : waiting('只授权评审分析', '原评审出现新评论')
     if (s.ambiguousRevision)
       return row('gap', '同一时刻出现不同候选构建或来源', '由原负责人读回当前构建，再核对该版本的验证证据')
-    if (s.deployed && (!p?.authorized || p.conflict || p.after || s.deployed !== s.rev))
+    if (s.disputedDeployment)
+      return row('gap', '实际生产构建、变更或观察约定有冲突', '核对原部署和本项包含关系，暂不验收或重复派发')
+    if (
+      d.goal === 'production' &&
+      s.deployed &&
+      (!p?.authorized || p.conflict || p.after || s.deployed !== s.rev)
+    )
       return row('gap', '实际部署与已核对的放行证据无法对应', '保留观察结果，先核对批次，当前不能验收')
     if (d.goal === 'watch' || s.deployed) {
       const count = s.accepted.size
-      const goal = ((d.goal === 'watch' || d.goal === 'production') && d.windows) || 1
+      const goal = observationWindows(d, s)
       if (s.conflict) return row('gap', '同一观察时段有冲突数据', '先核查原始采集，暂不能通过')
       if (s.incidents.size)
         return investigation('生产观察发现异常', '由原负责人核查异常原因，生产操作沿用现有授权')
-      if (s.issue) return row('go', '生产观察发现异常', '原负责人继续排查，生产操作沿用现有授权')
+      // The first observation and the receipt may arrive together. The
+      // finding belongs to that one handoff, never a separate investigation.
+      const handoff = s.deployed && !s.listening && s.wired !== false && s.checkpoint
+      if (s.issue && !handoff) return row('go', '生产观察发现异常', '原负责人继续排查，生产操作沿用现有授权')
       const detail =
+        (s.issue ? '生产观察发现异常，' : '') +
         (s.rechecking ? '复验 · ' : '') +
         '有效时段 ' +
         count +
         ' / ' +
         goal +
         (s.samples.size > count ? '，空窗或采集不全未计入' : '')
-      if (count >= goal) return row('done', detail, '本次验收条件已满足，不推断根因已消除')
-      if (d.goal === 'production' && s.checkpoint && !s.listening && s.wired !== false) {
+      if (!s.issue && count >= goal) return row('done', detail, '本次验收条件已满足，不推断根因已消除')
+      if (handoff) {
         const info = s.deployed + ' 已上线，' + detail
-        if (s.checkpoint.state === 'started') return row('active', info, '原会话已接手，等待实际生产观察')
-        if (s.checkpoint.state === 'resume_failed') return row('gap', info + '。' + resumeIssue, resumeNext)
-        if (s.checkpoint.state)
+        if (handoff.state === 'started') return row('active', info, '原会话已接手，等待实际生产观察')
+        if (handoff.state === 'resume_failed') return row('gap', info + '。' + resumeIssue, resumeNext)
+        if (handoff.state)
           return row(
             'gap',
             info,
-            s.checkpoint.state === 'queued'
+            handoff.state === 'queued'
               ? '观察已入队，原会话尚未确认接手'
               : '投递待确认，先核对原会话，不重复派发',
           )
-        return row('go', info, '由原会话核对本项的生产观察，不重复发布', { releaseCheck: s.checkpoint.id })
+        return row('go', info, '由原会话核对本项的生产观察，不重复发布', { releaseCheck: handoff.id })
       }
       return waiting(detail, '下次同构建且有真实请求的完整生产记录')
     }

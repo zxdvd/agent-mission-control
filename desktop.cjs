@@ -893,6 +893,8 @@ async function boot(originalPort) {
       }))
       const final = work[34]
       final.title = '修正末页的重复请求'
+      const watch = work[36]
+      watch.title = '核实外部上线后的恢复情况'
       const titles = [
         '合并相邻的搜索请求',
         '改进切换项目时的加载提示',
@@ -996,6 +998,39 @@ async function boot(originalPort) {
       await disputed.waitFor({ state: 'detached', timeout: 12000 })
       assert.equal(await inbox.locator('.authorReview').count(), 10)
       assert.equal(await inbox.locator('form').count(), 1)
+      await desk.keyboard.press('Escape')
+      const links = path.join(dir, 'follow.json')
+      fs.writeFileSync(
+        links,
+        JSON.stringify({ project: watch.project, items: [{ ref: watch.id, session: sessionId }] }),
+      )
+      assert.equal(JSON.parse(cli('connect', links, '--json')).added, 1)
+      const deployment = {
+        id: 'prod72',
+        ref: watch.id,
+        kind: 'deployed',
+        at: new Date().toISOString(),
+        env: 'production',
+        rev: 'app-72',
+        change: 'merged-35',
+        windows: 2,
+        evidenceUrl: 'https://deployment.example.invalid/72',
+        note: '生产构建清单已确认包含本项',
+      }
+      const prior = calls().length
+      add({ events: [deployment] })
+      assert.equal(calls().length, prior + 1)
+      await desk.locator('.sync').click()
+      await desk.keyboard.press('Control+k')
+      await desk.fill('.query', watch.title)
+      await desk.locator('.hit').filter({ hasText: watch.title }).first().click()
+      await find(desk, '观察已入队，原会话尚未确认接手')
+      await find(desk, '管理核查连接')
+      assert.equal(await desk.locator('.info').getByRole('button', { name: '记录进展' }).count(), 0)
+      const receipt = desk.locator('.info .fact').filter({ hasText: '核实外部生产部署' }).first()
+      assert.equal(await receipt.locator('a').getAttribute('href'), deployment.evidenceUrl)
+      assert.match(await receipt.innerText(), /merged-35.*app-72.*2 个时段/)
+      await snap(desk, 'outside-deployment')
       await desk.context().close()
     }
     if (process.env.SELF_RECORDS) {

@@ -123,7 +123,7 @@ export function Connection({ project, workId, production, finish, request }: Opt
           ? project +
             ' · ' +
             workId +
-            '。确认本批实际发布后，由原会话核查这一项。它登记等待后，观察期内第一次可信异常也交回同一会话。'
+            '。确认本项实际部署到生产后，由原会话只读核查。它登记等待后，观察期内第一次可信异常也交回同一会话。'
           : workId
             ? project + ' · ' + workId + '。从接入后发生的评审事件开始，历史记录不会重新派发。'
             : project + ' 的两台桌面共用这个会话。可按目录查找，也可以直接填写本机会话 ID。'}

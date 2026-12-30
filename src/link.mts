@@ -29,8 +29,9 @@ export type Binding = {
   cwd?: string
 } & (
   | { goal: 'test' | 'analysis'; origin: string; review?: Review }
-  | { goal: 'production'; origin?: never; review?: never }
+  | { goal: 'production' | 'follow'; origin?: never; review?: never }
 )
+export const isObserver = (goal: unknown) => goal === 'production' || goal === 'follow'
 const validId = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(x)
 // Keep the executor in the address. Route comparisons must distinguish two
 // native sessions even if their clients happen to issue the same UUID.
@@ -55,8 +56,8 @@ export function bindings(file = process.env.PMC_RUNNERS): Binding[] {
   const chosen: Binding[] = []
   for (const b of raw.bindings) {
     if (b?.enabled === false) continue
-    if (b?.goal === 'production' && (b.origin !== undefined || b.review !== undefined))
-      throw Error('上线后核查只绑定生产子项与原会话，请勿混用评审来源')
+    if (isObserver(b?.goal) && (b.origin !== undefined || b.review !== undefined))
+      throw Error('上线后核查只绑定本项与原会话，请勿混用评审来源')
     if (b?.review) {
       const { source, host, project, number } = b.review
       if (
@@ -76,9 +77,9 @@ export function bindings(file = process.env.PMC_RUNNERS): Binding[] {
       !validId(b.ref) ||
       typeof b.project !== 'string' ||
       !b.project.trim() ||
-      !['test', 'analysis', 'production'].includes(b.goal) ||
+      !['test', 'analysis', 'production', 'follow'].includes(b.goal) ||
       !sessionAddress(b.session) ||
-      (b.goal !== 'production' &&
+      (!isObserver(b.goal) &&
         (typeof b.origin !== 'string' || !/^(gitlab|gerrit)_[a-f0-9]{64}$/.test(b.origin))) ||
       typeof b.after !== 'string' ||
       !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(b.after) ||
@@ -203,14 +204,14 @@ function reviewOf(value: unknown): Review {
 
 function targetFor(db: Snapshot, project: string, ref: string) {
   const target = db.work.find((w) => w.id === ref && w.project === project)
-  if (!target || !['analysis', 'test', 'production'].includes(target.goal))
+  if (!target || !['analysis', 'test', 'production', 'follow'].includes(target.goal))
     throw Error('请选择本项目的评审或上线观察事项')
   return target
 }
 
 function workLink(target: ReturnType<typeof targetFor>, input: Row, after: string) {
   const entry = { ...destination(target.project, input), ref: target.id, goal: target.goal, after }
-  if (target.goal === 'production') {
+  if (isObserver(target.goal)) {
     if (input.review !== undefined) throw Error('上线后核查无需评审来源')
     return entry
   }
