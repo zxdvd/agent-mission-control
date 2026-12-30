@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { openStore, RevisionConflict, type Snapshot } from './store.mjs'
 import { names, labels, replay } from './engine.mjs'
-import { bindings, dispatch, describeReview, routeReview, SourceMismatch } from './dispatch.mjs'
+import { bindings, dispatch, describeReview, liveRoute, routeReview, SourceMismatch } from './dispatch.mjs'
 import { attachCoverage } from './coverage.mjs'
 import { notifyStop } from './stop.mjs'
 
@@ -42,6 +42,7 @@ function nextBoundary(data: Snapshot, items: ReturnType<typeof replay>['items'])
   for (const e of data.events) {
     at(Date.parse(e.seenAt || e.at))
     if (e.kind === 'scheduled') at(Date.parse(e.due))
+    if (e.kind === 'review' && e.signal === 'evidence' && e.eligibleAt) at(Date.parse(e.eligibleAt))
     if (e.kind === 'question' || e.kind === 'approve') at(Date.parse(e.until))
   }
   for (const i of items)
@@ -116,7 +117,6 @@ export function createApp(path: string) {
     const signals: Record<string, string> = Object.create(null)
     const reviews: Record<string, string> = Object.create(null)
     try {
-      attachCoverage(items, timeline, inputs)
       for (const b of inputs) {
         const work = data.work.find((w) => w.id === b.ref)
         if (!work || work.project !== b.project || work.goal !== b.goal) {
@@ -146,6 +146,7 @@ export function createApp(path: string) {
     } catch {
       issue = '项目会话配置不可读，已保留原记录'
     }
+    attachCoverage(items, timeline, inputs, chats)
     return c.json({
       asOf,
       sync: checkpoint!.sync,
@@ -336,16 +337,17 @@ export function createApp(path: string) {
     if (!token || token !== (c.req.header('X-Gitlab-Token') || c.req.header('X-PMC-Token')))
       return c.json({ error: '未配置接收或令牌不匹配' }, 403)
     const data = await c.req.json()
+    const configured = bindings()
     let input
     try {
-      input = routeReview(source, data, process.env.PMC_REVIEW_HOST, ref)
+      input = routeReview(source, data, process.env.PMC_REVIEW_HOST, ref, configured)
     } catch (e) {
       if (e instanceof SourceMismatch) return c.json({ error: e.message }, 409)
       throw e
     }
     if (!input) return c.json({ ignored: true })
     const { event, matched } = input
-    const saved = store.append({ events: [event] })
+    const saved = store.append({ events: [event] }, undefined, { fresh: [], route: liveRoute(configured) })
     if (!matched) return c.json(saved)
     try {
       return c.json({
@@ -354,7 +356,7 @@ export function createApp(path: string) {
         dispatch: await dispatch(path, [event.ref], saved.added ? [event.id] : []),
       })
     } catch {
-      return c.json({ ...saved, warning: '评论已记录，投递状态请查原会话' }, 202)
+      return c.json({ ...saved, warning: '评审动态已记录，投递状态请查原会话' }, 202)
     }
   })
   app.get('*', (c) => {

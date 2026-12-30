@@ -8,6 +8,7 @@ import { replay, labels, names, type ReplayItem, type ReplayResult, type Status 
 import type { AppendResult, LiveInput, Snapshot } from './store.mjs'
 import { bindings, describeReview, dispatch, liveRoute, routeReview } from './dispatch.mjs'
 import { attachCoverage } from './coverage.mjs'
+import { conversationProjects } from './conversation.mjs'
 import { checkIncidents } from './incident.mjs'
 import { readReviews } from './review.mjs'
 
@@ -27,7 +28,7 @@ const help = `PMC · 项目工作台
   note --project 名称 --text 文字 [--reply-to 消息ID] 记录笔记或回复
   ingest 文件.json|- [--passive]            从文件或标准输入追加整组记录
   event '单个事件的 JSON'|- [--passive]     追加一条原工具记录，--passive 只记录不派工
-  receive gitlab|gerrit 文件|- [--host 实例名]    按绑定匹配单条评论，--passive 可批量接入历史
+  receive gitlab|gerrit 文件|- [--host 实例名]    按绑定匹配单条评审事件，--passive 可批量接入历史
   turn-end 文件.json|- [--passive]          由执行器在一轮结束时检查该线程的缺口
   dispatch [ID]                          主动检查本机已绑定的委托并尝试接续
   status [--project 名称] [--at ISO时间]   查看当前判断和需要关注的事项
@@ -190,6 +191,7 @@ function summary(data: Snapshot, result: ReplayResult, project?: string) {
   const stats = { ...result.stats, projects: project ? 1 : data.projects.length }
   if (project) {
     stats.batches = items.filter((i) => i.kind === 'batch').length
+    stats.authorReviews = items.filter((i) => i.review?.offer).length
     stats.work = items.length - stats.batches
     stats.visible = stats.distinct = timeline.length
     stats.duplicates = 0 // The store retains one copy per source event.
@@ -201,6 +203,32 @@ function summary(data: Snapshot, result: ReplayResult, project?: string) {
 }
 
 function detailText(i: ReplayItem) {
+  const review = i.review
+  const offer = review?.offer
+  const proof =
+    review &&
+    [
+      '代码评审 ' + review.patch + (review.evidenceUrl ? '　' + review.evidenceUrl : ''),
+      review.readAt && '最近核对平台　' + review.readAt,
+      review.eligibleAt && '原端最早可执行　' + review.eligibleAt,
+      review.closed && '平台已关闭',
+      review.hold && '暂缓递交　' + review.hold,
+      review.reviewed && '本版作者评审凭据　' + review.reviewed.evidenceUrl,
+      offer && ['待你评审', offer.suggestion, offer.why, offer.change, offer.tests, offer.risk].join(' · '),
+      review.votes?.length && '平台分项　' + review.votes.join('、'),
+      review.open.length && '未结讨论　' + review.open.join('、'),
+      review.missing.length && '待补依据　' + review.missing.join('、'),
+      ...review.handled.map(
+        (x) =>
+          x.id +
+          (x.outcome === 'changed' ? ' 已改　' : x.outcome === 'needs_decision' ? ' 风险仍在　' : ' 未采纳　') +
+          x.note +
+          '　' +
+          x.evidenceUrl,
+      ),
+    ]
+      .filter(Boolean)
+      .join('\n  ')
   return (
     '[' +
     i.id +
@@ -214,6 +242,7 @@ function detailText(i: ReplayItem) {
     i.detail +
     '\n  ' +
     i.next +
+    (proof ? '\n  ' + proof : '') +
     (i.coverage ? '\n  本机接续　' + i.coverage : '') +
     (i.evidenceUrl ? '\n  原始依据　' + i.evidenceUrl : '') +
     (i.overduePlan ? '\n  最早缺失的回执　' + i.overduePlan.id + ' · ' + i.overduePlan.due : '') +
@@ -229,8 +258,10 @@ function summaryText({ asOf, stats: s, items }: ReturnType<typeof summary>) {
       .map(([k, label]) => label + ' ' + s[k as Status])
       .join('　'),
   )
+  const offers = items.filter((i) => i.review?.offer)
+  if (offers.length) lines.push('', '待你评审 · ' + offers.length, ...offers.map(detailText))
   for (const status of ['risk', 'ask', 'gap', 'go'] as const) {
-    const group = items.filter((i) => i.status === status)
+    const group = items.filter((i) => i.status === status && !i.review?.offer)
     if (group.length)
       lines.push(
         '',
@@ -355,7 +386,7 @@ async function main() {
       else skipped++
     }
     if (!events.length)
-      return output({ ignored: true, skipped }, '未匹配当前绑定的评审新评论，已略过 ' + skipped + ' 条')
+      return output({ ignored: true, skipped }, '未匹配可接续的评审事件，已略过 ' + skipped + ' 条')
     payload = { events }
   } else payload = writePayload(command, args, opt)
   const { openStore } = await import('./store.mjs')
@@ -405,10 +436,10 @@ async function main() {
       const refs = (payload.events as { ref: string }[]).map((e) => e.ref)
       const arrivals = live.fresh.filter((e) => e.kind === 'sample' || e.kind === 'run').map((e) => e.id)
       const signals = live.fresh
-        .filter((e) => ['comment', 'ci', 'stage', 'test', 'released'].includes(e.kind))
+        .filter((e) => ['comment', 'review', 'resolved', 'ci', 'stage', 'test', 'released'].includes(e.kind))
         .map((e) => e.id)
       const revisit = live.fresh
-        .filter((e) => ['resolved', 'revision', 'ci', 'stage', 'test'].includes(e.kind))
+        .filter((e) => ['review', 'resolved', 'revision', 'ci', 'stage', 'test'].includes(e.kind))
         .map((e) => e.ref)
       try {
         const value = [
@@ -426,7 +457,7 @@ async function main() {
       }
     }
     return skipped
-      ? output({ ...result, skipped }, receipt + '。另有 ' + skipped + ' 条未匹配或不属于新评论，已略过')
+      ? output({ ...result, skipped }, receipt + '。另有 ' + skipped + ' 条未匹配或不在接入范围，已略过')
       : output(result, receipt)
   }
   try {
@@ -438,15 +469,17 @@ async function main() {
     }
     // Current machine bindings do not describe a historical cutoff.
     let links: ReturnType<typeof bindings> | undefined
+    let chats: string[] = []
     if (!opt.at) {
       try {
         links = bindings()
+        chats = conversationProjects()
       } catch {
         // The saved history remains available when the local binding file is invalid.
       }
     }
     const replayed = replay(data, opt.at ?? data.asOf, links)
-    if (links) attachCoverage(replayed.items, replayed.timeline, links)
+    if (links) attachCoverage(replayed.items, replayed.timeline, links, chats)
     else if (!opt.at)
       for (const item of replayed.items)
         if (item.status === 'go' && ['test', 'analysis'].includes(item.kind))

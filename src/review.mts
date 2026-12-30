@@ -229,6 +229,79 @@ export function convertReview(
   return { id, ref: workId, at, kind: 'comment', note, origin }
 }
 
+// A change notification carries no authority to approve or merge. Native
+// messages frequently omit detail, so only ask the original worker to read it.
+export function reviewSignal(source: Source, raw: unknown, host?: string) {
+  if (!object(raw)) return null
+  checkArgs(source, 'route', host)
+  const signal = (scope: string[], patch: string, at: string, kind: 'patch' | 'checks') => ({
+    id: source + '_' + digest([...scope, kind, patch, at]),
+    origin: source + '_' + digest(scope),
+    at,
+    kind: 'review' as const,
+    signal: kind,
+    patch,
+    note: kind === 'patch' ? '评审版本有变化' : '评审分项出现负票',
+  })
+  if (source === 'gitlab') {
+    const a = raw.object_attributes
+    if (
+      raw.object_kind !== 'merge_request' ||
+      !object(a) ||
+      !(a.action === 'open' || (a.action === 'update' && nonempty(a.oldrev)))
+    )
+      return null
+    const project = object(raw.project) ? raw.project : undefined
+    const id = project?.id ?? raw.project_id ?? a.target_project_id
+    check(decimal(id) && decimal(a.iid), 'GitLab 需要项目和 MR 编号')
+    for (const other of [raw.project_id, a.target_project_id])
+      check(other == null || String(other) === String(id), 'GitLab 项目编号不一致')
+    const sha = object(a.last_commit) && a.last_commit.id
+    if (
+      !nonempty(sha) ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sha) ||
+      (nonempty(a.oldrev) && sha.toLowerCase() === a.oldrev.toLowerCase())
+    )
+      return null
+    return signal(
+      [instance(host, project?.web_url, a.url), String(id), String(a.iid)],
+      sha.toLowerCase(),
+      gitlabTime(a.updated_at ?? a.created_at),
+      'patch',
+    )
+  }
+  if (raw.type !== 'patchset-created' && raw.type !== 'comment-added') return null
+  const c = raw.change
+  const patch = object(raw.patchSet) && raw.patchSet.number
+  if (!object(c) || !decimal(patch)) return null
+  const vote = raw.type === 'comment-added'
+  if (vote) {
+    // Comments with actual text still use the normal comment path. An
+    // incidental "-1" in free text is never treated as a failed check.
+    if (nonempty(raw.comment) && !/^Patch Set \d+:(?:[ \t]+[\w.-]+[+-]\d+)*[ \t]*$/i.test(raw.comment.trim()))
+      return null
+    if (
+      !Array.isArray(raw.approvals) ||
+      !raw.approvals.some(
+        (a) =>
+          object(a) &&
+          nonempty(a.type) &&
+          /^-[1-9]\d*$/.test(String(a.value)) &&
+          !(a.type === 'Code-Review' && String(a.value) === '-1'),
+      )
+    )
+      return null
+  }
+  check(nonempty(c.project) && decimal(c.number), 'Gerrit 需要项目和 CR 编号')
+  check(decimal(raw.eventCreatedOn) && Number(raw.eventCreatedOn) <= 253402300799, '缺少 Gerrit 事件时间')
+  return signal(
+    [instance(host, c.url), c.project, String(c.number)],
+    'PS' + patch,
+    new Date(Number(raw.eventCreatedOn) * 1000).toISOString(),
+    vote ? 'checks' : 'patch',
+  )
+}
+
 function run(args: string[]): void {
   if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) return console.log(usage)
   const { source, work, host, file } = options(args)

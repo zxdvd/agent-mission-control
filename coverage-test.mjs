@@ -21,10 +21,10 @@ const comment = (n, from = origin) => ev('comment', n, { origin: from, note: '�
 const build = { rev: 'r52', origin }
 const stage = { ...build, env: work.env }
 const proof = [ev('revision', 2, build), ev('ci', 3, build), ev('stage', 4, stage)]
-function inspect(events, inputs = [link], definition = work) {
+function inspect(events, inputs = [link], definition = work, chats = []) {
   const result = replay({ schema: 1, asOf: at(9 * 1440), work: [definition], events })
   const before = structuredClone(result)
-  attachCoverage(result.items, result.timeline, inputs)
+  attachCoverage(result.items, result.timeline, inputs, chats)
   const [{ coverage, ...item }] = result.items
   assert.deepEqual({ ...result, items: [item] }, before)
   return result.items[0]
@@ -97,4 +97,20 @@ test('失败的 CI、部署和实测也能标记待核查，成功证据与已�
     )
   }
   assert.equal(inspect(steps).coverage, undefined)
+})
+
+test('越出原委托的风险明确指出项目主会话和原评审的连接缺口', () => {
+  const evidenceUrl = 'https://fixture.example.invalid/core/18'
+  const finding = ev('review', 5, {
+    origin,
+    signal: 'snapshot',
+    patch: 'd'.repeat(40),
+    open: [],
+    evidenceUrl,
+    handled: [{ id: 'A', outcome: 'needs_decision', note: '还缺范围确认', evidenceUrl }],
+  })
+  assert.equal(inspect([finding], []).coverage, '未连接项目主会话和原评审会话')
+  assert.equal(inspect([finding]).coverage, '未连接项目主会话')
+  assert.equal(inspect([finding], [], work, ['Atlas']).coverage, '未连接原评审会话')
+  assert.equal(inspect([finding], [link], work, ['Atlas']).coverage, '项目主会话尚无接手回执')
 })

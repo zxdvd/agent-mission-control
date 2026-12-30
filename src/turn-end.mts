@@ -67,6 +67,16 @@ function outstanding(
 ): Gap['kind'] | undefined {
   if (item.stopKind || (item.status !== 'active' && item.status !== 'gap')) return
   const own = rows.filter((e) => !e.reason && e.ref === item.id)
+  if (item.review?.action === 'assess' && (item.review.step || item.review.assessment)) {
+    const step = item.review.step
+    if (
+      step &&
+      main === item.project &&
+      own.some((e) => e.kind === 'delivery' && e.for === step && e.party === main)
+    )
+      return item.status === 'active' ? 'result' : 'start'
+    return
+  }
   // A missing receipt for another night can change the whole row to "gap".
   // Only the actual failed run determines what its recipient owes.
   if (item.kind === 'schedule' && item.project === main) {
@@ -114,6 +124,7 @@ function outstanding(
         !own.some((r) => r.kind === 'listening' && Date.parse(r.at) >= Date.parse(e.at))
       )
     }
+    if (item.review?.step) return e.for === item.review.step
     if (item.checkpoint) return e.for === item.checkpoint
     return (
       own.some((r) => r.kind === 'comment' && r.id === e.for && r.origin === bound.origin) &&

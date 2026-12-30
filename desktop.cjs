@@ -651,6 +651,173 @@ async function boot(originalPort) {
     assert.equal(calls().length, beforeBatch + 10)
     await a.context().close()
     await c.context().close()
+
+    {
+      // One author request, two desks. Check the actual open Inbox, not just
+      // a new render after switching tabs or a successful API response.
+      await stop()
+      env.PMC_DB = path.join(dir, 'review.sqlite')
+      const origin = 'gerrit_' + 'd'.repeat(64)
+      const ref = 'cursor'
+      const reviewWork = {
+        id: ref,
+        project: 'Atlas',
+        owner: '原会话',
+        goal: 'test',
+        title: '修正末页的重复请求',
+        env: 'stage',
+      }
+      const reviewTime = Date.now() - 3600000
+      const changed = (n, fields) => ({
+        ref,
+        origin,
+        id: 'signal' + n,
+        at: new Date(reviewTime + n * 1000).toISOString(),
+        kind: 'review',
+        patch: 'PS2',
+        signal: 'snapshot',
+        open: [],
+        evidenceUrl: 'https://review.example.invalid/c/8/2',
+        ...fields,
+      })
+      const offer = {
+        why: '列表到末页后仍会多发一次请求',
+        change: '仅在服务端返回下一页游标时继续请求',
+        tests: '覆盖空页和末页，目标环境还未部署',
+        risk: '旧版客户端也会传入空游标',
+        suggestion: '请看旧客户端的兼容分支',
+      }
+      const proposal = changed(2, { offer, votes: ['Code-Review +1'] })
+      add({
+        work: [reviewWork],
+        events: [
+          proposal,
+          {
+            id: 'build',
+            at: new Date(reviewTime + 1000).toISOString(),
+            ref,
+            origin,
+            kind: 'revision',
+            rev: 'build2',
+          },
+          { kind: 'listening', id: 'watch', ref, at: new Date(reviewTime).toISOString() },
+          proposal,
+        ],
+      })
+      session = await boot()
+      const left = await page(1380, 880),
+        right = await page(1150, 770)
+      const openInbox = (p) => p.getByRole('button', { name: /我的 Inbox/ }).click()
+      await openInbox(left)
+      const card = left.locator('.authorReview')
+      await card.waitFor()
+      assert.equal(await card.count(), 1)
+      for (const text of [reviewWork.title, reviewWork.owner, 'PS2', ...Object.values(offer), '尚无 CI'])
+        assert.ok((await card.innerText()).includes(text), 'missing from author Inbox ' + text)
+      assert.equal(await card.getByRole('link').getAttribute('href'), proposal.evidenceUrl)
+      assert.equal(await card.locator('form,button').count(), 0)
+      await snap(left, 'author-inbox')
+      const reopened = changed(3, { open: ['case-7'] })
+      await hit(right, '接入与迁移')
+      await hit(right, '从 JSON 接续')
+      await right.getByLabel('选择 JSON 文件').setInputFiles({
+        name: 'feedback.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({ events: [reopened, reopened] })),
+      })
+      await hit(right, '导入记录')
+      await ready(right)
+      await find(right, '1 条讨论仍未解决')
+      await card.waitFor({ state: 'detached', timeout: 12000 })
+      assert.doesNotMatch(await left.locator('dialog').innerText(), /请看旧客户端|到原平台评审/)
+      await snap(right, 'author-followup')
+      add({ events: [changed(4, { offer })] })
+      await right.reload()
+      await find(right, '缺本版处理依据')
+      await find(right, '原会话只补')
+      await find(right, 'case-7')
+      const corrected = { ...offer, suggestion: '请核对新增的兼容性测试' }
+      const answer = {
+        id: 'case-7',
+        outcome: 'declined',
+        note: '旧协议允许空游标，保留兼容逻辑',
+        evidenceUrl: proposal.evidenceUrl + '#test',
+      }
+      add({ events: [changed(5, { offer: corrected, handled: [answer] })] })
+      await left.reload()
+      await openInbox(left)
+      await find(left, corrected.suggestion)
+      await card.locator('summary').click()
+      await find(left, answer.note)
+      assert.equal(await card.locator('.reviewEvidence a').getAttribute('href'), answer.evidenceUrl)
+      assert.ok(!(await card.innerText()).includes(offer.suggestion))
+      await snap(left, 'author-evidence')
+      add({
+        events: [changed(6, { reviewed: { patch: 'PS2', evidenceUrl: proposal.evidenceUrl + '#author' } })],
+      })
+      await right.reload()
+      await find(right, '本版已有作者评审凭据')
+      await openInbox(right)
+      assert.equal(await right.locator('dialog .authorReview').count(), 0)
+      add({
+        events: [
+          changed(8, { offer }),
+          changed(7, { open: undefined, patch: 'PS3', signal: 'patch', note: '收到新版本' }),
+        ],
+      })
+      await right.reload()
+      await find(right, '需重新核对评审平台')
+      await openInbox(right)
+      assert.equal(await right.locator('dialog .authorReview').count(), 0)
+      // An audit can overturn a prior explanation even after the discussion
+      // was closed. Keep the finding on the same item, with no author action.
+      const latest = changed(9, {
+        patch: 'PS3',
+        evidenceUrl: 'https://review.example.invalid/c/8/3',
+        offer: corrected,
+        handled: [{ ...answer, evidenceUrl: 'https://review.example.invalid/c/8/3#test' }],
+      })
+      add({ events: [latest] })
+      await right.locator('dialog .authorReview').waitFor({ timeout: 12000 })
+      const auditUrl = 'https://tests.example.invalid/runs/42'
+      const risk = {
+        id: 'case-7',
+        outcome: 'needs_decision',
+        note: '旧客户端会重试空游标，现有用例未覆盖',
+        evidenceUrl: auditUrl,
+      }
+      const report = {
+        id: 'examined',
+        ref,
+        origin,
+        at: new Date(reviewTime + 10000).toISOString(),
+        kind: 'review',
+        signal: 'evidence',
+        patch: 'PS3',
+        evidenceUrl: auditUrl,
+        note: '已补证，修订超出本轮委托',
+        handled: [risk],
+      }
+      add({ events: [report, report] })
+      await right.locator('dialog .authorReview').waitFor({ state: 'detached', timeout: 12000 })
+      await left.reload()
+      for (const message of [
+        '风险仍在',
+        risk.note,
+        '由项目主会话核对',
+        '尚未确认后续修订安排',
+        '未连接项目主会话和原评审会话',
+      ])
+        await find(left, message)
+      await left.getByRole('button', { name: '连接项目主会话', exact: true }).waitFor()
+      assert.match(await left.locator('.info .owner').innerText(), /项目主会话判断/)
+      assert.equal(await left.locator('.info .reviewEvidence a').getAttribute('href'), auditUrl)
+      assert.equal(await left.locator('.info').getByText('查看送审内容').count(), 0)
+      await snap(left, 'author-risk')
+      assert.equal(calls().length, beforeBatch + 10)
+      await left.context().close()
+      await right.context().close()
+    }
     if (process.env.SELF_RECORDS) {
       const records = JSON.parse(fs.readFileSync(process.env.SELF_RECORDS, 'utf8'))
       const toSel = path.join(dir, 'self.sqlite')
@@ -671,7 +838,7 @@ async function boot(originalPort) {
     assert.deepEqual(errors, [])
     assert.deepEqual(outside, [])
     console.log(
-      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, Inbox, week, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks. No non-local requests.',
+      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, Inbox, week, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks, author review and withdrawn advice after new evidence. No non-local requests.',
     )
   } finally {
     if (b) await b.close()

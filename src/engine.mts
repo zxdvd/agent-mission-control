@@ -1,4 +1,5 @@
 // Pure replay. Only source events can establish a receipt. No timers, network or I/O.
+import { updateReview, invalidateOffer, type ReviewUpdate, type Cursor, type Handoff } from './handoff.mjs'
 export const labels = {
   risk: '需留意',
   ask: '等你决定',
@@ -15,6 +16,7 @@ export const names = {
   joined: '合并核查同一工单',
   started: '原会话已接手',
   comment: '收到新评论',
+  review: '评审平台状态',
   resolved: '评论已有处理结果',
   revision: '候选构建更新',
   ci: 'CI 结果',
@@ -68,7 +70,8 @@ type Payloads = {
   started: { note: string; for?: string }
   delivery: { for: string; party?: string; state: 'claimed' | QueueResult }
   comment: { note: string; origin?: string }
-  resolved: { for: string; rev?: string; origin?: string }
+  review: ReviewUpdate
+  resolved: { for: string; rev?: string; patch?: string; origin?: string }
   revision: { rev: string; origin?: string }
   ci: Proof
   stage: Proof & { env: string }
@@ -128,6 +131,7 @@ export type ReplayItem = Identity & {
   urgent?: boolean
   missing?: string[]
   checkpoint?: string
+  review?: Handoff
   failedStep?: ProofStep
   coverage?: string
   incident?: string
@@ -147,6 +151,7 @@ export type TimelineRow = EngineEvent & { seenAt: string; reason: string }
 export type ReplayStats = Record<Status, number> & {
   work: number
   batches: number
+  authorReviews: number
   projects: number
   visible: number
   distinct: number
@@ -158,7 +163,7 @@ export type ReplayResult = { asOf: string; stats: ReplayStats; items: ReplayItem
 const allowed: Record<Goal, readonly Kind[]> = {
   task: ['started', 'result', 'delivery'],
   analysis: ['comment', 'resolved', 'delivery'],
-  test: ['comment', 'resolved', 'revision', 'ci', 'stage', 'test', 'withdraw', 'delivery'],
+  test: ['comment', 'review', 'resolved', 'revision', 'ci', 'stage', 'test', 'withdraw', 'delivery', 'result'],
   production: [
     'comment',
     'resolved',
@@ -226,6 +231,76 @@ function validateLink(value: unknown) {
   const url = typeof value === 'string' && value.length <= 2048 && URL.parse(value)
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password)
     fail('evidenceUrl 请填写不带账号和密码的 HTTP 或 HTTPS 链接')
+}
+function validateReview(e: Record<string, unknown>) {
+  const origin = str(e.origin, 'origin')
+  if (!/^(gitlab|gerrit)_[a-f0-9]{64}$/.test(origin)) fail('请使用当前评审的来源标识 origin')
+  const patch = str(e.patch, 'patch')
+  if (origin.startsWith('gerrit_') && !/^PS[1-9]\d{0,9}$/.test(patch)) fail('Gerrit 版本须为 PS 加编号')
+  if (origin.startsWith('gitlab_') && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(patch))
+    fail('GitLab 版本须为完整提交号')
+  if (e.signal !== 'evidence' && ('missing' in e || 'eligibleAt' in e))
+    fail('只有补证能登记缺失讨论和原端执行时间')
+  const platform = ['open', 'votes', 'offer', 'reviewed', 'closed', 'authored', 'hold']
+  if (e.signal === 'patch' || e.signal === 'checks') {
+    if ([...platform, 'handled'].some((k) => k in e)) fail('换版和分项通知不能代替平台快照')
+    str(e.note, 'note')
+    return
+  }
+  if (e.signal !== 'snapshot' && e.signal !== 'evidence') fail('未知评审信号')
+  const link = (value: unknown) => {
+    if (!value) fail('缺少可核查的 evidenceUrl')
+    validateLink(value)
+  }
+  link(e.evidenceUrl)
+  const ids = new Set<string>()
+  const discussion = (id: unknown) => {
+    const value = str(id, 'discussion')
+    if (ids.has(value)) fail('同一讨论不能重复或同时标为已处理和未解决')
+    ids.add(value)
+  }
+  if (e.signal === 'snapshot') {
+    if (!Array.isArray(e.open)) fail('须明确读回未解决的讨论 open')
+    for (const id of e.open) discussion(id)
+  } else {
+    str(e.note, 'note')
+    if (platform.some((k) => k in e)) fail('补证不能代替平台快照')
+    if (e.missing !== undefined) {
+      if (!Array.isArray(e.missing)) fail('请列出缺少处理依据的讨论')
+      for (const id of e.missing) discussion(id)
+    }
+    if (e.eligibleAt !== undefined) {
+      if (!ids.size) fail('外部补证安排要列明对应的讨论')
+      ts(e.eligibleAt)
+    }
+    if (!ids.size && !(Array.isArray(e.handled) && e.handled.length)) fail('补证需指向具体讨论')
+  }
+  if (e.handled !== undefined) {
+    if (!Array.isArray(e.handled)) fail('请逐条列出处理依据')
+    for (const d of e.handled) {
+      if (!object(d) || !['changed', 'declined', 'needs_decision'].includes(str(d.outcome, 'outcome')))
+        fail('处理依据需要 changed、declined 或 needs_decision')
+      discussion(d.id)
+      str(d.note, 'note')
+      link(d.evidenceUrl)
+    }
+  }
+  if (e.offer !== undefined) {
+    if (!object(e.offer)) fail('请核对递交评审的内容')
+    for (const field of ['why', 'change', 'tests', 'risk', 'suggestion']) str(e.offer[field], field)
+  }
+  if (e.reviewed != null) {
+    if (!object(e.reviewed)) fail('作者评审需要确切版本和凭据')
+    str(e.reviewed.patch, 'patch')
+    link(e.reviewed.evidenceUrl)
+  }
+  if (e.votes !== undefined) {
+    if (!Array.isArray(e.votes)) fail('请逐项给出当前投票')
+    for (const vote of e.votes) str(vote, 'votes')
+  }
+  if (e.hold !== undefined) str(e.hold, 'hold')
+  if (e.authored !== undefined && typeof e.authored !== 'boolean') fail('authored 应为布尔值')
+  if (e.closed !== undefined && typeof e.closed !== 'boolean') fail('closed 应为布尔值')
 }
 function checkDefinition(d: unknown): asserts d is Definition {
   if (!object(d) || !has(allowed, d.goal)) fail('未知委托类型')
@@ -307,7 +382,7 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
     str(e.note, 'note')
   if (
     ['resolved', 'stopped', 'answer', 'receipt', 'revoke', 'run', 'delivery'].includes(kind) ||
-    (kind === 'result' && (def.goal === 'schedule' || def.goal === 'watch' || def.goal === 'production')) ||
+    (kind === 'result' && ['schedule', 'watch', 'production', 'test'].includes(def.goal)) ||
     (kind === 'started' && e.for !== undefined)
   )
     key(e.for, 'for')
@@ -316,6 +391,8 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
   if (['comment', 'resolved', 'revision', 'ci', 'stage', 'test'].includes(kind) && e.origin !== undefined)
     str(e.origin, 'origin')
   if (kind === 'resolved' && e.rev !== undefined) str(e.rev, 'rev')
+  if (kind === 'resolved' && e.patch !== undefined) str(e.patch, 'patch')
+  if (kind === 'review') validateReview(e)
   if (
     kind === 'stop' &&
     e.scope !== undefined &&
@@ -391,6 +468,7 @@ interface Incident {
   result?: EventOf<'result'>
 }
 interface State {
+  review?: Cursor
   open: Set<string>
   startedComments: Set<string>
   deliveries: Map<string, Payloads['delivery']['state']>
@@ -539,6 +617,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     question: -12,
     answer: -11,
     comment: -12,
+    review: -11,
     revision: -10,
     ci: -9,
     stage: -8,
@@ -552,6 +631,10 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     resolved: -1,
   }
   const tie = (e: EngineEvent) => (e.kind === 'run' && e.retryOf ? -4 : (precedence[e.kind] ?? 0))
+  // The same second can contain a push, a platform read and a separate
+  // audit. Their identifiers carry no ordering information.
+  const reviewOrder = { patch: 0, checks: 1, snapshot: 2, evidence: 3 }
+  const reviewRank = (e: EngineEvent) => (e.kind === 'review' ? reviewOrder[e.signal] : 0)
   // Contradictory results at one clock tick cannot establish a pass.
   const negative = (e: EngineEvent) =>
     Number((e.kind === 'ci' || e.kind === 'stage' || e.kind === 'test') && e.result === 'failed')
@@ -559,6 +642,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     (a, b) =>
       a.occurred - b.occurred ||
       tie(a.e) - tie(b.e) ||
+      reviewRank(a.e) - reviewRank(b.e) ||
       negative(a.e) - negative(b.e) ||
       a.e.id.localeCompare(b.e.id, 'en'),
   )
@@ -760,6 +844,13 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         else if (s.deliveries.get(e.party) !== 'queued') s.deliveries.set(e.party, e.state)
         continue
       }
+      if (s.review?.view.step === e.for) {
+        const current = s.review.delivery
+        if (current === 'started' || current === 'queued' || (current && e.state === 'claimed'))
+          skip('评审跟进已有更明确的接续记录')
+        else s.review.delivery = e.state
+        continue
+      }
       if (s.checkpoint?.id === e.for) {
         if (s.checkpoint.state !== 'started' && s.checkpoint.state !== 'queued') s.checkpoint.state = e.state
         else skip('本步已有更明确的接续记录')
@@ -779,6 +870,14 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'started') {
+      if (s.review && e.for && s.review.view.step === e.for) {
+        if (s.review.delivery === 'started') skip('评审跟进已经接手')
+        else {
+          s.review.delivery = 'started'
+          s.wired = true
+        }
+        continue
+      }
       if (s.checkpoint && e.for === s.checkpoint.id) {
         s.checkpoint.state = 'started'
         s.wired = true
@@ -827,23 +926,44 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
           check.delivery = 'unknown'
         }
       if (s.checkpoint?.state === 'started') s.checkpoint.state = 'unknown'
+      if (s.review?.delivery === 'started') s.review.delivery = 'unknown'
       for (const id of s.startedComments) s.deliveries.set(id, 'unknown')
       s.startedComments.clear()
       continue
     }
     if (e.kind === 'comment') {
+      if (s.review && (!e.origin || s.review.view.origin === e.origin))
+        invalidateOffer(s.review, handoffs.has(e.ref + '/' + s.review.view.step))
       s.open.add(e.id)
       s.readySeen = Math.max(s.readySeen, seen)
       invalidate(e.ref, d.title + ' 有新评审意见')
+      continue
+    }
+    if (e.kind === 'review') {
+      const old = s.review?.view.patch
+      const step = s.review?.view.step
+      const updated = updateReview(s.review, e, !!step && handoffs.has(e.ref + '/' + step))
+      if (typeof updated === 'string') {
+        skip(updated)
+        continue
+      }
+      if ((old && updated.view.patch !== old) || (!old && e.signal === 'patch')) {
+        s.rev = null
+        resetProof(s)
+      }
+      s.review = updated
       continue
     }
     if (e.kind === 'resolved') {
       const comment = events.get(e.for)?.e
       if (!s.open.has(e.for) || comment?.kind !== 'comment') skip('没有匹配的待处理评论')
       else if (e.origin && comment.origin && e.origin !== comment.origin) skip('回复与原评论的评审来源不符')
-      else if (e.rev && e.rev !== s.rev) skip('回复未对应当前版本')
+      else if ((e.rev && e.rev !== s.rev) || (e.patch && e.patch !== s.review?.view.patch))
+        skip('回复未对应当前版本')
       else {
         s.open.delete(e.for)
+        if (!s.open.size && s.review?.view.action === 'refresh' && !s.review.view.step)
+          s.review.view.step = e.id
         s.readySeen = Math.max(s.readySeen, seen)
         s.closed = true
         s.startedComments.delete(e.for)
@@ -884,6 +1004,16 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'result') {
+      if (d.goal === 'test') {
+        const view = s.review?.view
+        if (!view || view.action !== 'assess' || !view.step || view.step !== e.for)
+          skip('判断未对应当前版本待项目会话处理的风险')
+        else {
+          view.assessment = { note: e.note, evidenceUrl: e.evidenceUrl }
+          delete view.step
+        }
+        continue
+      }
       s.result = e.note
       continue
     }
@@ -1119,6 +1249,9 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       ...(d.goal === 'shared' ? { parties: d.parties } : {}),
       ...(d.goal === 'task' && d.exploreUntil ? { exploreUntil: d.exploreUntil } : {}),
       ...(s.deployed ? { deployed: s.deployed } : {}),
+      ...(s.review && !s.stop
+        ? { review: s.open.size ? { ...s.review.view, step: undefined, offer: undefined } : s.review.view }
+        : {}),
       ...(s.stopNotice && !(s.stop ? s.stopped : s.verifiedStop) ? { stopNotice: s.stopNotice } : {}),
       ...(s.failure && !s.stop && !s.verificationStop ? { failedStep: s.failure.kind } : {}),
       ...(nextPlan ? { nextPlan } : {}),
@@ -1404,6 +1537,69 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         '等评论处理结果。保留原委托范围',
       )
     }
+    if (s.review?.view.action) {
+      const r = s.review.view
+      if (r.action === 'assess') {
+        const info = r.patch + ' · 补证发现风险，超出原委托范围'
+        if (r.assessment)
+          return row(
+            'gap',
+            info + '。项目判断“' + r.assessment.note + '”',
+            '尚没有后续修订的执行回执，沿用原授权，不据此改代码或送审',
+          )
+        const next = '由项目主会话核对原委托，判断下一步由谁处理。尚未确认后续修订安排'
+        if (s.review.delivery === 'started') return row('active', info + '。项目主会话已接手', next)
+        if (s.review.delivery)
+          return row(
+            'gap',
+            info +
+              '。项目主会话' +
+              (s.review.delivery === 'queued'
+                ? '已入队，等待接手'
+                : s.review.delivery === 'resume_failed'
+                  ? '未能恢复'
+                  : '接收待核对'),
+            '核对项目主会话，不重复发送，不自动修订',
+          )
+        return row('go', info, next)
+      }
+      const detail =
+        r.patch +
+        ' · ' +
+        (r.action === 'refresh'
+          ? '需重新核对评审平台'
+          : r.action === 'prepare'
+            ? '本人的变更尚缺送审判断'
+            : r.action === 'resolve'
+              ? r.open.length + ' 条讨论仍未解决'
+              : r.missing.length + ' 条讨论缺本版处理依据')
+      const next =
+        r.action === 'resolve'
+          ? '原会话核对讨论，按原委托处理后读回当前状态'
+          : r.action === 'prepare'
+            ? '请原会话核对是否值得递交，补充送审说明或暂缓理由'
+            : r.action === 'proof'
+              ? '原会话只补改动、测试或不采纳依据，不改代码、不重发评审'
+              : '原会话只读核对当前版本、分项票和未结讨论'
+      const sent = s.review.delivery
+      if (sent === 'started') return row('active', detail + '，原会话已接手', next)
+      if (sent === 'resume_failed') return row('gap', detail + '。' + resumeIssue, resumeNext)
+      if (r.eligibleAt && !sent) {
+        const due = ts(r.eligibleAt) <= end
+        return row(
+          due ? 'gap' : 'wait',
+          detail + (due ? '，已到可执行时间，尚无接手回执' : '，原端已安排，尚未到可执行时间'),
+          due ? '核对原调度和原会话的接手记录，不重复派发' : '等待原调度回报实际接手，不重复派发',
+        )
+      }
+      if (sent || s.wired === false)
+        return row(
+          'gap',
+          detail + (sent === 'queued' ? '，已入队，等待接手' : '，接续待核对'),
+          '核对原会话，不重复派发',
+        )
+      return row('go', detail, next)
+    }
     if (s.verificationStop)
       return s.verifiedStop
         ? waiting('原端已确认停止验证，仍跟进评论', '原评审出现新评论')
@@ -1531,6 +1727,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
   const stats: ReplayStats = {
     work: data.work.length,
     batches: batches.length,
+    authorReviews: items.filter((i) => i.review?.offer).length,
     projects: projects.size,
     visible,
     distinct: events.size,

@@ -1183,3 +1183,226 @@ local('历史文件按真实 CR 分流，跨项目同号、重复、未绑定和
   assert.equal(f.calls().length, 1)
   assert.ok(f.calls()[0].args[4].includes('platform35'))
 })
+
+local('一条评审从换版、核查到再次递交。重复快照不续派，缺依据只唤起一次补证', { goal: 'test' }, async (f) => {
+  const { routeReview, reviewOrigin } = await import('./dispatch.mjs')
+  const { origin: _old, ...rest } = f.binding
+  const review = { source: 'gerrit', host: 'review.example.invalid', project: 'org/core', number: '8' }
+  f.configure({ ...rest, review })
+  const origin = reviewOrigin(review)
+  const evidenceUrl = 'https://review.example.invalid/c/8/2'
+  const raw = {
+    type: 'patchset-created',
+    change: { project: review.project, number: 8, url: evidenceUrl },
+    patchSet: { number: 2, revision: '0'.repeat(40) },
+    eventCreatedOn: Date.parse(when(5)) / 1000,
+  }
+  const offer = { why: '减少重试', change: '使用游标', tests: '覆盖空页', risk: '旧版', suggestion: '看边界' }
+  const snapshot = (n, fields) =>
+    ev('review', 'read' + n, n, {
+      origin,
+      patch: 'PS2',
+      signal: 'snapshot',
+      evidenceUrl,
+      open: [],
+      ...fields,
+    })
+  const patch = routeReview('gerrit', raw).event
+  assert.equal(patch.origin, origin)
+  assert.equal(patch.patch, 'PS2')
+  assert.equal(routeReview('gerrit', { ...raw, change: { ...raw.change, project: 'org/other' } }), null)
+  assert.equal(invoke(f, 'event', patch).dispatch[0].count, 1)
+  assert.match(f.calls()[0].args[4], /只读.*当前版本/)
+  assert.equal(invoke(f, 'event', patch).dispatch[0].count, 0)
+  const first = snapshot(6, { offer, votes: ['Code-Review +1'] })
+  assert.equal(invoke(f, 'event', first).dispatch[0].count, 0)
+  assert.deepEqual(f.inspect().review.offer, offer)
+  const reopened = snapshot(7, { open: ['d1'] })
+  assert.equal(invoke(f, 'event', reopened).dispatch[0].count, 1)
+  assert.equal(f.inspect().review.offer, undefined)
+  assert.match(f.calls()[1].args[4], /未解决的讨论/)
+  assert.equal(invoke(f, 'event', snapshot(8, { open: ['d1'] })).dispatch[0].count, 0)
+  assert.equal(invoke(f, 'event', snapshot(9, { offer })).dispatch[0].count, 1)
+  assert.equal(f.inspect().review.action, 'proof')
+  const msg = f.calls()[2].args[4]
+  assert.match(msg, /只补.*依据/)
+  assert.match(msg, /不改代码/)
+  assert.doesNotMatch(msg, /跟进到目标测试环境实测/)
+  assert.equal(invoke(f, 'event', snapshot(10, { offer })).dispatch[0].count, 0)
+  invoke(
+    f,
+    'event',
+    snapshot(11, {
+      offer,
+      handled: [{ id: 'd1', outcome: 'declined', note: '协议约定兼容空值', evidenceUrl }],
+    }),
+  )
+  assert.deepEqual(f.inspect().review.offer, offer)
+  assert.equal(f.calls().length, 3)
+  const negative = routeReview('gerrit', {
+    ...raw,
+    type: 'comment-added',
+    eventCreatedOn: Date.parse(when(12)) / 1000,
+    comment: 'Patch Set 2: UT-1',
+    approvals: [{ type: 'UT', value: '-1' }],
+  }).event
+  assert.equal(negative.signal, 'checks')
+  assert.equal(invoke(f, 'event', negative).dispatch[0].count, 1)
+  assert.equal(f.inspect().review.offer, undefined)
+  assert.equal(f.inspect().review.handled.length, 1)
+  assert.equal(f.calls().length, 4)
+})
+
+local('GitLab 推送新提交才唤起复核。标题更新、重复、导入与停止后均不唤醒', { goal: 'test' }, async (f) => {
+  const { routeReview } = await import('./dispatch.mjs')
+  const payload = (n) => ({
+    object_kind: 'merge_request',
+    project: { id: 88, web_url: 'https://fixture.example.invalid/core' },
+    object_attributes: {
+      iid: 18,
+      action: 'update',
+      title: 'private-title',
+      oldrev: 'a'.repeat(40),
+      last_commit: { id: 'b'.repeat(39) + n },
+      updated_at: when(n),
+    },
+  })
+  const title = payload(4)
+  delete title.object_attributes.oldrev
+  assert.equal(routeReview('gitlab', title), null)
+  const change = (n) => routeReview('gitlab', payload(n)).event
+  const uppercase = payload(3)
+  uppercase.object_attributes.last_commit.id = uppercase.object_attributes.last_commit.id.toUpperCase()
+  assert.equal(routeReview('gitlab', uppercase).event.id, change(3).id)
+  uppercase.object_attributes.oldrev = change(3).patch
+  assert.equal(routeReview('gitlab', uppercase), null)
+  invoke(f, 'event', change(3), '--passive')
+  assert.equal(invoke(f, 'event', change(3)).dispatch[0].count, 0)
+  assert.equal(invoke(f, 'event', change(4)).dispatch[0].count, 1)
+  assert.equal(invoke(f, 'event', change(4)).dispatch[0].count, 0)
+  assert.doesNotMatch(f.calls()[0].args[4], /private-title/)
+  f.add(ev('stop', 'stop-event', 6, { note: '暂停' }))
+  invoke(f, 'event', change(8))
+  assert.equal(f.calls().length, 1)
+})
+
+local('被动读回仍缺依据时，下一条相同的实时快照唤醒一次，已派过的不再抢占', { goal: 'test' }, async (f) => {
+  const snapshot = (n) =>
+    ev('review', 'read' + n, n, {
+      origin,
+      patch: 'c'.repeat(40),
+      signal: 'snapshot',
+      evidenceUrl: 'https://fixture.example.invalid/core/18',
+      open: ['A'],
+    })
+  const note = comment()
+  assert.equal(invoke(f, 'event', note).dispatch[0].count, 1)
+  invoke(f, 'event', snapshot(6), '--passive')
+  const done = ev('resolved', 'reply', 7, { for: note.id, origin, note: '已回复' })
+  assert.equal(invoke(f, 'event', done).dispatch[0].count, 0)
+  assert.equal(f.calls().length, 1)
+  assert.equal(invoke(f, 'event', snapshot(8)).dispatch[0].count, 1)
+  assert.equal(invoke(f, 'event', snapshot(9)).dispatch[0].count, 0)
+  assert.equal(f.inspect().review.step, 'read8')
+  assert.equal(f.calls().length, 2)
+})
+
+local('原生换版回调撞上未结束的评论，轮末只接续同一连接下的实时缺口', { goal: 'test' }, async (f) => {
+  const { createApp } = await import('./server.mjs')
+  const { checkTurn } = await import('./turn-end.mjs')
+  const h = createApp(f.db)
+  const old = [process.env.PMC_HOOK_TOKEN, process.env.PMC_REVIEW_HOST]
+  process.env.PMC_HOOK_TOKEN = 'fixture-only'
+  process.env.PMC_REVIEW_HOST = 'fixture.example.invalid'
+  const current = comment()
+  const next = {
+    object_kind: 'merge_request',
+    project: { id: 88 },
+    object_attributes: {
+      iid: 18,
+      action: 'update',
+      oldrev: 'a'.repeat(40),
+      last_commit: { id: 'b'.repeat(40) },
+      updated_at: when(7),
+    },
+  }
+  const post = () =>
+    h.app.request('http://127.0.0.1:4317/hooks/gitlab', {
+      method: 'POST',
+      headers: { Host: '127.0.0.1:4317', 'X-Gitlab-Token': 'fixture-only', 'Content-Type': 'application/json' },
+      body: JSON.stringify(next),
+    })
+  try {
+    f.add(current, ev('started', 'busy', 6, { for: current.id, note: '核对中' }))
+    assert.equal((await (await post()).json()).dispatch[0].count, 0)
+    assert.equal((await (await post()).json()).duplicates, 1)
+    f.add(ev('resolved', 'respond', 8, { for: current.id, origin, note: '原意见已回' }))
+    const finish = { threadId: session, turnId: 'end-review-turn' }
+    assert.equal((await checkTurn(f.db, finish)).dispatch[0].count, 1)
+    assert.equal((await checkTurn(f.db, finish)).dispatch[0].count, 0)
+    assert.equal(f.calls().length, 1)
+    assert.match(f.calls()[0].args[4], /只读核对原平台/)
+  } finally {
+    h.close()
+    for (const [ix, key] of ['PMC_HOOK_TOKEN', 'PMC_REVIEW_HOST'].entries()) {
+      if (old[ix] === undefined) delete process.env[key]
+      else process.env[key] = old[ix]
+    }
+  }
+})
+
+local('原端已有补证安排，不再派发。补证推翻原结论后只交给项目主会话判断一次', { goal: 'test' }, async (f) => {
+  const projectSession = '00000000-0000-4000-8000-000000000044'
+  writeFileSync(
+    process.env.PMC_RUNNERS,
+    JSON.stringify({
+      projects: [{ project: 'Atlas', session: projectSession }],
+      bindings: [f.binding],
+    }),
+  )
+  const common = { origin, patch: 'd'.repeat(40), evidenceUrl: 'https://fixture.example.invalid/core/18' }
+  const read = ev('review', 'current', 3, {
+    ...common,
+    signal: 'snapshot',
+    open: [],
+    votes: ['CI +1'],
+    hold: '再核对旧协议',
+  })
+  const scheduled = ev('review', 'planned', 4, {
+    ...common,
+    signal: 'evidence',
+    missing: ['item-A'],
+    eligibleAt: when(6),
+    note: '原定时负责补证',
+  })
+  const turn = { threadId: session, turnId: 't1' }
+  invoke(f, 'event', read)
+  invoke(f, 'event', scheduled)
+  assert.equal(f.inspect().status, 'gap')
+  assert.equal((await f.send())[0].count, 0)
+  assert.equal(invoke(f, 'turn-end', turn).dispatch[0].count, 0)
+  assert.equal(f.calls().length, 0)
+  invoke(f, 'event', ev('started', 'original', 7, { for: scheduled.id, note: '核对现有用例' }), '--passive')
+  assert.equal(f.inspect().status, 'active')
+  const finding = ev('review', 'checked', 8, {
+    ...common,
+    signal: 'evidence',
+    note: '未改代码',
+    handled: [
+      {
+        id: 'item-A',
+        outcome: 'needs_decision',
+        note: '旧版重试未覆盖',
+        evidenceUrl: common.evidenceUrl + '#test',
+      },
+    ],
+  })
+  assert.equal(invoke(f, 'event', finding).dispatch[0].count, 1)
+  assert.equal(invoke(f, 'event', finding).dispatch[0].count, 0)
+  assert.equal(invoke(f, 'turn-end', turn).dispatch[0].count, 0)
+  assert.deepEqual(f.calls()[0].args.slice(0, 3), ['queue', '--thread', projectSession])
+  assert.match(f.calls()[0].args[4], /只读核对证据/)
+  assert.equal(f.inspect().review.readAt, read.at)
+  assert.equal(f.inspect().review.step, finding.id)
+  assert.equal(f.calls().length, 1)
+})

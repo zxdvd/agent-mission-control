@@ -258,3 +258,80 @@ test('Imported steps, changed bindings, stopped work and historical comments nev
     false,
   )
 })
+
+test(
+  '作者交付缺口只交回原会话一次。轮末区分待接手、欠判断与暂缓',
+  {
+    skip: process.platform === 'win32' && 'POSIX fake executable',
+  },
+  async (t) => {
+    const { db, store, calls, live } = fixture(t)
+    const readback = {
+      origin,
+      patch: 'b'.repeat(40),
+      signal: 'snapshot',
+      authored: true,
+      open: [],
+      evidenceUrl: 'https://gitlab.example.invalid/core/18',
+    }
+    live([ev('mr', 'review', 3, readback)])
+    const check = () => checkTurn(db, turn(review))
+    assert.equal((await checkTurn(db, turn(main))).dispatch.length, 0)
+    assert.equal((await check()).dispatch[0].count, 1)
+    assert.match(calls()[0][4], /只读.*递交/)
+    assert.deepEqual((await check()).gaps, [{ ref: 'mr', kind: 'start' }])
+    const now = new Date().toISOString()
+    store.append({ events: [ev('mr', 'started', 4, { at: now, for: 'mr_3', note: '接手' })] })
+    assert.deepEqual((await check()).gaps, [{ ref: 'mr', kind: 'result' }])
+    live([ev('mr', 'review', 5, { ...readback, at: new Date().toISOString() })])
+    assert.equal((await check()).dispatch[0].count, 0)
+    live([ev('mr', 'review', 6, { ...readback, at: new Date().toISOString(), hold: '待完整证据' })])
+    assert.deepEqual((await check()).gaps, [])
+    assert.equal(calls().length, 1)
+  },
+)
+
+test(
+  '补证要求项目会话判断，不再派原执行者。判断回执不授权修订，换人和导入不会偷跑',
+  {
+    skip: process.platform === 'win32' && 'POSIX fake executable',
+  },
+  async (t) => {
+    const { db, store, calls, live, configure } = fixture(t)
+    const evidenceUrl = 'https://fixture.example.invalid/project/review/42'
+    const update = (n, id = 'item-A') =>
+      ev('mr', 'review', n, {
+        origin,
+        patch: 'b'.repeat(40),
+        signal: 'snapshot',
+        evidenceUrl,
+        open: [],
+        handled: [{ id, outcome: 'needs_decision', note: 'private-finding', evidenceUrl }],
+      })
+    store.append({ events: [update(2)] })
+    const finish = (id = review) => checkTurn(db, turn(id))
+    assert.equal((await finish()).dispatch[0].count, 0)
+    live([update(3)])
+    assert.equal((await finish()).dispatch[0].count, 1)
+    assert.deepEqual(calls()[0].slice(0, 3), ['queue', '--thread', main])
+    assert.match(calls()[0][4], /只读.*判断/)
+    assert.doesNotMatch(calls()[0][4], /private-finding/)
+    assert.deepEqual((await finish()).gaps, [])
+    assert.deepEqual((await finish(main)).gaps, [{ ref: 'mr', kind: 'start' }])
+    const atNow = () => new Date().toISOString()
+    store.append({ events: [ev('mr', 'started', 4, { at: atNow(), note: '项目会话已接手', for: 'mr_3' })] })
+    assert.deepEqual((await finish(main)).gaps, [{ ref: 'mr', kind: 'result' }])
+    store.append({ events: [ev('mr', 'result', 5, { at: atNow(), note: '建议另行确认范围', for: 'mr_3' })] })
+    assert.deepEqual((await finish(main)).gaps, [])
+    await finish()
+    assert.equal(calls().length, 1)
+    live([{ ...update(6, 'new-finding'), at: atNow() }])
+    writeFileSync(
+      process.env.PMC_RUNNERS,
+      JSON.stringify({ projects: [{ project: 'Atlas', session: other }], bindings: [bound] }),
+    )
+    assert.equal((await finish()).dispatch[0].count, 0)
+    assert.equal(calls().length, 1)
+    configure()
+  },
+)

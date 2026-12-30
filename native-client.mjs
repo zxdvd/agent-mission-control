@@ -1,7 +1,7 @@
 // Optional Linux test. Exercise a genuine local Codex CLI against a loopback
 // Responses endpoint. No account, external model, existing profile, or hooks.
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join, dirname, isAbsolute } from 'node:path'
 import { createServer } from 'node:http'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -57,8 +57,10 @@ const server = createServer(async (req, res) => {
   const id = 'resp_' + (requests.length + 1)
   requests.push({
     first: text.includes('pmc-seed-context'),
+    project: text.includes('pmc-project-context'),
     review: text.includes('PMC 收到原评审的新评论'),
-    private: text.includes('private-gitlab-comment'),
+    assessment: text.includes('请项目主会话只读核对证据'),
+    private: text.includes('private-gitlab-comment') || text.includes('private-audit-result'),
   })
   // Only emit final assistant text, never tool calls or shell commands.
   const item = {
@@ -159,7 +161,22 @@ stream_max_retries = 0
     [id],
   )
   assert.equal((await latestTurn(id)).status, 'completed')
-  assert.deepEqual(requests, [{ first: true, review: false, private: false }])
+  const original = { first: true, project: false, review: false, assessment: false, private: false }
+  const main = { ...original, first: false, project: true }
+  assert.deepEqual(requests, [original])
+  const projectResult = await run(bin || 'codex', [
+    'exec',
+    '--skip-git-repo-check',
+    '--json',
+    'pmc-project-context',
+  ])
+  const projectId = projectResult
+    .trim()
+    .split('\n')
+    .map(JSON.parse)
+    .find((row) => row.type === 'thread.started').thread_id
+  assert.notEqual(projectId, id)
+  assert.deepEqual(requests, [original, main])
   console.log('PASS | isolated CLI created a thread, PMC found it and read turn metadata')
   local = spawn(bin || 'codex', ['app-server', '--listen', 'unix://'], { env, cwd, stdio: 'ignore' })
   await until(async () => (await pmc(['doctor'])).server, 'local Codex server')
@@ -185,6 +202,9 @@ stream_max_retries = 0
   assert.equal((await pmc(['connect', '-', '--passive'], plan)).wouldAdd, 1)
   assert.equal((await pmc(['connect', '-'], plan)).added, 1)
   assert.equal((await pmc(['connect', '-'], plan)).unchanged, 1)
+  const file = db + '.runners.json'
+  const config = JSON.parse(readFileSync(file, 'utf8'))
+  writeFileSync(file, JSON.stringify({ ...config, projects: [{ project, session: projectId, cwd }] }))
   const comment = (n) => ({
     object_kind: 'note',
     project: { id: 88 },
@@ -199,13 +219,67 @@ stream_max_retries = 0
   const send = (data) => pmc(['receive', 'gitlab', '-', '--host', 'gitlab.example.invalid'], data)
   const first = comment(501)
   assert.equal((await send(first)).dispatch[0].state, 'queued')
-  await until(() => requests.length === 2, 'resumed review')
-  assert.deepEqual(requests[1], { first: true, review: true, private: false })
+  await until(() => requests.length === 3, 'resumed review')
+  assert.deepEqual(requests[2], { ...original, review: true })
   await until(async () => (await latestTurn(id))?.status === 'completed', 'completed local turn')
   assert.equal((await send(first)).duplicates, 1)
   assert.equal((await pmc(['show', ref])).item.status, 'gap', 'Completion alone is not a work receipt')
   console.log(
     'PASS | GitLab-shaped event reached the original thread with its earlier context, no duplicate delivery',
+  )
+  // Only the two transport paths are real. Feed a fictional platform read
+  // and a later finding through the CLI, as a worker would after a turn.
+  const seen = await pmc(['show', ref])
+  const received = seen.events.find((e) => e.kind === 'comment')
+  const fact = {
+    ref,
+    origin: received.origin,
+    patch: 'a'.repeat(40),
+    kind: 'review',
+    evidenceUrl: 'https://gitlab.example.invalid/review/18',
+  }
+  const at = new Date().toISOString()
+  await pmc(['ingest', '-', '--passive'], {
+    events: [
+      { ...fact, at, id: 'read', signal: 'snapshot', open: [], hold: '核对旧客户端的重试' },
+      {
+        ref,
+        at,
+        id: 'answered',
+        kind: 'resolved',
+        origin: fact.origin,
+        patch: fact.patch,
+        for: received.id,
+        note: '已回复',
+      },
+    ],
+  })
+  const finding = {
+    ...fact,
+    at: new Date().toISOString(),
+    id: 'finding',
+    signal: 'evidence',
+    note: '本轮只核对',
+    handled: [
+      {
+        id: 'case-7',
+        outcome: 'needs_decision',
+        note: 'private-audit-result',
+        evidenceUrl: fact.evidenceUrl + '#test',
+      },
+    ],
+  }
+  assert.equal((await pmc(['event', '-'], finding)).dispatch[0].state, 'queued')
+  await until(() => requests.length === 4, 'resumed project assessment')
+  assert.deepEqual(requests[3], { ...main, assessment: true })
+  await until(async () => (await latestTurn(projectId))?.status === 'completed', 'completed project turn')
+  assert.equal((await pmc(['event', '-'], finding)).duplicates, 1)
+  const pending = (await pmc(['show', ref])).item
+  assert.equal(pending.review.action, 'assess')
+  assert.equal(pending.review.assessment, undefined)
+  assert.equal(pending.status, 'gap')
+  console.log(
+    'PASS | scope change reached the distinct project thread once. A completed turn did not authorize a revision',
   )
   await stop()
   const check = await pmc(['doctor'])
@@ -217,7 +291,7 @@ stream_max_retries = 0
   const shown = (await pmc(['show', ref])).item
   assert.equal(shown.status, 'gap')
   assert.match(shown.detail, /原会话未能恢复/)
-  assert.equal(requests.length, 2)
+  assert.equal(requests.length, 4)
   console.log('PASS | server offline, queue warning identified, duplicate ignored, work remains unverified')
 } finally {
   await stop()

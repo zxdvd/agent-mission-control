@@ -82,8 +82,14 @@ const when = (s: string) =>
     second: '2-digit',
     hourCycle: 'h23',
   }).format(new Date(s))
-const isOpen = (i: Item) => !['done', 'stop', 'idle'].includes(i.status)
-const isAsk = (i: Item) => i.status === 'ask'
+const isOpen = (i: Item) => Boolean(i.review?.offer) || !['done', 'stop', 'idle'].includes(i.status)
+const isAsk = (i: Item) => i.status === 'ask' || Boolean(i.review?.offer)
+const ownerLabel = (i: Item) => (i.review?.action === 'assess' && i.review.step ? '项目主会话判断' : i.owner)
+function attention(items: Item[]) {
+  const reviews = items.filter((i) => i.review?.offer).length
+  const choices = items.filter((i) => i.status === 'ask').length
+  return [reviews && reviews + ' 项待你评审', choices && choices + ' 项等你决定'].filter(Boolean).join(' · ')
+}
 const noResume = '已入队，但原会话未能恢复。请检查主机上的 Codex 服务，不要重发。'
 const needsCheck = (i: Item) => i.status === 'gap' || !!i.silentDays
 function Mark({ name }: { name: string }) {
@@ -99,6 +105,7 @@ function Mark({ name }: { name: string }) {
   return <span className={'mark color' + h}>{abbr.toUpperCase()}</span>
 }
 function Chip({ item, data }: { item: Item; data: Data }) {
+  if (item.review?.offer) return <span className="chip ask">待你评审</span>
   if (item.silentDays) return <span className="chip gap">待核对</span>
   const text =
     item.stopKind === 'authorization'
@@ -170,6 +177,21 @@ const factName = (e: TimelineRow, data: Data) =>
     : data.names[e.kind]
 const shortFact = (e: TimelineRow, item?: Item) => {
   let a = e.note || ''
+  if (e.kind === 'review') {
+    if (e.signal === 'evidence')
+      return [e.patch, e.note, e.handled?.map((x) => x.note).join('。')].filter(Boolean).join(' · ')
+    if (e.signal !== 'snapshot') return e.patch + ' · ' + e.note
+    return [
+      e.patch,
+      e.closed ? '已关闭' : e.open.length + ' 条未结讨论',
+      e.hold,
+      e.reviewed?.patch === e.patch && '已有同版作者评审凭据',
+      e.votes?.join('、'),
+      e.handled?.map((x) => x.id + ' ' + x.note).join('。'),
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
   if ('rev' in e) a = [e.rev, 'env' in e ? e.env : '', a].filter(Boolean).join(' · ')
   if (e.kind === 'delivery')
     a =
@@ -202,6 +224,32 @@ const shortFact = (e: TimelineRow, item?: Item) => {
       .map(([k, v]) => k + ' / ' + v)
       .join('，')
   return a
+}
+function ReviewEvidence({ review: r }: { review: NonNullable<Item['review']> }) {
+  return (
+    <div className="reviewEvidence">
+      {r.readAt && <small>最近核对平台　{stamp(r.readAt)}</small>}
+      {r.eligibleAt && <p>原端最早可执行　{stamp(r.eligibleAt)}</p>}
+      {r.hold && <p>暂缓递交 · {r.hold}</p>}
+      {r.open.length > 0 && <p>未结讨论　{r.open.join('、')}</p>}
+      {r.missing.length > 0 && <p>待补依据　{r.missing.join('、')}</p>}
+      {!!r.votes?.length && <p>平台分项　{r.votes.join('、')}</p>}
+      {r.reviewed && (
+        <a className="proofLink" target="_blank" rel="noreferrer" href={r.reviewed.evidenceUrl}>
+          本版已有作者评审凭据 <ExternalLink size={13} />
+        </a>
+      )}
+      {r.handled.map((x) => (
+        <p key={x.id}>
+          <a className="proofLink" href={x.evidenceUrl} target="_blank" rel="noreferrer">
+            {x.id} · {x.outcome === 'changed' ? '已改' : x.outcome === 'needs_decision' ? '风险仍在' : '未采纳'}{' '}
+            <ExternalLink size={12} />
+          </a>{' '}
+          {x.note}
+        </p>
+      ))}
+    </div>
+  )
 }
 function TurnStatus({ item, project }: { item?: string; project?: string }) {
   const [msg, setMsg] = useState('')
@@ -707,6 +755,42 @@ function App() {
     }
   }
   const askCard = (i: Item) => {
+    const r = i.review
+    if (r?.offer) {
+      const info = r.offer
+      return (
+        <section className="askCard authorReview" key={i.id}>
+          <div className="between">
+            <small>
+              {i.project} · {i.owner}
+            </small>
+            <Chip data={d} item={i} />
+          </div>
+          <h3>{i.title}</h3>
+          <p className="reviewFocus">{info.suggestion}</p>
+          <dl>
+            <dt>原因</dt>
+            <dd>{info.why}</dd>
+            <dt>改动</dt>
+            <dd>{info.change}</dd>
+            <dt>验证</dt>
+            <dd>{info.tests}</dd>
+            <dt>风险</dt>
+            <dd>{info.risk}</dd>
+          </dl>
+          <p className="subtle">当前进展　{i.detail}</p>
+          {(r.handled.length > 0 || !!r.votes?.length) && (
+            <details>
+              <summary>本版依据{r.handled.length ? ' · ' + r.handled.length + ' 条处置' : ''}</summary>
+              <ReviewEvidence review={r} />
+            </details>
+          )}
+          <a className="proofLink" href={r.evidenceUrl} target="_blank" rel="noreferrer">
+            到原平台评审 {r.patch} <ExternalLink size={14} />
+          </a>
+        </section>
+      )
+    }
     const events = trail(i)
     const q = events
       .filter((x) => !x.reason)
@@ -923,7 +1007,7 @@ function App() {
         <div className="owner">
           <Chip item={focus} data={d} />
           <UserRound size={14} />
-          {focus.owner}
+          {ownerLabel(focus)}
         </div>
         {sourceLabel && <p className="subtle">{sourceLabel}</p>}
         {focus.evidenceUrl && (
@@ -951,6 +1035,19 @@ function App() {
           </h4>
           <p>{focus.next}</p>
         </section>
+        {focus.review && (
+          <section>
+            <h4>代码评审 · {focus.review.patch}</h4>
+            {focus.review.closed && <p>平台已关闭本评审</p>}
+            {focus.review.offer && <p>{focus.review.offer.suggestion}</p>}
+            <ReviewEvidence review={focus.review} />
+            {focus.review.evidenceUrl && (
+              <a className="proofLink" href={focus.review.evidenceUrl} target="_blank" rel="noreferrer">
+                打开原评审 <ExternalLink size={13} />
+              </a>
+            )}
+          </section>
+        )}
         {decision && focus.missing?.length && (
           <section>
             <h4>接收情况</h4>
@@ -1028,23 +1125,27 @@ function App() {
           </small>
         )}
         {(needsCheck(focus) || focus.status === 'active') &&
-          (d.linked.includes(focus.id) ? (
+          (focus.review?.action === 'assess' && focus.review.step ? (
+            d.chats.includes(focus.project) && <TurnStatus project={focus.project} />
+          ) : d.linked.includes(focus.id) ? (
             <TurnStatus item={focus.id} />
           ) : d.chats.includes(focus.project) &&
             et.some((e) => e.kind === 'delivery' && !e.reason) &&
             ['schedule', 'watch', 'task'].includes(focus.kind) ? (
             <TurnStatus project={focus.project} />
           ) : null)}
-        {focus.kind === 'task' && focus.status === 'go' && !d.chats.includes(focus.project) && (
-          <button className="link connect" onClick={() => connect(focus.project)}>
-            <Link2 size={14} />
-            连接项目主会话
-          </button>
-        )}
+        {(focus.kind === 'task' || focus.review?.action === 'assess') &&
+          focus.status === 'go' &&
+          !d.chats.includes(focus.project) && (
+            <button className="link connect" onClick={() => connect(focus.project)}>
+              <Link2 size={14} />
+              连接项目主会话
+            </button>
+          )}
         <div className="actions">
           {isAsk(focus) && (
             <button className="primary" onClick={() => open('inbox')}>
-              查看决定
+              {focus.review?.offer ? '查看送审内容' : '查看决定'}
             </button>
           )}
           {focus.kind === 'task' && focus.status === 'go' && d.chats.includes(focus.project) && (
@@ -1102,7 +1203,7 @@ function App() {
           {et.map((e) => (
             <article className={'fact ' + (e.reason ? 'ignored' : '')} key={e.id}>
               <div className="between">
-                <b>{factName(e, d)}</b>
+                <b>{e.kind === 'review' && e.signal === 'evidence' ? '评审补证' : factName(e, d)}</b>
                 <small>{stamp(e.at)}</small>
               </div>
               {shortFact(e, focus) && <p>{shortFact(e, focus)}</p>}
@@ -1240,7 +1341,7 @@ function App() {
               k = group.filter(needsCheck).length
             const s = group.filter(isOpen).length
             const line = n
-              ? n + ' 项等你决定'
+              ? attention(group)
               : k
                 ? k + ' 项待核对'
                 : s
@@ -1365,7 +1466,7 @@ function App() {
                 </span>
                 {inbox.length > 0 && (
                   <button className="link" onClick={() => open('inbox')}>
-                    {inbox.length} 个决定等你
+                    {inbox.some((i) => i.review?.offer) ? attention(inbox) : inbox.length + ' 个决定等你'}
                     <ChevronRight size={14} />
                   </button>
                 )}
@@ -1374,7 +1475,9 @@ function App() {
                 {rows.length === 0
                   ? '把已有的工作接进来'
                   : rows.some(isAsk)
-                    ? rows.filter(isAsk).length + ' 件事等你定'
+                    ? rows.some((i) => i.review?.offer)
+                      ? attention(rows)
+                      : rows.filter(isAsk).length + ' 件事等你定'
                     : rows.some((i) => i.status === 'risk')
                       ? '有异常需要核对实际影响'
                       : openRows.length
@@ -1473,7 +1576,7 @@ function App() {
                         {!project && <span className="highlight">{lead.title}</span>}
                         <small>
                           {[
-                            asks && asks + ' 等决定',
+                            asks && attention(group),
                             unknown && unknown + ' 待核对',
                             taken && taken + ' 有结果',
                             group.length + ' 更新',
@@ -1503,7 +1606,7 @@ function App() {
                   </p>
                   <div className="meta">
                     {!project && <b>{i.project}</b>}
-                    <span>{i.owner}</span>
+                    <span>{ownerLabel(i)}</span>
                     <span>{goals[i.kind]}</span>
                     {chosen === 'recent' ? (
                       <span>{stamp(new Date(recent.get(i.id)!).toISOString())}</span>
@@ -1598,8 +1701,8 @@ function App() {
           {dialog === 'inbox' && (
             <>
               <p className="muted">
-                共 {inbox.length} 个决定，涉及 {new Set(inbox.map((i) => i.project)).size}{' '}
-                个项目。进度更新留在原事项。
+                {inbox.length ? attention(inbox) : '暂无待处理事项'}，涉及{' '}
+                {new Set(inbox.map((i) => i.project)).size} 个项目。进度更新留在原事项。
               </p>
               {inbox.map(askCard)}
               {!inbox.length && (

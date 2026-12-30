@@ -995,6 +995,40 @@ dialog textarea {
 .askCard .link {
   margin-top: 6px;
 }
+.authorReview,
+.reviewEvidence {
+  overflow-wrap: anywhere;
+}
+.authorReview .reviewFocus {
+  color: var(--teal);
+  font-weight: 600;
+}
+.authorReview dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 12px 0;
+  font-size: 13.5px;
+}
+.authorReview dt,
+.authorReview details {
+  color: var(--muted);
+}
+.authorReview dd {
+  margin: 0;
+}
+.authorReview details {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.authorReview > .proofLink {
+  margin-top: 14px;
+  padding: 8px 14px;
+  background: var(--teal);
+  color: white;
+  border-radius: 8px;
+  font-weight: 600;
+}
 .included {
   list-style: none;
   margin: 6px 0 10px;

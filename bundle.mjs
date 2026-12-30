@@ -19,6 +19,7 @@ mkdirSync(to, { recursive: true })
 for (const name of [
   'pmc',
   'engine',
+  'handoff',
   'dispatch',
   'store',
   'conversation',
@@ -45,6 +46,7 @@ await build({
     './review.mjs',
     './conversation.mjs',
     './engine.mjs',
+    './handoff.mjs',
     './sessions.mjs',
     './link.mjs',
     './coverage.mjs',

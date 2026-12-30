@@ -16,7 +16,7 @@ npm start
 
 打开 [本机工作台](http://127.0.0.1:4317)。构建也会生成可单独复制的 `release/` 目录。接入已有会话、评审和第二台桌面见 [首次接入](START-HERE.md)。前台浏览器每 5 秒只查本机版本和时间边界。默认不安装 Codex 全局钩子。
 
-**当前评审范围**　内置入口接收已绑定评审的新评论。新补丁、分项投票和作者是否已经看过仍需查原平台。Inbox 暂不主动递交作者评审。`resolved` 记录原执行者报告的处理结果，不能单独证明修改要求已在当前版本落实。
+**从 Inbox 评审自己的改动。** 对已经委托跟到实测的 MR 或 CR，原会话核对当前版本、讨论和处理依据后，把值得看的改动连同风险、建议和原链接递进 Inbox。你在原平台评审。同版凭据回报后，两台桌面都会撤下提醒。换版或出现新意见时先收回旧建议。PMC 依靠原会话或现有接入脚本读回平台状态，不会自行登录评审平台。
 
 ## 日常使用
 
@@ -25,6 +25,7 @@ npm start
 - 允许持续改进时，在一般委托里勾选「在这件事里主动寻找下一个改进点」，写明何时停。原会话会收到本项目标、停止条件和对照要求。收益由执行者根据实际证据判断，PMC 不启动常驻模型循环。
 - 概览里的「评审待接手」列出已经具备条件、仍没有接手依据的评论和验证步骤。点进去可区分未连接、记录早于连接、来源不匹配和缺接手回执。它们由项目会话核对，不会变成新的审批。
 - 从 Inbox 处理需要本人选择的事。共用问题答一次，已绑定的同名项目会话可收取决定，分别回报接收。批次放行只记录决定，不操作发布系统。
+- 在 Codex 里用 `node pmc.mjs --json status` 跨项目看 Inbox。待你决定看 `stats.ask`，待你评审看 `stats.authorReviews` 和各项的 `review.offer`。实测已完成的改动也可能仍值得你看。
 - 「例行与观察」对照应到和实到。「回看变化」可看最近一天或一周。无流量、缺少环境记录、已入队未接手都要继续核对。
 
 ## 同一台主机上的 CLI
@@ -66,7 +67,7 @@ node review.mjs gitlab --work lc18 --host gitlab.example.invalid note.json | nod
 node review.mjs gerrit --work lc35 --host review.example.invalid cr35.jsonl | node pmc.mjs ingest - --passive
 ```
 
-每个平台可共用一个入口。`receive` 实时接收一条原始事件，按实例、源项目和评审编号匹配已绑定的工作。带 `--passive` 时支持同平台多条评审的 JSON 数组或 JSON Lines，一次归入各自事项。未绑定或不属于新评论的条数记为 `skipped`。仅在已确认文件都属于同一实例、项目和评审编号时使用 `review.mjs --work`，混入其他评审会整批拒绝。`--host` 为整个输入指定同一实例代号，多个实例请分开传入或让程序从各自的 URL 识别。
+每个平台可共用一个入口。`receive` 实时接收一条原始事件，按实例、源项目和评审编号匹配已绑定的工作。带 `--passive` 时支持同平台多条评审的 JSON 数组或 JSON Lines，一次归入各自事项。未绑定或不在接入范围的条数记为 `skipped`。`review.mjs --work` 只做单条评审的历史评论转换，混入其他评审会整批拒绝。`--host` 为整个输入指定同一实例代号，多个实例请分开传入或让程序从各自的 URL 识别。
 
 如果有稳定的原始记录地址，可以用 `work add` 的 `--link` 指定。接入数据的单个事项和每条事件也可以各自带上 `evidenceUrl`。在详情里可直接打开对应评审、部署或实测报告。只填写不含凭证、临时签名和令牌的 HTTP 或 HTTPS 地址。已连接的评审会另行显示当前实例、项目和编号。
 
@@ -76,7 +77,7 @@ node review.mjs gerrit --work lc35 --host review.example.invalid cr35.jsonl | no
 
 | 来源 | 要记录的事实 |
 | --- | --- |
-| GitLab / Gerrit | 评审转换器只保留来源标识、评论编号、时间和简短提示。GitLab 接收新增的 MR 评论，Gerrit 接收 comment-added。没有可靠评论 ID 时只可近似去重。原会话去原系统看正文。 |
+| GitLab / Gerrit | 新评论交回原会话看正文。无可靠评论 ID 时只能近似去重。对 `test` 委托，`receive` 和 HTTP 回调还识别 GitLab MR 创建和提交变更、Gerrit 新补丁集及结构化的分项负票。单独的 `Code-Review -1` 不唤醒会话，附有正文的评论照常接收。这些通知触发核对，不能证明已处理或已评审。 |
 | CI 与测试环境 | `revision` 确认候选版本。`ci`、`stage`、`test` 都要匹配 `rev`，部署和实测还要匹配 `env`。结果传 `result: "ok"` 或 `result: "failed"`，失败附简短依据。旧格式缺省结果按通过处理，未知结果不要写成这三种事件。需要自动接续时还要填 `show ID --json` 返回的 `link.origin`。版本变化后重新验。 |
 | 原定时与监控 | `scheduled` 带本轮最晚回执 `due`，`run.for` 指向它。若原端确有一次失败后的重试，`retryOf` 指向前次失败的 `run.id`，不能把另一次独立执行当成重试。`sample` 需要实际构建、环境、时段、请求量、采集完整性和结果。项目开启自动核查后，新失败或可信异常才会唤起一次只读核查。缺回执不能证明漏跑。原定时每次回报时应一并登记已经确定的下轮时间，未登记时只显示本轮覆盖。 |
 | 共用决定 | `shared` 的 `parties` 使用接收方完整项目名。`question` 给出问题、时限 `until` 和不答时的 `fallback`。可加字符串数组 `options`，以及其中一个值作为 `recommended`。用户能改写建议，提交后才生效。`answer.for` 指向问题，`receipt.for` 指向本次决定，另填 `party`。 |
@@ -92,6 +93,34 @@ node review.mjs gerrit --work lc35 --host review.example.invalid cr35.jsonl | no
 **长期没有回报。** 已接手但连续七天没有新进展，工作台会列入「待核对」，不会据此自动重派。CLI 仍保留接手事实，并以 `silentDays` 标记。明确登记了等待条件的工作按条件跟进。
 
 **同一计划的不同夜晚。** 前一晚的失败已有原会话排查，次晚又缺回执时，「待核对」里会同时保留排查进度和最早缺回执的计划编号。迟到的成功记录只补对应轮次。没有新回执不会调用模型或自动补跑。
+
+## 原会话怎样交回评审
+
+只适用于 `goal=test` 的事项。用 `node pmc.mjs --json show ID` 取当前 `link.origin`。Gerrit 的 `patch` 用 PS 加补丁集编号，GitLab 用完整小写提交号，和构建的 `rev` 分开。若 GitLab 已确认换版但没收到原生事件，先写一条同来源的 `review`，填新 `patch`、`signal: "patch"` 和 `note`。不能根据两个提交号的大小判断先后。
+
+以下是原会话核实后用 `event -` 交回的一条快照。实际使用时替换示例编号、来源、时间和链接。首次接入用 `--passive`。处理评论的最后一轮可将当前快照和各条 `resolved` 放在同一批 `ingest` 中，供程序检查新增信号。
+
+```json
+{
+  "ref": "cursor", "kind": "review", "signal": "snapshot",
+  "id": "cursor-read-2", "at": "2026-06-01T11:30:00+08:00",
+  "origin": "gerrit_fa1ee89294faf4e75278f861914353f79b5e460a231a3207d4d3c9b2403f49e8",
+  "patch": "PS2", "evidenceUrl": "https://review.example.invalid/c/35/2",
+  "open": [], "votes": ["Verified +1"], "authored": true,
+  "offer": {
+    "why": "翻到末页还会多发一次请求",
+    "change": "有下一页游标时才继续",
+    "tests": "空页和末页用例通过，尚未部署到测试环境",
+    "risk": "旧客户端可能传入空游标",
+    "suggestion": "请看兼容旧客户端的分支"
+  }
+}
+```
+
+- `open` 要列出所有未结讨论 ID。未查全不能报空。已回复的 `resolved` 只对应原评论，填 `for`、`origin` 和当时核实的 `patch`。讨论关闭后，在 `handled` 数组逐条填 `id`、`outcome`、`note` 和 `evidenceUrl`。已改用 `changed`，有依据地不采纳用 `declined`。缺少处置依据时只补证。
+- 确认是委托人的产出后填 `authored: true`。递交时给出完整 `offer`，暂缓填 `hold` 原因。确认本人看过后用 `reviewed` 对象给出同版 `patch` 和 `evidenceUrl`。其他人的票不能替代。漏传该字段沿用同版凭据，确认撤销时才填 `null`。关闭整条评审写 `closed: true`。
+- 只有补证结果时，另写同来源、同版的 `review` 并填 `signal: "evidence"`、`note`、`evidenceUrl` 及 `missing` 讨论 ID 数组或 `handled`。不要附平台字段。原端已安排核查且明确了最早执行时间时，连同 `missing` 填入 `eligibleAt`。到时缺接手回执只提示核查，不重新派工。
+- 只有风险仍在且下一步超出委托时，处置结果才用 `needs_decision`。实时接入后由已连接的项目主会话只读判断。项目回报 `started` 和 `result` 的 `for` 都取 `item.review.step`。判断建议不授权修订。缺连接时保留缺口。已有原会话能解决的工作直接推进。
 
 ## 轮末检查
 
@@ -149,6 +178,8 @@ node pmc.mjs status --project Atlas
 - 队列返回成功只证明已入队。有警告、超时或异常中断会保留待核对记录。先查原会话，再按实情补录接手或结果。没有后台模型循环。只有事件进入、主动读取和已有调度的回报会推动判断，PMC 看不到未上报的工作。
 
 ## 备份与迁移
+
+从 0.1.0 升级前先导出备份。0.2.0 沿用原库，新增的 `review` 事件不能用 0.1.0 回放。切换前先在独立库验证导出文件。
 
 ```sh
 umask 077

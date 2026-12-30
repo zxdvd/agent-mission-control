@@ -208,3 +208,51 @@ test('文件与 stdin 导入一致，批次能看到子项证据，导出恢复�
     assert.deepEqual(restored[key], saved[key])
   assert.deepEqual(json([...target, 'status', ...scope]).items, json(['status', ...scope]).items)
 })
+
+test('CLI 在已实测的原事项递交本版评审，导出导入不丢逐条依据，旧截止点看不到未来更正', (t) => {
+  const { json, run, publish, dir } = sandbox(t)
+  const ref = 'cursor',
+    origin = 'gerrit_' + 'f'.repeat(64)
+  json([...work(ref, 'test'), '--env', 'stage'])
+  const event = (n, kind, extra) => ({ id: 'proof' + n, ref, origin, kind, at: at(n), ...extra })
+  for (const [i, kind] of ['revision', 'ci', 'stage', 'test'].entries())
+    publish(event(i, kind, { rev: 'r5', ...(i > 1 ? { env: 'stage' } : {}) }))
+  const evidenceUrl = 'https://review.example.invalid/c/3/5'
+  const readback = { signal: 'snapshot', patch: 'PS5', open: [], evidenceUrl }
+  const offer = {
+    why: '避免多发请求',
+    change: '检查游标',
+    tests: '已做兼容性验证',
+    risk: '旧版',
+    suggestion: '请看协议约定',
+  }
+  const handled = [
+    { id: 'D', outcome: 'declined', note: '旧版要求该字段', evidenceUrl: evidenceUrl + '#compat' },
+  ]
+  publish(event(5, 'review', { ...readback, offer, handled }))
+  const summary = run(['status'])
+  for (const text of [
+    '待你评审',
+    'PS5',
+    offer.suggestion,
+    handled[0].note,
+    handled[0].evidenceUrl,
+    '已在 stage 实测',
+  ])
+    assert.ok(summary.includes(text), text)
+  assert.equal(json(['status']).stats.ask, 0)
+  assert.equal(json(['status']).stats.authorReviews, 1)
+  const project = json(['show', ref]).item.project
+  assert.equal(json(['status', '--project', project]).stats.authorReviews, 1)
+  publish(event(6, 'review', { ...readback, reviewed: { patch: 'PS5', evidenceUrl: evidenceUrl + '#vote' } }))
+  assert.doesNotMatch(run(['status']), /待你评审/)
+  assert.equal(json(['status']).stats.authorReviews, 0)
+  assert.match(run(['status', '--at', at(5)]), /待你评审/)
+  const saved = run(['export'])
+  const recovered = ['--db', join(dir, 'new.sqlite')]
+  json([...recovered, 'ingest', '-', '--passive'], saved)
+  const copy = json([...recovered, 'show', ref]).item
+  assert.equal(copy.status, 'done')
+  assert.deepEqual(copy.review.handled, handled)
+  assert.deepEqual(copy, json(['show', ref]).item)
+})

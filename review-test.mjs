@@ -206,3 +206,19 @@ test('Engine replay consumes adapter output once; a stopped task remains stopped
   assert.equal(stopped.stats.ignored, 1)
   assert.equal(stopped.items[0].status, 'stop')
 })
+
+test('Gerrit 单独 Code-Review -1 不唤醒，真实评论照交，混有其他分项负票才需重读', async () => {
+  const { reviewSignal, convertReview } = await import('./review.mjs')
+  const feedback = {
+    ...cr,
+    comment: 'Patch Set 2: Code-Review-1',
+    approvals: [{ type: 'Code-Review', value: '-1' }],
+  }
+  const issue = { ...feedback, approvals: [...feedback.approvals, { type: 'Verified', value: -1 }] }
+  assert.equal(reviewSignal('gerrit', feedback), null)
+  assert.equal(convertReview('gerrit', feedback, 'demo'), null)
+  assert.equal(reviewSignal('gerrit', issue).signal, 'checks')
+  const human = { ...feedback, comment: feedback.comment + '\n\n需要覆盖空页' }
+  assert.equal(reviewSignal('gerrit', human), null)
+  assert.equal(convertReview('gerrit', human, 'demo').kind, 'comment')
+})
