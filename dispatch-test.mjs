@@ -54,7 +54,7 @@ function invoke(f, command, payload, ...flags) {
 }
 const local = (name, t, run) =>
   test(name, { skip: process.platform === 'win32' && 'POSIX test executable' }, async (ctx) => {
-    const root = mkdtempSync(join(tmpdir(), 'pmc-local-review-'))
+    const root = mkdtempSync(join(tmpdir(), 'pmc-CI-stage-review-'))
     const file = join(root, 'binding.json')
     const db = join(root, 'local.sqlite')
     const cli = join(root, 'fake-queue.mjs')
@@ -354,7 +354,15 @@ const verificationStop = ev('stop', 'no-verify', 6, { scope: 'verification', not
 function commentOnly(call, id) {
   const message = call.args[4]
   assert.match(message, /只按原委托处理评审意见，验证已叫停/)
-  assert.doesNotMatch(message, /实测|测试环境|CI|stage|private-body|private-note/)
+  // A working directory or random temporary path can contain CI or stage.
+  // Exclude only the exact file names. Check all of the actual instructions.
+  const files = [
+    join(import.meta.dirname, 'manager-check.md'),
+    join(import.meta.dirname, 'pmc.mjs'),
+    join(call.cwd, 'local.sqlite'),
+  ]
+  const instructions = files.reduce((text, file) => text.replaceAll(JSON.stringify(file), '<file>'), message)
+  assert.doesNotMatch(instructions, /实测|测试环境|CI|stage|private-body|private-note/)
   for (const text of [id, 'started', 'resolved', '--passive']) assert.ok(message.includes(text))
 }
 local('评论照跟，限定叫停在原端确认前后均不再触发验证，后来整项叫停也生效', { goal: 'test' }, async (f) => {
