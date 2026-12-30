@@ -1,11 +1,4 @@
-import {
-  checkDueTasks,
-  conversationProjects,
-  delegateTask,
-  notifyDecision,
-  sendNote,
-  taskChecks,
-} from './conversation.mjs'
+import { checkDueTasks, delegateTask, notifyDecision, sendNote, taskChecks } from './conversation.mjs'
 import { candidates, latestTurn, checkClient, checkDsh } from './sessions.mjs'
 import {
   bindings,
@@ -127,6 +120,7 @@ export function createApp(path: string) {
     }
     let linked: string[] = [],
       chats: string[] = []
+    const dsh: { projects: string[]; items: string[] } = { projects: [], items: [] }
     const signals: Record<string, string> = Object.create(null)
     const reviews: Record<string, string> = Object.create(null)
     try {
@@ -137,6 +131,7 @@ export function createApp(path: string) {
           continue
         }
         linked.push(b.ref)
+        if (b.session.startsWith('session-')) dsh.items.push(b.ref)
         if (b.review) reviews[b.ref] = describeReview(b.review)
         const item = items.find((i) => i.id === b.ref)
         const match = timeline.findLast(
@@ -156,7 +151,9 @@ export function createApp(path: string) {
       issue = '事项会话配置不可读，已保留原记录'
     }
     try {
-      chats = conversationProjects()
+      const projects = projectBindings()
+      chats = projects.map((b) => b.project)
+      dsh.projects = projects.filter((b) => b.session.startsWith('session-')).map((b) => b.project)
       taskChecks(store, data, items)
     } catch {
       issue = '项目会话配置不可读，已保留原记录'
@@ -175,6 +172,7 @@ export function createApp(path: string) {
       names,
       linked,
       chats,
+      dsh,
       signals,
       reviews,
       issue,

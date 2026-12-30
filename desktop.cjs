@@ -895,6 +895,8 @@ async function boot(originalPort) {
       final.title = '修正末页的重复请求'
       const watch = work[36]
       watch.title = '核实外部上线后的恢复情况'
+      const report = work[42]
+      report.title = '整理已经完成的生产观察'
       const titles = [
         '合并相邻的搜索请求',
         '改进切换项目时的加载提示',
@@ -1002,9 +1004,15 @@ async function boot(originalPort) {
       const links = path.join(dir, 'follow.json')
       fs.writeFileSync(
         links,
-        JSON.stringify({ project: watch.project, items: [{ ref: watch.id, session: sessionId }] }),
+        JSON.stringify({
+          project: watch.project,
+          items: [
+            { ref: watch.id, session: sessionId },
+            { ref: report.id, session: 'session-' + sessionId },
+          ],
+        }),
       )
-      assert.equal(JSON.parse(cli('connect', links, '--json')).added, 1)
+      assert.equal(JSON.parse(cli('connect', links, '--json')).added, 2)
       const deployment = {
         id: 'prod72',
         ref: watch.id,
@@ -1018,7 +1026,14 @@ async function boot(originalPort) {
         note: '生产构建清单已确认包含本项',
       }
       const prior = calls().length
-      add({ events: [deployment] })
+      const started = {
+        id: 'reporting',
+        ref: report.id,
+        kind: 'started',
+        at: new Date().toISOString(),
+        note: '已核实线上采样，正在整理报告',
+      }
+      add({ events: [deployment, started] })
       assert.equal(calls().length, prior + 1)
       await desk.locator('.sync').click()
       await desk.keyboard.press('Control+k')
@@ -1031,6 +1046,19 @@ async function boot(originalPort) {
       assert.equal(await receipt.locator('a').getAttribute('href'), deployment.evidenceUrl)
       assert.match(await receipt.innerText(), /merged-35.*app-72.*2 个时段/)
       await snap(desk, 'outside-deployment')
+      await desk.keyboard.press('Control+k')
+      await desk.fill('.query', report.title)
+      await desk.locator('.hit').filter({ hasText: report.title }).first().click()
+      await find(desk, '最近一轮可在 DSH 原会话核对')
+      await desk.locator('.info').getByText(started.note, { exact: true }).first().waitFor()
+      assert.equal(await desk.getByRole('button', { name: '查看会话最近一轮' }).count(), 0)
+      await hit(desk, '记录进展')
+      await desk.selectOption('dialog select[name=kind]', 'listening')
+      await desk.fill('dialog [name=note]', '等待发布方回传报告链接')
+      await hit(desk, '保存进展')
+      await ready(desk)
+      await desk.locator('.work').filter({ hasText: '等待发布方回传报告链接' }).first().waitFor()
+      assert.equal(calls().length, prior + 1)
       await desk.context().close()
     }
     if (process.env.SELF_RECORDS) {

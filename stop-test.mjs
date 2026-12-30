@@ -58,7 +58,7 @@ if ('${mode}' === 'unknown') process.exitCode = 7
       session,
       after: when(0),
       cwd: root,
-      ...(production
+      ...(production || goal === 'follow'
         ? { goal }
         : { goal: goal === 'analysis' ? goal : 'test', origin: 'gitlab_' + 'a'.repeat(64) }),
     }
@@ -84,7 +84,7 @@ if ('${mode}' === 'unknown') process.exitCode = 7
   })
 }
 
-for (const goal of ['analysis', 'test', 'production']) {
+for (const goal of ['analysis', 'test', 'production', 'follow']) {
   local(goal + ' stops at the original session once across two desktops', goal, async (f) => {
     f.add(goal === 'test' ? verify : stop)
     const second = openStore(f.path)

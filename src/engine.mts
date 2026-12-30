@@ -1914,10 +1914,13 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         '由发布负责人核对实际版本，放行本身不能证明已上线',
       )
     }
-    if (d.goal === 'follow' && !s.external)
-      return s.result
-        ? row('done', s.result, '只确认本次约定的结果')
-        : waiting('原工作还没有返回结果', '原执行者的下一份实际结果')
+    if (d.goal === 'follow' && !s.external) {
+      if (s.result) return row('done', s.result, '只确认本次约定的结果')
+      if (s.listening)
+        return row('wait', s.listening.note || s.started?.note || '原端已登记等待', '等原执行者按约定回报')
+      if (s.started) return row('active', s.started.note, '原执行者已经接手，等实际结果或明确的等待条件')
+      return waiting('原工作还没有返回结果', '原执行者的下一份实际结果')
+    }
     if (s.open.size && d.goal !== 'follow') {
       const fresh = s.open.size - s.startedComments.size - s.deliveries.size
       if (fresh > 0) {

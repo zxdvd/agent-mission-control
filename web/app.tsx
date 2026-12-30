@@ -48,6 +48,7 @@ type Data = ReplayResult & {
   names: Record<EngineEvent['kind'], string>
   linked: string[]
   chats: string[]
+  dsh: { projects: string[]; items: string[] }
   signals: Record<string, string>
   reviews: Record<string, string>
   batches: Batch[]
@@ -263,9 +264,11 @@ function ReviewEvidence({ review: r }: { review: NonNullable<Item['review']> }) 
     </div>
   )
 }
-function TurnStatus({ item, project }: { item?: string; project?: string }) {
+function TurnStatus({ item, project, dsh }: { item?: string; project?: string; dsh: Data['dsh'] }) {
   const [msg, setMsg] = useState('')
   const [pending, setPending] = useState(false)
+  if (item ? dsh.items.includes(item) : project && dsh.projects.includes(project))
+    return <small>最近一轮可在 DSH 原会话核对。本项仍以实际回执为准。</small>
   async function inspect() {
     setPending(true)
     try {
@@ -390,7 +393,7 @@ function Conversation({
                               : '投递结果待核对，请勿重复发送'}
                   </small>
                 )}
-                {live && !replied && n.id === lastSent?.id && <TurnStatus project={project} />}
+                {live && !replied && n.id === lastSent?.id && <TurnStatus project={project} dsh={data.dsh} />}
               </article>
             )
           })}
@@ -1182,13 +1185,15 @@ function App() {
         )}
         {(needsCheck(focus) || focus.status === 'active') &&
           (focus.review?.action === 'assess' && focus.review.step ? (
-            d.chats.includes(focus.project) && <TurnStatus project={focus.project} />
+            d.chats.includes(focus.project) && (
+              <TurnStatus key={focus.project} project={focus.project} dsh={d.dsh} />
+            )
           ) : d.linked.includes(focus.id) ? (
-            <TurnStatus item={focus.id} />
+            <TurnStatus key={focus.id} item={focus.id} dsh={d.dsh} />
           ) : d.chats.includes(focus.project) &&
             et.some((e) => e.kind === 'delivery' && !e.reason) &&
             ['schedule', 'watch', 'task'].includes(focus.kind) ? (
-            <TurnStatus project={focus.project} />
+            <TurnStatus key={focus.project} project={focus.project} dsh={d.dsh} />
           ) : null)}
         {(focus.kind === 'task' || focus.review?.action === 'assess') &&
           focus.status === 'go' &&
@@ -1997,7 +2002,7 @@ function App() {
               <label>
                 已确认的事实
                 <select name="kind">
-                  {focus.kind === 'task' && <option value="started">原执行者已经接手</option>}
+                  <option value="started">原执行者已经接手</option>
                   <option value="result">已有实际结果</option>
                   <option value="listening">原端已登记等待</option>
                   <option value="offline">原端暂时失联</option>

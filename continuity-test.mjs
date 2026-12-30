@@ -41,6 +41,29 @@ test('登记等待后不算失去回音，实际接手再计时', () => {
   assert.equal(check(w('task'), events).silentDays, undefined)
 })
 
+test('已有工作回报最新进展和等待条件，交付之前能看出谁仍在推进', () => {
+  const work = w('follow')
+  const events = [
+    event(1, 'started', { note: '原执行者开始核查' }),
+    event(3, 'started', { note: '实测已有凭据，正整理报告' }),
+    event(2, 'started', { note: '迟报的前一步', seenAt: at(4) }),
+  ]
+  const current = check(work, events, 5)
+  assert.equal(current.status, 'active')
+  assert.equal(current.detail, events[1].note)
+  assert.equal(check(work, events).silentDays, 9)
+  events.push(event(5, 'listening', { note: '等原发布方确认线上版本' }))
+  const waiting = check(work, events)
+  assert.equal(waiting.status, 'wait')
+  assert.equal(waiting.detail, events[3].note)
+  assert.equal(waiting.silentDays, undefined)
+  events.push(event(6, 'offline'))
+  assert.equal(check(work, events).status, 'gap')
+  events.push(event(7, 'result', { note: '原负责人交付本次报告' }))
+  assert.equal(check(work, events).status, 'done')
+  assert.equal(check(work, events).detail, events[5].note)
+})
+
 test('一次成功只覆盖当轮。明确的下一次日期和逾期回执分别可查', () => {
   const work = w('schedule')
   const events = [event(0, 'scheduled', { due: at(1) }), event(1, 'run', { result: 'ok', for: 'e0' })]
