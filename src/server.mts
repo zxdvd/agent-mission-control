@@ -31,6 +31,7 @@ import { deploymentFor, names, labels, replay } from './engine.mjs'
 import { dispatch, liveRoute, routeReview, SourceMismatch } from './dispatch.mjs'
 import { attachCoverage } from './coverage.mjs'
 import { notifyStop } from './stop.mjs'
+import { longTerm } from './routines.mjs'
 
 const root = fileURLToPath(new URL('./dist/', import.meta.url))
 const mime: Record<string, string> = {
@@ -377,6 +378,17 @@ export function createApp(path: string) {
       for (const e of body.changes.events) {
         e.at = current.asOf
         const existing = before.items.find((i) => i.id === e.ref)
+        if (e.kind === 'routine') {
+          if (existing?.stopKind || (existing?.kind === 'task' && existing.status === 'done'))
+            return c.json({ error: '本项已结束或正在停止，请查看最新记录' }, 409)
+          if (e.action !== 'describe' && (!existing || !longTerm(existing)))
+            return c.json({ error: '没有对应的长期委托' }, 409)
+          if (
+            (e.action === 'resume' && existing?.routine?.pause?.id !== e.for) ||
+            (e.action === 'pause' && existing?.routine?.pause)
+          )
+            return c.json({ error: '暂停状态已变化，请重新核对' }, 409)
+        }
         if (e.kind === 'stop') {
           if (!existing || existing.stopKind || existing.kind === 'batch' || existing.kind === 'background')
             return c.json({ error: '本项已经停止或不可操作，请核对当前状态' }, 409)

@@ -61,6 +61,31 @@ async function fixture(t, plans, times = {}, extra = []) {
   }
 }
 
+test('两台桌面和执行器共用暂停。外部已启用也不能覆盖本地改口，过期轮次不补跑', async (t) => {
+  const old = slot('night', 'earlier')
+  const next = slot('night', 'next')
+  const f = await fixture(t, [old, next], { earlier: { startAt: at(-5) } })
+  const setting = (id, action, fields = {}) => ({
+    ref: 'night',
+    kind: 'routine',
+    at: at(),
+    id,
+    action,
+    ...fields,
+  })
+  await f.report(setting('desk', 'pause'))
+  await f.report(setting('host', 'external', { state: 'enabled' }))
+  assert.equal((await f.claim([old])).checks[0].reason, 'paused')
+  await f.report(setting('stale', 'resume', { for: 'wrong' }))
+  assert.equal((await f.claim([next])).claimed, false)
+  await f.report(setting('unhold', 'resume', { for: 'desk' }))
+  assert.equal((await f.claim([old])).checks[0].reason, 'expired')
+  const result = await f.claim([old, next])
+  assert.equal(result.claimed, true)
+  assert.equal(result.plan, 'next')
+  assert.equal((await f.read()).events.filter((e) => e.kind === 'delivery').length, 1)
+})
+
 for (const same of [true, false]) {
   test(same ? '多进程抢同一轮只授权一次' : '不同项目同时争最后一个名额只授权一项', async (t) => {
     const slots = [slot('logs', 'a'), slot('perf', 'b')]

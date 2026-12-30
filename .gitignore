@@ -11,6 +11,7 @@ release/
 *.local
 /dispatch.mjs
 /claim.mjs
+/routines.mjs
 /engine.mjs
 /pmc.mjs
 /review.mjs

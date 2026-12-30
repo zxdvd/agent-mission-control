@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { bindings, projectBindings, sessionAddress, type Binding, type ProjectBinding } from './link.mjs'
 import { checkDsh } from './sessions.mjs'
+import { held } from './routines.mjs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RevisionConflict, type Note, type Store, type Snapshot } from './store.mjs'
@@ -313,34 +314,41 @@ export async function sendNote(
   return { state }
 }
 
-function assignment(
-  ref: string,
-  title: string,
-  path: string,
-  exploreUntil?: string,
-  pendingReviews?: number,
-): string {
+function assignment(item: ReplayItem, path: string): string {
+  const { id: ref, title, exploreUntil, pendingReviews, routine } = item
   const cli = fileURLToPath(new URL('./pmc.mjs', import.meta.url))
   const command = 'node ' + quote(cli) + ' --db ' + quote(resolve(path))
   return [
     '用户已明确把下列事项交给当前项目主会话。只按现有授权处理这件事，不扩大范围。',
     '工作编号 ' + ref + '。委托目标 ' + JSON.stringify(title),
+    ...(routine?.terms
+      ? [
+          '长期约定 ' +
+            JSON.stringify(routine.terms) +
+            '。先核对实际触发源和最新暂停状态，不能单凭周期说明启动工作。',
+        ]
+      : []),
     exploreUntil
       ? '仅在本件目标内可主动寻找下一个改进点。逐次核对收益和代价，满足下列停止条件即收尾，记录对照和停止依据。' +
         JSON.stringify(exploreUntil) +
         (pendingReviews ? '。当前有 ' + pendingReviews + ' 份改动待本人评审，先完成已有交付。' : '。') +
         '每次新增可选改动前，先用下方 show 命令读回 item.pendingReviews。有待评时暂缓新增可选改动，已交办工作、线上异常和补证照常。'
-      : '交付约定结果即收尾，不要自行扩展到其他目标。',
+      : routine?.terms
+        ? '只按已委托的条件跟进，不主动寻找其他改进点。'
+        : '交付约定结果即收尾，不要自行扩展到其他目标。',
     '等外部条件时交回已有触发来源，确认后用 listening 写清等待条件，不循环轮询。不得借此新增定时、合并或发布。',
     '确有约定需要你到时核对且原端未安排时，才在 listening 加 checkAt（含时区的未来时间）和 note（核查来源和条件）。用 event - 实时登记，读回 item.taskCheck.armed。已登记只核对一次，不自行循环续约。',
     '先确认 CLI 和原库都存在。核对最新状态、会话中的改口和已有执行。仅入队不算接手。',
     command + ' --json show -- ' + quote(ref),
     '如已叫停、已转交、已有他人接手或已有结果，不重复执行。无法核对时只在原会话说明缺口，不能另建库。',
-    '实际开始时写 started，有可核实的结果时写 result。等待期间不要冒报完成。每次向以下命令的标准输入传一个 JSON 对象。',
+    '实际开始时写 started，整个委托完成时才写 result。等待期间不要冒报完成。每次向以下命令的标准输入传一个 JSON 对象。',
+    ...(routine?.terms || exploreUntil
+      ? ['阶段产出按 README 的长期委托说明写 output，关联事项或原始链接。继续等外部条件时写 listening。']
+      : []),
     command + ' event -',
-    '两次都用同一 ref 值 ' +
+    '每次都用同一 ref 值 ' +
       JSON.stringify(ref) +
-      '。id 各用新 UUID，kind 填 started 或 result，at 用带时区的实际时间，note 简述接手范围或结果依据。',
+      '。id 各用新 UUID，kind 按实际事件填写，at 用带时区的实际时间，note 简述接手范围或结果依据。',
   ].join('\n')
 }
 
@@ -392,14 +400,15 @@ export async function delegateTask(
         e.id !== claim.id &&
         ['stop', 'started', 'result', 'offline', 'listening', 'delivery'].includes(e.kind),
     )
-    if (!changed && current?.session === binding.session && current.cwd === binding.cwd) {
-      const pending = latest.items.find((i) => i.id === ref)?.pendingReviews
-      state = await enqueue(
-        binding,
-        assignment(ref, item.title, path, item.exploreUntil, pending),
-        path,
-        claim.id,
-      )
+    const currentItem = latest.items.find((i) => i.id === ref)
+    if (
+      !changed &&
+      currentItem &&
+      !held(currentItem.routine) &&
+      current?.session === binding.session &&
+      current.cwd === binding.cwd
+    ) {
+      state = await enqueue(binding, assignment(currentItem, path), path, claim.id)
     }
   } catch {
     // Keep the claim and record uncertainty. A retry must not queue again.

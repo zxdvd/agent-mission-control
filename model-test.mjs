@@ -356,6 +356,48 @@ test('领取必须同时满足当前容量、启动窗口、授权轮次和停�
   })
 })
 
+test('本地和原端分开暂停，过期恢复、错误的恢复编号和单次跳过均不会多派', (t) => {
+  const work = [{ ...owner, id: 'w', goal: 'schedule', title: '定时验证' }]
+  const cases = product(
+    ['未暂停', '暂停中', '恢复', '旧恢复'],
+    ['未知', '启用', '暂停', '重启'],
+    [3, 6, 8, 11, 15],
+    [false, true],
+    [false, true],
+    [false, true],
+  )
+  check(t, cases, (local, host, start, skip, taken, reverse) => {
+    const events = [event('plan', 'scheduled', 0, { startAt: at(start), due: at(20) })]
+    if (local !== '未暂停') events.push(event('pause', 'routine', 2, { action: 'pause' }))
+    if (local === '恢复' || local === '旧恢复')
+      events.push(
+        event('resume', 'routine', 6, { action: 'resume', for: local === '恢复' ? 'pause' : 'older' }),
+      )
+    if (host !== '未知')
+      events.push(
+        event('host', 'routine', 4, { action: 'external', state: host === '启用' ? 'enabled' : 'paused' }),
+      )
+    if (host === '重启') events.push(event('restart', 'routine', 8, { action: 'external', state: 'enabled' }))
+    if (skip) events.push(event('skip', 'stop', 1, { for: 'plan', note: '仅这次' }))
+    if (taken) events.push(event('accept', 'started', 9, { for: 'plan', note: '已接手' }))
+    if (reverse) events.reverse().push({ ...events[0] })
+    const data = { schema: 1, asOf: at(12), work, events }
+    const report = claimPlan(
+      { read: () => data },
+      { capacity: 2, validUntil: at(19), plans: [{ ref: 'w', plan: 'plan', from: at(1), until: at(19) }] },
+      true,
+    )
+    const allowed =
+      (local === '未暂停' || (local === '恢复' && start > 6)) &&
+      (host === '未知' || host === '启用' || (host === '重启' && start > 8)) &&
+      start <= 12 &&
+      !skip &&
+      !taken
+    assert.equal(report.selected?.plan, allowed ? 'plan' : undefined)
+    assert.equal(report.inFlight.length, taken ? 1 : 0)
+  })
+})
+
 test('交回修改后，只有新版当前构建实测通过且送审依据仍成立才再次提醒', (t) => {
   const origin = 'gerrit_' + 'b'.repeat(64)
   const work = [{ ...owner, id: 'w', title: '核对缓存上限', goal: 'test', env }]

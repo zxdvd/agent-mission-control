@@ -159,6 +159,8 @@ async function boot(originalPort) {
     }
     const project = (p, name) => p.locator('.project-link').filter({ hasText: name }).first().click()
     const item = async (p, title) => {
+      // The document load event can precede React startup after reload.
+      await p.locator('.search-link').waitFor()
       await p.keyboard.press('Control+k')
       await p.fill('.query', title)
       await p.locator('.hit').filter({ hasText: title }).first().click()
@@ -1286,6 +1288,213 @@ async function boot(originalPort) {
       assert.equal(calls().length, prior + 3)
       await desk.context().close()
     }
+    {
+      // One inventory across projects. The source owns real start times.
+      await stop()
+      env.PMC_DB = path.join(dir, 'long.sqlite')
+      const prior = calls().length
+      const projects = ['跨项目例行', 'LiCode', 'Portal', '构建平台', '监控中心', '数据服务']
+      const plans = [
+        ['audit', 0, '研发交付遗漏检查', '每天 18:00', '开放变更快照读取失败'],
+        ['night', 0, '夜间增量复查', '低峰期每小时', '在核对上次增量'],
+        ['slow', 1, '慢查询持续优化', '每晚低峰期', '合并相同条件的查询'],
+        ['cache', 2, '缓存收益跟踪', '工作日 18:00', '等待同等负载样本'],
+        ['build', 3, '构建耗时巡检', '每天 20:00', '全量构建耗时下降 8%'],
+        ['report', 4, '错误日志汇总', '每周五 10:00', '定位两处重试风暴'],
+        ['stale', 5, '过期数据清理', '每晚 23:00', '清理 48 份过期快照'],
+        ['old', 2, '页面加载回归', '每天 09:00', '暂无新样本'],
+        ['metrics', 1, '编辑器启动性能', '每日低峰期', '采样 320 次'],
+        ['review', 3, '评审积压检查', '每晚 21:00', '没有新积压'],
+      ]
+      const work = plans.map(([ref, n, title]) => row(ref, projects[n], 'schedule', title, 'DSH 原例行'))
+      const events = []
+      const instant = (n) =>
+        new Date(Math.floor(Date.now() / 3600000) * 3600000 - 86400000 + n * 60000).toISOString()
+      for (const [ref, , , cadence, note] of plans) {
+        const addEvent = (id, kind, n, data) => events.push(event(ref + id, ref, kind, n, data))
+        addEvent('terms', 'routine', -5500, {
+          action: 'describe',
+          cadence,
+          source: ref === 'report' ? 'DSH 原生定时' : 'DSH 例行',
+        })
+        if (ref === 'old') {
+          addEvent('off', 'routine', 700, { action: 'external', state: 'paused' })
+          continue
+        }
+        const n = { night: 1355, report: -4600, build: 1200, stale: 1380, review: 1260 }[ref] || 1080
+        addEvent('last', 'scheduled', n - 80, { startAt: instant(n) })
+        if (ref === 'night') addEvent('started', 'started', n + 1, { for: 'nightlast', note })
+        else
+          addEvent('run', 'run', n + 6, {
+            for: ref + 'last',
+            result: ref === 'audit' ? 'failed' : 'ok',
+            note,
+          })
+        if (ref === 'stale') continue
+        const next = ref === 'night' ? 1475 : ref === 'report' ? 3480 : n + 1440
+        addEvent(
+          'next',
+          'scheduled',
+          n + 8,
+          ref === 'slow' || ref === 'metrics'
+            ? { due: instant(next + 480) }
+            : { startAt: instant(next), due: instant(next + 180) },
+        )
+      }
+      work.push(
+        row('perf', projects[1], 'task', '优化大文件渲染', '项目主会话', {
+          exploreUntil: '连续两次无收益就停',
+        }),
+        row('alert', projects[4], 'task', '网关超时排查', '监控回调'),
+        row('once', projects[4], 'task', '明天核对一次', '项目主会话'),
+        row('cr', projects[1], 'analysis', '查询缓存 · CR 1869450', '原代码会话'),
+        row('retired', projects[5], 'schedule', '旧索引巡检', '原例行'),
+      )
+      events.push(
+        event('later', 'night', 'scheduled', 1400, { startAt: instant(1580) }),
+        event('ps', 'perf', 'started', 1300, { note: '对比首屏耗时' }),
+        event('condition', 'alert', 'routine', 1, {
+          action: 'describe',
+          cadence: '连续两次超时',
+          source: '监控回调',
+        }),
+        event('as', 'alert', 'started', 2, { note: '已接手告警' }),
+        event('al', 'alert', 'listening', 3, { note: '等待网关异常' }),
+        event('one', 'once', 'started', 500, { note: '先查一次' }),
+        event('oc', 'once', 'listening', 501, { checkAt: tm(2000), note: '一次性检查' }),
+        event('stop', 'retired', 'stop', 1, { note: '已终止' }),
+        event('ended', 'retired', 'stopped', 2, { for: 'stop' }),
+        event('out', 'slow', 'output', 1200, { artifact: 'cr', item: 'cr', note: 'CR 1869450 · 查询缓存' }),
+        event('again', 'slow', 'output', 1201, { artifact: 'cr', item: 'cr', note: 'CR 1869450 · 查询缓存' }),
+        ...['report', 'build', 'slow'].map((ref) =>
+          event(ref + 'doc', ref, 'output', 1350, {
+            artifact: 'report',
+            evidenceUrl: 'https://example.invalid/' + ref,
+            note: '查看对照报告',
+          }),
+        ),
+      )
+      add({ work, events })
+      const inventory = () => JSON.parse(cli('routines', '--json'))
+      assert.equal(inventory().current, 12)
+      assert.equal(inventory().paused, 1)
+      fs.writeFileSync(
+        env.PMC_DB + '.runners.json',
+        JSON.stringify({
+          projects: [{ project: 'LiCode', session: sessionId, cwd: dir }],
+        }),
+      )
+      session = await boot()
+      const left = await page(1480, 964),
+        right = await page(1080, 760)
+      for (const p of [left, right]) {
+        assert.equal(await p.locator('.main-link .badge').textContent(), '0')
+        assert.equal(await p.locator('.routine-link .nav-count').textContent(), '12')
+        await p.locator('.routine-link').click()
+        await p.locator('.routine-row').first().waitFor()
+        assert.equal(await p.locator('.routine-row').count(), 12)
+        assert.equal(await p.locator('[data-routine=once]').count(), 0)
+        assert.ok(await p.locator('.routines').evaluate((el) => el.scrollWidth <= el.clientWidth))
+        await find(p.locator('[data-routine=slow]'), '1 CR · 1 报告')
+        await find(p.locator('[data-routine=slow]'), '未约定启动时间')
+        await find(p.locator('[data-routine=night]'), '执行中')
+        await find(p.locator('[data-routine=audit]'), '执行失败')
+      }
+      await snap(left, 'long-term')
+      await snap(right, 'long-narrow')
+      await hit(left, '已暂停 1')
+      await find(left, '原端已暂停')
+      await hit(left, '已结束 1')
+      await find(left, '旧索引巡检')
+      await hit(left, '未见下轮 1')
+      await find(left, '过期数据清理')
+      await hit(left, '当前 12')
+      const filter = left.getByLabel('按项目筛选长期委托')
+      await filter.selectOption('LiCode')
+      assert.equal(await left.locator('.routine-row').count(), 3)
+      await left.getByLabel('筛选长期委托', { exact: true }).fill('1869450')
+      assert.equal(await left.locator('.routine-row').count(), 1)
+      await left.locator('[data-routine=slow]').click()
+      await find(left, '调整实际安排')
+      await left.locator('.routine-recap summary').click()
+      await snap(left, 'long-detail')
+      await hit(left, '调整实际安排')
+      assert.match(await left.inputValue('.composer textarea'), /原执行端/)
+      await left.fill('.composer textarea', '这轮为什么收益高？')
+      await hit(left, 'CR 1869450 · 查询缓存')
+      await find(left, '查询缓存 · CR 1869450')
+      await hit(left, '返回')
+      assert.equal(await left.inputValue('.composer textarea'), '这轮为什么收益高？')
+      await hit(left, '返回长期委托')
+      assert.equal(await filter.inputValue(), 'LiCode')
+      assert.equal(await left.locator('.routine-row').count(), 1)
+      await left.getByLabel('筛选长期委托', { exact: true }).fill('')
+      await filter.selectOption('')
+      for (const p of [left, right]) await p.locator('[data-routine=night]').click()
+      await hit(right, '跳过下一轮')
+      assert.equal(await right.locator('dialog select[name=scope]').count(), 0)
+      await hit(left, '暂停 PMC 派发')
+      await find(left, '恢复 PMC 派发')
+      assert.equal(inventory().paused, 2)
+      await hit(right, '只跳过这一次')
+      await find(right, '工作台状态已变化')
+      assert.equal(
+        output().events.some((e) => e.kind === 'stop' && e.ref === 'night'),
+        false,
+      )
+      await right.keyboard.press('Escape')
+      await right.locator('.sync').click()
+      await hit(right, '恢复 PMC 派发')
+      await find(right, '暂停 PMC 派发')
+      await hit(right, '跳过下一轮')
+      await hit(right, '只跳过这一次')
+      await ready(right)
+      assert.equal(output().events.at(-1).for, 'nightnext')
+      assert.equal(inventory().entries.find((r) => r.item.id === 'night').item.nextPlan.id, 'later')
+      await hit(right, '调整记录')
+      await right.fill('[name=cadence]', '工作日低峰')
+      await right.fill('[name=terms]', '有积压先补证')
+      await hit(right, '保存约定')
+      await ready(right)
+      await left.locator('.sync').click()
+      await find(left, '有积压先补证')
+      await hit(left, '返回长期委托')
+      await find(left.locator('[data-routine=night]'), '工作日低峰')
+      await hit(left, '登记委托')
+      await left.selectOption('[name=goal]', 'task')
+      await left.fill('[name=title]', '依赖不可用时通知')
+      await left.fill('[name=cadence]', '三次检测失败')
+      await hit(left, '登记事项')
+      await ready(left)
+      await hit(left, '返回长期委托')
+      await find(left, '三次检测失败')
+      assert.equal(inventory().current, 13)
+      await hit(left, '登记委托')
+      await left.fill('[name=title]', '数据库慢日志周巡检')
+      await left.fill('[name=cadence]', '每周一凌晨')
+      await hit(left, '登记事项')
+      await ready(left)
+      await find(left, '只登记了执行规则')
+      await left.keyboard.press('Escape')
+      await find(left, '每周一凌晨')
+      assert.equal(inventory().current, 14)
+      await project(left, 'LiCode')
+      await left.locator('.subtabs button').filter({ hasText: '例行与观察' }).click()
+      await hit(left, '查看本项目的长期委托')
+      assert.equal(await filter.inputValue(), 'LiCode')
+      assert.equal(await left.locator('.routine-row').count(), 3)
+      assert.equal(calls().length, prior)
+      await left.locator('[data-routine=metrics]').click()
+      await hit(left, '核对原端安排')
+      await hit(left, '发送')
+      await find(left, '已入队，尚需原会话接手')
+      assert.equal(calls().length, prior + 1)
+      assert.equal(calls().at(-1)[2], sessionId)
+      assert.ok(calls().at(-1)[4].includes('metrics'))
+      assert.ok(calls().at(-1)[4].includes('不补跑'))
+      await left.context().close()
+      await right.context().close()
+    }
     if (process.env.SELF_RECORDS) {
       const records = JSON.parse(fs.readFileSync(process.env.SELF_RECORDS, 'utf8'))
       const toSel = path.join(dir, 'self.sqlite')
@@ -1373,7 +1582,7 @@ async function boot(originalPort) {
     assert.deepEqual(errors, [])
     assert.deepEqual(outside, [])
     console.log(
-      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, direct decisions, original-worker replies and verified rework, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks, author review and withdrawn advice after new evidence, direct access to the 35th of 35 reviews across 156 items, LAN login and independent logout. No non-local requests.',
+      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, direct decisions, original-worker replies and verified rework, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks, author review and withdrawn advice after new evidence, direct access to the 35th of 35 reviews across 156 items, long-term inventory, pause, resume, skip one occurrence, linked outputs, LAN login and independent logout. No non-local requests.',
     )
   } finally {
     if (b) await b.close()

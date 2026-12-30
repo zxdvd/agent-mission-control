@@ -19,6 +19,7 @@ mkdirSync(to, { recursive: true })
 for (const name of [
   'pmc',
   'claim',
+  'routines',
   'engine',
   'handoff',
   'dispatch',

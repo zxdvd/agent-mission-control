@@ -12,6 +12,7 @@ import { attachCoverage } from './coverage.mjs'
 import { acceptRework, conversationProjects, taskRoute, taskChecks } from './conversation.mjs'
 import { checkIncidents, runRoute } from './incident.mjs'
 import { readReviews } from './review.mjs'
+import { routines, held } from './routines.mjs'
 
 process.umask(0o077)
 
@@ -34,6 +35,7 @@ const help = `PMC · 项目工作台
   turn-end 文件.json|- [--passive]          由执行器在一轮结束时检查该线程的缺口
   dispatch [ID]                          主动检查本机已绑定的委托并尝试接续
   status [--project 名称] [--at ISO时间]   查看当前判断和需要关注的事项
+  routines [--project 名称] [--at ISO时间] 查看长期委托、原端安排与近七天产出
   show ID [--at ISO时间]                   展开事项或批次的关联记录
   export                                 输出可重新导入的完整 JSON
   help                                   显示本说明
@@ -124,6 +126,7 @@ function commandLine() {
     ingest: [1, 'passive'],
     event: [1, 'passive'],
     status: [0, 'project', 'at'],
+    routines: [0, 'project', 'at'],
     show: [1, 'at'],
     export: [0],
     help: [0],
@@ -255,6 +258,17 @@ function detailText(i: ReplayItem) {
     i.detail +
     '\n  ' +
     i.next +
+    (i.routine?.terms
+      ? '\n  长期约定　' +
+        [i.routine.terms.source, i.routine.terms.cadence, i.routine.terms.scope].filter(Boolean).join(' · ')
+      : '') +
+    (i.routine?.pause ? '\n  PMC 已暂停新派发　' + i.routine.pause.id : '') +
+    (i.routine?.external
+      ? '\n  原端回报　' +
+        (i.routine.external.state === 'paused' ? '已暂停' : '已启用') +
+        ' · ' +
+        i.routine.external.at
+      : '') +
     (proof ? '\n  ' + proof : '') +
     (i.coverage ? '\n  本机接续　' + i.coverage : '') +
     (i.evidenceUrl ? '\n  原始依据　' + i.evidenceUrl : '') +
@@ -305,7 +319,9 @@ function summaryText({ asOf, stats: s, items }: ReturnType<typeof summary>) {
   const silent = items.filter((i) => i.silentDays)
   if (silent.length)
     lines.push('', '已接手但一周以上没有新回报 · ' + silent.length, ...silent.map(detailText))
-  const plans = items.filter((i) => i.kind === 'schedule' && i.status === 'done' && !i.nextPlan)
+  const plans = items.filter(
+    (i) => i.kind === 'schedule' && i.status === 'done' && !i.nextPlan && !held(i.routine),
+  )
   if (plans.length)
     lines.push(
       '',
@@ -556,6 +572,40 @@ async function main() {
       return output(row, showText(row))
     }
     const row = summary(data, replayed, opt.project)
+    if (command === 'routines') {
+      const entries = routines({ ...replayed, items: row.items })
+      const current = entries.filter((e) => !e.finished)
+      const paused = current.filter((e) => e.paused).length
+      const lines = [
+        '长期委托 ' +
+          current.length +
+          ' 项　其中暂停 ' +
+          paused +
+          ' 项　已结束 ' +
+          (entries.length - current.length) +
+          ' 项',
+      ]
+      for (const e of current) {
+        lines.push(
+          '',
+          detailText(e.item),
+          '  近 7 天　' +
+            (e.item.kind === 'schedule' ? e.rounds + ' 轮回执 · ' : '') +
+            (e.production || '未登记产出'),
+        )
+      }
+      // Keep the cross-project query independent of the lifetime of each
+      // schedule. The full trail, outputs and retries are in show <id>.
+      const brief = entries.map(({ item: { trail, related, ...item }, recent, outputs, ...entry }) => ({
+        item,
+        ...entry,
+        outputCount: outputs.length,
+      }))
+      return output(
+        { asOf: row.asOf, revision: row.revision, current: current.length, paused, entries: brief },
+        lines.join('\n'),
+      )
+    }
     output(row, summaryText(row))
   } finally {
     store.close()

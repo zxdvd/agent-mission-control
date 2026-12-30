@@ -306,6 +306,27 @@ async function beginWait(f) {
   f.t.mock.timers.tick(10)
 }
 
+local('按条件跟进的工作暂停期间不唤醒，恢复后只接新的复查', async (f) => {
+  await beginWait(f)
+  const terms = { ...signal('terms', 'routine'), action: 'describe', cadence: '等待慢查询窗口' }
+  const pause = { ...signal('pause', 'routine'), action: 'pause' }
+  f.store.append({ events: [terms, check(), pause] }, undefined, live())
+  f.t.mock.timers.tick(61000)
+  await checkDueTasks(f.store, f.path)
+  assert.equal(f.trace().length, 1)
+  assert.equal(currentTask(f.store).routine.pause.id, 'pause')
+  f.store.append({ events: [{ ...signal('resume', 'routine'), action: 'resume', for: 'pause' }] })
+  await checkDueTasks(f.store, f.path)
+  assert.equal(f.trace().length, 1)
+  assert.equal(currentTask(f.store).taskCheck, undefined)
+  f.store.append({ events: [{ ...check(), id: 'fresh' }] }, undefined, live())
+  assert.ok(currentTask(f.store).taskCheck.armed)
+  f.t.mock.timers.tick(61000)
+  await checkDueTasks(f.store, f.path)
+  assert.equal(f.trace().length, 2)
+  assert.equal(currentTask(f.store).taskCheck.delivery, 'queued')
+})
+
 local('DSH 原会话接到一次到期核查，同编号改绑至 Codex 后旧约定不派', async (f) => {
   const calls = dshFixture(f)
   await beginWait(f)
@@ -491,6 +512,25 @@ local('真实 CLI 登记复查，两个监听服务都无浏览器访问也只�
   } finally {
     await Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve))))
   }
+})
+
+local('条件触发委托把规则传给项目会话，暂停时拦住首次交接，恢复不自动启动', async (f) => {
+  const describe = {
+    ...signal('rule', 'routine'),
+    action: 'describe',
+    cadence: '网关连续两次超时',
+    source: '监控平台',
+  }
+  const pause = { ...signal('pause', 'routine'), action: 'pause' }
+  f.store.append({ work: [job], events: [describe, pause] })
+  await assert.rejects(delegate(f), /不可交接/)
+  f.store.append({ events: [{ ...signal('resume', 'routine'), action: 'resume', for: 'pause' }] })
+  assert.equal(f.trace().length, 0)
+  await delegate(f)
+  const message = f.trace()[0].args[4]
+  assert.ok(message.includes(describe.cadence))
+  assert.match(message, /阶段产出.*output/)
+  assert.doesNotMatch(message, /交付约定结果即收尾/)
 })
 
 local('明确的持续改进只跟本项，接手时保留约定的停止条件', async (f) => {

@@ -20,6 +20,7 @@ import {
   FileInput,
   ArrowRight,
   ArrowLeft,
+  Repeat2,
 } from 'lucide-react'
 import type {
   ReplayResult,
@@ -32,14 +33,22 @@ import type {
 } from '../src/engine.mjs'
 import type { Note, Project } from '../src/store.mjs'
 import { Connection } from './Connection.js'
+import { RoutineList, RoutineDetails, TermsFields } from './Routines.js'
+import { artifacts, held, longTerm, routines } from '../src/routines.mjs'
 import { Queue, Request, canChat, ProjectIcon, stamp, draftKey, platform, personal as isAsk } from './Desk.js'
 import './styles.css'
 import './desk.css'
+import './routines.css'
+
+// Stored project IDs reject NUL, so a project can never shadow this view.
+const routineView = '\0routines'
 
 type Dialog =
   | 'connection'
   | 'project'
   | 'work'
+  | 'terms'
+  | 'skip'
   | 'search'
   | 'stop'
   | 'guide'
@@ -119,6 +128,8 @@ const needsCheck = (i: Item) => i.status === 'gap' || !!i.silentDays
 function Chip({ item, data }: { item: Item; data: Data }) {
   if (item.review?.offer) return <span className="chip ask">待我评审</span>
   if (item.status === 'ask') return <span className="chip ask">待我决定</span>
+  if (held(item.routine) && !item.stopKind && !(item.kind === 'task' && item.status === 'done'))
+    return <span className="chip wait">{item.routine?.pause ? 'PMC 已暂停' : '原端已暂停'}</span>
   if (item.silentDays || item.status === 'gap') return <span className="chip gap">跟进缺口</span>
   const text =
     item.stopKind === 'authorization'
@@ -226,7 +237,24 @@ const shortFact = (e: TimelineRow, item?: Item) => {
     a =
       (e.startAt ? '约定 ' + stamp(e.startAt) + ' 启动 · ' : '') +
       (e.due ? '预计在 ' + stamp(e.due) + ' 前收到结果' : '未约定最晚回执')
-  if (e.kind === 'run') a = e.result === 'ok' ? '运行成功' : '运行失败'
+  if (e.kind === 'run')
+    a = [e.result === 'ok' ? '运行成功' : '运行失败', e.retryOf && '重试', a].filter(Boolean).join(' · ')
+  if (e.kind === 'routine')
+    a = [
+      e.action === 'describe'
+        ? [e.cadence, e.source].filter(Boolean).join(' · ')
+        : e.action === 'external'
+          ? e.state === 'paused'
+            ? '原端已暂停'
+            : '原端已启用'
+          : e.action === 'pause'
+            ? '暂停 PMC 派发'
+            : '恢复 PMC 派发',
+      a,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  if (e.kind === 'output') a = artifacts[e.artifact] + ' · ' + e.note
   if (e.kind === 'sample')
     a +=
       ' · ' +
@@ -398,7 +426,7 @@ function Conversation({
         <span>
           {inline ? (live ? '不会发到评审平台' : '只保存笔记，未发送到执行端') : item?.title || project}
         </span>
-        {inline && !live && item && (
+        {!live && item && (inline || longTerm(item)) && (
           <button className="link" onClick={() => connect(project, item.review?.offer ? item.id : undefined)}>
             <Link2 size={14} />
             {item.review?.offer ? '连接原评审会话' : '连接项目主会话'}
@@ -480,6 +508,38 @@ function Conversation({
           </button>
         </div>
       )}
+      {item &&
+        longTerm(item) &&
+        live &&
+        !text &&
+        !item.stopKind &&
+        !(item.kind === 'task' && item.status === 'done') && (
+          <div className="suggest">
+            <button
+              className="secondary"
+              onClick={() =>
+                input(
+                  '核对这项长期委托的原始触发源、实际开关、最近运行和下一次安排。用 routines 和 show 对照，按 README 的长期委托说明补齐有证据的记录及产出。保持原调度，不补跑。',
+                )
+              }
+            >
+              核对原端安排
+            </button>
+            <button
+              className="secondary"
+              onClick={() => {
+                input(
+                  '请在原执行端调整这项长期委托，核实生效后更新工作台记录，不新建任务、不补跑。我的调整是',
+                )
+                requestAnimationFrame(() =>
+                  document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus(),
+                )
+              }}
+            >
+              调整实际安排
+            </button>
+          </div>
+        )}
       <form className="composer" onSubmit={submit}>
         <textarea
           placeholder={
@@ -627,6 +687,8 @@ function HistoryList({ data, open }: { data: Data; open: (item: Item) => void })
 function App() {
   const [data, setData] = useState<Data>()
   const [view, setView] = useState('')
+  const [routineProject, setRoutineProject] = useState('')
+  const [routineVisit, setRoutineVisit] = useState(0)
   const [scope, setScope] = useState<'item' | 'project'>('project')
   const [mode, setMode] = useState('all')
   const [query, setQuery] = useState('')
@@ -681,11 +743,11 @@ function App() {
     setDialog(k)
     if (k === 'search') setFilter('')
     if (k === 'work') {
-      setGoal('task')
+      setGoal(view === routineView ? 'schedule' : 'task')
       setExplore(false)
     }
     if ((k === 'stop' || k === 'update') && focus) setPicked(focus.id)
-    if (k === 'stop') {
+    if (k === 'stop' || k === 'skip') {
       setStopScope(focus?.nextPlan ? 'once' : 'all')
       setStopPlan(focus?.nextPlan)
     }
@@ -735,7 +797,7 @@ function App() {
         !dialog &&
         !(e.target instanceof HTMLTextAreaElement)
       )
-        go(picked ? returnTo : '')
+        back()
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
@@ -756,10 +818,14 @@ function App() {
       </main>
     )
   const d = data
+  const showRoutines = view === routineView
   const project = d.projects.find((p) => p.id === view)
   const rows = project ? d.items.filter((i) => i.project === project.name) : d.items
   const inbox = d.items.filter(isAsk)
   const focus = rows.find((i) => i.id === picked)
+  const inventory = routines(d)
+  const currentRoutines = inventory.filter((r) => !r.finished)
+  const routine = focus && inventory.find((r) => r.item.id === focus.id)
   const groups = [
     ['all', '全部'],
     ['mine', '待我处理'],
@@ -772,7 +838,7 @@ function App() {
     rows.filter((i) => {
       if (key === 'mine') return isAsk(i)
       if (key === 'gap') return needsCheck(i) || !!i.coverage
-      if (key === 'night') return ['schedule', 'watch'].includes(i.kind) || !!i.deployed
+      if (key === 'night') return longTerm(i) || i.kind === 'watch' || !!i.deployed
       if (key === 'open') return isOpen(i) && !isAsk(i)
       if (key === 'done') return i.status === 'done' && !isAsk(i)
       return true
@@ -851,15 +917,45 @@ function App() {
     })
   }
   function pickItem(i: Item) {
-    go(ptr(i)?.id || '', i.id, view)
+    go(
+      ptr(i)?.id || '',
+      i.id,
+      routine && returnTo === routineView ? routineView + '/' + routine.item.id : view,
+    )
   }
-  const back = () => go(focus ? returnTo : '')
-  const proj = project?.name || d.projects[0]?.name
+  function openRoutines(project = '') {
+    setRoutineProject(project)
+    setRoutineVisit((n) => n + 1)
+    go(routineView)
+  }
+  function back() {
+    if (focus && returnTo.startsWith(routineView + '/')) {
+      const parent = d.items.find((i) => i.id === returnTo.split('/')[1])
+      if (parent) return go(ptr(parent)!.id, parent.id, routineView)
+    }
+    go(focus ? returnTo : '')
+  }
+  const proj = project?.name || (showRoutines && routineProject) || d.projects[0]?.name
   async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
     const field = (name: string) => String(form.get(name) || '').trim()
     const projectName = field('project')
+    const terms = (ref: string) => ({
+      id: id(),
+      ref,
+      kind: 'routine',
+      action: 'describe',
+      at: now(),
+      cadence: field('cadence'),
+      source: field('source') || undefined,
+      note: field('terms') || undefined,
+    })
+    if (dialog === 'terms' && focus) {
+      if (!field('cadence')) return setError('请填入周期或触发条件。')
+      await save({ events: [terms(focus.id)] }, '约定记录已更新，原端设置保持不变')
+      return
+    }
     if (dialog === 'project') {
       const key = id()
       if (await save({ projects: [{ id: key, name: projectName }] }, '已建立项目')) go(key)
@@ -876,21 +972,25 @@ function App() {
         ...(goal === 'watch' ? { rev: field('rev'), windows: Number(field('windows')) } : {}),
       }
       const events = []
+      if (field('cadence')) events.push(terms(key))
+      else if (field('source') || (showRoutines && goal === 'task' && !explore))
+        return setError('请填入周期或触发条件。')
       if (goal === 'schedule') {
         const startAt = field('startAt'),
           due = field('due')
-        if (!startAt && !due) return setError('请至少填写约定启动时间或最晚回执时间。')
-        events.push({
-          id: id(),
-          ref: key,
-          at: now(),
-          kind: 'scheduled',
-          ...(startAt ? { startAt: new Date(startAt).toISOString() } : {}),
-          ...(due ? { due: new Date(due).toISOString() } : {}),
-        })
+        if (!startAt && !due && !field('cadence')) return setError('请填写周期、约定启动时间或最晚回执时间。')
+        if (startAt || due)
+          events.push({
+            id: id(),
+            ref: key,
+            at: now(),
+            kind: 'scheduled',
+            ...(startAt ? { startAt: new Date(startAt).toISOString() } : {}),
+            ...(due ? { due: new Date(due).toISOString() } : {}),
+          })
       }
       if (await save({ work: [w], events }, '已登记事项'))
-        go(d.projects.find((p) => p.name === projectName)?.id || '', key)
+        go(d.projects.find((p) => p.name === projectName)?.id || '', key, showRoutines ? routineView : '')
     }
   }
   async function sendNote(n: Message) {
@@ -1019,6 +1119,34 @@ function App() {
           <a className="proofLink" href={focus.evidenceUrl} target="_blank" rel="noreferrer">
             打开原始依据 <ExternalLink size={13} />
           </a>
+        )}
+        {routine && (
+          <RoutineDetails
+            row={routine}
+            data={d}
+            open={pickItem}
+            disabled={busy || offline}
+            edit={() => open('terms')}
+            skip={() => open('skip')}
+            toggle={() => {
+              const pause = focus.routine?.pause
+              void save(
+                {
+                  events: [
+                    {
+                      id: id(),
+                      at: now(),
+                      kind: 'routine',
+                      ref: focus.id,
+                      ...(pause ? { action: 'resume', for: pause.id } : { action: 'pause' }),
+                    },
+                  ],
+                },
+                pause ? '已解除 PMC 暂停，不补跑过期安排' : '已暂停 PMC 派发，外部定时不变',
+                d.revision,
+              )
+            }}
+          />
         )}
         <section>
           <h4>当前结论</h4>
@@ -1254,7 +1382,8 @@ function App() {
     e.preventDefault()
     if (!focus) return
     const f = new FormData(e.currentTarget)
-    const kind = dialog === 'stop' ? 'stop' : String(f.get('kind'))
+    const kind = dialog === 'stop' || dialog === 'skip' ? 'stop' : String(f.get('kind'))
+    if (dialog === 'skip' && (stopScope !== 'once' || !stopPlan)) return
     const scope =
       kind !== 'stop'
         ? {}
@@ -1267,7 +1396,11 @@ function App() {
       {
         events: [{ id: id(), ref: focus.id, at: now(), kind, note: String(f.get('note')).trim(), ...scope }],
       },
-      kind === 'stop' ? '已保存叫停范围，仍需确认原端状态' : '已写入本项',
+      dialog === 'skip'
+        ? '仅跳过指定一轮，等待原调度确认'
+        : kind === 'stop'
+          ? '已保存叫停范围，仍需确认原端状态'
+          : '已写入本项',
       base,
       kind === 'stop' && f.has('notifyStop'),
     )
@@ -1317,10 +1450,18 @@ function App() {
           <span>PMC</span>
         </button>
         <nav>
-          <button className={'nav-link main-link ' + (!project ? 'nav-on' : '')} onClick={() => go('')}>
+          <button className={'nav-link main-link ' + (!view ? 'nav-on' : '')} onClick={() => go('')}>
             <Inbox size={19} />
             <strong>待我处理</strong>
             <b className="badge">{inbox.length}</b>
+          </button>
+          <button
+            className={'nav-link routine-link ' + (showRoutines ? 'nav-on' : '')}
+            onClick={() => openRoutines()}
+          >
+            <Repeat2 size={18} />
+            <strong>长期委托</strong>
+            <span className="nav-count">{currentRoutines.length}</span>
           </button>
           <button className="nav-link search-link" onClick={() => open('search')}>
             <Search size={18} />
@@ -1369,7 +1510,7 @@ function App() {
       </aside>
       <Queue
         {...actions}
-        active={!project}
+        active={!view}
         openItem={pickItem}
         openProject={(name) => go(d.projects.find((p) => p.name === name)!.id)}
         talk={(i) => talk(i, true)}
@@ -1377,13 +1518,23 @@ function App() {
         help={() => open('keys')}
         create={() => open('project')}
       />
+      <RoutineList
+        key={routineVisit}
+        data={d}
+        rows={inventory}
+        active={showRoutines}
+        open={pickItem}
+        project={routineProject}
+        choose={setRoutineProject}
+        create={() => open(d.projects.length ? 'work' : 'project')}
+      />
       {project && (
         <div className="project-desk">
           <div className="proj-body">
             <div className="project-top">
               <button className="back" onClick={back}>
                 <ArrowLeft size={16} />
-                返回
+                {focus && returnTo === routineView ? '返回长期委托' : '返回'}
               </button>
               <i className="tool-div" />
               {focus ? (
@@ -1445,6 +1596,12 @@ function App() {
                       />
                     </label>
                   </div>
+                  {mode === 'night' && rows.some(longTerm) && (
+                    <button className="link project-routines" onClick={() => openRoutines(project.name)}>
+                      <Repeat2 size={14} />
+                      查看本项目的长期委托 <ChevronRight size={14} />
+                    </button>
+                  )}
                   {entries.map((i) => (
                     <button className="project-row" key={i.id} onClick={() => pickItem(i)}>
                       <span>
@@ -1516,12 +1673,14 @@ function App() {
                   ? '连接评审会话'
                   : '连接项目主会话',
               project: '新建项目',
-              work: '登记工作',
+              work: showRoutines ? '登记长期委托' : '登记工作',
+              terms: '调整长期委托记录',
               guide: '接入与备份',
               search: '查找所有项目',
               history: '处理记录',
               keys: '快捷键',
               stop: '停止跟进这一项',
+              skip: '只跳过指定轮次',
               update: '记录实际进展',
               import: '从 JSON 接续',
             }[dialog]
@@ -1621,6 +1780,27 @@ function App() {
               </button>
             </form>
           )}
+          {dialog === 'terms' && focus && (
+            <form onSubmit={create}>
+              <h3>{focus.title}</h3>
+              <TermsFields terms={focus.routine?.terms} />
+              <label>
+                约定范围
+                <textarea
+                  name="terms"
+                  maxLength={400}
+                  defaultValue={focus.routine?.terms?.scope}
+                  placeholder="负责什么、交付什么、什么时候停"
+                />
+              </label>
+              <p className="muted">
+                这里只更新工作台记录。要调整实际调度，可在事项对话里交给已连接的执行者，再按原端回报更新。
+              </p>
+              <button className="primary" disabled={busy || offline}>
+                保存约定
+              </button>
+            </form>
+          )}
           {dialog === 'work' && (
             <form onSubmit={create}>
               <label>
@@ -1657,9 +1837,13 @@ function App() {
                     setExplore(false)
                   }}
                 >
-                  {(['task', 'analysis', 'test', 'follow', 'schedule', 'watch'] as Goal[]).map((g) => (
+                  {(
+                    (showRoutines
+                      ? ['schedule', 'task']
+                      : ['task', 'analysis', 'test', 'follow', 'schedule', 'watch']) as Goal[]
+                  ).map((g) => (
                     <option value={g} key={g}>
-                      {goals[g]}
+                      {showRoutines && g === 'task' ? '按条件触发或持续改进' : goals[g]}
                     </option>
                   ))}
                 </select>
@@ -1704,6 +1888,9 @@ function App() {
                   </label>
                 </div>
               )}
+              {(goal === 'schedule' || (goal === 'task' && showRoutines)) && (
+                <TermsFields required={goal === 'task' && !explore} />
+              )}
               {goal === 'schedule' && (
                 <>
                   <label>
@@ -1722,7 +1909,7 @@ function App() {
               </label>
               <p className="muted">
                 {goal === 'schedule'
-                  ? '按本机时区填已约定的时间，至少填一项。只登记，不另建定时任务。'
+                  ? '只知道周期时可以留空时间。已约定的时间按本机时区填写。只登记，不另建定时任务。'
                   : '这里只登记工作。原会话接手、实测与停止分别以回执为准。'}
               </p>
               <button className="primary" disabled={busy}>
@@ -1730,28 +1917,36 @@ function App() {
               </button>
             </form>
           )}
-          {dialog === 'stop' && focus && (
+          {(dialog === 'stop' || dialog === 'skip') && focus && (
             <form onSubmit={eventChange}>
               <h3>{focus.title}</h3>
-              {(stopPlan || (focus.kind === 'test' && !focus.reviewOnly)) && (
-                <label>
-                  范围
-                  <select name="scope" value={stopScope} onChange={(e) => setStopScope(e.target.value)}>
-                    {stopPlan && (
-                      <option value="once">
-                        只跳过{' '}
-                        {stopPlan.startAt
-                          ? stamp(stopPlan.startAt) + ' 启动'
-                          : stamp(stopPlan.due!) + ' 前应回执'}{' '}
-                        这一次，后续照常
-                      </option>
-                    )}
-                    {focus.kind === 'test' && !focus.reviewOnly && (
-                      <option value="verification">后续验证停下，评审评论照跟</option>
-                    )}
-                    <option value="all">停止整个事项的后续跟进</option>
-                  </select>
-                </label>
+              {dialog === 'skip' && stopPlan ? (
+                <p>
+                  只跳过{' '}
+                  {stopPlan.startAt ? stamp(stopPlan.startAt) + ' 启动' : stamp(stopPlan.due!) + ' 前应回执'}{' '}
+                  的这一轮，其他轮次照常。
+                </p>
+              ) : (
+                (stopPlan || (focus.kind === 'test' && !focus.reviewOnly)) && (
+                  <label>
+                    范围
+                    <select name="scope" value={stopScope} onChange={(e) => setStopScope(e.target.value)}>
+                      {stopPlan && (
+                        <option value="once">
+                          只跳过{' '}
+                          {stopPlan.startAt
+                            ? stamp(stopPlan.startAt) + ' 启动'
+                            : stamp(stopPlan.due!) + ' 前应回执'}{' '}
+                          这一次，后续照常
+                        </option>
+                      )}
+                      {focus.kind === 'test' && !focus.reviewOnly && (
+                        <option value="verification">后续验证停下，评审评论照跟</option>
+                      )}
+                      <option value="all">停止整个事项的后续跟进</option>
+                    </select>
+                  </label>
+                )
               )}
               <p className="muted">
                 PMC 会停止所选范围内的后续派发。已经执行的工作和外部定时仍需到原端确认。其他事项不受影响。

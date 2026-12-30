@@ -152,6 +152,24 @@ test('一次接手只算一次，迟到的评论不提前显示，项目统计�
   assert.equal(json(['status']).stats.projects, 2)
 })
 
+test('长期清单可按项目和时间查，历史轮次不挤占日常摘要，show 仍能展开', (t) => {
+  const { json, publish, run } = sandbox(t)
+  json(work('night', 'schedule'))
+  json(work('other', 'schedule', 'Portal'))
+  publish({ id: 'plan', ref: 'night', kind: 'scheduled', at: at(1), due: at(20) })
+  publish({ id: 'control', ref: 'night', kind: 'routine', at: at(4), action: 'pause' })
+  assert.equal(json(['routines', '--at', at(3)]).current, 2)
+  assert.equal(json(['routines', '--at', at(3)]).paused, 0)
+  const list = json(['routines', '--project', 'Atlas', '--at', at(5)])
+  assert.equal(list.paused, 1)
+  assert.equal(list.entries.length, 1)
+  assert.equal(list.entries[0].item.routine.pause.id, 'control')
+  assert.equal(list.entries[0].item.nextPlan.id, 'plan')
+  assert.ok(!Object.hasOwn(list.entries[0].item, 'trail'))
+  assert.equal(json(['show', 'night']).events.length, 2)
+  assert.match(run(['routines', '--project', 'Atlas']), /PMC 已暂停/)
+})
+
 test('单条分析、调度和共用决定可登记，未知事件回滚整组，错误不改库', (t) => {
   const { run, json, publish } = sandbox(t)
   json([...work('release', 'test'), '--env', 'staging'])

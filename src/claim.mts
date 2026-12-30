@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { parseInstant, replay, type EngineEvent } from './engine.mjs'
 import type { Snapshot, Store } from './store.mjs'
+import { held } from './routines.mjs'
 
 type Window = { ref: string; plan: string; from: number; until: number; paused: boolean }
 type Request = { capacity: number; validUntil: number; plans: Window[] }
@@ -61,16 +62,20 @@ function assess(data: Snapshot, request: Request) {
     if (e.kind === 'run' || e.kind === 'delivery' || e.kind === 'started') taken.add(e.for)
   }
   const cancelled = new Set(items.filter((i) => i.stopKind).map((i) => i.id))
+  const routines = new Map(items.map((i) => [i.id, i.routine]))
   const checks = request.plans.map(({ ref, plan, from, until, paused }) => {
     const slot = slots.get(plan)
+    const routine = routines.get(ref)
     const end = slot?.due ? Math.min(until, Date.parse(slot.due)) : until
     const reason = () => {
-      if (paused) return 'paused'
+      if (paused || held(routine)) return 'paused'
       if (cancelled.has(ref) || stopped.has(plan)) return 'stopped'
       if (slot?.ref !== ref) return 'unmatched'
       if (taken.has(plan)) return 'taken'
       if (now >= request.validUntil) return 'stale'
       if (now >= end) return 'expired'
+      if (routine?.resumedAt && Date.parse(slot.startAt ?? slot.due!) <= Date.parse(routine.resumedAt))
+        return 'expired'
       if (now < from || (slot.startAt && now < Date.parse(slot.startAt))) return 'early'
       if (busy.has(ref)) return 'busy'
       if (inFlight.length >= request.capacity) return 'capacity'

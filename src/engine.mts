@@ -1,5 +1,6 @@
 // Pure replay. Only source events can establish a receipt. No timers, network or I/O.
 import { updateReview, invalidateOffer, type ReviewUpdate, type Cursor, type Handoff } from './handoff.mjs'
+import { held, type RoutineState } from './routines.mjs'
 export const labels = {
   risk: '需留意',
   ask: '等你决定',
@@ -28,6 +29,8 @@ export const names = {
   approve: '收到本批放行决定',
   revoke: '撤回本次授权',
   scheduled: '原调度已登记',
+  routine: '长期委托约定',
+  output: '关联产出',
   run: '原调度运行结果',
   released: '生产实际部署',
   deployed: '核实外部生产部署',
@@ -85,6 +88,12 @@ type Payloads = {
   decline: object
   revoke: { for: string }
   scheduled: PlanTimes
+  routine:
+    | { action: 'describe'; cadence: string; source?: string }
+    | { action: 'pause' }
+    | { action: 'resume'; for: string }
+    | { action: 'external'; state: 'enabled' | 'paused' }
+  output: { artifact: 'cr' | 'mr' | 'report' | 'issue' | 'other'; item?: string; note: string }
   run: { for: string; result: 'ok' | 'failed'; retryOf?: string; ticket?: Ticket }
   released: { builds: Builds }
   deployed: {
@@ -151,6 +160,7 @@ export type ReplayItem = Identity & {
   incident?: string
   otherIncidents?: string[]
   releaseCheck?: string
+  routine?: RoutineState
   nextPlan?: { id: string } & PlanTimes
   inFlightPlans?: string[]
   overduePlan?: { id: string; due: string }
@@ -190,7 +200,7 @@ export type ReplayStats = Record<Status, number> & {
 export type ReplayResult = { asOf: string; stats: ReplayStats; items: ReplayItem[]; timeline: TimelineRow[] }
 
 const allowed: Record<Goal, readonly Kind[]> = {
-  task: ['started', 'result', 'delivery'],
+  task: ['started', 'result', 'delivery', 'routine', 'output'],
   analysis: ['comment', 'resolved', 'delivery', 'review'],
   test: [
     'comment',
@@ -227,7 +237,7 @@ const allowed: Record<Goal, readonly Kind[]> = {
   follow: ['result', 'comment', 'deployed', 'sample', 'recheck', 'delivery', 'joined'],
   background: [],
   batch: ['approve', 'released', 'revoke', 'decline'],
-  schedule: ['scheduled', 'run', 'delivery', 'result', 'joined'],
+  schedule: ['scheduled', 'run', 'delivery', 'result', 'joined', 'routine', 'output'],
 }
 const common: readonly Kind[] = ['stop', 'stopped', 'offline', 'listening', 'started']
 function fail(message: string): never {
@@ -490,6 +500,21 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
       : def.goal === 'shared' && def.parties.includes(str(e.party, 'party')))
   )
     fail('未知接收方')
+  if (kind === 'routine') {
+    if (e.action === 'describe') {
+      str(e.cadence, 'cadence')
+      if (e.source !== undefined) str(e.source, 'source')
+    } else if (e.action === 'resume') key(e.for, 'for')
+    else if (e.action === 'external') {
+      if (e.state !== 'enabled' && e.state !== 'paused') fail('请填写原端实际状态 enabled 或 paused')
+    } else if (e.action !== 'pause') fail('未知长期委托操作')
+  }
+  if (kind === 'output') {
+    str(e.note, 'note')
+    if (!['cr', 'mr', 'report', 'issue', 'other'].includes(str(e.artifact, 'artifact'))) fail('未知产出类型')
+    if (e.item !== undefined) key(e.item, 'item')
+    if (!e.item && !e.evidenceUrl) fail('产出需关联具体事项或提供原始链接')
+  }
   if (kind === 'scheduled') {
     if (e.startAt === undefined && e.due === undefined)
       fail('定时登记需要约定启动时间 startAt 或最晚回执时间 due')
@@ -568,6 +593,7 @@ interface Incident {
   result?: EventOf<'result'>
 }
 interface State {
+  routine?: RoutineState
   review?: Cursor
   rework?: EventOf<'rework'>
   // Undefined before the first identified event, null if the unbound
@@ -721,6 +747,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     if (seen > end) continue
     visible++
     validateEvent(e, defBy(key(e.ref, 'ref')))
+    if (e.kind === 'output' && e.item && (e.item === e.ref || !defs.has(e.item)))
+      fail('请关联另一件已登记的工作')
     if ((e.kind === 'delivery' || e.kind === 'started') && e.for) handoffs.add(e.ref + '/' + e.for)
     const prev = events.get(e.id)
     if (prev) {
@@ -750,7 +778,15 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     started: -2,
     resolved: -1,
   }
-  const tie = (e: EngineEvent) => (e.kind === 'run' && e.retryOf ? -4 : (precedence[e.kind] ?? 0))
+  const tie = (e: EngineEvent) => {
+    if (e.kind === 'routine') {
+      if (e.action === 'describe') return -12
+      // Conflicting reports from the same instant cannot enable dispatch.
+      if (e.action === 'external') return e.state === 'paused' ? -10 : -11
+      return e.action === 'pause' ? -9 : -8
+    }
+    return e.kind === 'run' && e.retryOf ? -4 : (precedence[e.kind] ?? 0)
+  }
   // The same second can contain a push, a platform read and a separate
   // audit. Their identifiers carry no ordering information.
   const reviewOrder = { patch: 0, checks: 1, snapshot: 2, evidence: 3 }
@@ -842,6 +878,41 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     timeline.push(row)
     if (outsideSource(e)) {
       skip('与当前绑定的评审来源不一致')
+      continue
+    }
+    if (e.kind === 'routine' || e.kind === 'output') {
+      if (
+        d.goal === 'task' &&
+        !d.exploreUntil &&
+        !s.routine &&
+        !(e.kind === 'routine' && e.action === 'describe')
+      ) {
+        skip('该事项没有长期约定')
+        continue
+      }
+      if (e.kind === 'output') {
+        if (e.item) {
+          connect(e.ref, e.item)
+          connect(e.item, e.ref)
+        }
+        continue
+      }
+      if (s.stop || (d.goal === 'task' && s.result)) {
+        skip('已结束的委托不能通过调整约定重开')
+        continue
+      }
+      const r = (s.routine ??= {})
+      const wasHeld = held(r)
+      if (e.action === 'describe') {
+        r.terms = { cadence: e.cadence, source: e.source, scope: e.note }
+      } else if (e.action === 'external') {
+        r.external = { state: e.state, at: e.at }
+      } else if (e.action === 'pause') {
+        if (r.pause) skip('PMC 已暂停本项')
+        else r.pause = { id: e.id, at: e.at }
+      } else if (r.pause?.id === e.for) delete r.pause
+      else skip('恢复请求与当前暂停记录不匹配')
+      if (wasHeld && !held(r)) r.resumedAt = e.at
       continue
     }
     // Delivery to a slot occupies it, but is neither a start nor a failure
@@ -1583,6 +1654,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
           ? { parties: [d.project] }
           : {}),
       ...(d.goal === 'task' && d.exploreUntil ? { exploreUntil: d.exploreUntil } : {}),
+      ...(s.routine ? { routine: s.routine } : {}),
       ...(s.deployed ? { deployed: s.deployed } : {}),
       ...(s.rework && !s.stop && !mixedReview
         ? { rework: { for: s.rework.for, patch: s.rework.patch } }
@@ -1738,6 +1810,12 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       )
     if (d.goal === 'task') {
       if (s.result) return row('done', s.result, '收到原执行者记录，结论限于本次委托')
+      if (held(s.routine))
+        return row(
+          'wait',
+          s.routine?.pause ? 'PMC 已暂停本项派发' : '原端已暂停本项',
+          '已发出的工作仍可回报。恢复后不补发过期复查',
+        )
       if (s.listening && s.conflictingWait)
         return row(
           'gap',
@@ -1747,6 +1825,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       if (s.started && s.listening?.checkAt) {
         const { id, checkAt: at, note } = s.listening
         const delivery = s.deliveries.get(id)
+        if (!delivery && s.routine?.resumedAt && ts(at) <= ts(s.routine.resumedAt))
+          return row('wait', '原定复查时间已过，恢复后不补发', '等待原执行者回报新的安排')
         const check =
           end < ts(at)
             ? row('wait', '已约定单次复查', note!)
@@ -1776,6 +1856,18 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     }
     if (d.goal === 'schedule') {
       const plans = [...s.schedules.values()]
+      if (!plans.length && held(s.routine))
+        return row(
+          'wait',
+          s.routine?.pause ? 'PMC 已暂停新轮次领取' : '原调度已回报暂停',
+          '保留原委托，等待恢复后的实际安排',
+        )
+      if (!plans.length && s.routine?.terms)
+        return row(
+          'gap',
+          '只登记了执行规则，尚未收到具体轮次',
+          '由原执行端回报已确定的下一轮，不推算启动时间',
+        )
       if (!plans.length) return row('gap', '没有原调度登记记录', '先查原任务，不能据此重建')
       const conflicts = plans.filter((p) => p.extraRun)
       const disputed = new Set(
@@ -2199,7 +2291,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
   // occurrence time, so late delivery and duplicate notices cannot refresh it.
   const evidence = new Map<string, string>()
   for (const row of timeline) {
-    if (row.reason || row.kind === 'delivery' || row.kind === 'offline') continue
+    if (row.reason || row.kind === 'delivery' || row.kind === 'offline' || row.kind === 'routine') continue
     evidence.set(row.ref, row.at)
     if (row.kind === 'released')
       for (const id of Object.keys(row.builds)) if (groups.get(id) === row.ref) evidence.set(id, row.at)

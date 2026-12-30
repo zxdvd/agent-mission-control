@@ -30,7 +30,7 @@ npm start
 - 允许持续改进时，在一般委托里勾选「在这件事里主动寻找下一个改进点」，写明何时停。原会话会收到本项目标、停止条件和对照要求。只要全局 Inbox 还有已递交、待本人评审的改动，持续改进事项会带上 `pendingReviews` 数量。执行者优先收尾，暂缓新增可选改动。已交办工作、线上异常和补证照常。每次新增可选改动前以最新 `show` 为准。该提示约束执行者的工作选择，不会强制停止在途会话。
 - 「待我决定」可以直接点选，也能另写答案。共用问题答一次，已绑定的同名项目会话可收取决定，分别回报接收。批次放行只记录决定，不操作发布系统。点「处理记录」查本人决定、评审回执和反馈。
 - 在 Codex 里用 `node pmc.mjs --json status` 跨项目看 Inbox。待你决定看 `stats.ask`，待你评审看 `stats.authorReviews` 和各项的 `review.offer`。实测已完成的改动也可能仍值得你看。
-- 在项目的「例行与观察」对照应到和实到。「跟进缺口」保留缺回报或尚未接手的事项，由执行者和项目会话核查。
+- 从「长期委托」跨项目查看例行任务、条件触发和持续改进。点一行回到原事项看回执、产出或对话。项目里的「例行与观察」也能进入同一份清单。「跟进缺口」保留缺回报或尚未接手的事项，由执行者和项目会话核查。
 
 ## 同一台主机上的 CLI
 
@@ -40,6 +40,7 @@ node pmc.mjs status
 node pmc.mjs work add lc18 --project Atlas --owner Codex --goal test --env staging2 --title '研发周报增量查询'
 node pmc.mjs work add perf --project Atlas --owner Codex --goal task --title '改善部署页加载速度' --explore-until '连续两轮有流量的对照都没有稳定提速时结束'
 node pmc.mjs --json status --project Atlas
+node pmc.mjs routines --project Atlas
 node pmc.mjs show lc18
 node pmc.mjs note --project Atlas --text '今晚上线仍等决定'
 ```
@@ -110,6 +111,24 @@ node review.mjs gerrit --work lc35 --host review.example.invalid cr35.jsonl | no
 接手复查时写 `started`，`for` 指向等待编号。查完仍需等待就写新的 `listening`，无需再定时间。交付原委托所需的实际结果时才写 `result`，不填 `for`。原调度、已约好的评审补证和上线观察沿用各自来源。
 
 **同一计划的不同夜晚。** 同一事项每轮用独立的稳定编号。只约定何时启动就只填 `startAt`，到时还没接手会提示核对，只有显式约定的 `due` 才会判回执逾期。任务已启动就不再提供跳过该轮的选项。跳过后仍接手、重复运行或正在核查，不会遮住其他轮次的失败和最早缺回执的计划。实时失败先到、对应登记后到时，按原授权和接收会话再核对。导入、已叫停或已换人的记录不借此派工。迟到的成功记录只补对应轮次。没有新回执不会调用模型或自动补跑。
+
+## 长期委托
+
+侧栏数字是当前已登记的委托数，含暂停。每个 `schedule`、带 `exploreUntil` 的持续改进，以及明确登记了触发规则的一般委托各算一项。同名工作按事项 ID 分开。单次复查、评论跟进、发布后观察和复核不会自动变成长期委托。一轮成功仍继续列出。整项收到停止确认或一般委托交付后移入「已结束」。停后仍有执行证据会重新标出缺口。
+
+用 `node pmc.mjs routines --json` 核对 `current`、`paused` 和 `entries`，可加 `--project 名称` 或 `--at 时间`。只知道周期可以先记录规则，不推算下一轮。以下示例假设已有事项 `night` 和 `lc18`，实际接入用原端事实替换 ID、时间和内容，按 `ingest - --passive` 追加。
+
+```json
+{"events":[
+  {"id":"terms1","ref":"night","kind":"routine","action":"describe","at":"2026-12-01T08:00:00+08:00","cadence":"工作日 18:00（北京时间）","source":"DSH 原生定时","note":"复查慢查询，保留同负载对照"},
+  {"id":"state1","ref":"night","kind":"routine","action":"external","state":"enabled","at":"2026-12-01T08:01:00+08:00"},
+  {"id":"out1","ref":"night","kind":"output","artifact":"mr","item":"lc18","note":"增量查询优化","at":"2026-12-01T19:15:00+08:00"}
+]}
+```
+
+- `describe` 写完整的周期或条件、来源和范围。变化时用新事件更新。原端启停经过核实后才用 `external` 回报 `enabled` 或 `paused`。实际轮次仍用 `scheduled`、`started` 和 `run`。调整记录不改原端。要改实际安排，在事项对话中向已连接的会话明确交办，核实后再回报。
+- `output` 用 `item` 指向已登记的工作，独立报告等可改填原始 `evidenceUrl`。类别为 `cr`、`mr`、`report`、`issue` 或 `other`。同一产出沿用同一事项 ID 或固定链接。按事实发生时间滚动七天，每条委托内去重。重试只更新该轮结果，复核结论和运行结果各自保留。没有明确关联时只显示未登记。
+- `routine` 的 `pause` 立即拦住 PMC 后续领取、一般委托交接和单次复查。恢复用 `resume`，`for` 必须指向当前 `item.routine.pause.id`。原端仍暂停时本地恢复也不能领取。恢复不补派已过启动时间的轮次或过期复查。暂停不撤回在途工作、不关闭独立异常核查，也不会操作外部定时。跳过一轮仍用 `stop.for`，以原端 `stopped` 确认为准。
 
 ## 外部执行端怎样领取一轮
 
