@@ -9,6 +9,7 @@
   },
   "scripts": {
     "check": "tsc -p tsconfig.json --noEmit",
+    "check:model": "npm run compile && node --test model-test.mjs",
     "compile": "tsc -p tsconfig.api.json",
     "build": "npm run check && npm run compile && vite build && node bundle.mjs",
     "start": "node pmc.mjs serve",

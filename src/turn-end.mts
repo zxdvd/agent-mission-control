@@ -65,7 +65,8 @@ function outstanding(
   main?: string,
   bound?: Binding,
 ): Gap['kind'] | undefined {
-  if (item.stopKind || (item.status !== 'active' && item.status !== 'gap')) return
+  if (item.stopKind) return
+  if (item.kind !== 'schedule' && item.status !== 'active' && item.status !== 'gap') return
   const own = rows.filter((e) => !e.reason && e.ref === item.id)
   if (item.review?.action === 'assess' && (item.review.step || item.review.assessment)) {
     const step = item.review.step

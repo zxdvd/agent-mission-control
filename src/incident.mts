@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { enqueue, projectBindings } from './conversation.mjs'
 import { bindings } from './dispatch.mjs'
-import { replay, type QueueResult } from './engine.mjs'
+import { replay, type QueueResult, type EngineEvent, type Work } from './engine.mjs'
 import { openStore, RevisionConflict, type Snapshot } from './store.mjs'
 
 type Result = { ref: string; state: QueueResult; count: number }
@@ -14,11 +14,31 @@ function routes() {
   }
 }
 
+// The result can reach the host before the corresponding plan. Persist the
+// exact authorized recipient alongside that live event, never in an export.
+export function runRoute(projects: ReturnType<typeof projectBindings>) {
+  return (e: EngineEvent, work?: Work) => {
+    if (e.kind !== 'run' || e.result !== 'failed' || work?.goal !== 'schedule') return
+    const b = projects.find((p) => p.project === work.project)
+    if (!b?.investigateAfter || Date.parse(e.at) <= Date.parse(b.investigateAfter)) return
+    return createHash('sha256')
+      .update(JSON.stringify(['run', e.ref, b.project, b.session, b.cwd, b.investigateAfter]))
+      .digest('hex')
+  }
+}
+
 function candidate(data: Snapshot, arriving: Set<string>, targets: ReturnType<typeof routes>) {
   const { items, timeline } = replay(data)
   for (const item of items) {
-    const id = item.incident
-    if (!id || !arriving.has(id)) continue
+    // A newer passive import must not hide a delayed live failure from a
+    // different run. Nor does this wake-up authorize replay of the import.
+    const id = [item.incident, ...(item.otherIncidents || [])].find(
+      (id) =>
+        id &&
+        arriving.has(id) &&
+        !data.events.some((e) => e.ref === item.id && e.kind === 'delivery' && e.for === id),
+    )
+    if (!id) continue
     // A delayed exception belongs to the original observer. Never fan it
     // out to the entire batch or silently fall back to the project manager.
     let binding = targets.projects.find((b) => b.project === item.project)
@@ -56,7 +76,6 @@ function candidate(data: Snapshot, arriving: Set<string>, targets: ReturnType<ty
       )
         continue
     } else if (item.kind !== 'schedule' || event.kind !== 'run' || event.result !== 'failed') continue
-    if (data.events.some((e) => e.ref === ref && e.kind === 'delivery' && e.for === id)) continue
     // A shared ticket has to be explicitly supplied by the upstream source.
     // Route identity stays on this machine. Similar text is never enough.
     const claimId = event.ticket
@@ -107,14 +126,29 @@ function message(path: string, ref: string, id: string, kind: string) {
   ].join('\n')
 }
 
-export async function checkIncidents(path: string, arriving: string[]): Promise<Result[]> {
+export async function checkIncidents(
+  path: string,
+  arriving: string[],
+  plans: string[] = [],
+): Promise<Result[]> {
   const pending = new Set(arriving)
-  if (!pending.size) return []
+  if (!pending.size && !plans.length) return []
   const targets = routes()
   if (!targets.projects.length && !targets.observers.length) return []
   const store = openStore(path)
   const results: Result[] = []
   try {
+    if (plans.length) {
+      const snapshot = store.read()
+      const ids = new Set(plans)
+      const work = new Map(snapshot.work.map((w) => [w.id, w]))
+      const route = runRoute(targets.projects)
+      for (const e of snapshot.events) {
+        if (e.kind !== 'run' || !ids.has(e.for)) continue
+        const key = route(e, work.get(e.ref))
+        if (key && store.fromRoute(e.id, key)) pending.add(e.id)
+      }
+    }
     let conflicts = 0
     while (pending.size) {
       const snapshot = store.read()

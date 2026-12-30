@@ -187,6 +187,27 @@ test(
   },
 )
 
+test('另一晚仍在叫停后运行，轮末照查独立失败的结果，整项叫停不再催', async (t) => {
+  const { db, store } = fixture(t)
+  const ref = 'night'
+  store.append({
+    work: [work(ref, 'schedule')],
+    events: [
+      ev(ref, 'scheduled', 1, { due: at(5) }),
+      ev(ref, 'stop', 2, { for: 'night_1', note: '跳过这一轮' }),
+      ev(ref, 'run', 3, { for: 'night_1', result: 'ok' }),
+      ev(ref, 'scheduled', 4, { due: at(9) }),
+      ev(ref, 'run', 6, { for: 'night_4', result: 'failed' }),
+      ev(ref, 'delivery', 7, { for: 'night_6', state: 'queued' }),
+      ev(ref, 'started', 8, { for: 'night_6', note: '本轮在查' }),
+    ],
+  })
+  const gaps = async () => (await checkTurn(db, turn(main))).gaps
+  assert.deepEqual(await gaps(), [{ ref, kind: 'result' }])
+  store.append({ events: [ev(ref, 'stop', 10, { note: '整项停止' })] })
+  assert.deepEqual(await gaps(), [])
+})
+
 test('另一晚没回执不能让已接手的原核查变成未接手，重试成功后不再催', async (t) => {
   const { db, store, calls } = fixture(t)
   const ref = 'night'

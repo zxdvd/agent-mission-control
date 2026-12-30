@@ -32,7 +32,7 @@ export interface AppendResult {
 // with an executor. Restoring a snapshot never restores this information.
 export interface LiveInput {
   fresh: EngineEvent[]
-  route?: (event: EngineEvent) => string | undefined
+  route?: (event: EngineEvent, work?: Work) => string | undefined
 }
 export interface Store {
   close(): void
@@ -233,22 +233,24 @@ export function openStore(path: string): Store {
           // own commit and save() rejects conflicting identities. Validate the
           // complete definitions and this input, even events in the future.
           // Full progress is still derived from all evidence on every read.
-          if (input.events?.length || input.work?.length || input.batches?.length)
+          if (input.events?.length || input.work?.length || input.batches?.length) {
+            const list = (kind: string) => definitions.all(kind).map((r) => JSON.parse(String(r.body)))
+            const work: Work[] = list('work')
             try {
-              const list = (kind: string) => definitions.all(kind).map((r) => JSON.parse(String(r.body)))
-              replay(
-                { schema: 1, work: list('work'), batches: list('batches'), events: input.events || [] },
-                lastInstant,
-              )
+              replay({ schema: 1, work, batches: list('batches'), events: input.events || [] }, lastInstant)
             } catch (error) {
               reject(
                 '记录与委托不匹配，请核对事件、事项引用、批次、目标环境和时间。' +
                   (error instanceof Error ? error.message : ''),
               )
             }
-          for (const event of fresh) {
-            const route = live?.route?.(event)
-            if (route) registerLive.run(event.id, route)
+            if (fresh.length && live?.route) {
+              const byWork = new Map(work.map((w) => [w.id, w]))
+              for (const event of fresh) {
+                const route = live.route(event, byWork.get(event.ref))
+                if (route) registerLive.run(event.id, route)
+              }
+            }
           }
           db.exec('UPDATE pmc_head SET revision=revision+1 WHERE singleton=1')
         }

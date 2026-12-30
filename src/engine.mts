@@ -135,6 +135,7 @@ export type ReplayItem = Identity & {
   failedStep?: ProofStep
   coverage?: string
   incident?: string
+  otherIncidents?: string[]
   releaseCheck?: string
   nextPlan?: { id: string; due: string }
   overduePlan?: { id: string; due: string }
@@ -479,6 +480,7 @@ interface State {
   receipts: Set<string>
   samples: Map<string, EventOf<'sample'>>
   rev: string | null
+  ambiguousRevision?: boolean
   proofOrigin?: string
   ignore: number
   readySeen: number
@@ -508,7 +510,7 @@ interface State {
   withdrawn?: boolean
   allowed?: EventOf<'approve'>
   allowedSeen?: number
-  lastApproval?: string
+  lastApproval?: { at: number; builds: Builds; until: number; conflict?: boolean }
   revoked?: boolean
   shipped?: EventOf<'released'>
   authorized?: boolean
@@ -649,6 +651,37 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       negative(a.e) - negative(b.e) ||
       a.e.id.localeCompare(b.e.id, 'en'),
   )
+  const outsideSource = (e: EngineEvent) => {
+    const link = bound.get(e.ref)
+    const d = defBy(e.ref)
+    return (
+      link &&
+      link.project === d.project &&
+      link.goal === d.goal &&
+      'origin' in e &&
+      e.origin &&
+      e.origin !== link.origin
+    )
+  }
+  // Different builds at the same instant have no authoritative ordering.
+  // Mark every side of the conflict, including the first one in the trail.
+  const heads = new Map<string, { rev: string; origin?: string; seen: number } | null>()
+  for (const { e, occurred, seen } of ordered) {
+    if (e.kind !== 'revision' || outsideSource(e)) continue
+    const key = e.ref + '/' + occurred
+    const previous = heads.get(key)
+    if (
+      previous === null ||
+      (previous && (previous.rev !== e.rev || (previous.origin && e.origin && previous.origin !== e.origin)))
+    )
+      heads.set(key, null)
+    else
+      heads.set(key, {
+        rev: e.rev,
+        origin: e.origin ?? previous?.origin,
+        seen: Math.min(previous?.seen ?? seen, seen),
+      })
+  }
   const snapshot = (d: Batch) => Object.fromEntries(d.items.map((k) => [k, state(k).rev]))
   const complete = (d: Batch) => d.items.every((id) => ready(state(id)))
   function invalidate(id: string, reason: string) {
@@ -679,15 +712,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     }
     trail(e.ref).push(e.id)
     timeline.push(row)
-    const link = bound.get(e.ref)
-    if (
-      link &&
-      link.project === d.project &&
-      link.goal === d.goal &&
-      'origin' in e &&
-      e.origin &&
-      e.origin !== link.origin
-    ) {
+    if (outsideSource(e)) {
       skip('与当前绑定的评审来源不一致')
       continue
     }
@@ -724,6 +749,13 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       }
       if ((plan.run || e.retryOf) && (plan.run?.result !== 'failed' || e.retryOf !== plan.run.id)) {
         plan.extraRun = true
+        // A retry naming a different plan makes those two plans uncertain.
+        // An unrelated third night is still independent.
+        const prior = e.retryOf && events.get(e.retryOf)?.e
+        if (prior && prior.ref === e.ref && prior.kind === 'run') {
+          const other = s.schedules.get(prior.for)
+          if (other) other.extraRun = true
+        }
         skip('同一轮的后续运行未指向上一次失败记录')
         continue
       }
@@ -979,13 +1011,23 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'revision') {
-      if (s.rev !== e.rev) {
+      const head = heads.get(e.ref + '/' + occurred)
+      s.ambiguousRevision = !head
+      if (!head) {
+        invalidate(e.ref, d.title + ' 的候选构建有冲突')
+        s.rev = null
+        delete s.proofOrigin
+        resetProof(s)
+        skip('同一时刻出现不同候选构建或来源，不能按通知编号选定版本')
+        continue
+      }
+      if (s.rev !== e.rev || (s.proofOrigin && head.origin && head.origin !== s.proofOrigin)) {
         invalidate(e.ref, d.title + ' 的构建从 ' + (s.rev || '未知') + ' 换成了 ' + e.rev)
         s.rev = e.rev
-        s.proofOrigin = e.origin
-        s.readySeen = Math.max(s.readySeen, seen)
+        s.proofOrigin = head.origin
+        s.readySeen = Math.max(s.readySeen, head.seen)
         resetProof(s)
-      }
+      } else s.proofOrigin ??= head.origin
       continue
     }
     if (e.kind === 'question') {
@@ -1031,7 +1073,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'revoke') {
-      if (s.lastApproval !== e.for) {
+      const target = events.get(e.for)
+      if (target?.e.kind !== 'approve' || target.e.ref !== e.ref || s.lastApproval?.at !== target.occurred) {
         skip('撤回未匹配本次放行')
         continue
       }
@@ -1046,7 +1089,16 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         skip('已经有实际部署记录')
         continue
       }
-      s.lastApproval = e.id
+      const prior = s.lastApproval
+      if (!prior || prior.at !== occurred)
+        s.lastApproval = { at: occurred, builds: e.builds, until: ts(e.until) }
+      else if (prior.conflict || prior.until !== ts(e.until) || !same(prior.builds, e.builds)) {
+        prior.conflict = true
+        delete s.allowed
+        s.lost = '同一时刻收到不同的放行范围或时限'
+        skip(s.lost)
+        continue
+      }
       if (d.items.some((k) => state(k).readySeen > occurred)) {
         delete s.allowed
         s.lost = '放行时有测试或评审记录尚不可见'
@@ -1062,7 +1114,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         skip(s.lost)
       } else {
         s.allowed = e
-        s.allowedSeen = seen
+        s.allowedSeen = prior?.at === occurred ? Math.min(s.allowedSeen ?? seen, seen) : seen
         s.revoked = false
         delete s.lost
       }
@@ -1258,7 +1310,13 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       ...(d.goal === 'task' && d.exploreUntil ? { exploreUntil: d.exploreUntil } : {}),
       ...(s.deployed ? { deployed: s.deployed } : {}),
       ...(s.review && !s.stop && !mixedReview
-        ? { review: s.open.size ? { ...s.review.view, step: undefined, offer: undefined } : s.review.view }
+        ? {
+            review: s.open.size
+              ? { ...s.review.view, step: undefined, offer: undefined }
+              : s.ambiguousRevision
+                ? { ...s.review.view, offer: undefined }
+                : s.review.view,
+          }
         : {}),
       ...(s.stopNotice && !(s.stop ? s.stopped : s.verifiedStop) ? { stopNotice: s.stopNotice } : {}),
       ...(s.failure && !s.stop && !s.verificationStop && !mixedReview ? { failedStep: s.failure.kind } : {}),
@@ -1273,7 +1331,14 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       next: string,
       extra: Pick<
         ReplayItem,
-        'urgent' | 'missing' | 'stopKind' | 'checkpoint' | 'incident' | 'releaseCheck' | 'overduePlan'
+        | 'urgent'
+        | 'missing'
+        | 'stopKind'
+        | 'checkpoint'
+        | 'incident'
+        | 'otherIncidents'
+        | 'releaseCheck'
+        | 'overduePlan'
       > = {},
     ): ReplayItem => ({ ...base, status, detail, next, ...extra })
     const waiting = (detail: string, next: string) =>
@@ -1293,8 +1358,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         '先核对原会话是否接手，禁止重复派发',
       )
     }
-    const investigation = (detail: string, next: string) => {
-      const localChecks = [...new Set(s.incidents.values())]
+    const investigation = (detail: string, next: string, disputed?: Set<string>) => {
+      const localChecks = [...new Set(s.incidents.values())].filter((c) => !disputed?.has(c.id))
       const shared = localChecks.findLast((c) => c.joined)?.joined
       if (shared) detail += '。与“' + defBy(shared.ref).title + '”共用工单核查'
       const checks = [...new Set(localChecks.map((c) => c.joined?.original || c))]
@@ -1324,8 +1389,14 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
           s.rechecking.note +
           '”'
       if (s.wired === false) return row('gap', detail + '。原会话已失联', '先核对原会话，避免重派')
-      const fresh = checks.findLast((c) => !c.delivery && !c.started && !c.result)
-      if (fresh) return row('go', detail, label(fresh.id) + next, { incident: fresh.id })
+      const fresh = checks.filter((c) => !c.delivery && !c.started && !c.result)
+      if (fresh.length) {
+        const [incident, ...others] = fresh.map((c) => c.id).reverse()
+        return row('go', detail, label(incident) + next, {
+          incident,
+          ...(others.length ? { otherIncidents: others } : {}),
+        })
+      }
       const pending = checks.findLast((c) => !c.result && !c.started && c.delivery !== 'resume_failed')
       if (pending)
         return row(
@@ -1349,8 +1420,10 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     }
     if (d.goal === 'background')
       return row('idle', '只保留事项名称和原负责人', '本轮未提供动态证据，不能判定进展')
-    if (s.ranAfterStop)
-      return row('risk', '已要求停止，原端仍有执行记录', '核对执行时间与暂停是否生效。不要补跑')
+    if (s.ranAfterStop && s.stop)
+      return row('risk', '已要求停止，原端仍有执行记录', '核对执行时间与暂停是否生效。不要补跑', {
+        stopKind: s.stopped ? 'confirmed' : 'requested',
+      })
     if (s.stop) {
       return s.stopped
         ? row(
@@ -1398,20 +1471,29 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     if (d.goal === 'schedule') {
       const plans = [...s.schedules.values()]
       if (!plans.length) return row('gap', '没有原调度登记记录', '先查原任务，不能据此重建')
-      if (plans.some((p) => p.extraRun))
-        return row('gap', '同一计划的运行记录无法对应', '核实是否重跑，保留原调度，不另建任务')
-      const pending = plans.filter((p) => !p.run && !p.stop)
+      const conflicts = plans.filter((p) => p.extraRun)
+      const disputed = new Set(
+        conflicts.flatMap((p) => (p.incident && s.incidents.has(p.incident) ? p.incident : [])),
+      )
+      const pending = plans.filter((p) => !p.run && !p.stop && !p.extraRun)
       const overdue = pending.filter((p) => ts(p.plan.due) <= end)
-      const failed = s.incidents.size
-        ? investigation(s.incidents.size + ' 次执行失败', '由原执行者核对失败原因和重试范围，避免重复执行')
-        : undefined
+      const failed =
+        s.incidents.size > disputed.size
+          ? investigation(
+              s.incidents.size - disputed.size + ' 次执行失败',
+              '由原执行者核对失败原因和重试范围，避免重复执行',
+              disputed,
+            )
+          : undefined
       const unconfirmed = plans.filter((p) => p.stop && !p.stopped)
       // A previous investigation can continue while another run is overdue.
       // Preserve the specific failure eligible for routing, never infer that
       // the missing run itself failed or needs to execute again.
-      if (overdue.length || unconfirmed.length) {
+      if (overdue.length || unconfirmed.length || conflicts.length || s.ranAfterStop) {
         const first = overdue.sort((a, b) => ts(a.plan.due) - ts(b.plan.due))[0]?.plan
         const detail = [
+          s.ranAfterStop && '已要求跳过，原端仍有执行记录',
+          conflicts.length ? conflicts.length + ' 次计划的运行记录无法对应' : '',
           first && overdue.length + ' 次已过约定回执时间，未收到回执',
           unconfirmed.length ? unconfirmed.length + ' 次已要求跳过，原调度尚未确认' : '',
           failed?.detail,
@@ -1419,15 +1501,18 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
           .filter(Boolean)
           .join('。')
         const next = [
+          s.ranAfterStop && '核对跳过是否生效，不补跑',
+          conflicts.length ? '核实是否重跑，保留原调度，不另建任务' : '',
           first && '先查原调度是否执行，区分漏跑与通知未送达，不补跑',
           unconfirmed.length ? '只核对指定轮次是否跳过，其他计划照常' : '',
           failed?.next,
         ]
           .filter(Boolean)
           .join('。')
-        return row('gap', detail, next, {
+        return row(s.ranAfterStop ? 'risk' : 'gap', detail, next, {
           ...(first ? { overduePlan: { id: first.id, due: first.due } } : {}),
           ...(failed?.incident ? { incident: failed.incident } : {}),
+          ...(failed?.otherIncidents ? { otherIncidents: failed.otherIncidents } : {}),
         })
       }
       if (failed) return failed
@@ -1622,6 +1707,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       return s.closed
         ? row('done', '已交付评论分析', '到这里结束。没有授权修复或合入')
         : waiting('只授权评审分析', '原评审出现新评论')
+    if (s.ambiguousRevision)
+      return row('gap', '同一时刻出现不同候选构建或来源', '由原负责人读回当前构建，再核对该版本的验证证据')
     if (s.deployed && (!p?.authorized || p.conflict || p.after || s.deployed !== s.rev))
       return row('gap', '实际部署与已核对的放行证据无法对应', '保留观察结果，先核对批次，当前不能验收')
     if (d.goal === 'watch' || s.deployed) {

@@ -24,6 +24,35 @@ const builds = { [ref]: rev }
 const permit = (minute) => event('approve', minute, { ref: 'batch', builds, until: at(55) })
 const release = event('released', 20, { ref: 'batch', builds })
 
+test('同刻构建冲突使旧证据和旧放行失效。后续读回同名构建仍须重新核验', () => {
+  const same = event('revision', 5, { rev })
+  const different = { ...same, id: 'other', rev: 'r18', seenAt: at(8) }
+  const history = [...passed, same, different, proof('ci', 6)]
+  assert.equal(read(history, 'test', 7).item.status, 'done')
+  const clash = read(history)
+  assert.equal(clash.item.status, 'gap')
+  assert.match(clash.item.detail, /不同候选/)
+  assert.equal(clash.item.checkpoint, undefined)
+  assert.equal(clash.timeline.filter((e) => e.kind === 'revision' && e.reason).length, 2)
+  const clarified = [...history, event('revision', 9, { rev })]
+  assert.notEqual(read(clarified).item.status, 'done')
+  const fresh = [...clarified, ...steps.map((kind, i) => proof(kind, i + 10))]
+  assert.equal(read(fresh).item.status, 'done')
+  assert.equal(read([...fresh, permit(4), release], 'production').batch.status, 'risk')
+  assert.equal(read([...fresh, permit(4), permit(15), release], 'production').batch.status, 'done')
+})
+
+test('同刻另一评审的候选构建不影响已绑定的原来源', () => {
+  const work = [{ ...common, goal: 'test', id: ref, env }]
+  const wrong = { ...revision, id: 'wrong', rev: 'r18', origin: 'gitlab_' + 'b'.repeat(64) }
+  const events = [wrong, { ...revision, origin }, ...passed.slice(1)]
+  const report = replay({ schema: 1, work, events, asOf: at(6) }, undefined, [
+    { ref, project: common.project, goal: 'test', origin },
+  ])
+  assert.equal(report.items[0].status, 'done')
+  assert.match(report.timeline.find((e) => e.id === wrong.id).reason, /来源/)
+})
+
 test('不同评审的同名构建和环境不能拼成实测结果，也不能拿来放行', () => {
   const other = 'gitlab_' + 'b'.repeat(64)
   const history = [...passed.slice(0, -1), proof('test', 4, { origin: other })]

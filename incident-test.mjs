@@ -121,6 +121,43 @@ local('绑定项目不默认授权，时间含时区且按异常发生时间判�
   assert.deepEqual(await f.check('fresh'), [{ ref: 'night', count: 1, state: 'queued' }])
 })
 
+local('跳过后仍跑和重复计划保留风险，独立失败仍只核查一次', async (f) => {
+  f.add(
+    plan('skip', 1),
+    { id: 'stop1', kind: 'stop', ref: 'night', at: at(2), for: 'skip', note: '跳过这次' },
+    { id: 'ack', kind: 'stopped', ref: 'night', at: at(3), for: 'stop1' },
+    run('late', 6, 'skip'),
+    plan('double', 7),
+    run('first', 8, 'double'),
+    run('extra', 9, 'double'),
+    plan('current', 10),
+    run('real', 11, 'current'),
+  )
+  const ids = ['late', 'first', 'extra', 'real']
+  assert.deepEqual(await f.check(...ids), [{ ref: 'night', count: 1, state: 'queued' }])
+  assert.deepEqual(await f.check(...ids), [])
+  assert.deepEqual(
+    f.calls().map((call) => call.claims),
+    [['real']],
+  )
+  const item = replay(f.store.read()).items.find((i) => i.id === 'night')
+  assert.equal(item.status, 'risk')
+  assert.match(item.detail, /仍有执行.*无法对应.*入队/)
+})
+
+local('迟到的现场失败不被较新的历史导入挡住，也不顺便唤起历史', async (f) => {
+  f.add(plan('this', 6), plan('import', 12), run('passive', 14, 'import'), {
+    ...run('realtime', 8, 'this'),
+    seenAt: at(15),
+  })
+  assert.deepEqual(await f.check('realtime'), [{ ref: 'night', count: 1, state: 'queued' }])
+  assert.deepEqual(await f.check('realtime'), [])
+  assert.deepEqual(
+    f.calls().map((call) => call.claims),
+    [['realtime']],
+  )
+})
+
 local('单一故障只入队一次，写回核查结论不宣称恢复', async (f) => {
   f.add(sample('issue1', 10, { note: 'private-sample-text' }), sample('issue2', 11))
   const reports = await Promise.all([f.check('issue1', 'issue2', 'issue1'), f.check('issue1')])
@@ -217,9 +254,9 @@ local('投递占位刚落库时收到停止信号，发送前复核会拦截', a
   assert.ok(f.store.receipt('cancel'))
 })
 
-local('真实 CLI 被动导入不投递，旧记录再次送达也不唤醒，新失败只投递一次', async (f) => {
+function liveCli(f) {
   const cli = fileURLToPath(new URL('./pmc.mjs', import.meta.url))
-  const send = async (record, ...options) => {
+  return async (record, ...options) => {
     // The spawned CLI takes its normal path, but HOME, PATH, runner and DB
     // remain confined to this test's directory. No real agent is available.
     const env = { ...process.env, NODE_ENV: 'production' }
@@ -231,6 +268,31 @@ local('真实 CLI 被动导入不投递，旧记录再次送达也不唤醒，�
     )
     return JSON.parse(stdout)
   }
+}
+
+local('失败比计划先到。只在两次都连着同一原会话时派发，停派或历史回放均不补发', async (f) => {
+  const send = liveCli(f)
+  for (const type of ['passive', 'changed', 'disabled', 'normal', 'stopped']) {
+    f.configure(type === 'disabled' ? { ...binding, investigateAfter: undefined } : binding)
+    const failure = run('failed-' + type, 12, type)
+    const booking = { ...plan(type, 10), seenAt: at(15) }
+    await send(failure, ...(type === 'passive' ? ['--passive'] : []))
+    if (type === 'changed') f.configure({ ...binding, session: '00000000-0000-4000-8000-000000000029' })
+    else f.configure(binding)
+    if (type === 'stopped') await send({ ...stop, ref: 'night' })
+    const next = await send(booking)
+    assert.equal(next.dispatch.length, type === 'normal' ? 1 : 0, type)
+    await send(booking)
+    await send(failure)
+  }
+  assert.deepEqual(
+    f.calls().map((call) => call.claims),
+    [['failed-normal']],
+  )
+})
+
+local('真实 CLI 被动导入不投递，旧记录再次送达也不唤醒，新失败只投递一次', async (f) => {
+  const send = liveCli(f)
   const oldFailure = run('old', 10, 'p')
   const fresh = run('new', 20, 'q')
   f.add(plan('p', 8), plan('q', 18))

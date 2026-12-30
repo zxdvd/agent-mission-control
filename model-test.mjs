@@ -1,0 +1,158 @@
+// Bounded checks of the real reducer. Expected outcomes depend only on the
+// generated facts, never on the reducer's ordering or its internal states.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { replay } from './engine.mjs'
+
+const at = (n) => new Date(Date.UTC(2026, 0, 1) + n * 60000).toISOString()
+const owner = { project: 'Atlas', owner: 'Worker' }
+const event = (id, kind, n, fields) => ({ ref: 'w', id, kind, at: at(n), ...fields })
+function* product(...sets) {
+  if (!sets.length) return yield []
+  const [first, ...rest] = sets
+  for (const value of first) for (const suffix of product(...rest)) yield [value, ...suffix]
+}
+
+// Count all failures, but print only the first witness for reproduction.
+function check(t, cases, run) {
+  let count = 0,
+    failures = 0,
+    witness
+  for (const args of cases) {
+    count++
+    try {
+      run(...args)
+    } catch (error) {
+      failures++
+      witness ??= { args, error: error.message }
+    }
+  }
+  t.diagnostic(`${count} 种组合，${failures} 个反例`)
+  assert.equal(failures, 0, JSON.stringify(witness))
+}
+
+const builds = { w: 'B' }
+const env = 'staging'
+const production = { ...owner, id: 'w', goal: 'production', title: '批内验收', env }
+const batch = { ...owner, id: 'batch', title: '发布', items: ['w'], closeAt: at(20) }
+const proof = ['ci', 'stage', 'test'].map((kind, i) =>
+  event(kind, kind, 4 + i, { rev: 'B', ...(i ? { env } : {}) }),
+)
+const approve = event('yes', 'approve', 7, { ref: 'batch', builds, until: at(12) })
+const released = event('ship', 'released', 9, { ref: 'batch', builds })
+const versions = ['A', 'B', 'AA', 'AB', 'BA', 'BB', 'ABA', 'BAB', 'ABB', 'BAA']
+test('同刻的构建不能按编号分出先后。只有唯一版本、完整实测和有效决定才可唤回验收', (t) => {
+  const cases = product(
+    versions,
+    [false, true],
+    ['完整', 'ci', 'stage', 'test', '迟到', '失败'],
+    ['有效', '未授权', '撤回', '过期', '换版', '撤证', '重部署'],
+    [false, true],
+  )
+  check(t, cases, (heads, clarified, evidence, decision, reversed) => {
+    const revisions = [...heads].map((rev, i) => event('r' + i, 'revision', 1, { rev }))
+    const events = [
+      ...revisions,
+      ...(clarified ? [event('confirmed', 'revision', 2, { rev: 'B' })] : []),
+      ...proof
+        .filter((e) => e.kind !== evidence)
+        .map((e) => (evidence === '迟到' && e.kind === 'test' ? { ...e, seenAt: at(8) } : e)),
+      ...(evidence === '失败' ? [{ ...proof[2], id: 'bad', result: 'failed' }] : []),
+      ...(decision === '未授权' ? [] : [{ ...approve, until: decision === '过期' ? at(9) : approve.until }]),
+      ...({
+        撤回: [event('no', 'revoke', 8, { ref: 'batch', for: 'yes' })],
+        换版: [event('new', 'revision', 8, { rev: 'A' })],
+        撤证: [event('undo', 'withdraw', 8, { rev: 'B' })],
+        重部署: [{ ...proof[1], id: 'again', at: at(8) }],
+      }[decision] || []),
+      released,
+    ]
+    if (reversed) events.reverse().push(revisions[0], released)
+    const { items } = replay({ schema: 1, work: [production], batches: [batch], asOf: at(10), events })
+    const valid = (clarified || !heads.includes('A')) && evidence === '完整' && decision === '有效'
+    const child = items.find((item) => item.id === 'w')
+    assert.equal(items.find((item) => item.id === 'batch').status, valid ? 'done' : 'risk')
+    assert.equal(child.releaseCheck, valid ? 'ship' : undefined)
+    assert.equal(child.deployed, 'B', '部署已发生，即使不合规也不能抹掉')
+  })
+})
+
+test('同名构建和同一时刻的两份放行。编号不能择定来源，或让撤回失效', (t) => {
+  const origin = 'gitlab_' + 'a'.repeat(64)
+  const other = 'gitlab_' + 'b'.repeat(64)
+  const cases = product(
+    ['a', 'z'],
+    ['a2', 'z2'],
+    [origin, other],
+    ['相同', '时限不同', '范围不同'],
+    ['保留', '撤一', '撤二', '重新放行'],
+  )
+  check(t, cases, (headId, approvalId, source, scope, choice) => {
+    const events = [
+      event('head', 'revision', 1, { rev: 'B', origin }),
+      event(headId, 'revision', 1, { rev: 'B', origin: source }),
+      ...proof.map((e) => ({ ...e, origin })),
+      approve,
+      {
+        ...approve,
+        id: approvalId,
+        until: scope === '时限不同' ? at(15) : approve.until,
+        builds: scope === '范围不同' ? { w: 'A' } : builds,
+      },
+      ...(choice === '保留'
+        ? []
+        : [event('cancel', 'revoke', 8, { ref: 'batch', for: choice === '撤二' ? approvalId : approve.id })]),
+      ...(choice === '重新放行' ? [{ ...approve, id: 'new', at: at(8.5) }] : []),
+      released,
+    ]
+    const valid = source === origin && (choice === '重新放行' || (scope === '相同' && choice === '保留'))
+    const { items } = replay({ schema: 1, work: [production], batches: [batch], asOf: at(10), events })
+    assert.equal(items.find((item) => item.id === 'batch').status, valid ? 'done' : 'risk')
+    assert.equal(items.find((item) => item.id === 'w').releaseCheck, valid ? 'ship' : undefined)
+  })
+})
+
+test('两轮独立计划。前夜叫停、迟跑或重复都不能吞掉下一轮核查，整项停止则都不唤起', (t) => {
+  const first = event('first', 'scheduled', 0, { due: at(5) })
+  const cancel = event('skip', 'stop', 1, { for: first.id, note: '仅跳过第一轮' })
+  const ack = event('skipped', 'stopped', 2, { for: cancel.id })
+  const ok = event('ok', 'run', 3, { for: first.id, result: 'ok' })
+  const extra = { ...ok, id: 'extra', at: at(4) }
+  const second = event('second', 'scheduled', 6, { due: at(12) })
+  const failed = event('failed', 'run', 8, { for: second.id, result: 'failed' })
+  const prior = {
+    正常: [ok],
+    未回: [],
+    待停: [cancel],
+    已停: [cancel, ack],
+    仍跑: [cancel, ack, ok],
+    重跑: [ok, extra],
+    冲突: [{ ...ok, result: 'failed' }, extra],
+  }
+  const current = {
+    等待: [],
+    逾期: [],
+    失败: [failed],
+    成功: [{ ...failed, result: 'ok' }],
+    在途: [failed, event('sent', 'delivery', 9, { for: failed.id, state: 'queued' })],
+    接手: [failed, event('taken', 'started', 9, { for: failed.id, note: '在查' })],
+    已查: [failed, event('result', 'result', 10, { for: failed.id, note: '已定位' })],
+    重试: [failed, event('retry', 'run', 10, { for: second.id, retryOf: failed.id, result: 'ok' })],
+  }
+  const work = [{ ...owner, id: 'w', goal: 'schedule', title: '性能采样' }]
+  const cases = product(Object.keys(prior), Object.keys(current), [false, true], [false, true])
+  check(t, cases, (a, b, stopped, reversed) => {
+    const events = [first, ...prior[a], second, ...current[b]]
+    if (stopped) events.push(event('end', 'stop', 7, { note: '整项停止' }))
+    if (reversed) events.reverse().push(first, second)
+    const asOf = at(b === '等待' ? 11 : 13)
+    const [item] = replay({ schema: 1, work, events, asOf }).items
+    assert.equal(item.incident, !stopped && b === '失败' ? failed.id : undefined)
+    assert.equal(item.nextPlan?.id, !stopped && b === '等待' ? second.id : undefined)
+    const overdue = a === '未回' ? first.id : b === '逾期' ? second.id : undefined
+    assert.equal(item.overduePlan?.id, stopped ? undefined : overdue)
+    if (a === '仍跑') assert.equal(item.status, 'risk')
+    if (!stopped && b === '接手') assert.match(item.detail, /在查/)
+    if (!stopped && b === '已查') assert.match(item.detail, /已定位/)
+  })
+})

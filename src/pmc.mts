@@ -8,8 +8,8 @@ import { replay, labels, names, type ReplayItem, type ReplayResult, type Status 
 import type { AppendResult, LiveInput, Snapshot } from './store.mjs'
 import { bindings, describeReview, dispatch, liveRoute, routeReview } from './dispatch.mjs'
 import { attachCoverage } from './coverage.mjs'
-import { conversationProjects } from './conversation.mjs'
-import { checkIncidents } from './incident.mjs'
+import { conversationProjects, projectBindings } from './conversation.mjs'
+import { checkIncidents, runRoute } from './incident.mjs'
 import { readReviews } from './review.mjs'
 
 process.umask(0o077)
@@ -418,7 +418,10 @@ async function main() {
         fail('请核对回复的项目和原始消息 ID')
       if (live) {
         try {
-          live.route = liveRoute(bindings())
+          const review = liveRoute(bindings())
+          live.route = review
+          const run = runRoute(projectBindings())
+          live.route = (event, work) => run(event, work) || review(event)
         } catch {
           // Record the facts first. Delivery will report the binding error.
         }
@@ -434,7 +437,10 @@ async function main() {
       // Identities of new events are established inside the writer transaction.
       // The external process is only started once the transaction has committed.
       const refs = (payload.events as { ref: string }[]).map((e) => e.ref)
-      const arrivals = live.fresh.filter((e) => e.kind === 'sample' || e.kind === 'run').map((e) => e.id)
+      const arrivals = live.fresh.filter((e) => e.kind === 'sample').map((e) => e.id)
+      const plans = live.fresh.flatMap((e) =>
+        e.kind === 'scheduled' ? [e.id] : e.kind === 'run' && e.result === 'failed' ? [e.for] : [],
+      )
       const signals = live.fresh
         .filter((e) => ['comment', 'review', 'resolved', 'ci', 'stage', 'test', 'released'].includes(e.kind))
         .map((e) => e.id)
@@ -444,7 +450,7 @@ async function main() {
       try {
         const value = [
           ...(await dispatch(path, refs, signals, revisit)),
-          ...(await checkIncidents(path, arrivals)),
+          ...(await checkIncidents(path, arrivals, plans)),
         ]
         return output({ ...result, dispatch: value }, receipt + '\n' + JSON.stringify(value, null, 2))
       } catch (error) {
