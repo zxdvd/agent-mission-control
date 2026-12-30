@@ -3,6 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { replay } from './engine.mjs'
+import { claimPlan } from './claim.mjs'
 
 const at = (n) => new Date(Date.UTC(2026, 0, 1) + n * 60000).toISOString()
 const owner = { project: 'Atlas', owner: 'Worker' }
@@ -221,5 +222,79 @@ test('例行接手按实际发生时间核对停令，迟报、重复和倒序�
     } else if (visible && started >= 4) assert.equal(item.status, 'risk')
     else assert.equal(item.status, !ack ? 'gap' : scope === '跳过' ? 'done' : 'stop')
     assert.equal(item.incident, undefined)
+  })
+})
+
+test('例行投递占用只由运行结果或确认停止释放。仅停后实际接手能再次占用', (t) => {
+  const work = [{ ...owner, id: 'w', goal: 'schedule', title: '夜间采样' }]
+  const plan = event('slot', 'scheduled', 0, { due: at(20) })
+  const cases = product(
+    ['claimed', 'queued', 'unknown', 'resume_failed'],
+    ['继续', '跳过', '整停'],
+    [false, true],
+    [0, 3, 5, 7],
+    [false, true],
+    [false, true],
+  )
+  check(t, cases, (state, scope, ack, started, run, reversed) => {
+    const delivery = event('pending', 'delivery', 1, { state, for: plan.id })
+    const events = [plan, delivery, { ...delivery, id: 'late', at: at(9) }]
+    const stopped = scope !== '继续'
+    if (stopped) {
+      events.push(event('stop', 'stop', 4, { note: scope, ...(scope === '跳过' ? { for: plan.id } : {}) }))
+      if (ack) events.push(event('ack', 'stopped', 6, { for: 'stop' }))
+    }
+    if (started) events.push(event('take', 'started', started, { for: plan.id, note: '取样' }))
+    if (run) events.push(event('result', 'run', 8, { for: plan.id, result: 'ok' }))
+    if (reversed) events.reverse().push(delivery)
+    const [item] = replay({ schema: 1, work, events, asOf: at(10) }).items
+    const held = !run && (!stopped || !ack || started > 6)
+    assert.deepEqual(item.inFlightPlans, held ? [plan.id] : undefined)
+    assert.equal(item.nextPlan, undefined)
+    assert.equal(item.incident, undefined)
+    if (stopped && (started >= 4 || run)) assert.equal(item.status, 'risk')
+    if (!stopped) assert.equal(item.status, run ? 'done' : started ? 'active' : 'gap')
+  })
+})
+
+test('领取必须同时满足当前容量、启动窗口、授权轮次和停止范围。预检不授予执行权', (t) => {
+  const work = ['w', 'other'].map((id) => ({ ...owner, id, goal: 'schedule', title: '夜间检查' }))
+  const cases = product(
+    [3, 4, 5, 6, 7, 8, 9],
+    [0, 1, 2],
+    ['没有在途', '同项在途', '他项在途', '已完成'],
+    ['继续', '暂停', '跳过', '整停', '已尝试'],
+    [false, true],
+    [false, true],
+  )
+  check(t, cases, (minute, capacity, flight, state, expired, reversed) => {
+    const ref = flight === '同项在途' ? 'w' : 'other'
+    const events = [
+      event('plan', 'scheduled', 0, { startAt: at(5), due: at(9) }),
+      event('busy', 'scheduled', 0, { ref, due: at(4) }),
+    ]
+    if (flight !== '没有在途')
+      events.push(event('before', 'delivery', 1, { ref, for: 'busy', state: 'unknown' }))
+    if (flight === '已完成') events.push(event('finish', 'run', 2, { ref, for: 'busy', result: 'failed' }))
+    if (state === '已尝试') events.push(event('old', 'delivery', 2, { for: 'plan', state: 'claimed' }))
+    if (state === '跳过' || state === '整停')
+      events.push(event('stop', 'stop', 2, { note: '暂停本次', ...(state === '跳过' ? { for: 'plan' } : {}) }))
+    if (reversed) events.reverse()
+    const data = { schema: 1, asOf: at(minute), work, events }
+    const request = {
+      capacity,
+      validUntil: at(expired ? 5 : 10),
+      plans: [{ ref: 'w', plan: 'plan', from: at(4), until: at(8), paused: state === '暂停' }],
+    }
+    const result = claimPlan({ read: () => data }, request, true)
+    const allowed =
+      minute >= 5 &&
+      minute < 8 &&
+      !expired &&
+      state === '继续' &&
+      flight !== '同项在途' &&
+      capacity > (flight === '他项在途' ? 1 : 0)
+    assert.equal(result.claimed, false)
+    assert.equal(result.selected?.plan, allowed ? 'plan' : undefined)
   })
 })

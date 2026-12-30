@@ -21,6 +21,7 @@ const help = `PMC · 项目工作台
 
   serve [--port 4317]                     启动本机工作台
   doctor [dsh]                           检查 Codex 队列与本机服务，或检查 DSH 投递程序，不启动会话
+  claim 文件.json|- [--passive]             外部执行端按当前时间窗和容量领取一轮，--passive 只预检
   connect 文件.json|- [--passive]           一次接入同项目的原会话，--passive 只预检
   projects                               列出项目
   project add 名称                        登记项目
@@ -110,6 +111,7 @@ function commandLine() {
   const usage: Record<string, [number, ...string[]]> = {
     dispatch: [0],
     doctor: [0],
+    claim: [1, 'passive'],
     connect: [1, 'passive'],
     'turn-end': [1, 'passive'],
     receive: [2, 'host', 'passive'],
@@ -371,6 +373,17 @@ async function main() {
   const local = resolve(path) + '.runners.json'
   if (!process.env.PMC_RUNNERS && existsSync(local)) process.env.PMC_RUNNERS = local
   const runners = Boolean(process.env.PMC_RUNNERS?.trim())
+  if (command === 'claim') {
+    const { claimPlan } = await import('./claim.mjs')
+    const { openExistingStore } = await import('./store.mjs')
+    const db = openExistingStore(path)
+    try {
+      const report = claimPlan(db, input(args[0], false), opt.passive)
+      return output(report, JSON.stringify(report, null, 2))
+    } finally {
+      db.close()
+    }
+  }
   if (command === 'connect') {
     if (!existsSync(path)) fail('请先确认已有 PMC 工作库的路径，或先登记项目和事项')
     const { openStore } = await import('./store.mjs')

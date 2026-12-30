@@ -1,8 +1,7 @@
-import { DatabaseSync } from 'node:sqlite'
 import { dispatch } from './dispatch.mjs'
 import { bindings, projectBindings, sessionAddress, type Binding } from './link.mjs'
 import { replay, type ReplayItem, type TimelineRow } from './engine.mjs'
-import { openStore, type Note } from './store.mjs'
+import { openExistingStore, type Note } from './store.mjs'
 
 type Gap = { ref: string; kind: 'reply' | 'start' | 'result' }
 type Message = Note & { author?: string; replyTo?: string; local?: boolean }
@@ -25,27 +24,6 @@ function thread(value: unknown): string {
   )
     throw invalid()
   return id.toLowerCase()
-}
-
-// openStore also initializes a new database. A hook must never bootstrap one
-// on a typo, or add tables to an unrelated application database.
-function existing(path: string) {
-  try {
-    const db = new DatabaseSync(path, { readOnly: true, timeout: 10000 })
-    try {
-      const found = db
-        .prepare(
-          "SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('pmc_head','pmc_records')",
-        )
-        .get()
-      if (found?.n === 2) return
-    } finally {
-      db.close()
-    }
-  } catch {
-    // No path or native diagnostics in the notification handler's output.
-  }
-  throw Error('无法核对已有 PMC 工作库，请检查原库路径。')
 }
 
 function missingReplies(notes: Message[], project: string): Gap[] {
@@ -149,8 +127,7 @@ export async function checkTurn(path: string, value: unknown, passive = false) {
   const sources = bindings()
   const assigned = sources.filter((b) => b.session.toLowerCase() === id)
   if (!project && !assigned.length) return { checked: 0, gaps: [], dispatch: [] }
-  existing(path)
-  const store = openStore(path)
+  const store = openExistingStore(path)
   try {
     const data = store.read()
     const main = data.projects.some((p) => p.name === project) ? project : undefined

@@ -140,6 +140,7 @@ export type ReplayItem = Identity & {
   otherIncidents?: string[]
   releaseCheck?: string
   nextPlan?: { id: string } & PlanTimes
+  inFlightPlans?: string[]
   overduePlan?: { id: string; due: string }
   reviewOnly?: 'requested' | 'confirmed'
   lastEvidenceAt?: string
@@ -232,6 +233,7 @@ function ts(value: unknown): number {
     fail('时间需要日期和时区，例如 2026-12-21T08:00:00+08:00')
   return Date.parse(value)
 }
+export { ts as parseInstant }
 function canonical(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(canonical)
   if (object(v))
@@ -476,12 +478,24 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
 
 interface Schedule {
   plan: EventOf<'scheduled'>
+  delivery?: Payloads['delivery']['state']
   started?: string
   run?: EventOf<'run'>
   extraRun?: boolean
   incident?: string
   stop?: string
   stopped?: boolean
+}
+const planDelivery = {
+  claimed: '已占位，尚未确认投递',
+  unknown: '投递结果未知，尚未确认接手',
+  queued: '已入队，尚未确认接手',
+  resume_failed: resumeIssue,
+}
+const deliveryOrder = { claimed: 0, unknown: 1, queued: 2, resume_failed: 3 }
+function releasePlan(plan: Schedule) {
+  delete plan.started
+  delete plan.delivery
 }
 interface Incident {
   joined?: { ref: string; original: Incident }
@@ -748,6 +762,16 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       skip('与当前绑定的评审来源不一致')
       continue
     }
+    // Delivery to a slot occupies it, but is neither a start nor a failure
+    // investigation. A late queue acknowledgement cannot reopen the slot.
+    if (e.kind === 'delivery' && s.schedules.has(e.for)) {
+      const plan = s.schedules.get(e.for)!
+      if (s.stopped || plan.stopped || plan.run || plan.started) skip('本轮已有接手、运行或停止回执')
+      else if (plan.delivery && deliveryOrder[plan.delivery] >= deliveryOrder[e.state])
+        skip('本轮已有同等或更明确的投递记录')
+      else plan.delivery = e.state
+      continue
+    }
     // A late retry, recheck or stop can retire the original investigation in
     // event time. Its real delivery claim still prevents re-sending this
     // ticket. Without a valid live investigation it proves no outcome.
@@ -776,6 +800,10 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         continue
       }
       if (s.stop || plan.stop) {
+        if (e.kind === 'run') {
+          plan.run = e
+          releasePlan(plan)
+        } else if (!plan.run || ts(plan.run.at) < occurred) plan.started = e.note
         if (s.afterStop !== 'run') s.afterStop = e.kind
         skip(e.kind === 'run' ? '叫停后仍有执行记录，核对生效范围' : '叫停后仍有接手记录，核对生效范围')
         continue
@@ -800,6 +828,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         continue
       }
       plan.run = e
+      releasePlan(plan)
       // A failed retry is still the same investigation. Only a linked success
       // retires it, without removing its history or closing another plan.
       if (e.result === 'failed' && !plan.incident) {
@@ -832,10 +861,14 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     }
     if (e.kind === 'stopped') {
       const plan = d.goal === 'schedule' && [...s.schedules.values()].find((p) => p.stop === e.for)
-      if (s.stop === e.for) s.stopped = true
-      else if (s.verificationStop === e.for) s.verifiedStop = true
-      else if (plan) plan.stopped = true
-      else skip('没有对应的停止请求')
+      if (s.stop === e.for) {
+        s.stopped = true
+        for (const slot of s.schedules.values()) releasePlan(slot)
+      } else if (s.verificationStop === e.for) s.verifiedStop = true
+      else if (plan) {
+        plan.stopped = true
+        releasePlan(plan)
+      } else skip('没有对应的停止请求')
       continue
     }
     // Sending a change of scope is a separate fact from the original
@@ -1382,10 +1415,14 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       p = parent ? state(parent) : undefined
     const mixedReview = s.review && s.reviewOrigin === null
     let nextPlan: ReplayItem['nextPlan']
-    if (d.goal === 'schedule' && !s.stop) {
+    const inFlightPlans: string[] = []
+    const deliveries: string[] = []
+    if (d.goal === 'schedule') {
       let earliest = Infinity
-      for (const { plan, started, run, stop, extraRun } of s.schedules.values()) {
-        if (started || run || stop || extraRun) continue
+      for (const { plan, started, delivery, run, stop, extraRun } of s.schedules.values()) {
+        if (delivery || started) inFlightPlans.push(plan.id)
+        if (delivery && !started) deliveries.push(plan.id + ' ' + planDelivery[delivery])
+        if (s.stop || started || delivery || run || stop || extraRun) continue
         const when = ts(plan.startAt ?? plan.due)
         if (when <= end || when >= earliest) continue
         earliest = when
@@ -1424,6 +1461,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       ...(s.stopNotice && !(s.stop ? s.stopped : s.verifiedStop) ? { stopNotice: s.stopNotice } : {}),
       ...(s.failure && !s.stop && !s.verificationStop && !mixedReview ? { failedStep: s.failure.kind } : {}),
       ...(nextPlan ? { nextPlan } : {}),
+      ...(inFlightPlans.length ? { inFlightPlans } : {}),
       ...(s.verificationStop && !s.stop
         ? { reviewOnly: s.verifiedStop ? ('confirmed' as const) : ('requested' as const) }
         : {}),
@@ -1524,8 +1562,9 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     if (d.goal === 'background')
       return row('idle', '只保留事项名称和原负责人', '本轮未提供动态证据，不能判定进展')
     const afterStop = s.afterStop === 'started' ? '原端仍有接手记录' : s.afterStop && '原端仍有执行记录'
+    const stopPending = s.stop && deliveries.length ? '。' + deliveries.join('。') : ''
     if (afterStop && s.stop)
-      return row('risk', '已要求停止，' + afterStop, '核对实际时间与暂停是否生效。不要补跑', {
+      return row('risk', '已要求停止，' + afterStop + stopPending, '核对实际时间与暂停是否生效。不要补跑', {
         stopKind: s.stopped ? 'confirmed' : 'requested',
       })
     if (s.stop) {
@@ -1538,13 +1577,13 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
           )
         : row(
             'gap',
-            s.stopNotice === 'queued'
+            (s.stopNotice === 'queued'
               ? '停止要求已入队，原执行端尚未确认'
               : s.stopNotice === 'resume_failed'
                 ? '停止要求' + resumeIssue
                 : s.stopNotice
                   ? '已要求停止，通知投递待核对'
-                  : '本地已要求停止，原执行端尚未确认',
+                  : '本地已要求停止，原执行端尚未确认') + stopPending,
             '核查原端是否仍在运行。旧通知不再续派，不能承诺已停',
             {
               stopKind: 'requested',
@@ -1607,8 +1646,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       // accepted run can remain in progress without a promised finish time.
       const overdue = pending.flatMap(({ plan: { id, due } }) => (due && ts(due) <= end ? [{ id, due }] : []))
       const missingStart = pending.filter(
-        ({ plan, started }) =>
-          !started && plan.startAt && ts(plan.startAt) <= end && (!plan.due || ts(plan.due) > end),
+        ({ plan, started, delivery }) =>
+          !started && !delivery && plan.startAt && ts(plan.startAt) <= end && (!plan.due || ts(plan.due) > end),
       )
       const active = pending.filter((p) => p.started)
       const started = active.length
@@ -1627,13 +1666,21 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       // A previous investigation can continue while another run is overdue.
       // Preserve the specific failure eligible for routing, never infer that
       // the missing run itself failed or needs to execute again.
-      if (overdue.length || missingStart.length || unconfirmed.length || conflicts.length || afterStop) {
+      if (
+        overdue.length ||
+        missingStart.length ||
+        deliveries.length ||
+        unconfirmed.length ||
+        conflicts.length ||
+        afterStop
+      ) {
         const first = overdue.sort((a, b) => ts(a.due) - ts(b.due))[0]
         const detail = [
           afterStop && '已要求跳过，' + afterStop,
           conflicts.length ? conflicts.length + ' 次计划的运行记录无法对应' : '',
           first && overdue.length + ' 次已过约定回执时间，未收到回执',
           missingStart.length ? missingStart.length + ' 轮已到约定启动时间，尚未收到接手或运行记录' : '',
+          ...deliveries,
           unconfirmed.length ? unconfirmed.length + ' 次已要求跳过，原调度尚未确认' : '',
           failed?.detail,
           started,
@@ -1645,6 +1692,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
           conflicts.length ? '核实是否重跑，保留原调度，不另建任务' : '',
           first && '先查原调度是否执行，区分漏跑与通知未送达，不补跑',
           missingStart.length ? '核对原执行端的接手情况，不补跑' : '',
+          deliveries.length ? '核对原队列和接手记录，不重复派工' : '',
           unconfirmed.length ? '只核对指定轮次是否跳过，其他计划照常' : '',
           failed?.next,
         ]

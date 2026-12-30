@@ -269,6 +269,66 @@ const nextRun = signal('tomorrow-ok', 'run', 1444, { for: tomorrow.id, result: '
 const slot = ({ id, due }) => ({ id, due })
 const taking = signal('taking', 'started', 1, { for: plan.id, note: '性能会话正在取样' })
 const evening = signal('tonight', 'scheduled', -60, { startAt: '2026-12-21T21:35:00+08:00' })
+const reserved = signal('claim', 'delivery', -40, { for: plan.id, state: 'claimed' })
+
+test('占位到入队还没有接手。投递不明保留在途，实际接手与运行结果逐步取代它', () => {
+  const events = [plan, booked, reserved]
+  for (const [state, text] of [
+    ['claimed', /已占位/],
+    ['unknown', /投递结果未知/],
+    ['queued', /已入队.*尚未确认接手/],
+    ['resume_failed', /未能恢复/],
+  ]) {
+    const delivery = { ...reserved, id: 'out', state, at: time(-39) }
+    const item = read([...events, delivery], 0).regular
+    assert.equal(item.status, 'gap')
+    assert.match(item.detail, text)
+    assert.equal(item.incident, undefined)
+    assert.deepEqual(item.inFlightPlans, [plan.id])
+    assert.deepEqual(item.nextPlan, slot(booked))
+    assert.deepEqual(read([...events, delivery], 16).regular.overduePlan, slot(plan))
+    const started = read([...events, delivery, taking], 2).regular
+    assert.equal(started.status, 'active')
+    assert.doesNotMatch(started.detail, text)
+    assert.deepEqual(started.inFlightPlans, [plan.id])
+    assert.equal(read([...events, delivery, taking, run]).regular.inFlightPlans, undefined)
+  }
+})
+
+test('只确认一轮停止只释放这一轮。整项确认后旧投递不重占，新接手仍标风险并占用到实际结束', () => {
+  const second = { ...reserved, id: 'otherClaim', for: booked.id }
+  const both = [plan, booked, reserved, second, skipTonight]
+  assert.deepEqual(read(both).regular.inFlightPlans.sort(), [booked.id, plan.id])
+  assert.deepEqual(read([...both, paused]).regular.inFlightPlans, [booked.id])
+  const stop = { ...pause, id: 'all', at: time(-19) }
+  const ack = { ...paused, id: 'ackAll', at: time(-18), for: stop.id }
+  const late = { ...second, id: 'late', state: 'queued', at: time(-32), seenAt: time(0) }
+  const stopped = [...both, paused, stop, ack, late]
+  assert.deepEqual(read([...both, paused, stop]).regular.inFlightPlans, [booked.id])
+  const unknown = { ...second, id: 'unknown', state: 'unknown', at: time(-38) }
+  const notice = { ...second, id: 'stopNotice', for: stop.id, state: 'queued', at: time(-17) }
+  assert.match(read([...both, paused, unknown, stop, notice]).regular.detail, /停止要求已入队.*投递结果未知/)
+  assert.equal(read(stopped).regular.inFlightPlans, undefined)
+  const violation = read([...stopped, taking]).regular
+  assert.equal(violation.status, 'risk')
+  assert.deepEqual(violation.inFlightPlans, [plan.id])
+  assert.equal(read([...stopped, taking, run]).regular.inFlightPlans, undefined)
+})
+
+test('派发失败调查不占用下一轮。下轮投递不明也不能屏蔽前一轮的失败核查', () => {
+  const next = { ...reserved, id: 'unknown', state: 'unknown', for: booked.id, at: time(11) }
+  const events = [plan, booked, reserved, taking, failure, next]
+  const failed = read(events).regular
+  assert.equal(failed.incident, failure.id)
+  assert.match(failed.detail, /投递结果未知/)
+  assert.deepEqual(failed.inFlightPlans, [booked.id])
+  const investigation = check(failure, 'delivery', 6, { state: 'queued' })
+  const sent = read([...events, investigation]).regular
+  assert.deepEqual(sent.inFlightPlans, [booked.id])
+  assert.equal(sent.incident, undefined)
+  assert.match(sent.detail, /核查已入队/)
+  assert.equal(read([...events, investigation, nextRun], 1450).regular.inFlightPlans, undefined)
+})
 
 test('已有例行委托只约了启动时间。到点核对接手，不能捏造最晚回执或据此补跑', (t) => {
   const store = openStore(':memory:')

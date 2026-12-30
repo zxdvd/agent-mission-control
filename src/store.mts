@@ -39,6 +39,7 @@ export interface Store {
   read(): Snapshot
   version(): number
   append(payload: unknown, expectedRevision?: number, live?: LiveInput): AppendResult
+  reserve(select: (data: Snapshot) => EngineEvent | undefined): EngineEvent | undefined
   fromRoute(id: string, route: string): boolean
   receipt(id: string): EngineEvent | null
 }
@@ -90,6 +91,27 @@ function incoming(payload: unknown): Input {
   }
   if (!isDeepStrictEqual(payload, copy)) reject('数据包含不能无损保存的 JSON 字段')
   return copy as Input
+}
+
+// openStore also initializes a new database. A hook or worker must never bootstrap one
+// on a typo, or add tables to an unrelated application database.
+export function openExistingStore(path: string): Store {
+  try {
+    const db = new DatabaseSync(path, { readOnly: true, timeout: 10000 })
+    try {
+      const found = db
+        .prepare(
+          "SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('pmc_head','pmc_records')",
+        )
+        .get()
+      if (found?.n !== 2) throw Error('unknown schema')
+    } finally {
+      db.close()
+    }
+  } catch {
+    throw Error('无法核对已有 PMC 工作库，请检查原库路径。')
+  }
+  return openStore(path)
 }
 
 export function openStore(path: string): Store {
@@ -212,11 +234,25 @@ export function openStore(path: string): Store {
     }
     function append(payload: unknown, expectedRevision?: number, live?: LiveInput): AppendResult {
       const input = incoming(payload)
+      return write(() => input, expectedRevision, live)
+    }
+    function reserve(select: (data: Snapshot) => EngineEvent | undefined): EngineEvent | undefined {
+      let selected: EngineEvent | undefined
+      const result = write(() => {
+        // Both the evidence and asOf must be current after waiting for the
+        // writer. The selector is synchronous. Delivery belongs after commit.
+        selected = select(snapshot())
+        return selected === undefined ? {} : incoming({ events: [selected] })
+      })
+      return result.added === 1 ? selected : undefined
+    }
+    function write(prepare: () => Input, expectedRevision?: number, live?: LiveInput): AppendResult {
       const fresh: EngineEvent[] = []
       // Reserve the writer before checking record identities and revisions.
       const outcome = transaction(true, () => {
         if (expectedRevision !== undefined && currentRevision() !== expectedRevision)
           throw new RevisionConflict()
+        const input = prepare()
         let added = 0,
           duplicates = 0,
           changed = false
@@ -278,6 +314,7 @@ export function openStore(path: string): Store {
       version: currentRevision,
       fromRoute: (id, route) => !!routed.get(id, route),
       append,
+      reserve,
       receipt,
     }
   } catch (error) {

@@ -158,13 +158,12 @@ function deliveryBurst() {
 }
 
 // Each worker opens a separate connection before the common start signal.
-async function simultaneous(path) {
-  const count = 6
+async function together(path, count, reserve = false) {
   const gate = new SharedArrayBuffer(4)
   const state = new Int32Array(gate)
   const writers = Array.from(
     { length: count },
-    (_, i) => new Worker(new URL(import.meta.url), { workerData: { path, i, gate } }),
+    (_, i) => new Worker(new URL(import.meta.url), { workerData: { path, i, gate, reserve } }),
   )
   let ready = 0
   const runs = writers.map(
@@ -185,7 +184,12 @@ async function simultaneous(path) {
         w.on('exit', (code) => (code || !value ? reject(new Error('并发写入测试失败')) : resolve(value)))
       }),
   )
-  const results = await Promise.all(runs).finally(() => Promise.all(writers.map((w) => w.terminate())))
+  return Promise.all(runs).finally(() => Promise.all(writers.map((w) => w.terminate())))
+}
+
+async function simultaneous(path) {
+  const count = 6
+  const results = await together(path, count)
   assert.deepEqual(results.map((x) => x.revision).sort(), [1, 2, 3, 4, 5, 6])
   assert.equal(
     results.reduce((total, x) => total + x.added, 0),
@@ -207,6 +211,27 @@ async function simultaneous(path) {
       result.notes.map((n) => n.id).sort(),
       Array.from({ length: count }, (_, i) => 'note-' + i),
     )
+
+    // Workers use different IDs. A UNIQUE constraint alone cannot prevent
+    // them from granting the same delivery twice if the read is outside the lock.
+    const winners = (await together(path, count, true)).flatMap(({ claim }) => (claim ? [claim] : []))
+    assert.equal(winners.length, 1)
+    const [winner] = winners
+    assert.deepEqual(db.receipt(winner.id), winner)
+    assert.equal(db.version(), count + 1)
+    const committed = stable(db)
+    assert.equal(
+      db.reserve(() => undefined),
+      undefined,
+    )
+    assert.equal(
+      db.reserve(() => winner),
+      undefined,
+    )
+    assert.throws(() => db.reserve(() => ({ ...winner, state: 'queued' })), /相同 ID/)
+    assert.throws(() => db.reserve(() => ({ ...winner, id: 'bad', ref: 'absent' })), /未知事项/)
+    assert.throws(() => db.reserve(() => ({ ...winner, id: 'lossy', extra: undefined })))
+    assert.deepEqual(stable(db), committed)
   } finally {
     db.close()
   }
@@ -232,7 +257,7 @@ if (isMainThread) {
     deliveryBurst()
     await simultaneous(join(dir, 'parallel.sqlite'))
     console.log(
-      'SQLite 验证通过。覆盖原子回滚、11,840 次合成重投、最早可见时间、跨连接读写、重启恢复、导出还原和六路并发。',
+      'SQLite 验证通过。覆盖原子回滚、11,840 次合成重投、最早可见时间、跨连接读写、重启恢复、导出还原及六路并发写入和领取。',
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -243,13 +268,20 @@ if (isMainThread) {
   try {
     parentPort.postMessage('ready')
     Atomics.wait(new Int32Array(gate), 0, 0, 15000)
-    parentPort.postMessage(
-      db.append({
-        work: [job],
-        events: [{ ...event, seenAt: i === 0 ? early : late }],
-        notes: [{ ...note, id: 'note-' + i }],
-      }),
-    )
+    if (workerData.reserve) {
+      const claim = db.reserve(({ events, asOf }) => {
+        if (events.some((e) => e.kind === 'delivery' && e.for === event.id)) return
+        return { id: 'claim-' + i, ref: job.id, kind: 'delivery', for: event.id, state: 'claimed', at: asOf }
+      })
+      parentPort.postMessage({ claim })
+    } else
+      parentPort.postMessage(
+        db.append({
+          work: [job],
+          events: [{ ...event, seenAt: i === 0 ? early : late }],
+          notes: [{ ...note, id: 'note-' + i }],
+        }),
+      )
   } finally {
     db.close()
   }

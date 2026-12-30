@@ -18,6 +18,7 @@ const to = join(base, 'release')
 mkdirSync(to, { recursive: true })
 for (const name of [
   'pmc',
+  'claim',
   'engine',
   'handoff',
   'dispatch',
