@@ -12,6 +12,9 @@ export interface Note {
   project: string
   text: string
   at: string
+  ref?: string
+  patch?: string
+  readAt?: string
 }
 export interface Snapshot {
   schema: 1
@@ -33,6 +36,7 @@ export interface AppendResult {
 export interface LiveInput {
   fresh: EngineEvent[]
   route?: (event: EngineEvent, work?: Work) => string | undefined
+  feedbackRoute?: string
 }
 export interface Store {
   close(): void
@@ -260,6 +264,8 @@ export function openStore(path: string): Store {
           for (const row of input[k] ?? []) {
             const result = save(k, row)
             if (live && k === 'events' && result === 'new') fresh.push(row as EngineEvent)
+            if (live?.feedbackRoute && k === 'notes' && result === 'new')
+              registerLive.run('feedback:' + (row as Note).id, live.feedbackRoute)
             if (result === 'new') added++
             else duplicates++
             if (result !== 'duplicate') changed = true

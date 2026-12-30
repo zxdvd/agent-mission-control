@@ -46,7 +46,13 @@ const calls = () =>
         .split('\n')
         .map((line) => JSON.parse(line))
     : []
-const env = { HOME: dir, PATH: path.dirname(process.execPath), PMC_DB: db, PMC_CODEX_BIN: bin, LANG: 'C.UTF-8' }
+const env = {
+  HOME: dir,
+  PATH: path.dirname(process.execPath),
+  PMC_DB: db,
+  PMC_CODEX_BIN: bin,
+  LANG: 'C.UTF-8',
+}
 const cli = (...args) =>
   execFileSync(process.execPath, ['pmc.mjs', ...args], { env, cwd: app, encoding: 'utf8' })
 const add = (data) =>
@@ -144,12 +150,26 @@ async function boot(originalPort) {
     const snap = (p, file) => p.screenshot({ path: path.join(shot, file + '.png'), animations: 'disabled' })
     const ready = async (p) => p.locator('dialog').waitFor({ state: 'hidden' })
     const find = async (p, t) => p.getByText(t, { exact: false }).first().waitFor()
+    const inboxDesk = (p) => p.locator('main.desk')
+    const inboxRows = (p) => inboxDesk(p).locator('article.request')
+    const openInbox = async (p) => {
+      await p.locator('.main-link').click()
+      await inboxDesk(p).waitFor()
+      assert.equal(await p.locator('dialog[open]').count(), 0)
+    }
+    const project = (p, name) => p.locator('.project-link').filter({ hasText: name }).first().click()
+    const item = async (p, title) => {
+      await p.keyboard.press('Control+k')
+      await p.fill('.query', title)
+      await p.locator('.hit').filter({ hasText: title }).first().click()
+      await p.locator('.info h2').filter({ hasText: title }).waitFor()
+    }
     await snap(a, 'empty')
-    await hit(a, '建立第一个项目')
+    await hit(a, '新建项目')
     await a.fill('dialog [name="project"]', 'Atlas')
     await hit(a, '建立项目')
     await ready(a)
-    await hit(a, '新事项')
+    await hit(a, '登记工作')
     await a.fill('[name="title"]', '研发周报增量查询')
     await a.fill('[name="owner"]', '周报 Agent')
     await a.fill('[name="id"]', 'report')
@@ -159,11 +179,12 @@ async function boot(originalPort) {
     await ready(a)
     assert.equal(output().work[0].goal, 'test')
     await c.reload()
+    await project(c, 'Atlas')
     await find(c, '研发周报增量查询')
-    await hit(c, '新事项')
+    await hit(c, '登记工作')
     await c.fill('[name="title"]', '核对增量查询的旧记录')
     await c.fill('[name="id"]', 'second')
-    await hit(a, '主会话')
+    await hit(a, '项目')
     await a.fill('.composer textarea', '纳入增量核对，要在 staging2 实测。')
     await hit(a, '保存笔记')
     await find(a, '纳入增量核对，要在 staging2 实测。')
@@ -173,15 +194,23 @@ async function boot(originalPort) {
     await c.locator('.failure button').click()
     await hit(c, '登记事项')
     await ready(c)
-    await hit(c, '主会话')
+    await hit(c, '项目')
     await find(c, '纳入增量核对，要在 staging2 实测。')
     await c.fill('.composer textarea', '手边没写完的草稿')
-    await c.locator('.navbtn').first().click()
-    await c.keyboard.press('Escape')
+    await openInbox(c)
+    assert.equal(await inboxRows(c).count(), 0)
+    await project(c, 'Atlas')
     assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
     const tm = (n) => new Date(Date.now() - 86400000 + n * 60000).toISOString()
     const event = (id, ref, kind, n, x = {}) => ({ id, ref, kind, at: tm(n), ...x })
-    const row = (id, project, goal, title, owner, extra = {}) => ({ id, title, project, goal, owner, ...extra })
+    const row = (id, project, goal, title, owner, extra = {}) => ({
+      id,
+      title,
+      project,
+      goal,
+      owner,
+      ...extra,
+    })
     const lc = 'Atlas',
       po = 'Harbor 性能',
       qa = '工程质量',
@@ -200,7 +229,14 @@ async function boot(originalPort) {
       row('deprecated', lc, 'analysis', '已停用的旧入口', '原评审会话'),
     ]
     const ci = 'r52'
-    const sample = { env: 'production', requests: 0, complete: true, result: 'ok', window: 'first', rev: 'p2' }
+    const sample = {
+      env: 'production',
+      requests: 0,
+      complete: true,
+      result: 'ok',
+      window: 'first',
+      rev: 'p2',
+    }
     const events = [
       event('q', 'buddy', 'question', 1, {
         until: new Date(Date.now() + 3600000).toISOString(),
@@ -272,38 +308,36 @@ async function boot(originalPort) {
     assert.equal(output().work.length, 148)
     assert.equal(output().events.length, events.length)
     await a.reload()
-    await a.locator('.project').first().waitFor()
-    await hit(a, '所有项目')
-    await find(a, '1 件事等你定')
-    await hit(a, '2 项评审待接手')
-    assert.equal(await a.locator('.work').count(), 2)
+    await openInbox(a)
+    assert.equal(await inboxRows(a).count(), 1)
+    assert.match(await inboxRows(a).innerText(), /维持当前试点范围/)
+    assert.equal(await a.locator('.project-link').count(), 6)
+    await project(a, po)
+    await a.locator('.subtabs button').filter({ hasText: '跟进缺口' }).click()
+    await a.locator('.project-row').filter({ hasText: '夜间 P99 采样' }).click()
+    assert.equal(await a.locator('.request').count(), 0)
+    await snap(a, 'followup-gaps')
+    await project(a, qa)
     await find(a, '未连接原评审会话')
-    await hit(a, '2 项评审待接手')
-    await a
-      .getByRole('button', { name: /研发周报增量查询/ })
-      .first()
-      .click()
+    await project(a, lc)
+    await a.locator('.project-row').filter({ hasText: '研发周报增量查询' }).click()
     assert.equal(
       await a.locator('.info .proofLink').first().getAttribute('href'),
       'https://ci.example.invalid/build/52',
     )
     await snap(a, 'six')
-    await a.locator('.navbtn').first().click()
-    await a.fill('input[name="text"]', '只试两个人')
+    await openInbox(a)
+    assert.equal(await inboxRows(a).count(), 1)
+    assert.match(await inboxRows(a).innerText(), /下一轮试点开放到哪个组/)
+    assert.doesNotMatch(await inboxDesk(a).innerText(), /夜间 P99 采样/)
+    await hit(a, '写决定')
+    await inboxDesk(a).getByLabel('决定', { exact: true }).fill('只试两个人')
     await hit(a, '记录决定')
-    await ready(a)
-    await a
-      .getByRole('button', { name: /回看变化/ })
-      .first()
-      .click()
-    await hit(a, '近 7 天')
-    assert.equal(await a.locator('.since').count(), 6)
-    await a.locator('.toast').waitFor({ state: 'hidden', timeout: 8000 })
-    await snap(a, 'week')
-    await a.locator('.since').filter({ hasText: 'Atlas' }).getByText('研发周报增量查询').waitFor()
-    await a.locator('.since').filter({ hasText: 'Atlas' }).click()
-    await find(a, '项目概览')
-    await a.locator('.info h2').filter({ hasText: '研发周报增量查询' }).waitFor()
+    await find(a, '暂时没有需要你处理的事')
+    await hit(a, '处理记录')
+    await find(a, '只试两个人')
+    await a.locator('dialog .hit').first().click()
+    await a.locator('.info h2').filter({ hasText: '下一轮试点开放到哪个组' }).waitFor()
     assert.equal(output().events.at(-1).kind, 'answer')
     await a.keyboard.press('Control+k')
     await a.fill('.query', '旧入口')
@@ -329,16 +363,16 @@ async function boot(originalPort) {
     for (const width of [1024, 1280, 1500]) {
       await a.setViewportSize({ width, height: 760 })
       const overflow = await a.evaluate(() =>
-        [...document.querySelectorAll('.shell,main,.top,.filters,.nav,.inspector,.worklist')]
+        [...document.querySelectorAll('.shell,main,.project-top,.subtabs,.nav,.conversation-pane,.composer')]
           .filter((el) => el.scrollWidth > el.clientWidth + 2)
           .map((el) => el.className),
       )
       assert.deepEqual(overflow, [])
     }
-    await hit(a, '主会话')
-    await a.locator('.sideRow').filter({ hasText: '核对增量查询的旧记录' }).click()
-    await a.locator('.inspectorTitle').getByRole('button', { name: '项目进展' }).click()
-    await hit(a, '连接原会话')
+    await project(a, lc)
+    await a.locator('.project-row').filter({ hasText: '核对增量查询的旧记录' }).click()
+    await hit(a, '返回')
+    await hit(a, '连接项目主会话')
     await hit(a, '检查主机')
     await find(a, '本机服务正在运行')
     assert.equal(calls().length, 0)
@@ -369,19 +403,23 @@ async function boot(originalPort) {
     assert.equal(calls().length, 1)
     assert.equal(calls()[0][2], sessionId)
     await a.reload()
+    await project(a, lc)
     await find(a, reply)
     await find(a, '项目会话已回复')
     await a.setViewportSize({ width: 1460, height: 898 })
     await snap(a, 'chat')
-    await a.locator('.sideRow').filter({ hasText: '核对增量查询的旧记录' }).click()
+    await a.locator('.project-row').filter({ hasText: '核对增量查询的旧记录' }).click()
     await hit(a, '交给项目会话')
     await find(a, '已入队，原会话接手未确认')
     assert.equal(calls().length, 2)
     assert.equal(output().events.at(-1).state, 'queued')
     await c.reload()
+    await project(c, lc)
     await find(c, '管理连接')
-    await c.locator('.sideRow').filter({ hasText: '核对增量查询的旧记录' }).click()
+    await c.locator('.project-row').filter({ hasText: '核对增量查询的旧记录' }).click()
     assert.equal(await c.getByRole('button', { name: '交给项目会话' }).count(), 0)
+    assert.equal(await c.inputValue('.composer textarea'), '')
+    await hit(c, '项目')
     assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
     const assigned = output().events.at(-1).ref
     const took = new Date().toISOString()
@@ -418,7 +456,8 @@ async function boot(originalPort) {
       })),
     })
     await a.reload()
-    await a.locator('.sideRow').filter({ hasText: '部署回执例行核查' }).click()
+    await project(a, lc)
+    await a.locator('.project-row').filter({ hasText: '部署回执例行核查' }).click()
     await find(a, '下一轮约定启动')
     await find(a, '未约定最晚回执')
     await hit(a, '停止跟进')
@@ -462,24 +501,31 @@ async function boot(originalPort) {
       })),
     })
     await c.locator('.sync').click()
-    await c.locator('.navbtn .num').filter({ hasText: '2' }).waitFor()
-    await c.locator('.navbtn').first().click()
-    assert.equal(await c.locator('.askCard').count(), 2)
+    await c.locator('.main-link .badge').filter({ hasText: '2' }).waitFor()
+    await openInbox(c)
+    assert.equal(await inboxRows(c).count(), 2)
     const answers = output().events.filter((e) => e.kind === 'answer').length
-    await c.locator('.askCard').last().locator('input[name="text"]').fill('只核对前两名')
-    await c
-      .locator('.askCard')
-      .first()
-      .getByRole('button', { name: /推迟一轮/ })
-      .click()
-    assert.equal(output().events.filter((e) => e.kind === 'answer').length, answers)
+    await snap(c, 'decisions')
+    await inboxRows(c).filter({ hasText: '是否扩大验证范围？' }).getByText('另答').click()
+    const decision = inboxDesk(c).getByLabel('决定', { exact: true })
+    await decision.fill('只核对前两名')
+    await inboxRows(c).filter({ hasText: '是否保留高峰期现场？' }).getByText('推迟一轮').click()
+    await inboxRows(c).filter({ hasText: '是否保留高峰期现场？' }).waitFor({ state: 'detached' })
+    assert.equal(await inboxRows(c).count(), 1)
+    assert.equal(await decision.inputValue(), '只核对前两名')
     await hit(c, '记录决定')
-    await c.locator('.askCard').nth(1).waitFor({ state: 'detached' })
-    assert.equal(await c.inputValue('.askCard input'), '只核对前两名')
-    await hit(c, '记录决定')
-    await ready(c)
+    await find(c, '暂时没有需要你处理的事')
+    await project(c, lc)
     assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
-    assert.equal(output().events.filter((e) => e.kind === 'answer').length, answers + 2)
+    const recorded = output().events.filter((e) => e.kind === 'answer')
+    assert.equal(recorded.length, answers + 2)
+    assert.deepEqual(
+      recorded.slice(-2).map((e) => [e.for, e.note]),
+      [
+        ['question-0', '推迟一轮'],
+        ['question-1', '只核对前两名'],
+      ],
+    )
     const prior = output()
     const portBefore = Number(new URL(session.url).port)
     plannedOutage = true
@@ -542,10 +588,10 @@ async function boot(originalPort) {
     await c.locator('.hit').filter({ hasText: '只停止实测' }).click()
     await find(c, '原端已停止验证')
     assert.equal(calls().length, beforeStop + 1)
-    await hit(a, '所有项目')
+    await project(a, lc)
     await a.locator('.sync').click()
     const until = '连续两轮都没有稳定提速就停'
-    await hit(a, '新事项')
+    await hit(a, '登记工作')
     await a.fill('dialog [name="title"]', '改善部署页面首屏')
     await a.check('dialog [name="explore"]')
     await a.fill('dialog [name="exploreUntil"]', until)
@@ -610,31 +656,31 @@ async function boot(originalPort) {
     }))
     fs.writeFileSync(batchFile, JSON.stringify({ project: lc, items: observers }))
     assert.equal(JSON.parse(cli('connect', batchFile, '--json')).added, 10)
-    await c.locator('.project').filter({ hasText: bu }).first().click()
-    await hit(c, '主会话')
+    await project(c, bu)
     await c.fill('.composer textarea', '留在这个项目的讨论里')
     await c.locator('.sync').click()
-    await c.locator('.navbtn .num').filter({ hasText: '1' }).waitFor()
-    await c.locator('.navbtn').first().click()
-    await find(c, '今晚的 Atlas 变更')
-    assert.equal(await c.locator('.askCard').count(), 1)
-    assert.equal(await c.locator('.askCard li').count(), 10)
+    await c.locator('.main-link .badge').filter({ hasText: '1' }).waitFor()
+    await openInbox(c)
+    await find(inboxDesk(c), '今晚的 Atlas 变更')
+    assert.equal(await c.locator('.release-actions').count(), 1)
+    assert.equal(await c.locator('.release-actions li').count(), 10)
     await c.locator('.toast').waitFor({ state: 'hidden', timeout: 8500 })
-    await hit(c, '看依据')
+    await c.locator('.release-actions summary').click()
     await c
-      .locator('.askCard .included')
+      .locator('.release-actions .included')
       .getByText(/staging2/)
       .first()
       .waitFor()
-    assert.equal(await c.locator('.askCard .included a').count(), 10)
+    assert.equal(await c.locator('.release-actions .included a').count(), 10)
     assert.equal(
-      await c.locator('.askCard .included a').first().getAttribute('href'),
+      await c.locator('.release-actions .included a').first().getAttribute('href'),
       'https://checks.example.invalid/r70',
     )
     await snap(c, 'batch')
-    await hit(c, '收起依据')
+    await c.locator('.release-actions summary').click()
     await hit(c, '只放行这 10 项')
-    await ready(c)
+    await find(c, '暂时没有需要你处理的事')
+    await project(c, bu)
     assert.equal(await c.inputValue('.composer textarea'), '留在这个项目的讨论里')
     const approvals = output().events.filter((e) => e.ref === batchId && e.kind === 'approve')
     assert.equal(approvals.length, 1)
@@ -745,17 +791,31 @@ async function boot(originalPort) {
       session = await boot()
       const left = await page(1380, 880),
         right = await page(1150, 770)
-      const openInbox = (p) => p.getByRole('button', { name: /我的 Inbox/ }).click()
       await openInbox(left)
-      const card = left.locator('.authorReview')
+      const card = inboxRows(left)
       await card.waitFor()
       assert.equal(await card.count(), 1)
-      for (const text of [reviewWork.title, reviewWork.owner, 'PS2', ...Object.values(offer), '尚无 CI'])
+      for (const text of [reviewWork.title, 'PS2', offer.tests, offer.change, offer.risk, offer.suggestion])
         assert.ok((await card.innerText()).includes(text), 'missing from author Inbox ' + text)
       assert.equal(await card.getByRole('link').getAttribute('href'), proposal.evidenceUrl)
-      assert.equal(await card.locator('form,button').count(), 0)
+      assert.equal(await card.getByRole('link').getAttribute('target'), '_blank')
+      await hit(left, '反馈')
+      await left.fill('.composer textarea', '这次兼容测试测了什么？')
+      await card.locator('.subject').click()
+      await find(left, reviewWork.owner)
+      await find(left, offer.why)
+      await find(left, '尚无 CI')
+      assert.equal(await left.inputValue('.composer textarea'), '这次兼容测试测了什么？')
+      await hit(left, '项目')
+      assert.equal(await left.inputValue('.composer textarea'), '')
+      await hit(left, '返回')
+      await hit(left, '保存笔记')
+      await find(left, '已保存笔记')
+      assert.equal(await card.count(), 1)
+      await hit(left, '反馈')
       await snap(left, 'author-inbox')
       const reopened = changed(3, { open: ['case-7'] })
+      await right.reload()
       await hit(right, '接入与备份')
       await hit(right, '从 JSON 接续')
       await right.getByLabel('选择 JSON 文件').setInputFiles({
@@ -765,12 +825,14 @@ async function boot(originalPort) {
       })
       await hit(right, '导入记录')
       await ready(right)
+      await item(right, reviewWork.title)
       await find(right, '1 条讨论仍未解决')
       await card.waitFor({ state: 'detached', timeout: 12000 })
-      assert.doesNotMatch(await left.locator('dialog').innerText(), /请看旧客户端|到原平台评审/)
+      assert.doesNotMatch(await inboxDesk(left).innerText(), /请看旧客户端|到原平台评审/)
       await snap(right, 'author-followup')
       add({ events: [changed(4, { offer })] })
       await right.reload()
+      await item(right, reviewWork.title)
       await find(right, '缺本版处理依据')
       await find(right, '原会话只补')
       await find(right, 'case-7')
@@ -785,18 +847,19 @@ async function boot(originalPort) {
       await left.reload()
       await openInbox(left)
       await find(left, corrected.suggestion)
-      await card.locator('summary').click()
+      await card.locator('.subject').click()
       await find(left, answer.note)
-      assert.equal(await card.locator('.reviewEvidence a').getAttribute('href'), answer.evidenceUrl)
-      assert.ok(!(await card.innerText()).includes(offer.suggestion))
+      assert.equal(await left.locator('.info .reviewEvidence a').getAttribute('href'), answer.evidenceUrl)
+      assert.ok(!(await left.locator('.item-action').innerText()).includes(offer.suggestion))
       await snap(left, 'author-evidence')
       add({
         events: [changed(6, { reviewed: { patch: 'PS2', evidenceUrl: proposal.evidenceUrl + '#author' } })],
       })
       await right.reload()
+      await item(right, reviewWork.title)
       await find(right, '本版已有作者评审凭据')
       await openInbox(right)
-      assert.equal(await right.locator('dialog .authorReview').count(), 0)
+      assert.equal(await inboxRows(right).count(), 0)
       add({
         events: [
           changed(8, { offer }),
@@ -804,9 +867,10 @@ async function boot(originalPort) {
         ],
       })
       await right.reload()
+      await item(right, reviewWork.title)
       await find(right, '需重新核对评审平台')
       await openInbox(right)
-      assert.equal(await right.locator('dialog .authorReview').count(), 0)
+      assert.equal(await inboxRows(right).count(), 0)
       // An audit can overturn a prior explanation even after the discussion
       // was closed. Keep the finding on the same item, with no author action.
       const latest = changed(9, {
@@ -816,7 +880,7 @@ async function boot(originalPort) {
         handled: [{ ...answer, evidenceUrl: 'https://review.example.invalid/c/8/3#test' }],
       })
       add({ events: [latest] })
-      await right.locator('dialog .authorReview').waitFor({ timeout: 12000 })
+      await inboxRows(right).waitFor({ timeout: 12000 })
       const auditUrl = 'https://tests.example.invalid/runs/42'
       const risk = {
         id: 'case-7',
@@ -837,8 +901,9 @@ async function boot(originalPort) {
         handled: [risk],
       }
       add({ events: [report, report] })
-      await right.locator('dialog .authorReview').waitFor({ state: 'detached', timeout: 12000 })
+      await inboxRows(right).waitFor({ state: 'detached', timeout: 12000 })
       await left.reload()
+      await item(left, reviewWork.title)
       for (const message of [
         '风险仍在',
         risk.note,
@@ -869,17 +934,18 @@ async function boot(originalPort) {
         await p.reload()
         await openInbox(p)
         await find(p, question.note)
-        assert.equal(await p.locator('dialog .askCard').count(), 1)
+        assert.equal(await inboxRows(p).count(), 1)
       }
-      const choiceCard = left.locator('dialog .askCard')
-      await choiceCard.locator('summary').click()
-      assert.equal(await choiceCard.locator('.reviewEvidence a').getAttribute('href'), auditUrl)
-      await choiceCard.getByRole('button', { name: /只修当前服务/ }).click()
-      assert.equal(await choiceCard.getByLabel('决定').inputValue(), question.recommended)
+      const choiceCard = inboxRows(left)
+      await choiceCard.locator('.subject').click()
+      assert.equal(await left.locator('.info .reviewEvidence a').getAttribute('href'), auditUrl)
+      await hit(left, '返回')
+      assert.equal(await choiceCard.locator('button.primary').innerText(), question.recommended)
       assert.equal(output().events.filter((e) => e.kind === 'answer').length, 0)
       await snap(left, 'review-choice')
-      await right.locator('dialog .askCard').getByLabel('决定').fill('按原范围修，先把用例补齐。')
-      await right.locator('dialog .askCard').getByRole('button', { name: '记录决定', exact: true }).click()
+      await hit(right, '另答')
+      await inboxRows(right).getByLabel('决定').fill('按原范围修，先把用例补齐。')
+      await hit(right, '记录决定')
       await choiceCard.waitFor({ state: 'detached', timeout: 12000 })
       const responses = output().events.filter((e) => e.kind === 'answer')
       assert.equal(responses.length, 1)
@@ -957,22 +1023,29 @@ async function boot(originalPort) {
       add({ work, events: events.reverse() })
       session = await boot()
       const desk = await page(1440, 900)
-      const summary = desk.locator('.project').filter({ hasText: 'Harbor CLI' }).locator('small')
-      assert.match(await summary.innerText(), /2 待评审.*1 待决定/)
-      assert.ok(await summary.evaluate((el) => el.scrollWidth <= el.clientWidth))
-      const inbox = desk.locator('dialog')
-      await desk.getByRole('button', { name: /我的 Inbox/ }).click()
-      assert.equal(await inbox.locator('.authorReview').count(), 12)
-      assert.equal(await inbox.locator('form').count(), 1)
+      const summary = desk.locator('.project-link').filter({ hasText: 'Harbor CLI' }).locator('.nav-count')
+      assert.equal(await summary.innerText(), '3')
+      const inbox = inboxDesk(desk)
+      assert.equal(await inbox.locator('a.review').count(), 12)
+      assert.equal(await inbox.locator('[data-group="decide"] article').count(), 1)
+      await snap(desk, 'many')
+      await hit(desk, '全部项目')
+      await desk.locator('.filter button').filter({ hasText: 'Harbor CLI' }).click()
+      assert.equal(await inboxRows(desk).count(), 3)
+      await desk.locator('.queue-tools .tool').first().click()
+      await desk.locator('.filter button').first().click()
+      await desk.keyboard.press('j')
+      await desk.keyboard.press('f')
+      await desk.getByLabel('事项输入').fill('先查一下范围')
       await desk.keyboard.press('Escape')
-      await desk.keyboard.press('Control+k')
-      await desk.fill('.query', final.title)
-      await desk.locator('.hit').filter({ hasText: final.title }).first().click()
-      await hit(desk, '查看送审内容')
+      await desk.keyboard.press('j')
+      await desk.keyboard.press('Enter')
+      await desk.locator('.info').waitFor()
+      await hit(desk, '返回')
+      await item(desk, final.title)
       const target = events.find((e) => e.ref === final.id)
-      assert.equal(await inbox.locator('.askCard h3').first().innerText(), final.title)
-      assert.equal(await inbox.locator('.authorReview a').first().getAttribute('href'), target.evidenceUrl)
-      assert.equal(await inbox.locator('form').count(), 0)
+      assert.equal(await desk.locator('.info h2').innerText(), final.title)
+      assert.equal(await desk.locator('.item-action a.review').getAttribute('href'), target.evidenceUrl)
       await snap(desk, 'author-target')
       const { offer, ...read } = target
       add({
@@ -985,15 +1058,14 @@ async function boot(originalPort) {
           },
         ],
       })
-      await inbox.locator('.authorReview').waitFor({ state: 'detached', timeout: 12000 })
-      await find(desk, '这件事已不再等你处理')
-      assert.equal(await inbox.locator('form').count(), 0)
-      await inbox.getByRole('button', { name: /查看全部/ }).click()
-      assert.equal(await inbox.locator('.authorReview').count(), 11)
-      assert.equal(await inbox.locator('form').count(), 1)
+      await desk.locator('.item-action').waitFor({ state: 'detached', timeout: 12000 })
+      await find(desk, '本版已有作者评审凭据')
+      await openInbox(desk)
+      assert.equal(await inbox.locator('a.review').count(), 11)
+      assert.equal(await inboxRows(desk).count(), 12)
       // A mixed historical import must withdraw just the disputed card.
       const another = events.find((e) => e.ref === work[33].id)
-      const disputed = inbox.locator('.authorReview a[href="' + another.evidenceUrl + '"]')
+      const disputed = inbox.locator('a.review[href="' + another.evidenceUrl + '"]')
       await disputed.waitFor()
       add({
         events: [
@@ -1008,8 +1080,8 @@ async function boot(originalPort) {
         ],
       })
       await disputed.waitFor({ state: 'detached', timeout: 12000 })
-      assert.equal(await inbox.locator('.authorReview').count(), 10)
-      assert.equal(await inbox.locator('form').count(), 1)
+      assert.equal(await inbox.locator('a.review').count(), 10)
+      assert.equal(await inboxRows(desk).count(), 11)
       await desk.keyboard.press('Escape')
       const links = path.join(dir, 'follow.json')
       fs.writeFileSync(
@@ -1067,8 +1139,151 @@ async function boot(originalPort) {
       await desk.fill('dialog [name=note]', '等待发布方回传报告链接')
       await hit(desk, '保存进展')
       await ready(desk)
-      await desk.locator('.work').filter({ hasText: '等待发布方回传报告链接' }).first().waitFor()
+      await desk.locator('.info').filter({ hasText: '等待发布方回传报告链接' }).first().waitFor()
       assert.equal(calls().length, prior + 1)
+      await desk.context().close()
+    }
+    {
+      // Full feedback cycle, with the packaged CLI writing the original worker's
+      // reply. Only the local transport and external platform facts are fixtures.
+      await stop()
+      env.PMC_DB = path.join(dir, 'desk.sqlite')
+      const { reviewOrigin } = require(path.join(app, 'link.mjs'))
+      const names = ['LiCode', 'EPT Buddy', 'EPT CLI', 'Portal 性能', '工程质量', '模型治理']
+      const offers = [
+        [0, '限制部署页的缓存占用', '每个环境最多 256 条', '预发切换 3,000 次', '峰值 256 条', '建议通过'],
+        [2, '升级回退时保留本地配置', '保留两份冲突配置', '三平台 12 组回退通过', '需手选冲突项', '建议通过'],
+        [4, '补齐灰度回滚的版本核对', '补录回滚前后版本', '12 台机器已核对', '有一台曾重试', '请看异常分支'],
+        [2, '在终端显示实际安装路径', '支持多版本切换', 'Windows 路径已验证', '旧路径含空格', '建议合入'],
+      ]
+      const source = { source: 'gerrit', host: 'review.example.invalid', project: 'demo', number: '1869445' }
+      const origin = reviewOrigin(source)
+      const ref = 'cache'
+      const work = offers.map(([p, title], n) =>
+        row(n ? 'review-' + n : ref, names[p], 'test', title, '原执行者', { env: 'staging2' }),
+      )
+      work.push(
+        row('peak', names[3], 'shared', '要保留这次卡顿现场吗？', '性能分析', { parties: [names[3]] }),
+        row('owner', names[1], 'shared', '两人同时认领，任务归谁？', '项目会话', { parties: [names[1]] }),
+        row('cost', names[5], 'schedule', '夜间成本分析', '原定时'),
+      )
+      const events = offers.map(([, , change, tests, risk, suggestion], n) => {
+        const mr = n === 1 || n === 3
+        return event('review-read-' + n, work[n].id, 'review', 1, {
+          origin: n ? (mr ? 'gitlab_' : 'gerrit_') + String(n).repeat(64) : origin,
+          signal: 'snapshot',
+          authored: true,
+          open: [],
+          patch: mr ? String(n).repeat(40) : 'PS3',
+          evidenceUrl: mr
+            ? 'https://git.example.invalid/group/cli/-/merge_requests/' + (741 + n)
+            : 'https://review.example.invalid/c/demo/+/' + (1869445 + n) + '/3',
+          offer: { change, tests, risk, suggestion, why: '核对本版调整' },
+        })
+      })
+      events.push(
+        event('ask-peak', 'peak', 'question', 2, {
+          note: '仅此现场能复现。',
+          options: ['保留 1 天', '按时释放'],
+          recommended: '保留 1 天',
+          fallback: '按时释放',
+          until: new Date(Date.now() + 3600000).toISOString(),
+        }),
+        event('ask-owner', 'owner', 'question', 3, {
+          note: '设备时钟有偏差。',
+          options: ['按首次写入', '人工协调'],
+          recommended: '按首次写入',
+          fallback: '暂停复测',
+          until: new Date(Date.now() + 86400000).toISOString(),
+        }),
+        event('check-cost', 'cost', 'scheduled', 4, { due: tm(6) }),
+      )
+      add({ projects: names.map((name) => ({ name })), work, events })
+      fs.writeFileSync(
+        batchFile,
+        JSON.stringify({ project: names[0], items: [{ ref, session: sessionId, cwd: dir, review: source }] }),
+      )
+      assert.equal(JSON.parse(cli('connect', batchFile, '--json')).added, 1)
+      session = await boot()
+      const desk = await page(1440, 900)
+      const target = desk.locator('[data-row="cache"]')
+      assert.equal(await inboxRows(desk).count(), 6)
+      assert.equal(await desk.locator('.project-link').count(), 6)
+      assert.equal(await desk.locator('[data-group="decide"] article').count(), 2)
+      assert.equal(await desk.locator('[data-group="review"] article').count(), 4)
+      await find(desk, 'MR !742')
+      await find(target, '1869445')
+      await snap(desk, 'desk')
+      const prior = calls().length
+      await hit(target, '反馈')
+      await desk.getByLabel('事项输入').fill('为什么选 256 条？')
+      await desk.keyboard.press('Enter')
+      await find(target, '已入队，尚需原会话接手')
+      assert.equal(calls().length, prior + 1)
+      assert.equal(calls().at(-1)[2], sessionId)
+      const respond = (text, ...args) => {
+        const id = output().notes.findLast((n) => n.author === 'user').id
+        cli('note', '--project', names[0], '--reply-to', id, '--text', text, ...args)
+      }
+      respond('预发环境实测 256 条可以覆盖常用页面。')
+      await desk.locator('.sync').click()
+      await find(target, '已回复')
+      await hit(target, '反馈')
+      await find(target, '回复 · 预发环境实测')
+      await hit(target, '反馈')
+      await desk.getByLabel('事项输入').fill('改成 128 条，补齐边界用例，实测完再找我。')
+      await desk.locator('.toast').waitFor({ state: 'hidden' })
+      await snap(desk, 'feedback')
+      await hit(target, '发送')
+      await find(target, '已入队，尚需原会话接手')
+      assert.equal(calls().length, prior + 2)
+      respond('接手修改，实测新版后再次递交。', '--rework')
+      await desk.locator('.sync').click()
+      await target.waitFor({ state: 'detached' })
+      await project(desk, names[0])
+      await find(desk, '原会话已接手修改')
+      await snap(desk, 'project')
+      await desk.locator('.project-row').first().click()
+      await find(desk, '接手修改，实测新版后再次递交。')
+      await snap(desk, 'item')
+      await hit(desk, '返回')
+      await openInbox(desk)
+      const step = (kind, fields = {}) => ({
+        id: randomUUID(),
+        ref,
+        kind,
+        origin,
+        at: new Date().toISOString(),
+        ...fields,
+      })
+      const rev = 'build4'
+      const snapshot = {
+        ...events[0],
+        patch: 'PS4',
+        at: new Date().toISOString(),
+        id: 'new-read',
+        evidenceUrl: 'https://review.example.invalid/c/demo/+/1869445/4',
+        offer: { ...events[0].offer, change: '每个环境最多 128 条', risk: '峰值 128 条' },
+      }
+      const revision = step('revision', { rev })
+      const ciPassed = step('ci', { rev, result: 'ok' })
+      const deployed = step('stage', { rev, env: 'staging2', result: 'ok' })
+      add({ events: [snapshot, revision, ciPassed, deployed] })
+      // The staging deployment is one real wake-up, even with review suppressed.
+      assert.equal(calls().length, prior + 3)
+      assert.equal(calls().at(-1)[2], sessionId)
+      assert.ok(calls().at(-1)[4].includes(deployed.id))
+      add({ events: [deployed] })
+      assert.equal(calls().length, prior + 3)
+      await desk.reload()
+      await inboxDesk(desk).waitFor()
+      assert.equal(await inboxRows(desk).count(), 5)
+      add({ events: [step('test', { rev, env: 'staging2', result: 'ok' })] })
+      await desk.locator('.sync').click()
+      await find(target, '新版已实测')
+      await find(target, 'PS4')
+      assert.equal(await target.locator('.review').getAttribute('href'), snapshot.evidenceUrl)
+      assert.equal(calls().length, prior + 3)
       await desk.context().close()
     }
     if (process.env.SELF_RECORDS) {
@@ -1083,9 +1298,8 @@ async function boot(originalPort) {
       env.PMC_DB = toSel
       session = await boot()
       const z = await page(1456, 936)
-      await z.locator('.project').first().click()
-      await z.locator('.filters button').last().click()
-      await z.locator('.work', { hasText: '把新评论' }).first().click()
+      await z.locator('.project-link').first().click()
+      await z.locator('.project-row', { hasText: '把新评论' }).first().click()
       await snap(z, 'self')
       await z.context().close()
     }
@@ -1115,11 +1329,11 @@ async function boot(originalPort) {
       assert.equal(await exportStatus(right), 401)
       await enter(right, env.PMC_WEB_TOKEN)
       await right.locator('.shell').waitFor()
-      await hit(left, '建立第一个项目')
+      await hit(left, '新建项目')
       await left.fill('dialog [name="project"]', 'Atlas')
       await hit(left, '建立项目')
       await ready(left)
-      await hit(left, '新事项')
+      await hit(left, '登记工作')
       const title = '回看昨日的部署验证'
       await left.fill('dialog [name="title"]', title)
       await hit(left, '登记事项')
@@ -1133,6 +1347,7 @@ async function boot(originalPort) {
       assert.equal(await left.inputValue('.query'), workId)
       await left.keyboard.press('Escape')
       await right.locator('.sync').click()
+      await project(right, 'Atlas')
       await find(right, title)
       await hit(left, '接入与备份')
       await hit(left, '退出登录')
@@ -1140,6 +1355,7 @@ async function boot(originalPort) {
       assert.equal(await exportStatus(left), 401)
       assert.equal(await exportStatus(right), 200)
       await right.reload()
+      await project(right, 'Atlas')
       await find(right, title)
       await left.context().close()
       plannedOutage = true
@@ -1150,13 +1366,14 @@ async function boot(originalPort) {
       await right.getByLabel('访问令牌').waitFor({ timeout: 12000 })
       assert.equal(await exportStatus(right), 401)
       await enter(right, env.PMC_WEB_TOKEN)
+      await project(right, 'Atlas')
       await find(right, title)
       await right.context().close()
     }
     assert.deepEqual(errors, [])
     assert.deepEqual(outside, [])
     console.log(
-      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, Inbox, week, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks, author review and withdrawn advice after new evidence, direct access to the 35th of 35 reviews across 156 items, LAN login and independent logout. No non-local requests.',
+      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, direct decisions, original-worker replies and verified rework, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks, author review and withdrawn advice after new evidence, direct access to the 35th of 35 reviews across 156 items, LAN login and independent logout. No non-local requests.',
     )
   } finally {
     if (b) await b.close()

@@ -1,4 +1,11 @@
-import { checkDueTasks, delegateTask, notifyDecision, sendNote, taskChecks } from './conversation.mjs'
+import {
+  checkDueTasks,
+  delegateTask,
+  feedbackTarget,
+  notifyDecision,
+  sendNote,
+  taskChecks,
+} from './conversation.mjs'
 import { candidates, latestTurn, checkClient, checkDsh } from './sessions.mjs'
 import {
   bindings,
@@ -19,7 +26,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
-import { openStore, RevisionConflict, type Snapshot } from './store.mjs'
+import { openStore, RevisionConflict, type Note, type Snapshot } from './store.mjs'
 import { deploymentFor, names, labels, replay } from './engine.mjs'
 import { dispatch, liveRoute, routeReview, SourceMismatch } from './dispatch.mjs'
 import { attachCoverage } from './coverage.mjs'
@@ -166,9 +173,10 @@ export function createApp(path: string) {
         until: nextBoundary(data, items),
       }
     }
+    let projects: ReturnType<typeof projectBindings> = []
     let linked: string[] = [],
       chats: string[] = []
-    const dsh: { projects: string[]; items: string[] } = { projects: [], items: [] }
+    const dsh = { projects: [] as string[], items: [] as string[], ready: checkDsh().executable }
     const signals: Record<string, string> = Object.create(null)
     const reviews: Record<string, string> = Object.create(null)
     try {
@@ -199,7 +207,7 @@ export function createApp(path: string) {
       issue = '事项会话配置不可读，已保留原记录'
     }
     try {
-      const projects = projectBindings()
+      projects = projectBindings()
       chats = projects.map((b) => b.project)
       dsh.projects = projects.filter((b) => b.session.startsWith('session-')).map((b) => b.project)
       taskChecks(store, data, items)
@@ -207,6 +215,11 @@ export function createApp(path: string) {
       issue = '项目会话配置不可读，已保留原记录'
     }
     attachCoverage(items, timeline, inputs, chats)
+    const feedback: Record<string, 'item' | 'project'> = Object.create(null)
+    for (const item of items) {
+      const target = feedbackTarget(item, inputs, projects)
+      if (target) feedback[item.id] = 'ref' in target ? 'item' : 'project'
+    }
     return c.json({
       asOf,
       sync: checkpoint!.sync,
@@ -214,6 +227,7 @@ export function createApp(path: string) {
       revision: data.revision,
       projects: data.projects,
       notes: data.notes,
+      feedback,
       items,
       stats: { ...stats, projects: data.projects.length },
       timeline,
@@ -259,7 +273,8 @@ export function createApp(path: string) {
       const item = ref ? data.work.find((w) => w.id === ref) : undefined
       const binding = ref
         ? bindings().find((b) => b.ref === ref && b.project === item?.project && b.goal === item?.goal)
-        : data.projects.some((p) => p.name === project) && projectBindings().find((b) => b.project === project)
+        : data.projects.some((p) => p.name === project) &&
+          projectBindings().find((b) => b.project === project)
       if (!binding) return c.json({ error: '请先连接该会话' }, 404)
       if (binding.session.startsWith('session-'))
         return c.json({ error: '请在 DSH 原会话中核对最近一轮。' }, 400)
@@ -282,20 +297,32 @@ export function createApp(path: string) {
   })
   app.post('/api/note', async (c) => {
     if (c.req.header('X-PMC') !== 'desk') return c.json({ error: '请从工作台操作' }, 403)
-    const { note, revision, send } = await c.req.json<{
+    const { note, revision, send, sync } = await c.req.json<{
       send?: boolean
-      note: { id: string; text: string; at: string; project: string }
+      sync?: string
+      note: Note
       revision: number
     }>()
     if (
       !Number.isInteger(revision) ||
-      !note?.id ||
-      !note?.text?.trim() ||
+      typeof note?.id !== 'string' ||
+      !note.id ||
+      typeof note.text !== 'string' ||
+      !note.text.trim() ||
       note.text.length > 8000 ||
-      !note.project
+      typeof note.project !== 'string' ||
+      !note.project.trim() ||
+      (note.ref !== undefined && (typeof note.ref !== 'string' || !note.ref.trim()))
     )
       return c.json({ error: '请检查项目与内容，最多 8000 字' }, 400)
     try {
+      // Replacing a local binding does not change the database revision.
+      if (
+        note.ref !== undefined &&
+        send === true &&
+        (!checkpoint || sync !== checkpoint.sync || checkpoint.config !== configKey())
+      )
+        throw new RevisionConflict()
       return c.json(await sendNote(store, note, revision, path, send === true))
     } catch (e) {
       return c.json(
@@ -332,7 +359,8 @@ export function createApp(path: string) {
       return c.json({ error: '缺少待保存内容或版本' }, 400)
     if (body.interactive && body.changes.events?.length) {
       const current = store.read()
-      if (body.revision !== current.revision) return c.json({ error: '工作台状态已变化，请刷新后再操作' }, 409)
+      if (body.revision !== current.revision)
+        return c.json({ error: '工作台状态已变化，请刷新后再操作' }, 409)
       let inputs: ReturnType<typeof bindings> = []
       if (
         body.changes.events.some(
@@ -499,7 +527,9 @@ export function serve({
   })
   server.on('error', (err: NodeJS.ErrnoException) => {
     console.error(
-      err.code === 'EADDRINUSE' ? '端口已占用，请改用 --port 指定其他端口' : '工作台启动失败，请检查地址及端口',
+      err.code === 'EADDRINUSE'
+        ? '端口已占用，请改用 --port 指定其他端口'
+        : '工作台启动失败，请检查地址及端口',
     )
     close()
     process.exitCode = 1

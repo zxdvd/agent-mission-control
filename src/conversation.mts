@@ -2,7 +2,8 @@
 // project data never chooses a session, executable, or working directory.
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { bindings, projectBindings, sessionAddress, type ProjectBinding } from './link.mjs'
+import { bindings, projectBindings, sessionAddress, type Binding, type ProjectBinding } from './link.mjs'
+import { checkDsh } from './sessions.mjs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RevisionConflict, type Note, type Store, type Snapshot } from './store.mjs'
@@ -16,24 +17,45 @@ export function conversationProjects(): string[] {
 // This text is for the existing agent to read. No command is interpreted by
 // a shell here. Quote each trusted argument for the suggested POSIX command.
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
-function prompt(note: Note, path: string): string {
+function prompt(note: Note, path: string, target?: ProjectBinding | Binding): string {
   const cli = fileURLToPath(new URL('./pmc.mjs', import.meta.url))
+  const config = note.ref && process.env.PMC_RUNNERS
+  const command =
+    (config ? 'PMC_RUNNERS=' + quote(resolve(config)) + ' ' : '') +
+    'node ' +
+    quote(cli) +
+    ' --db ' +
+    quote(resolve(path))
   const project = (note.project.startsWith('-') ? '--project=' : '--project ') + quote(note.project)
   return [
-    '这是当前项目主会话收到的一条用户消息。沿用本会话的上下文、最新委托和权限。讨论不等于授权执行。不要重复派工。',
+    ...(note.ref
+      ? [
+          target && 'ref' in target
+            ? '你是这项工作的原执行者。'
+            : '你是项目主会话，只处理下面这一项，不重复派工。',
+          '工作台收到一条事项消息。' +
+            (note.patch
+              ? '针对版本 ' + note.patch + (note.readAt ? '，读取时间 ' + note.readAt : '') + '。'
+              : ''),
+          command + ' --json show -- ' + quote(note.ref),
+          '先核实原库、当前委托和最新进展。若已换版、换人或叫停，只回复变化。提问直接回答，讨论不扩大授权，不代替本人决定、投票、平台评论、合入或发布。',
+          target && 'ref' in target && target.goal === 'test' && note.patch
+            ? '仅在本人明确要求修改当前送审版、属于原委托且验证未叫停时，在下方 note 回报命令加 --rework 表示接手修改。写入成功后再改。按原流程记录新 patch、对应 revision、CI、约定环境部署及实测，读回本版再递交 offer。等外部信号时不轮询。提问或只补证不要加此参数。'
+            : target && 'ref' in target && target.goal === 'analysis'
+              ? '本项仅限只读分析，解释或补充依据，不改代码、不启动验证。'
+              : '明确交办的事按原委托和停止条件推进，有结果再回报。不要把追问当作新的决定或委托。',
+        ]
+      : [
+          '这是当前项目主会话收到的一条用户消息。沿用本会话的上下文、最新委托和权限。讨论不等于授权执行。不要重复派工。',
+        ]),
     '请在原会话处理，并向 PMC 回一条简短结论、下一步或缺口。无需粘贴完整输出。',
     '先确认下面的 CLI 和原库都存在。将最后一项替换为实际回报，保留指定的库和项目。',
-    'node ' +
-      quote(cli) +
-      ' --db ' +
-      quote(resolve(path)) +
-      ' note ' +
-      project +
-      ' --reply-to ' +
-      quote(note.id) +
-      ' --text ' +
-      quote('简短回报'),
-    '如本次要求接入已有工作，先看 CLI 同目录 START-HERE.md，用 ingest - --passive 追加已核实的记录。未要求接入时不做额外扫描。',
+    command + ' note ' + project + ' --reply-to ' + quote(note.id) + ' --text ' + quote('简短回报'),
+    ...(note.ref
+      ? []
+      : [
+          '如本次要求接入已有工作，先看 CLI 同目录 START-HERE.md，用 ingest - --passive 追加已核实的记录。未要求接入时不做额外扫描。',
+        ]),
     '如原库不可用，请只在本会话说明。不要新建库，不要把消息正文直接拼成命令。',
     '',
     '用户消息',
@@ -101,6 +123,94 @@ export async function enqueue(
   })
 }
 
+export function feedbackTarget(
+  item: ReplayItem,
+  inputs: Binding[],
+  projects: ProjectBinding[],
+  needsTransport = true,
+) {
+  if (item.stopKind) return
+  const bound = inputs.find((b) => b.ref === item.id)
+  if (bound && item.status !== 'ask') {
+    if (
+      bound.project !== item.project ||
+      bound.goal !== item.kind ||
+      (item.review && bound.origin !== item.review.origin) ||
+      Date.parse(bound.after) > Date.now() ||
+      (needsTransport && bound.session.startsWith('session-') && !checkDsh().executable)
+    )
+      return
+    return bound
+  }
+  // Do not silently substitute the project manager for the review author.
+  if (item.review?.offer) return
+  return projects.find(
+    (b) => b.project === item.project && (!b.session.startsWith('session-') || checkDsh().executable),
+  )
+}
+
+export function feedbackRoute(b: Binding | ProjectBinding) {
+  const identity =
+    'ref' in b
+      ? [b.ref, b.project, b.goal, b.origin, b.session, b.cwd, b.after]
+      : ['project', b.project, b.session, b.cwd]
+  return createHash('sha256').update(JSON.stringify(identity)).digest('hex')
+}
+
+function currentFeedback(data: Snapshot, note: Note, needsTransport = true) {
+  let inputs: Binding[] = []
+  let projects: ProjectBinding[] = []
+  try {
+    inputs = bindings()
+    projects = projectBindings()
+  } catch {
+    // An unreadable local configuration can never choose another recipient.
+  }
+  const item = replay(data, undefined, inputs).items.find((i) => i.id === note.ref)
+  if (
+    !item ||
+    item.project !== note.project ||
+    item.review?.patch !== note.patch ||
+    item.review?.readAt !== note.readAt
+  )
+    throw new RevisionConflict()
+  return feedbackTarget(item, inputs, projects, needsTransport)
+}
+
+// A plain reply or a delivery ACK is never a request to withdraw an offer.
+// Only the original delegated test worker can acknowledge taking it back.
+export function acceptRework(store: Store, data: Snapshot, note: Note, text: string): EngineEvent {
+  // The receiving DSH process need not itself have a queue bridge.
+  const target = currentFeedback(data, note, false)
+  if (
+    !target ||
+    !('ref' in target) ||
+    target.goal !== 'test' ||
+    !note.patch ||
+    !store.fromRoute('feedback:' + note.id, feedbackRoute(target))
+  )
+    throw Error('只能由跟到实测的原会话接手本次送审反馈')
+  const event = {
+    id: randomUUID(),
+    at: data.asOf,
+    kind: 'rework' as const,
+    ref: target.ref,
+    patch: note.patch,
+    origin: target.origin,
+    for: note.id,
+    note: text,
+  }
+  const view = replay(data, undefined, bindings())
+  const item = view.items.find((i) => i.id === target.ref)
+  if (
+    !item?.review?.offer ||
+    item.reviewOnly ||
+    data.events.some((e) => e.kind === 'rework' && e.for === note.id)
+  )
+    throw Error('原评审已变化、已接手修改或验证已叫停')
+  return event
+}
+
 export async function sendNote(
   store: Store,
   note: Note,
@@ -109,13 +219,32 @@ export async function sendNote(
   deliver = true,
 ): Promise<Delivery> {
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw Error('缺少有效版本')
-  const { id, project, text, at } = note
+  const { id, project, text, at, ref, patch, readAt } = note
+  const feedback = ref !== undefined || patch !== undefined || readAt !== undefined
+  const target = feedback ? currentFeedback(store.read(), note) : undefined
+  const local = !deliver || (feedback && !target)
+  const route = !local && target ? feedbackRoute(target) : undefined
   // Claim the immutable message before invoking the client. If the process
   // dies in between, reconcile the original queue instead of blindly retrying.
   try {
     const saved = store.append(
-      { notes: [{ id, project, text, at, author: 'user', ...(deliver ? {} : { local: true }) }] },
+      {
+        notes: [
+          {
+            id,
+            project,
+            text,
+            at,
+            author: 'user',
+            ...(ref ? { ref } : {}),
+            ...(patch ? { patch } : {}),
+            ...(readAt ? { readAt } : {}),
+            ...(local ? { local: true } : {}),
+          },
+        ],
+      },
       expectedRevision,
+      route ? { fresh: [], feedbackRoute: route } : undefined,
     )
     if (saved.duplicates) return { state: 'duplicate' }
   } catch (error) {
@@ -130,6 +259,9 @@ export async function sendNote(
             n.project === project &&
             n.text === text &&
             n.at === at &&
+            n.ref === ref &&
+            n.patch === patch &&
+            n.readAt === readAt &&
             'author' in n &&
             n.author === 'user',
         )
@@ -138,12 +270,20 @@ export async function sendNote(
     throw error
   }
 
-  if (!deliver) return { state: 'local' }
+  if (local) return { state: 'local' }
   let state: State
   try {
-    const binding = projectBindings().find((b) => b.project === project)
-    if (!binding) return { state: 'local' }
-    state = await enqueue(binding, prompt(note, path), path, id)
+    if (feedback) {
+      const current = currentFeedback(store.read(), note)
+      state =
+        current && feedbackRoute(current) === route
+          ? await enqueue(current, prompt(note, path, current), path, id)
+          : 'unknown'
+    } else {
+      const binding = projectBindings().find((b) => b.project === project)
+      if (!binding) return { state: 'local' }
+      state = await enqueue(binding, prompt(note, path), path, id)
+    }
   } catch {
     // The user note is already durable. No automatic retry on uncertain delivery.
     state = 'unknown'
@@ -159,7 +299,11 @@ export async function sendNote(
         at: new Date().toISOString(),
         text:
           state === 'queued'
-            ? '已提交至项目主会话队列，等待回复。'
+            ? feedback
+              ? target && 'ref' in target
+                ? '已提交至事项原会话队列，等待回复。'
+                : '已向项目主会话提交本项消息，等待回复。'
+              : '已提交至项目主会话队列，等待回复。'
             : state === 'resume_failed'
               ? '已入队，但原会话未能恢复。检查主机上的 Codex 服务，不要重发。'
               : '未能确认投递。消息已保留，请先核对原会话。',
@@ -461,7 +605,11 @@ export async function notifyDecision(
         if (
           snapshot.events.some(
             (e) =>
-              e.ref === ref && e.kind === 'delivery' && e.for === answerId && 'party' in e && e.party === party,
+              e.ref === ref &&
+              e.kind === 'delivery' &&
+              e.for === answerId &&
+              'party' in e &&
+              e.party === party,
           )
         )
           return { party, state: 'duplicate' }

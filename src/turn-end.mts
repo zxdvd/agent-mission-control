@@ -1,4 +1,5 @@
 import { dispatch } from './dispatch.mjs'
+import { feedbackRoute } from './conversation.mjs'
 import { bindings, isObserver, projectBindings, sessionAddress, type Binding } from './link.mjs'
 import { deploymentFor, replay, type ReplayItem, type TimelineRow } from './engine.mjs'
 import { openExistingStore, type Note } from './store.mjs'
@@ -26,11 +27,15 @@ function thread(value: unknown): string {
   return id.toLowerCase()
 }
 
-function missingReplies(notes: Message[], project: string): Gap[] {
+function missingReplies(
+  notes: Message[],
+  project: string,
+  matches: (n: Message) => boolean = (n) => !n.ref,
+): Gap[] {
   const own = notes.filter((n) => n.project === project)
   const replied = new Set(own.filter((n) => n.author === 'agent').map((n) => n.replyTo))
   return own
-    .filter((n) => n.author === 'user' && !n.local && !replied.has(n.id))
+    .filter((n) => n.author === 'user' && !n.local && !replied.has(n.id) && matches(n))
     .map((n) => ({ ref: n.id, kind: 'reply' }))
 }
 
@@ -123,7 +128,8 @@ function outstanding(
 // here is the dispatcher's deduplicated revisit of previously live test steps.
 export async function checkTurn(path: string, value: unknown, passive = false) {
   const id = thread(value)
-  const project = projectBindings().find((p) => p.session.toLowerCase() === id)?.project
+  const manager = projectBindings().find((p) => p.session.toLowerCase() === id)
+  const project = manager?.project
   const sources = bindings()
   const assigned = sources.filter((b) => b.session.toLowerCase() === id)
   if (!project && !assigned.length) return { checked: 0, gaps: [], dispatch: [] }
@@ -135,13 +141,33 @@ export async function checkTurn(path: string, value: unknown, passive = false) {
       data.work.some((w) => w.id === b.ref && w.project === b.project && w.goal === b.goal),
     )
     const checked = reviews.length + (main ? 1 : 0)
-    const gaps: Gap[] = main ? missingReplies(data.notes, main) : []
+    const gaps: Gap[] =
+      main && manager
+        ? missingReplies(
+            data.notes,
+            main,
+            (n) => !n.ref || store.fromRoute('feedback:' + n.id, feedbackRoute(manager)),
+          )
+        : []
     // The project can owe a decision about a different worker's review.
     // Use all bound sources to identify evidence, but dispatch only its own work.
     const { items, timeline } = replay(data, undefined, sources)
     for (const item of items) {
       const bound = reviews.find((b) => b.ref === item.id)
       if (!bound && item.project !== main && (!main || !item.missing?.includes(main))) continue
+      if (bound && !item.stopKind && (!item.review || item.review.origin === bound.origin)) {
+        const route = feedbackRoute(bound)
+        gaps.push(
+          ...missingReplies(
+            data.notes,
+            item.project,
+            (n) =>
+              n.ref === item.id &&
+              n.patch === item.review?.patch &&
+              store.fromRoute('feedback:' + n.id, route),
+          ),
+        )
+      }
       const kind = outstanding(item, timeline, main, bound)
       if (kind) gaps.push({ ref: item.id, kind })
     }

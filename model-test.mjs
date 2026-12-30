@@ -84,7 +84,12 @@ test('外部生产凭据仅接续原跟进一次。首次异常、乱序重报�
           result: sample === '异常' ? 'issue' : 'ok',
         }),
       )
-    const [item] = replay({ schema: 1, asOf: at(20), work, events: reversed ? events.reverse() : events }).items
+    const [item] = replay({
+      schema: 1,
+      asOf: at(20),
+      work,
+      events: reversed ? events.reverse() : events,
+    }).items
     const eligible = copy !== '构建冲突' && state !== '撤回'
     assert.equal(item.status === 'done', eligible && sample === '有效')
     assert.equal(item.releaseCheck, eligible && state === '未派' && sample !== '有效' ? 'first' : undefined)
@@ -328,7 +333,9 @@ test('领取必须同时满足当前容量、启动窗口、授权轮次和停�
     if (flight === '已完成') events.push(event('finish', 'run', 2, { ref, for: 'busy', result: 'failed' }))
     if (state === '已尝试') events.push(event('old', 'delivery', 2, { for: 'plan', state: 'claimed' }))
     if (state === '跳过' || state === '整停')
-      events.push(event('stop', 'stop', 2, { note: '暂停本次', ...(state === '跳过' ? { for: 'plan' } : {}) }))
+      events.push(
+        event('stop', 'stop', 2, { note: '暂停本次', ...(state === '跳过' ? { for: 'plan' } : {}) }),
+      )
     if (reversed) events.reverse()
     const data = { schema: 1, asOf: at(minute), work, events }
     const request = {
@@ -347,4 +354,54 @@ test('领取必须同时满足当前容量、启动窗口、授权轮次和停�
     assert.equal(result.claimed, false)
     assert.equal(result.selected?.plan, allowed ? 'plan' : undefined)
   })
+})
+
+test('交回修改后，只有新版当前构建实测通过且送审依据仍成立才再次提醒', (t) => {
+  const origin = 'gerrit_' + 'b'.repeat(64)
+  const work = [{ ...owner, id: 'w', title: '核对缓存上限', goal: 'test', env }]
+  const offer = { why: '内存', change: '限制缓存', tests: '边界用例', risk: '命中率', suggestion: '核对上限' }
+  const received = event('read', 'review', 0, {
+    origin,
+    patch: 'PS2',
+    signal: 'snapshot',
+    open: [],
+    offer,
+    evidenceUrl: 'https://example.invalid/c/42/2',
+  })
+  const taking = event('taken', 'rework', 1, { origin, patch: 'PS2', for: 'note', note: '接手修改' })
+  check(
+    t,
+    product(
+      ['PS2', 'PS3'],
+      ['无', '本地', '有效', '撤回', '失败', '换构建'],
+      ['有效', '叫停', '撤评', '新评论'],
+      [false, true],
+    ),
+    (patch, test, change, reverse) => {
+      const events = [
+        received,
+        taking,
+        { ...received, id: 'again', at: at(2), patch },
+        event('build', 'revision', 3, { rev: 'B' }),
+        ...proof.slice(0, 2),
+      ]
+      if (test !== '无')
+        events.push({
+          ...proof[2],
+          env: test === '本地' ? 'local' : env,
+          result: test === '失败' ? 'failed' : 'ok',
+        })
+      if (test === '撤回') events.push(event('withdraw', 'withdraw', 7, { rev: 'B' }))
+      if (test === '换构建') events.push(event('rebuild', 'revision', 7, { rev: 'C' }))
+      if (change === '叫停') events.push(event('stop', 'stop', 8, { note: '停止' }))
+      if (change === '撤评')
+        events.push({ ...received, id: 'hold', at: at(8), patch, offer: undefined, hold: '等待外部确认' })
+      if (change === '新评论') events.push(event('comment', 'comment', 8, { note: '复核命中率' }))
+      if (reverse) events.reverse().push(taking)
+      const result = replay({ schema: 1, asOf: at(10), work, events })
+      const expected = patch === 'PS3' && test === '有效' && change === '有效'
+      assert.equal(!!result.items[0].review?.offer, expected)
+      assert.equal(result.stats.authorReviews, Number(expected))
+    },
+  )
 })

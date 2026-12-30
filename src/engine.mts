@@ -17,6 +17,7 @@ export const names = {
   started: '原会话已接手',
   comment: '收到新评论',
   review: '评审平台状态',
+  rework: '原会话已接手修改',
   resolved: '评论已有处理结果',
   revision: '候选构建更新',
   ci: 'CI 结果',
@@ -73,6 +74,7 @@ type Payloads = {
   delivery: { for: string; party?: string; state: 'claimed' | QueueResult }
   comment: { note: string; origin?: string }
   review: ReviewUpdate
+  rework: { for: string; patch: string; origin: string; note: string }
   resolved: { for: string; rev?: string; patch?: string; origin?: string }
   revision: { rev: string; origin?: string }
   ci: Proof
@@ -143,6 +145,7 @@ export type ReplayItem = Identity & {
   missing?: string[]
   checkpoint?: string
   review?: Handoff
+  rework?: { for: string; patch: string }
   failedStep?: ProofStep
   coverage?: string
   incident?: string
@@ -192,6 +195,7 @@ const allowed: Record<Goal, readonly Kind[]> = {
   test: [
     'comment',
     'review',
+    'rework',
     'resolved',
     'revision',
     'ci',
@@ -433,12 +437,21 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
     (kind === 'started' && e.for !== undefined)
   )
     key(e.for, 'for')
-  if (kind === 'delivery' && !['claimed', 'queued', 'resume_failed', 'unknown'].includes(str(e.state, 'state')))
+  if (
+    kind === 'delivery' &&
+    !['claimed', 'queued', 'resume_failed', 'unknown'].includes(str(e.state, 'state'))
+  )
     fail('投递进度应为 claimed、queued、resume_failed 或 unknown')
   if (['comment', 'resolved', 'revision', 'ci', 'stage', 'test'].includes(kind) && e.origin !== undefined)
     str(e.origin, 'origin')
   if (kind === 'resolved' && e.rev !== undefined) str(e.rev, 'rev')
   if (kind === 'resolved' && e.patch !== undefined) str(e.patch, 'patch')
+  if (kind === 'rework') {
+    key(e.for, 'for')
+    str(e.patch, 'patch')
+    str(e.origin, 'origin')
+    str(e.note, 'note')
+  }
   if (kind === 'review') {
     validateReview(e)
     if (def.goal === 'analysis' && e.offer && e.authored !== true)
@@ -455,7 +468,8 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
   if (kind === 'question') {
     if (def.goal === 'test') {
       key(e.for, 'for')
-      if (!Array.isArray(e.options) || e.options.length < 2 || !e.recommended) fail('评审取舍需给出选项和建议')
+      if (!Array.isArray(e.options) || e.options.length < 2 || !e.recommended)
+        fail('评审取舍需给出选项和建议')
     }
     str(e.fallback, 'fallback')
     if (e.options !== undefined) {
@@ -555,6 +569,7 @@ interface Incident {
 }
 interface State {
   review?: Cursor
+  rework?: EventOf<'rework'>
   // Undefined before the first identified event, null if the unbound
   // history combines sources. A valid binding filters conflicts at replay.
   reviewOrigin?: string | null
@@ -998,7 +1013,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       (e.kind === 'delivery' || e.kind === 'result' || (e.kind === 'started' && e.for)) &&
       (d.goal === 'watch' ||
         d.goal === 'schedule' ||
-        ((d.goal === 'production' || s.external) && (e.kind === 'result' || (e.for && s.incidents.has(e.for)))))
+        ((d.goal === 'production' || s.external) &&
+          (e.kind === 'result' || (e.for && s.incidents.has(e.for)))))
     ) {
       const check = e.for && s.incidents.get(e.for)
       if (check && e.kind === 'delivery') assigned.set(e.for, check)
@@ -1150,6 +1166,24 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       s.open.add(e.id)
       s.readySeen = Math.max(s.readySeen, seen)
       invalidate(e.ref, d.title + ' 有新评审意见')
+      continue
+    }
+    if (e.kind === 'rework') {
+      const r = s.review?.view
+      if (
+        !r?.offer ||
+        r.patch !== e.patch ||
+        r.origin !== e.origin ||
+        s.open.size ||
+        s.verificationStop ||
+        s.rework?.patch === e.patch
+      ) {
+        skip('修改请求没有对应的可修改送审版本')
+        continue
+      }
+      s.rework = e
+      s.rev = null
+      resetProof(s)
       continue
     }
     if (e.kind === 'review') {
@@ -1550,11 +1584,16 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
           : {}),
       ...(d.goal === 'task' && d.exploreUntil ? { exploreUntil: d.exploreUntil } : {}),
       ...(s.deployed ? { deployed: s.deployed } : {}),
+      ...(s.rework && !s.stop && !mixedReview
+        ? { rework: { for: s.rework.for, patch: s.rework.patch } }
+        : {}),
       ...(s.review && !s.stop && !mixedReview
         ? {
             review: s.open.size
               ? { ...s.review.view, step: undefined, offer: undefined }
-              : s.ambiguousRevision
+              : // An offer is not proof of the requested change. Re-reading the
+                // old patch or losing proof on the new one must not re-prompt.
+                s.ambiguousRevision || (s.rework && (s.rework.patch === s.review.view.patch || !ready(s)))
                 ? { ...s.review.view, offer: undefined }
                 : s.review.view,
           }
@@ -1748,7 +1787,11 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       const overdue = pending.flatMap(({ plan: { id, due } }) => (due && ts(due) <= end ? [{ id, due }] : []))
       const missingStart = pending.filter(
         ({ plan, started, delivery }) =>
-          !started && !delivery && plan.startAt && ts(plan.startAt) <= end && (!plan.due || ts(plan.due) > end),
+          !started &&
+          !delivery &&
+          plan.startAt &&
+          ts(plan.startAt) <= end &&
+          (!plan.due || ts(plan.due) > end),
       )
       const active = pending.filter((p) => p.started)
       const started = active.length
@@ -2084,6 +2127,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       return waiting(detail, '下次同构建且有真实请求的完整生产记录')
     }
     if (d.goal !== 'test' && d.goal !== 'production') fail('未知委托类型')
+    if (s.rework && s.rework.patch === s.review?.view.patch && !s.review.view.closed)
+      return row('active', s.rework.patch + ' · 原会话已接手修改', '等新版和约定环境的实测结果，再递交评审')
     if (!s.rev) return row('go', '尚无候选构建', '核对评审修订与目标构建的对应关系')
     const failed = s.failure
       ? [s.rev, s.failure.kind === 'ci' ? '' : d.env, proofName[s.failure.kind] + '失败', s.failure.note]
@@ -2104,7 +2149,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
             : '等待 ' + d.env + ' 的实际部署回执'
         return row('wait', info, s.listening.note || condition, extra)
       }
-      if (s.checkpoint.state === 'started') return row('active', info, '原会话已接手这一步，等实际结果', extra)
+      if (s.checkpoint.state === 'started')
+        return row('active', info, '原会话已接手这一步，等实际结果', extra)
       if (s.checkpoint.state === 'resume_failed')
         return row('gap', info + '。' + resumeIssue, resumeNext, extra)
       if (s.checkpoint.state)
@@ -2136,7 +2182,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         s.rev + ' 已部署到 ' + d.env + (s.withdrawn ? '，旧实测已撤回' : '，还缺实测'),
         '在约定的测试环境补齐当前构建的实测证据',
       )
-    if (d.goal === 'test') return row('done', '已在 ' + d.env + ' 实测 ' + s.rev, '委托到此结束，没有生产权限')
+    if (d.goal === 'test')
+      return row('done', '已在 ' + d.env + ' 实测 ' + s.rev, '委托到此结束，没有生产权限')
     if (p?.shipped) return row('gap', '生产部署未覆盖这一项', '核对实际清单，不能借用同批其他事项的结果')
     return row('wait', '已在 ' + d.env + ' 实测 ' + s.rev, '等同批发布的实际结果，整批只问一次')
   }

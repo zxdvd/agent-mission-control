@@ -20,7 +20,7 @@ import {
 } from './conversation.mjs'
 import { projectBindings } from './link.mjs'
 import { checkTurn } from './turn-end.mjs'
-import { serve } from './server.mjs'
+import { createApp, serve } from './server.mjs'
 import { replay } from './engine.mjs'
 
 const project = 'Orbit Chat'
@@ -362,7 +362,11 @@ local('明确登记的一次复查，跨重启和并发只唤起交办时的原�
       .map((e) => e.state),
     ['claimed'],
   )
-  assert.deepEqual(currentTask(f.store).taskCheck, { id: request.id, at: request.checkAt, delivery: 'queued' })
+  assert.deepEqual(currentTask(f.store).taskCheck, {
+    id: request.id,
+    at: request.checkAt,
+    delivery: 'queued',
+  })
   const gaps = async () => (await checkTurn(f.path, { threadId: session, turnId: 'due' })).gaps
   assert.deepEqual(await gaps(), [{ ref: job.id, kind: 'start' }])
   f.t.mock.timers.tick(10)
@@ -639,7 +643,9 @@ const both = [
 ]
 
 local('逐方转达已生效的决定，重复请求无重投，队列回执不替代项目接收', async (f) => {
-  f.configure({ projects: [...both, { project: 'QA 项目', session: '00000000-0000-4000-8000-000000000013' }] })
+  f.configure({
+    projects: [...both, { project: 'QA 项目', session: '00000000-0000-4000-8000-000000000013' }],
+  })
   f.store.append({ work: [shared], events: [question, answer] })
   const [first, repeated] = await Promise.all([notify(f), notify(f)])
   assert.deepEqual(
@@ -738,4 +744,170 @@ local('写入投递标记后，另一台设备已补回接收记录，当前窗�
     ['received', 'local', 'local'],
   )
   assert.equal(f.trace().length, 0)
+})
+
+const ref = 'cursor-change'
+const origin = 'gerrit_' + '7'.repeat(64)
+const readAt = '2026-01-01T07:55:00Z'
+const offer = {
+  why: '翻页问题',
+  change: '检查游标',
+  tests: '基本用例',
+  risk: '空列表',
+  suggestion: '核对空列表',
+}
+const review = {
+  ref,
+  id: 'read',
+  kind: 'review',
+  at: readAt,
+  origin,
+  signal: 'snapshot',
+  open: [],
+  patch: 'PS2',
+  evidenceUrl: 'https://review.example.invalid/c/7/2',
+  authored: true,
+  offer,
+}
+const feedback = { ...note, ref, patch: 'PS2', readAt }
+function setupFeedback(f, goal = 'test') {
+  const binding = {
+    ref,
+    project,
+    session: second,
+    after: '2026-01-01T00:00:00Z',
+    enabled: true,
+    goal,
+    origin,
+  }
+  const configure = (bindings) => f.configure({ projects: [{ project, session }], bindings })
+  configure([binding])
+  f.store.append({
+    work: [
+      {
+        id: ref,
+        project,
+        title: '翻页',
+        owner: '原会话',
+        goal,
+        ...(goal === 'test' ? { env: 'stage' } : {}),
+      },
+    ],
+    events: [review],
+  })
+  return { configure, binding }
+}
+const reply = (f, id, ...options) =>
+  execFileSync(
+    process.execPath,
+    [
+      cli,
+      '--db',
+      f.path,
+      'note',
+      '--project',
+      project,
+      '--reply-to',
+      id,
+      '--text',
+      '原会话的回复',
+      ...options,
+    ],
+    { stdio: 'pipe' },
+  )
+
+local('工作台反馈只发给本版原执行者，普通提问不撤评审，修改接手后换版且实测才能再递交', async (f) => {
+  setupFeedback(f)
+  const state = () => replay(f.store.read()).items[0]
+  const turn = (threadId) => checkTurn(f.path, { threadId, turnId: 'turn' }, true)
+  const revision = f.store.version()
+  assert.deepEqual(await f.send(feedback), { state: 'queued' })
+  assert.deepEqual(await f.send(feedback, revision), { state: 'duplicate' })
+  assert.equal(f.trace().length, 1)
+  const args = f.trace()[0].args
+  assert.equal(args[2], second)
+  assert.match(args[4], /--rework/)
+  assert.ok(args[4].includes(note.id))
+  assert.equal((await turn(session)).gaps.length, 0)
+  assert.deepEqual((await turn(second)).gaps, [{ ref: note.id, kind: 'reply' }])
+  reply(f, note.id)
+  assert.deepEqual(state().review.offer, offer)
+  assert.equal((await turn(second)).gaps.length, 0)
+  const change = { ...feedback, id: 'edit', text: '改完实测后再找我' }
+  await f.send(change)
+  assert.deepEqual(state().review.offer, offer)
+  reply(f, change.id, '--rework')
+  assert.throws(() => reply(f, change.id, '--rework'))
+  assert.equal(state().review.offer, undefined)
+  assert.equal(state().status, 'active')
+  const start = Date.now()
+  const append = (id, step) =>
+    f.store.append({
+      events: [{ ...step, ref, id, origin, at: new Date(start + id.length * 1000).toISOString() }],
+    })
+  const read = () => replay(f.store.read(), new Date(start + 60000).toISOString()).items[0]
+  append('a', review)
+  assert.equal(read().review.offer, undefined)
+  append('ab', { ...review, patch: 'PS3' })
+  assert.equal(read().review.offer, undefined)
+  const build = { rev: 'build3', result: 'ok' }
+  append('abc', { kind: 'revision', rev: build.rev })
+  append('abcd', { kind: 'ci', ...build })
+  append('abcde', { kind: 'stage', ...build, env: 'stage' })
+  append('abcdef', { kind: 'test', ...build, env: 'local' })
+  assert.equal(read().review.offer, undefined)
+  append('abcdefg', { kind: 'test', ...build, env: 'stage' })
+  assert.deepEqual(read().review.offer, offer)
+  append('abcdefgh', { kind: 'withdraw', rev: build.rev })
+  assert.equal(read().review.offer, undefined)
+})
+
+local('只读、叫停、换绑、旧版与无原会话都不能借反馈接手修改', async (f) => {
+  const { binding, configure } = setupFeedback(f, 'analysis')
+  await assert.rejects(f.send({ ...feedback, patch: 'PS3' }), RevisionConflict)
+  await assert.rejects(f.send({ ...feedback, project: 'Other' }), RevisionConflict)
+  assert.equal(f.trace().length, 0)
+  await f.send(feedback)
+  assert.match(f.trace()[0].args[4], /仅限只读分析/)
+  assert.throws(() => reply(f, feedback.id, '--rework'))
+  configure([])
+  assert.deepEqual(await f.send({ ...feedback, id: 'local' }), { state: 'local' })
+  configure([{ ...binding, session }])
+  assert.equal((await checkTurn(f.path, { threadId: session, turnId: 'changed' }, true)).gaps.length, 0)
+  f.store.append({ events: [{ id: 'stop', ref, kind: 'stop', at: note.at, note: '本项结束' }] })
+  await assert.rejects(f.send({ ...feedback, id: 'stale' }), RevisionConflict)
+  assert.equal(f.trace().length, 1)
+})
+
+local('双桌面投递使用当前配置与原事项，普通工作走项目主会话，重绑旧页拒发', async (f) => {
+  const { binding, configure } = setupFeedback(f)
+  f.store.append({ work: [{ id: 'ordinary', project, title: '核对清单', owner: '项目', goal: 'task' }] })
+  const instance = createApp(f.path)
+  f.t.after(() => instance.close())
+  const request = (route, payload) =>
+    instance.app.request('http://localhost/api/' + route, {
+      headers: { Host: 'localhost', 'X-PMC': 'desk', 'Content-Type': 'application/json' },
+      ...(payload ? { method: 'POST', body: JSON.stringify(payload) } : {}),
+    })
+  const state = async () => (await request('state')).json()
+  const first = await state()
+  assert.deepEqual(first.feedback, { [ref]: 'item', ordinary: 'project' })
+  const post = (d, n) => request('note', { sync: d.sync, revision: d.revision, note: n, send: true })
+  configure([{ ...binding, session }])
+  assert.equal((await post(first, feedback)).status, 409)
+  assert.equal(f.trace().length, 0)
+  configure([binding])
+  const d = await state()
+  const sent = await post(d, { ...note, ref: 'ordinary' })
+  assert.equal(sent.status, 200, await sent.text())
+  assert.equal(f.trace()[0].args[2], session)
+  assert.ok(f.trace()[0].args[4].includes('ordinary'))
+  assert.equal(
+    (await checkTurn(f.path, { threadId: session, turnId: 'ordinary' }, true)).gaps.some(
+      (g) => g.ref === note.id,
+    ),
+    true,
+  )
+  assert.equal((await post(d, { ...feedback, id: 'stale' })).status, 409)
+  assert.equal(f.trace().length, 1)
 })

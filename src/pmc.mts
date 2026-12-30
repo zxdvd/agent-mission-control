@@ -9,7 +9,7 @@ import type { AppendResult, LiveInput, Snapshot } from './store.mjs'
 import { dispatch, liveRoute, routeReview } from './dispatch.mjs'
 import { bindings, connectExisting, describeReview, projectBindings } from './link.mjs'
 import { attachCoverage } from './coverage.mjs'
-import { conversationProjects, taskRoute, taskChecks } from './conversation.mjs'
+import { acceptRework, conversationProjects, taskRoute, taskChecks } from './conversation.mjs'
 import { checkIncidents, runRoute } from './incident.mjs'
 import { readReviews } from './review.mjs'
 
@@ -27,7 +27,7 @@ const help = `PMC · 项目工作台
   project add 名称                        登记项目
   work add ID --project 名称 --title 标题 --owner 原负责人 --goal 目标
            [--env 环境] [--rev 版本] [--windows 次数] [--party 接收方 ...] [--explore-until 停止条件] [--link 原始依据]
-  note --project 名称 --text 文字 [--reply-to 消息ID] 记录笔记或回复
+  note --project 名称 --text 文字 [--reply-to 消息ID [--rework]] 回复或确认接手修改
   ingest 文件.json|- [--passive]            从文件或标准输入追加整组记录
   event '单个事件的 JSON'|- [--passive]     追加一条原工具记录，--passive 只记录不派工
   receive gitlab|gerrit 文件|- [--host 实例名]    按绑定匹配单条评审事件，--passive 可批量接入历史
@@ -99,6 +99,7 @@ function commandLine() {
       link: string,
       text: string,
       'reply-to': string,
+      rework: { type: 'boolean' },
       party: { type: 'string', multiple: true },
       passive: { type: 'boolean' },
       json: { type: 'boolean' },
@@ -119,7 +120,7 @@ function commandLine() {
     projects: [0],
     project: [2],
     work: [2, 'project', 'title', 'owner', 'goal', 'env', 'rev', 'windows', 'party', 'explore-until', 'link'],
-    note: [0, 'project', 'text', 'reply-to'],
+    note: [0, 'project', 'text', 'reply-to', 'rework'],
     ingest: [1, 'passive'],
     event: [1, 'passive'],
     status: [0, 'project', 'at'],
@@ -229,7 +230,11 @@ function detailText(i: ReplayItem) {
       ...review.handled.map(
         (x) =>
           x.id +
-          (x.outcome === 'changed' ? ' 已改　' : x.outcome === 'needs_decision' ? ' 风险仍在　' : ' 未采纳　') +
+          (x.outcome === 'changed'
+            ? ' 已改　'
+            : x.outcome === 'needs_decision'
+              ? ' 风险仍在　'
+              : ' 未采纳　') +
           x.note +
           '　' +
           x.evidenceUrl,
@@ -278,7 +283,9 @@ function detailText(i: ReplayItem) {
   )
 }
 function summaryText({ asOf, stats: s, items }: ReturnType<typeof summary>) {
-  const lines = ['截至 ' + asOf + '　' + s.projects + ' 个项目　' + s.work + ' 件事　' + s.batches + ' 个批次']
+  const lines = [
+    '截至 ' + asOf + '　' + s.projects + ' 个项目　' + s.work + ' 件事　' + s.batches + ' 个批次',
+  ]
   lines.push(
     Object.entries(labels)
       .map(([k, label]) => label + ' ' + s[k as Status])
@@ -296,7 +303,8 @@ function summaryText({ asOf, stats: s, items }: ReturnType<typeof summary>) {
       )
   }
   const silent = items.filter((i) => i.silentDays)
-  if (silent.length) lines.push('', '已接手但一周以上没有新回报 · ' + silent.length, ...silent.map(detailText))
+  if (silent.length)
+    lines.push('', '已接手但一周以上没有新回报 · ' + silent.length, ...silent.map(detailText))
   const plans = items.filter((i) => i.kind === 'schedule' && i.status === 'done' && !i.nextPlan)
   if (plans.length)
     lines.push(
@@ -445,17 +453,19 @@ async function main() {
         ? { fresh: [] }
         : undefined
     try {
-      if (
-        command === 'note' &&
-        opt['reply-to'] !== undefined &&
-        !store
-          .read()
-          .notes.some(
-            (n) =>
-              n.project === opt.project && n.id === opt['reply-to'] && 'author' in n && n.author === 'user',
-          )
-      )
-        fail('请核对回复的项目和原始消息 ID')
+      let version: number | undefined
+      if (command === 'note' && (opt['reply-to'] !== undefined || opt.rework)) {
+        const data = store.read()
+        const parent = data.notes.find(
+          (n) =>
+            n.project === opt.project && n.id === opt['reply-to'] && 'author' in n && n.author === 'user',
+        )
+        if (!parent) fail('请核对回复的项目和原始消息 ID')
+        if (opt.rework) {
+          version = data.revision
+          payload.events = [acceptRework(store, data, parent, required(opt.text, '--text'))]
+        }
+      }
       if (live) {
         try {
           const review = liveRoute(bindings())
@@ -468,7 +478,7 @@ async function main() {
           // Record the facts first. Delivery will report the binding error.
         }
       }
-      result = store.append(payload, undefined, live)
+      result = store.append(payload, version, live)
     } finally {
       store.close()
     }

@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client'
 import {
   Layers,
   Inbox,
-  PanelsTopLeft,
   Plus,
   Search,
   X,
@@ -11,7 +10,6 @@ import {
   ChevronRight,
   MessageSquareText,
   Copy,
-  FolderPlus,
   RefreshCw,
   History,
   Link2,
@@ -20,7 +18,6 @@ import {
   ExternalLink,
   CircleCheck,
   FileInput,
-  PanelRight,
   ArrowRight,
   ArrowLeft,
 } from 'lucide-react'
@@ -35,11 +32,23 @@ import type {
 } from '../src/engine.mjs'
 import type { Note, Project } from '../src/store.mjs'
 import { Connection } from './Connection.js'
+import { Queue, Request, canChat, ProjectIcon, stamp, draftKey, platform, personal as isAsk } from './Desk.js'
 import './styles.css'
+import './desk.css'
 
-type Dialog = 'connection' | 'project' | 'work' | 'search' | 'stop' | 'guide' | 'import' | 'inbox' | 'update'
+type Dialog =
+  | 'connection'
+  | 'project'
+  | 'work'
+  | 'search'
+  | 'stop'
+  | 'guide'
+  | 'import'
+  | 'history'
+  | 'keys'
+  | 'update'
 type Message = Note & { author?: string; replyTo?: string; state?: string; local?: boolean }
-type Data = ReplayResult & {
+export type Data = ReplayResult & {
   requiresToken: boolean
   projects: Project[]
   notes: Message[]
@@ -49,7 +58,8 @@ type Data = ReplayResult & {
   names: Record<EngineEvent['kind'], string>
   linked: string[]
   chats: string[]
-  dsh: { projects: string[]; items: string[] }
+  feedback: Record<string, 'item' | 'project'>
+  dsh: { projects: string[]; items: string[]; ready: boolean }
   signals: Record<string, string>
   reviews: Record<string, string>
   batches: Batch[]
@@ -88,14 +98,6 @@ async function copyText(value: string) {
   }
 }
 const now = () => new Date().toISOString()
-const stamp = (s: string) =>
-  new Intl.DateTimeFormat('zh-CN', {
-    month: 'numeric',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).format(new Date(s))
 const when = (s: string) =>
   new Intl.DateTimeFormat('zh-CN', {
     hour: '2-digit',
@@ -104,7 +106,6 @@ const when = (s: string) =>
     hourCycle: 'h23',
   }).format(new Date(s))
 const isOpen = (i: Item) => Boolean(i.review?.offer) || !['done', 'stop', 'idle'].includes(i.status)
-const isAsk = (i: Item) => i.status === 'ask' || Boolean(i.review?.offer)
 const ownerLabel = (i: Item) =>
   i.review?.action === 'assess'
     ? i.review.step
@@ -113,29 +114,12 @@ const ownerLabel = (i: Item) =>
         ? '项目主会话'
         : i.owner
     : i.owner
-function attention(items: Item[], compact = false) {
-  const reviews = items.filter((i) => i.review?.offer).length
-  const choices = items.filter((i) => i.status === 'ask').length
-  if (compact && reviews && choices) return reviews + ' 待评审 · ' + choices + ' 待决定'
-  return [reviews && reviews + ' 项待你评审', choices && choices + ' 项等你决定'].filter(Boolean).join(' · ')
-}
 const noResume = '已入队，但原会话未能恢复。请检查主机上的 Codex 服务，不要重发。'
 const needsCheck = (i: Item) => i.status === 'gap' || !!i.silentDays
-function Mark({ name }: { name: string }) {
-  let h = 0
-  for (const c of name) h = (h * 11 + c.charCodeAt(0)) % 6
-  const abbr = /^[A-Za-z]+ [A-Za-z]+/.test(name)
-    ? name
-        .split(' ')
-        .slice(0, 2)
-        .map((x) => x[0])
-        .join('')
-    : Array.from(name).slice(0, 2).join('')
-  return <span className={'mark color' + h}>{abbr.toUpperCase()}</span>
-}
 function Chip({ item, data }: { item: Item; data: Data }) {
-  if (item.review?.offer) return <span className="chip ask">待你评审</span>
-  if (item.silentDays) return <span className="chip gap">待核对</span>
+  if (item.review?.offer) return <span className="chip ask">待我评审</span>
+  if (item.status === 'ask') return <span className="chip ask">待我决定</span>
+  if (item.silentDays || item.status === 'gap') return <span className="chip gap">跟进缺口</span>
   const text =
     item.stopKind === 'authorization'
       ? '放行已撤回'
@@ -205,7 +189,8 @@ async function request(url: string, body?: unknown) {
 }
 const factName = (e: TimelineRow, data: Data) =>
   e.kind === 'ci' || e.kind === 'stage' || e.kind === 'test'
-    ? { ci: 'CI ', stage: '测试环境部署', test: '目标环境实测' }[e.kind] + (e.result === 'ok' ? '通过' : '失败')
+    ? { ci: 'CI ', stage: '测试环境部署', test: '目标环境实测' }[e.kind] +
+      (e.result === 'ok' ? '通过' : '失败')
     : data.names[e.kind]
 const shortFact = (e: TimelineRow, item?: Item) => {
   let a = e.note || ''
@@ -250,7 +235,8 @@ const shortFact = (e: TimelineRow, item?: Item) => {
       (e.complete ? '采集完整' : '采集不全') +
       ' · ' +
       (e.result === 'ok' ? '未见异常' : '发现异常')
-  if ((e.kind === 'run' || e.kind === 'sample') && e.ticket) a += ' · ' + e.ticket.system + ' / ' + e.ticket.id
+  if ((e.kind === 'run' || e.kind === 'sample') && e.ticket)
+    a += ' · ' + e.ticket.system + ' / ' + e.ticket.id
   if (e.kind === 'joined') a = '共同原因交给原工单核查，运行和恢复仍独立确认。'
   if (e.kind === 'receipt') a = e.party + ' · ' + e.note
   if (e.kind === 'question') a = e.note + (e.until ? ' · ' + stamp(e.until) + ' 到期' : '')
@@ -279,7 +265,8 @@ function ReviewEvidence({ review: r }: { review: NonNullable<Item['review']> }) 
       {r.handled.map((x) => (
         <p key={x.id}>
           <a className="proofLink" href={x.evidenceUrl} target="_blank" rel="noreferrer">
-            {x.id} · {x.outcome === 'changed' ? '已改' : x.outcome === 'needs_decision' ? '风险仍在' : '未采纳'}{' '}
+            {x.id} ·{' '}
+            {x.outcome === 'changed' ? '已改' : x.outcome === 'needs_decision' ? '风险仍在' : '未采纳'}{' '}
             <ExternalLink size={12} />
           </a>{' '}
           {x.note}
@@ -333,15 +320,21 @@ function TurnStatus({ item, project, dsh }: { item?: string; project?: string; d
 function Conversation({
   data,
   project,
+  item,
+  inline,
+  connect,
   send,
   busy,
 }: {
   data: Data
   project: string
+  item?: Item
+  inline?: boolean
+  connect: (project: string, ref?: string) => void
   send: (m: Message) => Promise<boolean>
   busy: boolean
 }) {
-  const draft = 'pmc.draft.' + project
+  const draft = draftKey(project, item)
   const [pending, setPending] = useState<{ id: string; at: string; text: string }>(() => {
     const saved = localStorage.getItem(draft)
     if (saved)
@@ -352,8 +345,21 @@ function Conversation({
     return { id: id(), at: now(), text: '' }
   })
   const text = pending.text
-  const notes = data.notes.filter((n) => n.project === project)
-  const live = data.chats.includes(project)
+  // Delivery receipts and CLI replies inherit the exact scope of their parent.
+  const own = data.notes.filter((n) => n.project === project)
+  const parents = new Map(own.filter((n) => !n.replyTo).map((n) => [n.id, n.ref]))
+  const notes = own.filter((n) =>
+    n.replyTo ? parents.has(n.replyTo) && parents.get(n.replyTo) === item?.id : n.ref === item?.id,
+  )
+  const destination = item
+    ? Object.hasOwn(data.feedback, item.id)
+      ? data.feedback[item.id]
+      : undefined
+    : canChat(data, project)
+      ? 'project'
+      : undefined
+  const live = !!destination
+  const recipient = destination === 'item' ? '事项原会话' : '项目主会话'
   const lastSent = notes.findLast((n) => n.author === 'user' && !n.local)
   const feed = useRef<HTMLDivElement>(null)
 
@@ -370,22 +376,45 @@ function Conversation({
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (!text.trim() || busy) return
-    const ok = await send({ ...pending, project, text: text.trim() })
-    if (ok) input('')
+    const ok = await send({
+      ...pending,
+      project,
+      text: text.trim(),
+      ...(item ? { ref: item.id, patch: item.review?.patch, readAt: item.review?.readAt } : {}),
+    })
+    if (ok) {
+      setPending({ id: id(), at: now(), text: '' })
+      if (localStorage.getItem(draft) === JSON.stringify(pending)) localStorage.removeItem(draft)
+    }
   }
   const importRequest =
     '帮我把这个项目已有的工作接进来。先读主机上的接入说明，按事项归并当前会话、评审、原定时和已有回执。只把核实过的工作和证据写入 PMC，保留叫停和改口。不要另开会话或重建定时。缺来源就留缺口，最后只汇报覆盖情况和真正要我决定的事。'
   const revisit = data.items.filter((i) => i.project === project && (i.coverage || needsCheck(i)))
   return (
-    <section className="chat">
+    <section className={'chat ' + (inline ? 'inline-talk' : 'side-talk')}>
+      <div className="talk-head">
+        <MessageSquareText size={16} />
+        <strong>{live ? recipient : '工作台笔记'}</strong>
+        <span>
+          {inline ? (live ? '不会发到评审平台' : '只保存笔记，未发送到执行端') : item?.title || project}
+        </span>
+        {inline && !live && item && (
+          <button className="link" onClick={() => connect(project, item.review?.offer ? item.id : undefined)}>
+            <Link2 size={14} />
+            {item.review?.offer ? '连接原评审会话' : '连接项目主会话'}
+          </button>
+        )}
+      </div>
       <div className="chatfeed" ref={feed}>
-        {notes.length === 0 && (
+        {!inline && notes.length === 0 && (
           <div className="starter">
             <MessageSquareText size={27} />
-            <h2>{live ? '接着原会话聊' : '留下这个项目的约定'}</h2>
+            <h2>{live ? '接着原会话聊' : item ? '留下这件事的约定' : '留下这个项目的约定'}</h2>
             <p>
               {live
-                ? '消息会送到已有的项目会话，原会话可通过 CLI 回报。'
+                ? item
+                  ? '可以追问进展或提出修改要求。回复和依据会留在这件事里。'
+                  : '从项目主会话了解进展、调整方向或交代新工作。'
                 : '还没有连接原会话。此处的笔记和其他桌面共用，接入前不会派工。'}
             </p>
           </div>
@@ -399,13 +428,17 @@ function Conversation({
             return (
               <article className={me ? 'message mine' : 'message'} key={n.id}>
                 <div className="meta">
-                  {me ? '我' : n.author === 'agent' ? '项目 Agent' : '项目记录'}　{stamp(n.at)}
+                  {me ? '我' : n.author === 'agent' ? (item ? 'Agent' : '项目 Agent') : '项目记录'}　
+                  {stamp(n.at)}
+                  {n.patch && <span title={n.patch}>{n.patch.slice(0, 10)}</span>}
                 </div>
                 <p>{n.text}</p>
                 {me && (
                   <small>
                     {replied
-                      ? '项目会话已回复'
+                      ? item
+                        ? '已回复'
+                        : '项目会话已回复'
                       : n.local
                         ? '已保存笔记'
                         : !ack
@@ -417,12 +450,17 @@ function Conversation({
                               : '投递结果待核对，请勿重复发送'}
                   </small>
                 )}
-                {live && !replied && n.id === lastSent?.id && <TurnStatus project={project} dsh={data.dsh} />}
+                {live && !replied && n.id === lastSent?.id && (
+                  <TurnStatus
+                    {...(destination === 'item' ? { item: item!.id } : { project })}
+                    dsh={data.dsh}
+                  />
+                )}
               </article>
             )
           })}
       </div>
-      {live && !text && (
+      {!item && live && !text && (
         <div className="suggest">
           {!!revisit.length && (
             <button
@@ -444,21 +482,35 @@ function Conversation({
       )}
       <form className="composer" onSubmit={submit}>
         <textarea
-          placeholder={live ? '和 ' + project + ' 的原会话继续聊…' : '写一条项目笔记…'}
-          aria-label="项目输入"
+          placeholder={
+            live
+              ? item
+                ? '追问进展，或说明希望怎么改…'
+                : '和 ' + project + ' 的原会话继续聊…'
+              : item
+                ? '写一条事项笔记…'
+                : '写一条项目笔记…'
+          }
+          aria-label={item ? '事项输入' : '项目输入'}
           maxLength={8000}
           disabled={busy}
           value={text}
           onChange={(e) => input(e.target.value)}
           onKeyDown={(e) => {
-            if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            if (!e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               e.currentTarget.form?.requestSubmit()
             }
           }}
         />
         <div className="between">
-          <small>{live ? '原项目会话 · Ctrl + Enter 发送' : '笔记保存在工作台，不会派工'}</small>
+          <small>
+            {live
+              ? 'Enter 发送 · Shift + Enter 换行'
+              : item?.stopKind
+                ? '跟进已停止，只保存笔记'
+                : '只保存笔记，不会派工'}
+          </small>
           <button className="primary" disabled={!text.trim() || busy}>
             {live ? '发送' : '保存笔记'} <ArrowUp size={15} />
           </button>
@@ -528,20 +580,57 @@ function Root() {
   }, [])
   return locked ? <SignIn enter={() => setLocked(false)} /> : <App />
 }
+function HistoryList({ data, open }: { data: Data; open: (item: Item) => void }) {
+  const records: { id: string; ref: string; at: string; text: string }[] = []
+  const reviewed = new Set<string>()
+  for (const e of data.timeline) {
+    if (e.reason) continue
+    if (e.kind === 'review' && e.signal === 'snapshot' && e.reviewed?.patch === e.patch) {
+      const key = e.ref + ':' + e.patch
+      if (reviewed.has(key)) continue
+      reviewed.add(key)
+      records.push({ id: e.id, ref: e.ref, at: e.at, text: '原平台已评审 · ' + e.patch })
+    } else if (['answer', 'approve', 'decline', 'revoke', 'rework', 'stop'].includes(e.kind)) {
+      records.push({ id: e.id, ref: e.ref, at: e.at, text: factName(e, data) + '　' + shortFact(e) })
+    }
+  }
+  for (const n of data.notes) {
+    if (n.ref && n.author === 'user')
+      records.push({ id: n.id, ref: n.ref, at: n.at, text: (n.local ? '笔记' : '反馈') + '　' + n.text })
+  }
+  if (!records.length) return <p className="muted">还没有决定、评审或事项反馈记录。</p>
+  return (
+    <>
+      {records
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+        .map((r) => {
+          const item = data.items.find((i) => i.id === r.ref)
+          return (
+            item && (
+              <button key={r.id} className="hit" onClick={() => open(item)}>
+                <span>
+                  <small>
+                    {item.project} · {stamp(r.at)}
+                  </small>
+                  <strong>{item.title}</strong>
+                  <small>{r.text}</small>
+                </span>
+                <ChevronRight size={15} />
+              </button>
+            )
+          )
+        })}
+    </>
+  )
+}
+
 function App() {
   const [data, setData] = useState<Data>()
-  const [view, setView] = useState(() => localStorage.getItem('pmc.project') || '')
-  const [tab, setTab] = useState<'board' | 'chat'>(() =>
-    localStorage.getItem('pmc.tab.' + view) === 'chat' ? 'chat' : 'board',
-  )
-  const [sideItem, setSideItem] = useState(false)
-  const [days, setDays] = useState(1)
-  function showTab(next: 'board' | 'chat') {
-    setTab(next)
-    setSideItem(false)
-    localStorage.setItem('pmc.tab.' + view, next)
-  }
-  const [mode, setMode] = useState('open')
+  const [view, setView] = useState('')
+  const [scope, setScope] = useState<'item' | 'project'>('project')
+  const [mode, setMode] = useState('all')
+  const [query, setQuery] = useState('')
+  const [returnTo, setReturnTo] = useState('')
   const [picked, setPicked] = useState('')
   const [dialog, setDialog] = useState<Dialog>()
   const [connection, setConnection] = useState<{ project: string; workId?: string; production?: boolean }>()
@@ -554,17 +643,13 @@ function App() {
   const [toast, setToast] = useState('')
   const [busy, setBusy] = useState(false)
   const [offline, setOffline] = useState(false)
-  const [inboxTarget, setInboxTarget] = useState('')
-  const [inboxInspect, setInboxInspect] = useState('')
   const [base, setBase] = useState(0)
   const baseRef = useRef(0),
     response = useRef(0),
     sync = useRef('')
   const toastRef = useRef<number | undefined>(undefined)
   const table = useRef<HTMLDivElement>(null)
-  const positions = useRef(
-    new Map<string, { pos: number; pick: string; tab: 'board' | 'chat'; mode: string }>(),
-  )
+  const positions = useRef(new Map<string, { pos: number; mode: string; query: string }>())
   const refresh = useCallback(async () => {
     const n = ++response.current
     try {
@@ -590,7 +675,7 @@ function App() {
     window.clearTimeout(toastRef.current)
     toastRef.current = window.setTimeout(() => setToast(''), 3400)
   }
-  function open(k: Dialog, target = '') {
+  function open(k: Dialog) {
     setError('')
     setBase(baseRef.current)
     setDialog(k)
@@ -603,10 +688,6 @@ function App() {
     if (k === 'stop') {
       setStopScope(focus?.nextPlan ? 'once' : 'all')
       setStopPlan(focus?.nextPlan)
-    }
-    if (k === 'inbox') {
-      setInboxTarget(target)
-      setInboxInspect('')
     }
   }
   function connect(project: string, workId?: string) {
@@ -628,7 +709,11 @@ function App() {
     trans()
     const interval = setInterval(trans, 5000)
     const search = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) {
+      if (
+        e.key.toLowerCase() === 'k' &&
+        (e.ctrlKey || e.metaKey) &&
+        !document.querySelector('dialog[open]')
+      ) {
         e.preventDefault()
         open('search')
       }
@@ -641,6 +726,20 @@ function App() {
       window.removeEventListener('keydown', search)
     }
   }, [refresh])
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' &&
+        !e.isComposing &&
+        view &&
+        !dialog &&
+        !(e.target instanceof HTMLTextAreaElement)
+      )
+        go(picked ? returnTo : '')
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  })
   if (!data)
     return (
       <main className="loader">
@@ -660,50 +759,33 @@ function App() {
   const project = d.projects.find((p) => p.id === view)
   const rows = project ? d.items.filter((i) => i.project === project.name) : d.items
   const inbox = d.items.filter(isAsk)
-  const selectedRequests = inboxTarget ? inbox.filter((i) => i.id === inboxTarget) : inbox
-  const urgent = d.items.find((i) => i.urgent && isAsk(i))
-  const risk = d.items.filter((i) => i.status === 'risk')
-  const openRows = rows.filter(isOpen)
-  const uncovered = rows.filter((i) => i.status === 'go' && i.coverage)
-  const recent = new Map<string, number>()
-  for (const ev of d.timeline) {
-    const seen = Date.parse(ev.seenAt)
-    if (!ev.reason && seen >= Date.parse(d.asOf) - days * 86400000) {
-      recent.set(ev.ref, Math.max(recent.get(ev.ref) || 0, seen))
-      if (ev.kind === 'released')
-        for (const id of Object.keys(ev.builds))
-          if (d.items.some((i) => i.id === id && i.parent === ev.ref))
-            recent.set(id, Math.max(recent.get(id) || 0, seen))
-    }
-  }
-  const subset = (k: string) =>
-    rows.filter((i) =>
-      k === 'open'
-        ? isOpen(i)
-        : k === 'all'
-          ? true
-          : k === 'recent'
-            ? recent.has(i.id)
-            : k === 'gap'
-              ? needsCheck(i)
-              : k === 'active'
-                ? i.status === 'active' && !i.silentDays
-                : k === 'night'
-                  ? ['schedule', 'watch'].includes(i.kind) || !!i.deployed
-                  : i.status === k,
-    )
-  const activeTab = project ? tab : 'board'
-  const showingCoverage = activeTab === 'board' && mode === 'coverage' && uncovered.length > 0
-  const selected = mode === 'coverage' ? 'open' : mode
-  const chosen = selected === 'open' && openRows.length === 0 && rows.length ? 'all' : selected
-  const entries = showingCoverage ? uncovered : subset(chosen)
-  if (chosen === 'recent') entries.sort((a, b) => recent.get(b.id)! - recent.get(a.id)!)
-  const focus = (showingCoverage ? entries : rows).find((i) => i.id === picked) || entries[0]
-  function filterRows(next: string) {
-    setMode(next)
-    setPicked('')
-    if (table.current) table.current.scrollTop = 0
-  }
+  const focus = rows.find((i) => i.id === picked)
+  const groups = [
+    ['all', '全部'],
+    ['mine', '待我处理'],
+    ['open', '跟进中'],
+    ['done', '有结果'],
+    ['gap', '跟进缺口'],
+    ['night', '例行与观察'],
+  ]
+  const subset = (key: string) =>
+    rows.filter((i) => {
+      if (key === 'mine') return isAsk(i)
+      if (key === 'gap') return needsCheck(i) || !!i.coverage
+      if (key === 'night') return ['schedule', 'watch'].includes(i.kind) || !!i.deployed
+      if (key === 'open') return isOpen(i) && !isAsk(i)
+      if (key === 'done') return i.status === 'done' && !isAsk(i)
+      return true
+    })
+  const entries = subset(mode).filter((i) =>
+    [i.title, i.id, i.detail, i.owner, platform(d, i)]
+      .join(' ')
+      .toLowerCase()
+      .includes(query.trim().toLowerCase()),
+  )
+  const latest = rows
+    .filter((i) => i.lastEvidenceAt)
+    .sort((a, b) => Date.parse(b.lastEvidenceAt!) - Date.parse(a.lastEvidenceAt!))[0]
   const ptr = (item: Item) => d.projects.find((p) => p.name === item.project)
   const trail = (item: Item) =>
     d.timeline.filter(
@@ -744,10 +826,7 @@ function App() {
               ? '决定已保存，' + (sent || 0) + ' 方已入队。接手以回执为准'
               : success),
       )
-      if (dialog === 'inbox' && !inboxTarget && inbox.length > 1) {
-        setBase(baseRef.current)
-        setInboxInspect('')
-      } else close()
+      if (dialog) close()
       return true
     } catch (e) {
       noteError(e)
@@ -757,29 +836,25 @@ function App() {
       setBusy(false)
     }
   }
-  function go(key: string, select?: string) {
-    positions.current.set(view, { pos: table.current?.scrollTop || 0, pick: picked, mode, tab })
+  function go(key: string, select = '', previous = '') {
+    if (project && !focus) positions.current.set(view, { pos: table.current?.scrollTop || 0, mode, query })
     const last = positions.current.get(key)
-    localStorage.setItem('pmc.project', key)
-    const preferred = localStorage.getItem('pmc.tab.' + key) === 'chat' ? 'chat' : 'board'
     setView(key)
-    setPicked(select || last?.pick || '')
-    setTab(select ? 'board' : last?.tab || preferred)
-    setSideItem(false)
-    setMode(select ? 'all' : last?.mode || 'open')
+    setReturnTo(previous)
+    setPicked(select)
+    setScope(select ? 'item' : 'project')
+    setMode(last?.mode || 'all')
+    setQuery(last?.query || '')
     close()
     requestAnimationFrame(() => {
-      if (!table.current) return
-      if (select) table.current.querySelector('.work.focused')?.scrollIntoView({ block: 'nearest' })
-      else table.current.scrollTop = last?.pos || 0
+      if (table.current) table.current.scrollTop = select ? 0 : last?.pos || 0
     })
   }
-  function pickItem(item: Item) {
-    setPicked(item.id)
-    if (project && project.name !== item.project) go(ptr(item)?.id || '', item.id)
+  function pickItem(i: Item) {
+    go(ptr(i)?.id || '', i.id, view)
   }
+  const back = () => go(focus ? returnTo : '')
   const proj = project?.name || d.projects[0]?.name
-  const selProject = project?.id || ''
   async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
@@ -825,7 +900,8 @@ function App() {
       const result = await request('/api/note', {
         revision: d.revision,
         note: n,
-        send: d.chats.includes(n.project),
+        sync: d.sync,
+        send: n.ref ? Object.hasOwn(d.feedback, n.ref) : canChat(d, n.project),
       })
       await refresh()
       tip(
@@ -869,219 +945,27 @@ function App() {
       setBusy(false)
     }
   }
-  const askCard = (i: Item) => {
-    const r = i.review
-    if (r?.offer) {
-      const info = r.offer
-      return (
-        <section className="askCard authorReview" key={i.id}>
-          <div className="between">
-            <small>
-              {i.project} · {i.owner}
-            </small>
-            <Chip data={d} item={i} />
-          </div>
-          <h3>{i.title}</h3>
-          <p className="reviewFocus">{info.suggestion}</p>
-          <dl>
-            <dt>原因</dt>
-            <dd>{info.why}</dd>
-            <dt>改动</dt>
-            <dd>{info.change}</dd>
-            <dt>验证</dt>
-            <dd>{info.tests}</dd>
-            <dt>风险</dt>
-            <dd>{info.risk}</dd>
-          </dl>
-          <p className="subtle">当前进展　{i.detail}</p>
-          {(r.handled.length > 0 || !!r.votes?.length) && (
-            <details>
-              <summary>本版依据{r.handled.length ? ' · ' + r.handled.length + ' 条处置' : ''}</summary>
-              <ReviewEvidence review={r} />
-            </details>
-          )}
-          <a className="proofLink" href={r.evidenceUrl} target="_blank" rel="noreferrer">
-            到原平台评审 {r.patch} <ExternalLink size={14} />
-          </a>
-        </section>
-      )
-    }
-    const events = trail(i)
-    const q = events
-      .filter((x) => !x.reason)
-      .filter((x) => x.kind === 'question')
-      .at(-1)
-    const recipients = i.parties?.filter((p) => d.chats.includes(p)) || []
-    const b = d.batches.find((x) => x.id === i.id)
-    const included = (b?.items || []).map((ref) => {
-      const revision = d.timeline.findLast((e) => e.ref === ref && e.kind === 'revision' && !e.reason)
-      const rev = revision?.kind === 'revision' ? revision.rev : undefined
-      const test = d.timeline.findLast(
-        (e) => e.ref === ref && !e.reason && e.kind === 'test' && e.rev === rev && e.result === 'ok',
-      )
-      return {
-        ref,
-        rev,
-        title: d.items.find((r) => r.id === ref)?.title,
-        test: test?.kind === 'test' ? test : undefined,
-      }
-    })
-    const builds = Object.fromEntries(included.map(({ ref, rev }) => [ref, rev]))
-    const inspecting = inboxInspect === i.id
-    const toggleProof = (
-      <button
-        className="link"
-        aria-expanded={inspecting}
-        onClick={() => setInboxInspect(inspecting ? '' : i.id)}
-      >
-        <History size={14} />
-        {inspecting ? '收起依据' : '看依据'}
-      </button>
-    )
+  const actions = {
+    data: d,
+    busy: busy || offline,
+    emit: (event: Omit<EngineEvent, 'at' | 'id'>, success: string, notify = false) =>
+      save({ events: [{ ...event, id: id(), at: now() }] }, success, d.revision, notify),
+  }
+  const talk = (item?: Item, inline = false) => {
+    const name = item?.project || project!.name
     return (
-      <section className="askCard" key={i.id}>
-        <div className="between">
-          <small>
-            {i.project} · {ownerLabel(i)}
-          </small>
-          <Chip data={d} item={i} />
-        </div>
-        <h3>{i.title}</h3>
-        <p>{i.detail}</p>
-        <p className="subtle">{i.next}</p>
-        {q && i.review?.assessment?.questionId === q.id && (
-          <details>
-            <summary>查看本版风险依据</summary>
-            <ReviewEvidence review={i.review} />
-          </details>
-        )}
-        {q && (
-          <form
-            key={q.id}
-            onSubmit={(e) => {
-              e.preventDefault()
-              const n = String(new FormData(e.currentTarget).get('text') || '').trim()
-              if (n)
-                void save(
-                  { events: [{ id: id(), ref: i.id, kind: 'answer', for: q.id, at: now(), note: n }] },
-                  '决定已保存。接手状态以原端记录为准',
-                  base,
-                  recipients.length > 0,
-                )
-            }}
-          >
-            {q.options?.length && (
-              <div className="choices">
-                {q.options.map((option) => (
-                  <button
-                    className="secondary"
-                    type="button"
-                    key={option}
-                    onClick={(e) => {
-                      const input = e.currentTarget.form?.elements.namedItem('text')
-                      if (input instanceof HTMLInputElement) {
-                        input.value = option
-                        input.focus()
-                      }
-                    }}
-                  >
-                    {option === q.recommended && <span>建议</span>}
-                    {option}
-                  </button>
-                ))}
-              </div>
-            )}
-            <input name="text" placeholder="写下你的决定…" aria-label="决定" required maxLength={400} />
-            {!!i.parties?.length && (
-              <p className="subtle">
-                {recipients.length
-                  ? '会通知 ' + recipients.join('、') + ' 的项目会话。'
-                  : '尚未连接项目主会话。'}
-                {i.parties.some((p) => !recipients.includes(p)) && '未连接的项目只记录决定，不会收到通知。'}
-              </p>
-            )}
-            <div className="between">
-              <small>{q.until ? '截至 ' + stamp(q.until) : '仅适用于本次取舍'}</small>
-              <button className="primary" disabled={busy}>
-                {recipients.length ? '记录并通知' : '记录决定'}
-              </button>
-            </div>
-          </form>
-        )}
-        {b && (
-          <>
-            {toggleProof}
-            <ul className="included">
-              {included.map(({ ref, title, rev, test }) => (
-                <li key={ref}>
-                  <span>{title}</span>
-                  <span className="code">{rev}</span>
-                  {inspecting && test && (
-                    <small>
-                      {test.env} · {stamp(test.at)}
-                      {test.evidenceUrl && (
-                        <a
-                          href={test.evidenceUrl}
-                          className="proofLink"
-                          aria-label={title + ' 实测记录'}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          <ExternalLink size={13} />
-                        </a>
-                      )}
-                    </small>
-                  )}
-                </li>
-              ))}
-            </ul>
-            <p className="subtle">只登记你的决定，不调用发布系统。窗口截至 {stamp(b.closeAt)}。</p>
-            <div className="actions">
-              <button
-                className="primary"
-                disabled={busy || included.some(({ rev, test }) => !rev || !test)}
-                onClick={() =>
-                  save(
-                    { events: [{ id: id(), ref: i.id, kind: 'approve', builds, at: now(), until: b.closeAt }] },
-                    '本批放行决定已登记，待原发布端回报',
-                  )
-                }
-              >
-                只放行这 {b.items.length} 项
-              </button>
-              <button
-                className="secondary"
-                disabled={busy}
-                onClick={() =>
-                  save({ events: [{ id: id(), ref: i.id, kind: 'decline', at: now() }] }, '已记录本批不发')
-                }
-              >
-                本批不发
-              </button>
-            </div>
-          </>
-        )}
-        {!b && toggleProof}
-        {!b && inspecting && (
-          <div>
-            {events
-              .filter((e) => !e.reason)
-              .map((e) => (
-                <p className="subtle" key={e.id}>
-                  {stamp(e.at)} · {factName(e, d)} {shortFact(e)}
-                  {e.evidenceUrl && (
-                    <a href={e.evidenceUrl} className="proofLink" target="_blank" rel="noreferrer">
-                      查看原记录 <ExternalLink size={13} />
-                    </a>
-                  )}
-                </p>
-              ))}
-          </div>
-        )}
-      </section>
+      <Conversation
+        key={draftKey(name, item)}
+        project={name}
+        item={item}
+        inline={inline}
+        connect={connect}
+        data={d}
+        busy={busy || offline}
+        send={sendNote}
+      />
     )
   }
-  const badge = (n: number) => (n > 0 ? <strong className="num">{n}</strong> : null)
   const et = focus ? trail(focus).reverse() : []
   const decision = et.find((e) => e.kind === 'answer' && !e.reason)
   const allow = et.find((x) => x.kind === 'approve' && !x.reason)
@@ -1092,21 +976,11 @@ function App() {
     (isOpen(focus) || (focus.status === 'done' && ['analysis', 'test', 'schedule'].includes(focus.kind)))
   const mayLog =
     focus && ['task', 'follow'].includes(focus.kind) && isOpen(focus) && !focus.stopKind && !focus.deployed
-  const endInfo = entries.length === 0 && rows.length > 0
-  const total = rows.filter((i) => i.kind !== 'batch').length
-  const visibleProjects = d.projects.length
   const sourceLabel = focus && typeof d.reviews?.[focus.id] === 'string' ? d.reviews[focus.id] : ''
   const details = focus && (
     <>
       <div className="inspectorTitle between">
-        {activeTab === 'chat' ? (
-          <button className="link" onClick={() => setSideItem(false)}>
-            <ArrowLeft size={15} />
-            项目进展
-          </button>
-        ) : (
-          <span>事项详情</span>
-        )}
+        <span>{goals[focus.kind]}</span>
         <button
           className="icon"
           title="复制事项编号"
@@ -1120,18 +994,26 @@ function App() {
         </button>
       </div>
       <div className="info" key={focus.id}>
-        <div className="crumb">
-          <Mark name={focus.project} />
-          {focus.project}
-          <ChevronRight size={12} />
-          {goals[focus.kind]}
-        </div>
         <h2>{focus.title}</h2>
         <div className="owner">
           <Chip item={focus} data={d} />
           <UserRound size={14} />
           {ownerLabel(focus)}
         </div>
+        {isAsk(focus) && (
+          <div className="item-action">
+            <Request
+              {...actions}
+              item={focus}
+              feedback={() => {
+                setScope('item')
+                requestAnimationFrame(() =>
+                  document.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus(),
+                )
+              }}
+            />
+          </div>
+        )}
         {sourceLabel && <p className="subtle">{sourceLabel}</p>}
         {focus.evidenceUrl && (
           <a className="proofLink" href={focus.evidenceUrl} target="_blank" rel="noreferrer">
@@ -1180,7 +1062,7 @@ function App() {
           <section>
             <h4>代码评审 · {focus.review.patch}</h4>
             {focus.review.closed && <p>平台已关闭本评审</p>}
-            {focus.review.offer && <p>{focus.review.offer.suggestion}</p>}
+            {focus.review.offer && <p>{focus.review.offer.why}</p>}
             <ReviewEvidence review={focus.review} />
             {focus.review.evidenceUrl && (
               <a className="proofLink" href={focus.review.evidenceUrl} target="_blank" rel="noreferrer">
@@ -1287,12 +1169,7 @@ function App() {
             </button>
           )}
         <div className="actions">
-          {isAsk(focus) && (
-            <button className="primary" onClick={() => open('inbox', focus.id)}>
-              {focus.review?.offer ? '查看送审内容' : '查看决定'}
-            </button>
-          )}
-          {focus.kind === 'task' && focus.status === 'go' && d.chats.includes(focus.project) && (
+          {focus.kind === 'task' && focus.status === 'go' && canChat(d, focus.project) && (
             <button className="primary" disabled={busy || offline} onClick={() => delegate(focus.id)}>
               交给项目会话
             </button>
@@ -1373,51 +1250,6 @@ function App() {
       </div>
     </>
   )
-  const sideList = activeTab === 'chat' && !sideItem && (
-    <>
-      <div className="inspectorTitle between">
-        <span>项目进展</span>
-        <button className="icon" onClick={() => open('work')} aria-label="新事项">
-          <Plus size={17} />
-        </button>
-      </div>
-      <div className="sideList">
-        <p>
-          {openRows.length} 件跟进中　{rows.filter((i) => i.status === 'done').length} 件有结果
-        </p>
-        {rows.map((i) => (
-          <button
-            key={i.id}
-            className="sideRow"
-            onClick={() => {
-              setPicked(i.id)
-              setSideItem(true)
-            }}
-          >
-            <div className="between">
-              <b>{i.title}</b>
-              <Chip item={i} data={d} />
-            </div>
-            <p>{i.detail}</p>
-          </button>
-        ))}
-        {!rows.length && (
-          <Empty title="还没有接入工作">
-            <button className="link" onClick={() => open('work')}>
-              登记一件事
-            </button>
-          </Empty>
-        )}
-      </div>
-    </>
-  )
-  const filters = [
-    ['open', '跟进中'],
-    ['gap', '待核对'],
-    ['night', '例行与观察'],
-    ['recent', '回看变化'],
-    ['all', '全部'],
-  ]
   function eventChange(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (!focus) return
@@ -1432,7 +1264,9 @@ function App() {
             ? { scope: 'verification' }
             : {}
     void save(
-      { events: [{ id: id(), ref: focus.id, at: now(), kind, note: String(f.get('note')).trim(), ...scope }] },
+      {
+        events: [{ id: id(), ref: focus.id, at: now(), kind, note: String(f.get('note')).trim(), ...scope }],
+      },
       kind === 'stop' ? '已保存叫停范围，仍需确认原端状态' : '已写入本项',
       base,
       kind === 'stop' && f.has('notifyStop'),
@@ -1444,78 +1278,88 @@ function App() {
       .toLowerCase()
       .split(/\s+/)
       .every((t) =>
-        [i.id, i.title, i.owner, i.project, i.detail, i.next, d.labels[i.status]]
+        [
+          i.id,
+          i.title,
+          i.owner,
+          i.project,
+          i.detail,
+          i.next,
+          d.labels[i.status],
+          platform(d, i),
+          i.review?.patch,
+          i.review?.evidenceUrl,
+        ]
           .join(' ')
           .toLowerCase()
           .includes(t),
       ),
   )
+  const itemChat = scope === 'item' ? focus : undefined
   return (
-    <div className="shell">
+    <div className="frame shell">
       <aside className="nav">
-        <div className="brand">
-          <span>
-            <Layers size={21} />
-          </span>
-          <strong>PMC</strong>
-          <em>项目工作台</em>
-        </div>
-        <button className="navbtn" onClick={() => open('inbox')}>
-          <Inbox />
-          我的 Inbox{badge(inbox.length)}
+        <button className="brand" onClick={() => go('')} title="回到待我处理">
+          <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden>
+            <path
+              d="M15 2.7q1-.6 2 0l12.7 7.1q1.2.8 0 1.6L17 18.5q-1 .6-2 0L2.3 11.4Q1 10.6 2.3 9.8Z"
+              fill="#345be7"
+            />
+            <path d="M2.4 15.2 15 22.3q1 .6 2 0l12.6-7.1v4.4L17 26.7q-1 .6-2 0L2.4 19.6Z" fill="#8aa5ff" />
+            <path
+              d="M11 10.9 14.5 13l6.8-4.5"
+              stroke="#fff"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>PMC</span>
         </button>
-        <button className={'navbtn ' + (!project ? 'selected' : '')} onClick={() => go('')}>
-          <PanelsTopLeft />
-          所有项目
-        </button>
-        <button className="navbtn" onClick={() => open('search')}>
-          <Search />
-          查找事项<kbd>Ctrl K</kbd>
-        </button>
-        <div className="sectiontitle between">
-          <b>项目　{visibleProjects}</b>
-          <button className="icon" title="新建项目" aria-label="新建项目" onClick={() => open('project')}>
-            <Plus size={17} />
+        <nav>
+          <button className={'nav-link main-link ' + (!project ? 'nav-on' : '')} onClick={() => go('')}>
+            <Inbox size={19} />
+            <strong>待我处理</strong>
+            <b className="badge">{inbox.length}</b>
           </button>
-        </div>
-        <div className="projectList">
+          <button className="nav-link search-link" onClick={() => open('search')}>
+            <Search size={18} />
+            查找工作<kbd>{/Mac/i.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
+          </button>
+          <div className="project-heading">
+            项目 <span>{d.projects.length}</span>
+            <button title="新建项目" aria-label="新建项目" onClick={() => open('project')}>
+              <Plus size={17} />
+            </button>
+          </div>
           {d.projects.map((p) => {
-            const group = d.items.filter((i) => i.project === p.name)
-            const n = group.filter(isAsk).length,
-              k = group.filter(needsCheck).length
-            const s = group.filter(isOpen).length
-            const line = n
-              ? attention(group, true)
-              : k
-                ? k + ' 项待核对'
-                : s
-                  ? s + ' 项跟进中'
-                  : group.some((i) => i.status === 'idle')
-                    ? '部分工作尚无记录'
-                    : group.length
-                      ? '本轮暂无待办'
-                      : '还没有事项'
+            const count = inbox.filter((i) => i.project === p.name).length
             return (
               <button
+                className={'nav-link project-link ' + (p.id === view ? 'nav-on' : '')}
                 key={p.id}
-                className={'project ' + (selProject === p.id ? 'selected' : '')}
                 onClick={() => go(p.id)}
+                title={p.name}
               >
-                <Mark name={p.name} />
-                <span>
-                  <b>{p.name}</b>
-                  <small>{line}</small>
-                </span>
-                {n > 0 && <i />}
+                <ProjectIcon data={d} name={p.name} />
+                <span>{p.name}</span>
+                {!!count && (
+                  <span className="nav-count" title={count + ' 项待我处理'}>
+                    {count}
+                  </span>
+                )}
               </button>
             )
           })}
-        </div>
-        <div className="navfoot">
-          <button className="navbtn" onClick={() => open('guide')}>
-            <Link2 />
-            接入与备份
-          </button>
+        </nav>
+        <div className="nav-bottom">
+          {d.issue && <p className="caution">{d.issue}</p>}
+          <div className="aside-info">
+            <button onClick={() => open('guide')}>
+              <Link2 size={15} />
+              接入与备份
+            </button>
+          </div>
           <button className="sync" title="刷新原记录" onClick={refresh}>
             <em className={offline ? 'bad' : ''} />
             {offline ? '连接中断，点击重试' : when(d.asOf) + ' 已同步'}
@@ -1523,276 +1367,145 @@ function App() {
           </button>
         </div>
       </aside>
-      <main>
-        <header className="top between">
-          <div className="title">
-            <h1>{project?.name || '所有项目'}</h1>
-            {project && (
-              <div className="tabs">
-                <button className={tab === 'board' ? 'chosen' : ''} onClick={() => showTab('board')}>
-                  项目进展
-                </button>
-                <button className={tab === 'chat' ? 'chosen' : ''} onClick={() => showTab('chat')}>
-                  主会话
-                </button>
-              </div>
-            )}
-          </div>
-          {project && activeTab === 'chat' ? (
-            <button className="secondary" onClick={() => connect(project.name)}>
-              <Link2 size={15} />
-              {d.chats.includes(project.name) ? '管理连接' : '连接原会话'}
-            </button>
-          ) : (
-            visibleProjects > 0 && (
-              <button className="primary" onClick={() => open('work')}>
-                <Plus size={16} />
-                新事项
+      <Queue
+        {...actions}
+        active={!project}
+        openItem={pickItem}
+        openProject={(name) => go(d.projects.find((p) => p.name === name)!.id)}
+        talk={(i) => talk(i, true)}
+        history={() => open('history')}
+        help={() => open('keys')}
+        create={() => open('project')}
+      />
+      {project && (
+        <div className="project-desk">
+          <div className="proj-body">
+            <div className="project-top">
+              <button className="back" onClick={back}>
+                <ArrowLeft size={16} />
+                返回
               </button>
-            )
-          )}
-        </header>
-        {(offline || d.issue || urgent || risk.length > 0) && (
-          <button
-            className="banner"
-            onClick={() =>
-              offline
-                ? refresh()
-                : urgent
-                  ? open('inbox', urgent.id)
-                  : risk.length
-                    ? go(ptr(risk[0])?.id || '', risk[0].id)
-                    : open('guide')
-            }
-          >
-            {offline
-              ? '暂时离线，显示上次结果。点此重试。'
-              : d.issue || urgent?.title || risk[0]?.title + ' · 请核对实际影响'}
-            <ChevronRight size={16} />
-          </button>
-        )}
-        {activeTab === 'chat' && project ? (
-          <Conversation
-            key={project.id}
-            project={project.name}
-            data={d}
-            busy={busy || offline}
-            send={sendNote}
-          />
-        ) : !visibleProjects ? (
-          <div className="welcome">
-            <span className="emblem">
-              <Layers size={28} />
-            </span>
-            <h1>先接一个手头的项目</h1>
-            <p>
-              在这里看工作进展，原会话和定时任务可以照常运行。每项工作只登记一次，后续的评论和结果会回到原处。
-            </p>
-            <div className="actions">
-              <button className="primary" onClick={() => open('project')}>
-                <FolderPlus size={16} />
-                建立第一个项目
-              </button>
-              <button className="secondary" onClick={() => open('import')}>
-                从 JSON 接续
-              </button>
-            </div>
-            <button className="link" onClick={() => open('guide')}>
-              用 Codex 帮我接入 <ArrowRight size={14} />
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="summary">
-              <div className="between">
-                <span className="kicker">
-                  {project ? '项目概览' : visibleProjects + ' 个项目'}　·　{total} 件工作
-                </span>
-                {inbox.length > 0 && (
-                  <button className="link" onClick={() => open('inbox')}>
-                    {inbox.some((i) => i.review?.offer) ? attention(inbox) : inbox.length + ' 个决定等你'}
-                    <ChevronRight size={14} />
+              <i className="tool-div" />
+              {focus ? (
+                <>
+                  <button className="crumb" onClick={() => go(project.id)}>
+                    <ProjectIcon data={d} name={project.name} size={12} />
+                    {project.name}
                   </button>
-                )}
-              </div>
-              <h2>
-                {rows.length === 0
-                  ? '把已有的工作接进来'
-                  : rows.some(isAsk)
-                    ? rows.some((i) => i.review?.offer)
-                      ? attention(rows)
-                      : rows.filter(isAsk).length + ' 件事等你定'
-                    : rows.some((i) => i.status === 'risk')
-                      ? '有异常需要核对实际影响'
-                      : openRows.length
-                        ? '当前没有需要你决定的事'
-                        : rows.some((i) => i.status === 'idle')
-                          ? '部分事项只有名称，还没有进展依据'
-                          : '本轮跟进已结束'}
-              </h2>
-              <div className="summaryLine">
-                <p>
-                  {rows.length === 0
-                    ? '可以从一条评审、一个正在做的任务或一项例行安排开始。'
-                    : openRows.length
-                      ? [
-                          ['active', '项已接手'],
-                          ['go', '项可接续'],
-                          ['wait', '项等条件'],
-                          ['gap', '项待核对'],
-                          ['risk', '项需留意'],
-                        ]
-                          .flatMap(([k, v]) => (subset(k).length ? [subset(k).length + ' ' + v] : []))
-                          .join('　') || '只在这里处理需要你的取舍。'
-                      : rows.some((i) => i.status === 'idle')
-                        ? '缺记录的工作不能判定已完成。'
-                        : '可以在下方回看已确认的结果。'}
-                </p>
-                {uncovered.length > 0 && (
-                  <button
-                    className="link coverageLink"
-                    aria-pressed={showingCoverage}
-                    onClick={() => filterRows(showingCoverage ? 'open' : 'coverage')}
-                  >
-                    {uncovered.length} 项评审待接手
-                    {showingCoverage ? <X size={13} /> : <ChevronRight size={14} />}
-                  </button>
-                )}
-              </div>
-            </div>
-            <nav className="filters">
-              {filters.map(([k, t]) => (
-                <button key={k} className={chosen === k ? 'here' : ''} onClick={() => filterRows(k)}>
-                  {t}
-                  <small>{subset(k).length}</small>
-                </button>
-              ))}
-            </nav>
-            <div className="worklist" ref={table}>
-              {chosen === 'recent' && (
-                <div className="recap">
-                  <div className="between">
-                    <b>有新记录的工作</b>
-                    <div className="tabs">
-                      {[1, 7].map((n) => (
-                        <button
-                          key={n}
-                          className={days === n ? 'chosen' : ''}
-                          onClick={() => {
-                            setDays(n)
-                            setPicked('')
-                          }}
-                        >
-                          {n === 1 ? '近 24 小时' : '近 7 天'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <p>同一件事的多次更新合为一行，显示当前进展。</p>
-                  {d.projects.map((p) => {
-                    const group = entries.filter((i) => i.project === p.name)
-                    if (!group.length) return null
-                    const taken = group.filter((i) => i.status === 'done').length
-                    const unknown = group.filter(needsCheck).length
-                    const asks = group.filter(isAsk).length
-                    const lead =
-                      group.find((i) => i.status === 'risk') ||
-                      group.find(isAsk) ||
-                      group.find(needsCheck) ||
-                      group.find((i) => i.coverage) ||
-                      group.find((i) => i.status === 'done') ||
-                      group[0]
-                    return (
-                      <button
-                        className="since"
-                        key={p.id}
-                        onClick={() => {
-                          if (!project) {
-                            go(p.id)
-                            setMode('recent')
-                            setTab('board')
-                            setPicked(lead.id)
-                          } else pickItem(lead)
-                        }}
-                      >
-                        <Mark name={p.name} />
-                        <b>{p.name}</b>
-                        {!project && <span className="highlight">{lead.title}</span>}
-                        <small>
-                          {[
-                            asks && attention(group),
-                            unknown && unknown + ' 待核对',
-                            taken && taken + ' 有结果',
-                            group.length + ' 更新',
-                          ]
-                            .filter(Boolean)
-                            .join('　')}
-                        </small>
-                        <ChevronRight size={14} />
-                      </button>
-                    )
-                  })}
-                </div>
+                  <ChevronRight size={14} />
+                  事项详情
+                </>
+              ) : (
+                '项目进展'
               )}
-              {entries.map((i) => (
-                <button
-                  className={'work ' + (focus?.id === i.id ? 'focused' : '')}
-                  key={i.id}
-                  onClick={() => pickItem(i)}
-                >
-                  <div className="between">
-                    <h3>{i.title}</h3>
-                    <Chip item={i} data={d} />
-                  </div>
-                  <p>
-                    {i.coverage && <span className="coverageReason">{i.coverage} · </span>}
-                    {i.detail}
-                  </p>
-                  <div className="meta">
-                    {!project && <b>{i.project}</b>}
-                    <span>{ownerLabel(i)}</span>
-                    <span>{goals[i.kind]}</span>
-                    {chosen === 'recent' ? (
-                      <span>{stamp(new Date(recent.get(i.id)!).toISOString())}</span>
-                    ) : (
-                      i.lastEvidenceAt && <span>{stamp(i.lastEvidenceAt)}</span>
+              <button className="tool add-work" onClick={() => open('work')}>
+                <Plus size={15} />
+                登记工作
+              </button>
+            </div>
+            <main className="proj-main scroll" key={focus?.id || view} ref={table}>
+              {focus ? (
+                details
+              ) : (
+                <>
+                  <div className="proj-hero">
+                    <div className="project-name">
+                      <ProjectIcon data={d} name={project.name} size={23} />
+                      <h1>{project.name}</h1>
+                    </div>
+                    {latest && (
+                      <button className="highlight" onClick={() => pickItem(latest)}>
+                        <span>最近进展 · {stamp(latest.lastEvidenceAt!)}</span>
+                        <b>{latest.title}</b>
+                        {latest.detail}
+                        <ChevronRight size={15} />
+                      </button>
                     )}
                   </div>
-                </button>
-              ))}
-              {!entries.length &&
-                (endInfo ? (
-                  <Empty title="这一组暂时没有事项">
-                    <button
-                      className="link"
-                      onClick={() => {
-                        setMode('all')
-                        setPicked('')
-                      }}
-                    >
-                      看全部事项
+                  <div className="subtabs">
+                    {groups.map(([key, label]) => (
+                      <button
+                        className={mode === key ? 'now' : ''}
+                        key={key}
+                        onClick={() => {
+                          setMode(key)
+                          setQuery('')
+                        }}
+                      >
+                        {label} <small>{subset(key).length}</small>
+                      </button>
+                    ))}
+                    <label>
+                      <Search size={15} />
+                      <input
+                        aria-label="筛选项目工作"
+                        placeholder="筛选"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  {entries.map((i) => (
+                    <button className="project-row" key={i.id} onClick={() => pickItem(i)}>
+                      <span>
+                        <b>{i.title}</b>
+                        <small>
+                          {i.coverage && <span className="coverageReason">{i.coverage} · </span>}
+                          {i.review?.offer?.suggestion || i.detail}
+                        </small>
+                      </span>
+                      <Chip item={i} data={d} />
+                      <ChevronRight size={15} />
                     </button>
-                  </Empty>
-                ) : (
-                  <Empty title="还没有跟进记录">
-                    <button className="link" onClick={() => open('work')}>
-                      登记一件事
-                    </button>
-                  </Empty>
-                ))}
-            </div>
-          </>
-        )}
-      </main>
-      <aside className="inspector">
-        {sideList || details || (
-          <div className="noInfo">
-            <PanelRight size={26} />
-            <h3>在这里核对进展</h3>
-            <p>选中一件事，查看负责人、下一步和原始回执。</p>
+                  ))}
+                  {!entries.length &&
+                    (rows.length ? (
+                      <Empty title="这一组没有匹配的事项">
+                        <button
+                          className="link"
+                          onClick={() => {
+                            setQuery('')
+                            setMode('all')
+                          }}
+                        >
+                          看全部事项
+                        </button>
+                      </Empty>
+                    ) : (
+                      <Empty title="还没有接入工作">
+                        <button className="link" onClick={() => open('work')}>
+                          登记一件事
+                        </button>
+                      </Empty>
+                    ))}
+                </>
+              )}
+            </main>
           </div>
-        )}
-      </aside>
+          <div className="conversation-pane">
+            <div className="talk-switch">
+              <h3>对话</h3>
+              {focus && (
+                <div>
+                  <button className={!itemChat ? 'now' : ''} onClick={() => setScope('project')}>
+                    项目
+                  </button>
+                  <button className={itemChat ? 'now' : ''} onClick={() => setScope('item')}>
+                    事项
+                  </button>
+                </div>
+              )}
+              {!itemChat && (
+                <button className="link" onClick={() => connect(project.name)}>
+                  <Link2 size={14} />
+                  {d.chats.includes(project.name) ? '管理连接' : '连接项目主会话'}
+                </button>
+              )}
+            </div>
+            {talk(itemChat)}
+          </div>
+        </div>
+      )}
       {dialog && (
         <Overlay
           title={
@@ -1806,7 +1519,8 @@ function App() {
               work: '登记工作',
               guide: '接入与备份',
               search: '查找所有项目',
-              inbox: '我的 Inbox',
+              history: '处理记录',
+              keys: '快捷键',
               stop: '停止跟进这一项',
               update: '记录实际进展',
               import: '从 JSON 接续',
@@ -1842,37 +1556,24 @@ function App() {
               }}
             />
           )}
-          {dialog === 'inbox' && (
-            <>
-              {inboxTarget ? (
-                inbox.length > selectedRequests.length && (
-                  <button className="link" onClick={() => open('inbox')} disabled={busy}>
-                    查看全部 {inbox.length} 项
-                  </button>
-                )
-              ) : (
-                <p className="muted">
-                  {inbox.length ? attention(inbox) : '暂无待处理事项'}，涉及{' '}
-                  {new Set(inbox.map((i) => i.project)).size} 个项目。进度更新留在原事项。
-                </p>
-              )}
-              {selectedRequests.map(askCard)}
-              {inboxTarget && !selectedRequests.length && (
-                <Empty title="这件事已不再等你处理">
-                  <p>{d.items.find((i) => i.id === inboxTarget)?.detail}</p>
-                </Empty>
-              )}
-              {!inboxTarget && !inbox.length && (
-                <Empty title="没有等你决定的事">
-                  <p>
-                    {d.items.some(needsCheck)
-                      ? d.items.filter(needsCheck).length + ' 项还缺确认，可在“待核对”查看。'
-                      : '已登记的工作仍按原安排推进。'}
-                  </p>
-                </Empty>
-              )}
-            </>
+          {dialog === 'keys' && (
+            <div className="shortcut-list">
+              {[
+                ['J / K', '选择下一项 / 上一项'],
+                ['F', '追问或反馈'],
+                ['Enter', '查看完整事项'],
+                ['R', '去原平台评审'],
+                ['Ctrl K / ⌘ K', '搜索全部工作'],
+                ['Esc', '关闭或返回'],
+              ].map(([key, label]) => (
+                <div key={key}>
+                  {label}
+                  <kbd>{key}</kbd>
+                </div>
+              ))}
+            </div>
           )}
+          {dialog === 'history' && <HistoryList data={d} open={pickItem} />}
           {dialog === 'search' && (
             <>
               <input
@@ -1881,15 +1582,26 @@ function App() {
                 aria-label="查找"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="标题、项目、负责人、状态、编号…"
+                placeholder="项目、事项、负责人或 CR / MR 编号…"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && matches[0]) pickItem(matches[0])
+                }}
               />
+              {d.projects
+                .filter((p) => filter.trim() && p.name.toLowerCase().includes(filter.trim().toLowerCase()))
+                .map((p) => (
+                  <button key={p.id} className="hit" onClick={() => go(p.id)}>
+                    <ProjectIcon data={d} name={p.name} />
+                    {p.name} · 项目进展与对话
+                  </button>
+                ))}
               <p className="muted">{matches.length} 项匹配</p>
               {matches.map((i) => (
-                <button key={i.id} className="hit" onClick={() => go(ptr(i)?.id || '', i.id)}>
+                <button key={i.id} className="hit" onClick={() => pickItem(i)}>
                   <span>
                     <strong>{i.title}</strong>
                     <small>
-                      {i.project} · {i.owner} · {i.id}
+                      {i.project} · {i.owner} · {i.id} {platform(d, i)}
                     </small>
                   </span>
                   <Chip item={i} data={d} />
@@ -1913,7 +1625,13 @@ function App() {
             <form onSubmit={create}>
               <label>
                 要跟进的事
-                <input autoFocus name="title" required maxLength={200} placeholder="如研发周报增量查询的评审" />
+                <input
+                  autoFocus
+                  name="title"
+                  required
+                  maxLength={200}
+                  placeholder="如研发周报增量查询的评审"
+                />
               </label>
               <div className="fieldrow">
                 <label>
@@ -2113,7 +1831,7 @@ function App() {
                 。可将运行包中的接入说明交给这台主机上的 Codex。
               </p>
               <h3>定时和评审还在原处</h3>
-              <p>重投只更新原工作。没有接入的来源暂时不可见，缺少结果的安排会在“待核对”列出。</p>
+              <p>重投只更新原工作。没有接入的来源暂时不可见，缺少结果的安排会在项目的“跟进缺口”列出。</p>
               <h3>带走记录</h3>
               <p>
                 导出文件包含项目、笔记、工作及原始回执。原工具中的会话和计划留在原处。导入只追加记录，不唤醒会话。
