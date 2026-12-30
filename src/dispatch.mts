@@ -94,7 +94,11 @@ export class SourceMismatch extends Error {}
 export function routeReview(source: string, raw: unknown, host?: string, ref?: string, loaded?: Binding[]) {
   if (source !== 'gitlab' && source !== 'gerrit') throw Error('评审来源应为 gitlab 或 gerrit')
   if (!ref && raw && typeof raw === 'object') {
-    const input = raw as { type?: string; object_kind?: string; object_attributes?: { noteable_type?: string } }
+    const input = raw as {
+      type?: string
+      object_kind?: string
+      object_attributes?: { noteable_type?: string }
+    }
     if (
       source === 'gitlab' &&
       (input.object_kind !== 'note' || input.object_attributes?.noteable_type !== 'MergeRequest')
@@ -142,7 +146,7 @@ function outstanding(
   const d = db.work.find((w) => w.id === b.ref)
   if (!d || d.project !== b.project || d.goal !== b.goal)
     return { reason: '事项与授权范围不一致', revision: db.revision, ids: [], phase: undefined }
-  const snapshot = replay(db)
+  const snapshot = replay(db, undefined, [b])
   const item = snapshot.items.find((i) => i.id === b.ref)
   const claimed = new Set(db.events.filter((e) => e.kind === 'delivery').map((e) => e.id))
   if (b.goal === 'production') {

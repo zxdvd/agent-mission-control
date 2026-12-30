@@ -68,8 +68,8 @@ type Payloads = {
   started: { note: string; for?: string }
   delivery: { for: string; party?: string; state: 'claimed' | QueueResult }
   comment: { note: string; origin?: string }
-  resolved: { for: string }
-  revision: { rev: string }
+  resolved: { for: string; rev?: string; origin?: string }
+  revision: { rev: string; origin?: string }
   ci: Proof
   stage: Proof & { env: string }
   test: Proof & { env: string }
@@ -313,7 +313,9 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
     key(e.for, 'for')
   if (kind === 'delivery' && !['claimed', 'queued', 'resume_failed', 'unknown'].includes(str(e.state, 'state')))
     fail('投递进度应为 claimed、queued、resume_failed 或 unknown')
-  if (['comment', 'ci', 'stage', 'test'].includes(kind) && e.origin !== undefined) str(e.origin, 'origin')
+  if (['comment', 'resolved', 'revision', 'ci', 'stage', 'test'].includes(kind) && e.origin !== undefined)
+    str(e.origin, 'origin')
+  if (kind === 'resolved' && e.rev !== undefined) str(e.rev, 'rev')
   if (
     kind === 'stop' &&
     e.scope !== undefined &&
@@ -386,7 +388,7 @@ interface Incident {
   seen: number
   delivery?: Payloads['delivery']['state']
   started?: string
-  result?: string
+  result?: EventOf<'result'>
 }
 interface State {
   open: Set<string>
@@ -396,6 +398,7 @@ interface State {
   receipts: Set<string>
   samples: Map<string, EventOf<'sample'>>
   rev: string | null
+  proofOrigin?: string
   ignore: number
   readySeen: number
   wired?: boolean
@@ -414,7 +417,7 @@ interface State {
   question?: EventOf<'question'>
   answer?: EventOf<'answer'>
   issue?: { id: string; seen: number }
-  rechecking?: boolean
+  rechecking?: { note: string; result?: string }
   conflict?: boolean
   checkpoint?: { id: string; state?: Payloads['delivery']['state'] | 'started' }
   failure?: EventOf<ProofStep>
@@ -457,7 +460,10 @@ function resetProof(s: State): void {
   delete s.checkpoint
 }
 
-export function replay(data: unknown, cutoff?: string): ReplayResult {
+// Current connections can identify the intended source even when an unrelated
+// CI receipt arrived first. Historical snapshots never borrow today's links.
+type ReviewLink = { ref: string; project: string; goal: Goal; origin?: string }
+export function replay(data: unknown, cutoff?: string, links: readonly ReviewLink[] = []): ReplayResult {
   if (
     !object(data) ||
     data.schema !== 1 ||
@@ -475,6 +481,7 @@ export function replay(data: unknown, cutoff?: string): ReplayResult {
   const handoffs = new Set<string>()
   const history = new Map<string, string[]>()
   const projects = new Set<string>()
+  const bound = new Map(links.filter((link) => link.origin).map((link) => [link.ref, link]))
   const batches: unknown[] = data.batches ?? []
   const defBy = (id: string) => defs.get(id) ?? fail('记录指向未知事项')
   const state = (id: string) => states.get(id) ?? fail('缺少事项状态')
@@ -585,6 +592,18 @@ export function replay(data: unknown, cutoff?: string): ReplayResult {
     }
     trail(e.ref).push(e.id)
     timeline.push(row)
+    const link = bound.get(e.ref)
+    if (
+      link &&
+      link.project === d.project &&
+      link.goal === d.goal &&
+      'origin' in e &&
+      e.origin &&
+      e.origin !== link.origin
+    ) {
+      skip('与当前绑定的评审来源不一致')
+      continue
+    }
     // A late retry, recheck or stop can retire the original investigation in
     // event time. Its real delivery claim still prevents re-sending this
     // ticket. Without a valid live investigation it proves no outcome.
@@ -725,7 +744,7 @@ export function replay(data: unknown, cutoff?: string): ReplayResult {
       if (!check) skip('未匹配本项的有效异常')
       else if (check.joined) skip('核查已关联原工单，结论由原执行者回报')
       else if (check.result) skip('本次异常已有核查结论')
-      else if (e.kind === 'result') check.result = e.note
+      else if (e.kind === 'result') check.result = e
       else if (e.kind === 'started') {
         check.started = e.note
         s.wired = true
@@ -819,8 +838,12 @@ export function replay(data: unknown, cutoff?: string): ReplayResult {
       continue
     }
     if (e.kind === 'resolved') {
-      if (!s.open.delete(e.for)) skip('没有匹配的待处理评论')
+      const comment = events.get(e.for)?.e
+      if (!s.open.has(e.for) || comment?.kind !== 'comment') skip('没有匹配的待处理评论')
+      else if (e.origin && comment.origin && e.origin !== comment.origin) skip('回复与原评论的评审来源不符')
+      else if (e.rev && e.rev !== s.rev) skip('回复未对应当前版本')
       else {
+        s.open.delete(e.for)
         s.readySeen = Math.max(s.readySeen, seen)
         s.closed = true
         s.startedComments.delete(e.for)
@@ -832,6 +855,7 @@ export function replay(data: unknown, cutoff?: string): ReplayResult {
       if (s.rev !== e.rev) {
         invalidate(e.ref, d.title + ' 的构建从 ' + (s.rev || '未知') + ' 换成了 ' + e.rev)
         s.rev = e.rev
+        s.proofOrigin = e.origin
         s.readySeen = Math.max(s.readySeen, seen)
         resetProof(s)
       }
@@ -941,7 +965,8 @@ export function replay(data: unknown, cutoff?: string): ReplayResult {
       }
       // A fresh observation period uses only new windows. Keep prior sample
       // identities so retransmitting an old success cannot count a second time.
-      s.rechecking = true
+      const previous = s.incidents.get(e.for)
+      s.rechecking = { note: e.note, result: (previous?.joined?.original || previous)?.result?.note }
       s.accepted.clear()
       s.incidents.clear()
       delete s.issue
@@ -1012,6 +1037,14 @@ export function replay(data: unknown, cutoff?: string): ReplayResult {
       skip('并非约定的测试环境')
       continue
     }
+    // The same build name can exist in multiple reviews. Untagged legacy
+    // receipts remain readable, but two known sources can never corroborate one another.
+    if (e.origin && s.proofOrigin && e.origin !== s.proofOrigin) {
+      skip('与本次验证的评审来源不一致')
+      continue
+    }
+    if (e.kind === 'ci' || e.result === 'failed' || (e.kind === 'stage' ? s.ci : s.stage))
+      s.proofOrigin ??= e.origin
     if (e.result === 'failed') {
       // Keep a real handoff even if a backfilled failure lacks seenAt.
       // Otherwise prefer the first visible failure with a known source.
@@ -1123,20 +1156,46 @@ export function replay(data: unknown, cutoff?: string): ReplayResult {
       const localChecks = [...new Set(s.incidents.values())]
       const shared = localChecks.findLast((c) => c.joined)?.joined
       if (shared) detail += '。与“' + defBy(shared.ref).title + '”共用工单核查'
-      const checks = localChecks.map((c) => c.joined?.original || c)
-      const conclusion = checks.findLast((c) => c.result)?.result
-      if (conclusion) detail += '。核查结论为“' + conclusion + '”'
+      const checks = [...new Set(localChecks.map((c) => c.joined?.original || c))]
+      const label = (id: string) => (checks.length > 1 ? id + ' ' : '')
+      const conclusions = checks.flatMap((c) => c.result || []).sort((a, b) => ts(b.at) - ts(a.at))
+      const latest = conclusions[0]
+      if (latest)
+        detail +=
+          '。' +
+          label(latest.for!) +
+          '核查结论为“' +
+          latest.note +
+          '”' +
+          (conclusions.length > 1 ? '，另有 ' + (conclusions.length - 1) + ' 份结论可回看' : '')
+      const failed = checks.filter((c) => !c.result && !c.started && c.delivery === 'resume_failed')
+      if (failed.length)
+        detail +=
+          '。' +
+          label(failed.at(-1)!.id) +
+          resumeIssue +
+          (failed.length > 1 ? '，另有 ' + (failed.length - 1) + ' 次恢复失败' : '')
+      if (s.rechecking)
+        detail +=
+          '。上轮' +
+          (s.rechecking.result ? '核查“' + s.rechecking.result + '”，' : '') +
+          '处置“' +
+          s.rechecking.note +
+          '”'
       if (s.wired === false) return row('gap', detail + '。原会话已失联', '先核对原会话，避免重派')
       const fresh = checks.findLast((c) => !c.delivery && !c.started && !c.result)
-      if (fresh) return row('go', detail, next, { incident: fresh.id })
-      const pending = checks.findLast((c) => !c.result && !c.started)
-      if (pending?.delivery === 'resume_failed') return row('gap', detail + '。' + resumeIssue, resumeNext)
+      if (fresh) return row('go', detail, label(fresh.id) + next, { incident: fresh.id })
+      const pending = checks.findLast((c) => !c.result && !c.started && c.delivery !== 'resume_failed')
       if (pending)
         return row(
           'gap',
-          detail + (pending.delivery === 'queued' ? '。核查已入队，尚未接手' : '。核查投递待确认'),
-          '先核对原会话，避免重复执行',
+          detail +
+            '。' +
+            label(pending.id) +
+            (pending.delivery === 'queued' ? '核查已入队，尚未接手' : '核查投递待确认'),
+          failed.length ? resumeNext : '先核对原会话，避免重复执行',
         )
+      if (failed.length) return row('gap', detail, resumeNext)
       const active = checks.findLast((c) => !c.result && c.started)
       if (active) return row('active', detail + '。正在核查，' + active.started, '等待原会话回报核查结论')
       return row(
@@ -1448,7 +1507,7 @@ export function replay(data: unknown, cutoff?: string): ReplayResult {
   // occurrence time, so late delivery and duplicate notices cannot refresh it.
   const evidence = new Map<string, string>()
   for (const row of timeline) {
-    if (row.reason || row.kind === 'delivery') continue
+    if (row.reason || row.kind === 'delivery' || row.kind === 'offline') continue
     evidence.set(row.ref, row.at)
     if (row.kind === 'released')
       for (const id of Object.keys(row.builds)) if (groups.get(id) === row.ref) evidence.set(id, row.at)

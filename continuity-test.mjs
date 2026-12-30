@@ -64,6 +64,38 @@ const watch = w('watch', { rev: 'new', windows: 2 })
 const recheck = (n, extra = {}) =>
   event(n, 'recheck', { for: 'e2', rev: 'new', note: '上游已回退，重新留样', ...extra })
 
+test('复验再次异常时保留上轮交付和处置依据，不能借它关闭新异常', () => {
+  const events = [
+    sample(2, 'issue'),
+    event(3, 'result', { for: 'e2', note: '已交付 MR 7' }),
+    recheck(4),
+    sample(5, 'issue'),
+    event(6, 'delivery', { for: 'e5', state: 'resume_failed' }),
+  ]
+  assert.equal(check(watch, events, 5).incident, 'e5')
+  const failed = check(watch, events)
+  assert.equal(failed.status, 'gap')
+  assert.match(failed.detail, /未能恢复/)
+  assert.match(failed.detail, /上轮.*已交付 MR 7.*上游已回退/)
+  assert.equal(failed.incident, undefined)
+  events.push(event(7, 'started', { for: 'e5', note: '复验排查' }))
+  assert.equal(check(watch, events).status, 'active')
+  assert.match(check(watch, events).detail, /上轮.*已交付 MR 7/)
+  events.push(event(8, 'recheck', { for: 'e5', rev: 'new', note: '完成第二次处置' }))
+  assert.doesNotMatch(check(watch, events).detail, /已交付 MR 7/)
+})
+
+test('投递故障和断线不改变已有交付及其时间', () => {
+  const item = check(w('task'), [
+    event(1, 'result', { note: '测试报告已交付' }),
+    event(2, 'delivery', { for: 'work', state: 'resume_failed' }),
+    event(3, 'offline'),
+  ])
+  assert.equal(item.status, 'done')
+  assert.equal(item.detail, '测试报告已交付')
+  assert.equal(item.lastEvidenceAt, at(1))
+})
+
 test('已知异常必须在处置后重新取样。空时段、旧时段和错版本不累计', () => {
   const events = [
     event(0, 'listening'),

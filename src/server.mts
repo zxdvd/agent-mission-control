@@ -94,7 +94,14 @@ export function createApp(path: string) {
     if (current && current.sync === c.req.query('sync'))
       return c.json({ same: true, asOf: new Date(now).toISOString() })
     const data = store.read()
-    const { items, stats, timeline, asOf } = replay(data)
+    let inputs: ReturnType<typeof bindings> = []
+    let issue = ''
+    try {
+      inputs = bindings()
+    } catch {
+      issue = '事项会话配置不可读，已保留原记录'
+    }
+    const { items, stats, timeline, asOf } = replay(data, undefined, inputs)
     if (!current || current.revision !== data.revision || Date.parse(asOf) >= current.until) {
       checkpoint = {
         revision: data.revision,
@@ -105,12 +112,10 @@ export function createApp(path: string) {
       }
     }
     let linked: string[] = [],
-      chats: string[] = [],
-      issue = ''
+      chats: string[] = []
     const signals: Record<string, string> = Object.create(null)
     const reviews: Record<string, string> = Object.create(null)
     try {
-      const inputs = bindings()
       attachCoverage(items, timeline, inputs)
       for (const b of inputs) {
         const work = data.work.find((w) => w.id === b.ref)

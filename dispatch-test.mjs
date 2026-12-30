@@ -462,6 +462,14 @@ local(
       ev('stage', 'd', 4, { rev: 'A', env: 'staging', origin }),
       ev('test', 'done', 5, { rev: 'A', env: 'staging' }),
     )
+    assert.notEqual(f.inspect().status, 'done', 'another review cannot supply our CI result')
+    assert.equal((await f.send())[0].count, 0)
+    f.add(
+      ev('revision', 'b', 5, { rev: 'B', origin }),
+      ev('ci', 'correct', 5, { rev: 'B', origin }),
+      ev('stage', 'correct-stage', 5, { rev: 'B', env: 'staging', origin }),
+      ev('test', 'correct-test', 5, { rev: 'B', env: 'staging', origin }),
+    )
     assert.equal(f.inspect().status, 'done')
     assert.equal((await f.send())[0].count, 0)
     f.add(

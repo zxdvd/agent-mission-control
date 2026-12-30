@@ -140,7 +140,7 @@ export async function checkTurn(path: string, value: unknown, passive = false) {
     )
     const checked = reviews.length + (main ? 1 : 0)
     const gaps: Gap[] = main ? missingReplies(data.notes, main) : []
-    const { items, timeline } = replay(data)
+    const { items, timeline } = replay(data, undefined, reviews)
     for (const item of items) {
       const bound = reviews.find((b) => b.ref === item.id)
       if (!bound && item.project !== main && (!main || !item.missing?.includes(main))) continue

@@ -23,6 +23,43 @@ const passed = [revision, ...steps.map((step, i) => proof(step, i + 1))]
 const builds = { [ref]: rev }
 const permit = (minute) => event('approve', minute, { ref: 'batch', builds, until: at(55) })
 const release = event('released', 20, { ref: 'batch', builds })
+
+test('不同评审的同名构建和环境不能拼成实测结果，也不能拿来放行', () => {
+  const other = 'gitlab_' + 'b'.repeat(64)
+  const history = [...passed.slice(0, -1), proof('test', 4, { origin: other })]
+  assert.notEqual(read(history).item.status, 'done')
+  assert.match(read(history).timeline.at(-1).reason, /来源/)
+  assert.notEqual(read([...history, permit(5)], 'production').batch.status, 'wait')
+  assert.equal(read([...history, proof('test', 6)]).item.status, 'done')
+})
+
+test('已连接的评审按确切来源补齐同一构建，先到的无关 CI 不能抢占它', () => {
+  const wrong = proof('ci', 1, { origin: 'gitlab_' + 'b'.repeat(64) })
+  const work = [{ ...common, id: ref, env, goal: 'test' }]
+  const check = (events) =>
+    replay({ schema: 1, asOf: at(10), work, events }, undefined, [
+      { ref, goal: 'test', project: common.project, origin },
+    ])
+  assert.equal(check([revision, wrong]).timeline.at(-1).reason.includes('来源'), true)
+  assert.equal(
+    check([revision, wrong, proof('ci', 2), proof('stage', 3), proof('test', 4)]).items[0].status,
+    'done',
+  )
+})
+
+test('过期或其他评审的回复不能关闭在新版仍待处理的意见', () => {
+  const comment = event('comment', -1, { origin, note: '增加边界用例' })
+  const history = [event('revision', -2, { rev: 'r16' }), comment, ...passed]
+  for (const extra of [
+    { rev: 'r16', origin },
+    { rev, origin: 'gitlab_' + 'b'.repeat(64) },
+  ]) {
+    const receipt = event('resolved', 5, { for: comment.id, note: '已回复', ...extra })
+    const { item, timeline } = read([...history, receipt])
+    assert.equal(item.status, 'go')
+    assert.match(timeline.at(-1).reason, /版本|来源/)
+  }
+})
 function read(events, goal = 'test', minute = 50) {
   const work = [{ ...common, goal, id: ref, env }]
   const batches = goal === 'production' ? [{ ...common, id: 'batch', items: [ref], closeAt: at(60) }] : []

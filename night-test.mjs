@@ -44,6 +44,37 @@ function read(events, minute = 45) {
   return { regular: item('regular'), incident: item('incident'), ...result }
 }
 
+test('三轮失败分别核对。前轮已有交付、中间恢复失败、最新一轮仍可交给原会话', () => {
+  const events = [0, 1, 2].flatMap((n) => [
+    signal('plan' + n, 'scheduled', 10 * n, { due: time(10 * n + 5) }),
+    signal('failure' + n, 'run', 10 * n + 1, { for: 'plan' + n, result: 'failed' }),
+  ])
+  events.push(
+    signal('first', 'result', 4, { for: 'failure0', note: '交付 MR 7' }),
+    signal('lost', 'delivery', 12, { for: 'failure1', state: 'resume_failed' }),
+  )
+  const item = read(events).regular
+  assert.equal(item.incident, 'failure2')
+  assert.match(item.detail, /failure0[^。]*交付 MR 7/)
+  assert.match(item.detail, /failure1[^。]*未能恢复/)
+  assert.deepEqual(read([events[0], ...events].reverse()).regular, item)
+  events.push(signal('pending', 'delivery', 22, { for: 'failure2', state: 'queued' }))
+  const pending = read(events).regular
+  assert.equal(pending.status, 'gap')
+  assert.equal(pending.incident, undefined)
+  assert.match(pending.detail, /failure1[^。]*未能恢复/)
+  assert.match(pending.detail, /failure2[^。]*入队/)
+  assert.match(pending.detail, /交付 MR 7/)
+  events.push(
+    signal('third', 'result', 23, { for: 'failure2', note: '新发现' }),
+    signal('second', 'result', 24, { for: 'failure1', note: '较晚的复核结论' }),
+  )
+  const latest = read(events).regular
+  assert.match(latest.detail, /failure1[^。]*较晚的复核结论/)
+  assert.doesNotMatch(latest.detail, /未能恢复/)
+  assert.equal(read(events).timeline.find((e) => e.id === 'lost').state, 'resume_failed')
+})
+
 test('有登记但未到期就等，到期无结果列为待核查，迟到回执只能在实际收到后生效', () => {
   const events = [plan, { ...run, seenAt: time(29) }]
   assert.equal(read([], -61).regular.status, 'gap')

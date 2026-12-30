@@ -436,17 +436,21 @@ async function main() {
       const lines = data.projects.map((p) => p.name + '　[' + p.id + ']')
       return output({ revision: data.revision, projects: data.projects }, lines.join('\n') || '未登记项目。')
     }
-    const replayed = replay(data, opt.at ?? data.asOf)
     // Current machine bindings do not describe a historical cutoff.
+    let links: ReturnType<typeof bindings> | undefined
     if (!opt.at) {
       try {
-        attachCoverage(replayed.items, replayed.timeline, bindings())
+        links = bindings()
       } catch {
-        for (const item of replayed.items)
-          if (item.status === 'go' && ['test', 'analysis'].includes(item.kind))
-            item.coverage = '本机连接配置不可读，请核对原会话'
+        // The saved history remains available when the local binding file is invalid.
       }
     }
+    const replayed = replay(data, opt.at ?? data.asOf, links)
+    if (links) attachCoverage(replayed.items, replayed.timeline, links)
+    else if (!opt.at)
+      for (const item of replayed.items)
+        if (item.status === 'go' && ['test', 'analysis'].includes(item.kind))
+          item.coverage = '本机连接配置不可读，请核对原会话'
     if (command === 'show') {
       const row = show(data, replayed, args[0], !!opt.at)
       return output(row, showText(row))
