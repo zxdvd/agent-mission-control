@@ -413,3 +413,38 @@ test('一次补证说明不应成为长期暂缓理由。只有原会话明确�
   assert.equal(item(...checked, hold, review(5)).review.hold, hold.hold)
   assert.equal(item(...checked, hold, review(5)).review.action, undefined)
 })
+
+test('尚未绑定时，不能在甲的送审建议上展示乙的实测。连接后只取对应的证据', () => {
+  const other = 'gitlab_' + 'b'.repeat(64)
+  const passed = ['revision', 'ci', 'stage', 'test'].map((kind, i) =>
+    event(i + 2, kind, { origin: other, rev: 'same-build', env: 'stage' }),
+  )
+  const show = (events, source) =>
+    replay(
+      { schema: 1, asOf: at(20), events, work },
+      undefined,
+      source ? [{ ref, project: work[0].project, goal: 'test', origin: source }] : [],
+    )
+  for (const history of [
+    [ready, ...passed],
+    [...passed, review(6, { offer })],
+  ]) {
+    const mixed = show(history)
+    assert.equal(mixed.stats.authorReviews, 0)
+    assert.equal(mixed.items[0].status, 'gap')
+    assert.match(mixed.items[0].detail, /评审来源/)
+    assert.equal(mixed.items[0].review?.offer, undefined)
+    const correct = show(history, origin)
+    assert.equal(correct.stats.authorReviews, 1)
+    assert.notEqual(correct.items[0].status, 'done')
+    const another = show(history, other)
+    assert.equal(another.items[0].status, 'done')
+    assert.equal(another.stats.authorReviews, 0)
+  }
+  const foreign = event(4, 'comment', { origin: other, note: '来自另一个平台' })
+  assert.equal(
+    item(ready, foreign, event(5, 'resolved', { origin: other, for: foreign.id })).review?.offer,
+    undefined,
+  )
+  assert.equal(item(ready, foreign, event(5, 'stop', { note: '先停' })).stopKind, 'requested')
+})

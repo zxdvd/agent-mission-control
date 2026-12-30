@@ -916,6 +916,25 @@ async function boot(originalPort) {
       await inbox.getByRole('button', { name: /查看全部/ }).click()
       assert.equal(await inbox.locator('.authorReview').count(), 11)
       assert.equal(await inbox.locator('form').count(), 1)
+      // A mixed historical import must withdraw just the disputed card.
+      const another = events.find((e) => e.ref === work[33].id)
+      const disputed = inbox.locator('.authorReview a[href="' + another.evidenceUrl + '"]')
+      await disputed.waitFor()
+      add({
+        events: [
+          {
+            id: 'foreign-build',
+            kind: 'revision',
+            ref: another.ref,
+            rev: 'build2',
+            at: new Date().toISOString(),
+            origin: 'gitlab_' + 'a'.repeat(64),
+          },
+        ],
+      })
+      await disputed.waitFor({ state: 'detached', timeout: 12000 })
+      assert.equal(await inbox.locator('.authorReview').count(), 10)
+      assert.equal(await inbox.locator('form').count(), 1)
       await desk.context().close()
     }
     if (process.env.SELF_RECORDS) {

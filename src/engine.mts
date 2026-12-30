@@ -469,6 +469,9 @@ interface Incident {
 }
 interface State {
   review?: Cursor
+  // Undefined before the first identified event, null if the unbound
+  // history combines sources. A valid binding filters conflicts at replay.
+  reviewOrigin?: string | null
   open: Set<string>
   startedComments: Set<string>
   deliveries: Map<string, Payloads['delivery']['state']>
@@ -814,6 +817,10 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     if (s.verificationStop && ['revision', 'ci', 'stage', 'test', 'withdraw'].includes(e.kind)) {
       skip('后续验证已叫停，评审意见照常跟进')
       continue
+    }
+    if (d.goal === 'test' && e.kind !== 'resolved' && 'origin' in e && e.origin) {
+      if (s.reviewOrigin === undefined) s.reviewOrigin = e.origin
+      else if (s.reviewOrigin !== e.origin) s.reviewOrigin = null
     }
     if (
       (e.kind === 'delivery' ||
@@ -1230,6 +1237,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     const s = state(d.id),
       parent = groups.get(d.id),
       p = parent ? state(parent) : undefined
+    const mixedReview = s.review && s.reviewOrigin === null
     let nextPlan: ReplayItem['nextPlan']
     if (d.goal === 'schedule' && !s.stop)
       for (const { plan, run, stop, extraRun } of s.schedules.values()) {
@@ -1249,11 +1257,11 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       ...(d.goal === 'shared' ? { parties: d.parties } : {}),
       ...(d.goal === 'task' && d.exploreUntil ? { exploreUntil: d.exploreUntil } : {}),
       ...(s.deployed ? { deployed: s.deployed } : {}),
-      ...(s.review && !s.stop
+      ...(s.review && !s.stop && !mixedReview
         ? { review: s.open.size ? { ...s.review.view, step: undefined, offer: undefined } : s.review.view }
         : {}),
       ...(s.stopNotice && !(s.stop ? s.stopped : s.verifiedStop) ? { stopNotice: s.stopNotice } : {}),
-      ...(s.failure && !s.stop && !s.verificationStop ? { failedStep: s.failure.kind } : {}),
+      ...(s.failure && !s.stop && !s.verificationStop && !mixedReview ? { failedStep: s.failure.kind } : {}),
       ...(nextPlan ? { nextPlan } : {}),
       ...(s.verificationStop && !s.stop
         ? { reviewOnly: s.verifiedStop ? ('confirmed' as const) : ('requested' as const) }
@@ -1366,6 +1374,12 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
             },
           )
     }
+    if (mixedReview)
+      return row(
+        'gap',
+        '同一事项出现多个评审来源，暂缓送审和验收',
+        '由项目会话核对实例、项目和评审编号，连接正确的原评审后重新核对已有证据',
+      )
     if (d.goal === 'task') {
       if (s.result) return row('done', s.result, '收到原执行者记录，结论限于本次委托')
       if (s.started && s.listening)
