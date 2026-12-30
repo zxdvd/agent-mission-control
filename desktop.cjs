@@ -373,6 +373,30 @@ async function boot(originalPort) {
     await c.locator('.sideRow').filter({ hasText: '核对增量查询的旧记录' }).click()
     assert.equal(await c.getByRole('button', { name: '交给项目会话' }).count(), 0)
     assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
+    const assigned = output().events.at(-1).ref
+    const took = new Date().toISOString()
+    add({
+      events: [
+        { ref: assigned, id: 'began-check', kind: 'started', at: took, note: '已核对查询结果' },
+        {
+          ref: assigned,
+          id: 'night-check',
+          kind: 'listening',
+          at: took,
+          checkAt: new Date(Date.now() + 3600000).toISOString(),
+          note: '核对早高峰报表中的请求量',
+        },
+      ],
+    })
+    for (const p of [a, c]) {
+      await p.locator('.sync').click()
+      await find(p, '由本机唤起原项目会话')
+      await find(p, '核对早高峰报表中的请求量')
+    }
+    assert.equal(await c.inputValue('.composer textarea'), '手边没写完的草稿')
+    assert.equal(calls().length, 2)
+    await a.locator('.toast').waitFor({ state: 'detached' })
+    await snap(a, 'one-check')
     const startAt = new Date().toISOString()
     add({
       events: [1, 2].map((n) => ({

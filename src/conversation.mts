@@ -1,12 +1,12 @@
 // A project message may resume one explicitly bound local session. Imported
 // project data never chooses a session, executable, or working directory.
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { bindings, projectBindings, type ProjectBinding } from './link.mjs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RevisionConflict, type Note, type Store, type Snapshot } from './store.mjs'
-import { replay, type QueueResult as State } from './engine.mjs'
+import { replay, type EngineEvent, type ReplayItem, type Work, type QueueResult as State } from './engine.mjs'
 
 type Delivery = { state: State | 'local' | 'duplicate' }
 export function conversationProjects(): string[] {
@@ -162,6 +162,7 @@ function assignment(
         '每次新增可选改动前，先用下方 show 命令读回 item.pendingReviews。有待评时暂缓新增可选改动，已交办工作、线上异常和补证照常。'
       : '交付约定结果即收尾，不要自行扩展到其他目标。',
     '等外部条件时交回已有触发来源，确认后用 listening 写清等待条件，不循环轮询。不得借此新增定时、合并或发布。',
+    '确有约定需要你到时核对且原端未安排时，才在 listening 加 checkAt（含时区的未来时间）和 note（核查来源和条件）。用 event - 实时登记，读回 item.taskCheck.armed。已登记只核对一次，不自行循环续约。',
     '先确认 CLI 和原库都存在。核对最新状态、会话中的改口和已有执行。仅入队不算接手。',
     command + ' --json show -- ' + quote(ref),
     '如已叫停、已转交、已有他人接手或已有结果，不重复执行。无法核对时只在原会话说明缺口，不能另建库。',
@@ -203,7 +204,7 @@ export async function delegateTask(
     at: new Date().toISOString(),
   }
   try {
-    store.append({ events: [claim] }, expectedRevision)
+    store.append({ events: [claim] }, expectedRevision, { fresh: [], route: () => taskKey(ref, binding) })
   } catch (error) {
     if (error instanceof RevisionConflict && hasDelivery(store.read(), ref)) return { state: 'duplicate' }
     throw error
@@ -239,6 +240,116 @@ export async function delegateTask(
     ],
   })
   return { state }
+}
+
+// A timed check needs both the original delegation and a live request from
+// the same project. The two machine-local associations never travel in a backup.
+function taskKey(ref: string, binding: ProjectBinding) {
+  return createHash('sha256')
+    .update(JSON.stringify(['task', ref, binding.project, binding.session, binding.cwd]))
+    .digest('hex')
+}
+
+export function taskRoute(projects: ProjectBinding[]) {
+  return (e: EngineEvent, work?: Work) => {
+    if (e.kind !== 'listening' || !e.checkAt || work?.goal !== 'task') return
+    const now = Date.now()
+    if (Date.parse(e.checkAt) <= now || Date.parse(e.seenAt || e.at) > now) return
+    const target = projects.find((p) => p.project === work.project)
+    if (target) return taskKey(e.ref, target)
+  }
+}
+
+export function taskChecks(store: Store, data: Snapshot, items: ReplayItem[]) {
+  const due: { ref: string; id: string; binding: ProjectBinding }[] = []
+  const waiting = items.filter((i) => i.taskCheck && !i.taskCheck.delivery)
+  let next = Infinity
+  if (waiting.length) {
+    const projects = projectBindings()
+    for (const item of waiting) {
+      const check = item.taskCheck!
+      const ref = item.id
+      const binding = projects.find((p) => p.project === item.project)
+      check.armed = false
+      if (!binding) continue
+      const key = taskKey(ref, binding)
+      if (
+        !store.fromRoute(check.id, key) ||
+        !data.events.some(
+          (e) =>
+            e.kind === 'delivery' &&
+            e.ref === ref &&
+            e.for === ref &&
+            e.state === 'claimed' &&
+            store.fromRoute(e.id, key),
+        ) ||
+        data.events.some((e) => e.kind === 'delivery' && e.ref === ref && e.for === check.id)
+      )
+        continue
+      check.armed = true
+      const at = Date.parse(check.at)
+      if (at <= Date.parse(data.asOf)) due.push({ ref, id: check.id, binding })
+      else next = Math.min(next, at)
+    }
+  }
+  return { due, next }
+}
+
+function checkPrompt(path: string, ref: string, id: string) {
+  const command =
+    'node ' + quote(fileURLToPath(new URL('./pmc.mjs', import.meta.url))) + ' --db ' + quote(resolve(path))
+  return [
+    '原委托约定的一次复查已到时间。只读核查约定来源，不重做任务，不补跑，不自动续约。先核对原库和最新委托。',
+    command + ' --json show -- ' + quote(ref),
+    '只有 item.taskCheck.id 仍是 ' +
+      JSON.stringify(id) +
+      '、没有叫停或其他进展时才接手。改期、换人、有人在查或无法核实时停止。',
+    '接手时写 started，保留 ' +
+      JSON.stringify({ ref, for: id }) +
+      '。向以下命令标准输入提交单个 JSON。每次用新 id、实际时间 at、kind 和简要依据 note。',
+    command + ' event -',
+    '核查后仍需等待时写 listening，说明缺口和已有信号。只有取得原委托所需的实际结果才写 result。二者只保留原 ref，不填 for。查过不算完成。',
+  ].join('\n')
+}
+
+// Run on the host, independently of open browser tabs. Claim first and then
+// check again, so a stopped or rescheduled wait cannot resume the assignment.
+export async function checkDueTasks(store: Store, path: string) {
+  for (;;) {
+    const data = store.read()
+    if (!data.events.some((e) => e.kind === 'listening' && e.checkAt))
+      return { revision: data.revision, next: Infinity }
+    const { due, next } = taskChecks(store, data, replay(data).items)
+    if (!due.length) return { revision: data.revision, next }
+    const { ref, id, binding } = due[0]
+    const claim = { id: randomUUID(), ref, kind: 'delivery', for: id, state: 'claimed', at: data.asOf }
+    try {
+      store.append({ events: [claim] }, data.revision)
+    } catch (err) {
+      if (err instanceof RevisionConflict) continue
+      throw err
+    }
+    let state: State = 'unknown'
+    try {
+      const latest = store.read()
+      const view = { ...latest, events: latest.events.filter((e) => e.id !== claim.id) }
+      const current = taskChecks(store, view, replay(view).items).due.find((c) => c.id === id)
+      if (current && taskKey(ref, current.binding) === taskKey(ref, binding))
+        state = await enqueue(binding, checkPrompt(path, ref, id), path)
+    } catch {
+      // Uncertain delivery keeps the claim. Never poll a model to reconcile it.
+    }
+    store.append({
+      events: [
+        {
+          ...claim,
+          id: claim.id + '_out',
+          state,
+          at: new Date(Math.max(Date.now(), Date.parse(claim.at))).toISOString(),
+        },
+      ],
+    })
+  }
 }
 
 type PartyDelivery = { party: string; state: Delivery['state'] | 'received' }

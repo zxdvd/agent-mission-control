@@ -41,6 +41,37 @@ const proof = ['ci', 'stage', 'test'].map((kind, i) =>
 const approve = event('yes', 'approve', 7, { ref: 'batch', builds, until: at(12) })
 const released = event('ship', 'released', 9, { ref: 'batch', builds })
 const versions = ['A', 'B', 'AA', 'AB', 'BA', 'BB', 'ABA', 'BAB', 'ABB', 'BAA']
+test('单次复查须已接手且约定唯一。同刻的两种等待不能由事件编号决定是否唤起', (t) => {
+  const work = [{ ...owner, id: 'w', goal: 'task', title: '核对下一个采样窗口' }]
+  const start = event('start', 'started', 1, { note: '已接手' })
+  const waiting = event('mid', 'listening', 2, { note: '核对报表', checkAt: at(5) })
+  const cases = product(
+    ['等待', '同刻改期', '同刻交还监听', '稍后改期', '交还监听', '主动恢复', '失联', '交付', '撤回'],
+    [false, true],
+    [false, true],
+    ['a', 'z'],
+    [4, 6],
+  )
+  check(t, cases, (change, taken, reversed, id, cutoff) => {
+    const updates = {
+      同刻改期: [{ ...waiting, id, checkAt: at(8) }],
+      同刻交还监听: [event(id, 'listening', 2, { note: '已有回调' })],
+      稍后改期: [{ ...waiting, id, at: at(3), checkAt: at(8) }],
+      交还监听: [event(id, 'listening', 3, { note: '已有回调' })],
+      主动恢复: [{ ...start, id, at: at(3) }],
+      失联: [event(id, 'offline', 3)],
+      交付: [event(id, 'result', 3, { note: '有实际数据' })],
+      撤回: [event(id, 'stop', 3, { note: '已撤回' })],
+    }
+    const events = [...(taken ? [start] : []), waiting, ...(updates[change] || [])]
+    if (reversed) events.reverse().push(waiting)
+    const [item] = replay({ schema: 1, asOf: at(cutoff), work, events }).items
+    const expected = taken ? (change === '等待' ? 'mid' : change === '稍后改期' ? id : undefined) : undefined
+    assert.equal(item.taskCheck?.id, expected)
+    if (expected) assert.equal(item.status, expected === 'mid' && cutoff >= 5 ? 'gap' : 'wait')
+    if (taken && change.startsWith('同刻')) assert.equal(item.status, 'gap')
+  })
+})
 test('同刻的构建不能按编号分出先后。只有唯一版本、完整实测和有效决定才可唤回验收', (t) => {
   const cases = product(
     versions,

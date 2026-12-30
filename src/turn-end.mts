@@ -68,6 +68,7 @@ function outstanding(
   if (item.stopKind) return
   if (item.kind !== 'schedule' && item.status !== 'active' && item.status !== 'gap') return
   const own = rows.filter((e) => !e.reason && e.ref === item.id)
+  if (main === item.project && item.taskCheck) return item.taskCheck.delivery ? 'start' : undefined
   if (main === item.project && item.review?.assessment?.questionId) {
     const answer = own.findLast((e) => e.kind === 'answer' && e.for === item.review?.assessment?.questionId)
     if (answer && own.some((e) => e.kind === 'delivery' && e.for === answer.id && e.party === main))

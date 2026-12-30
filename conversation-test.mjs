@@ -6,8 +6,21 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, realpathS
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { once } from 'node:events'
+import { setTimeout as wait } from 'node:timers/promises'
 import { openStore, RevisionConflict } from './store.mjs'
-import { conversationProjects, delegateTask, notifyDecision, sendNote } from './conversation.mjs'
+import {
+  conversationProjects,
+  delegateTask,
+  notifyDecision,
+  sendNote,
+  checkDueTasks,
+  taskChecks,
+  taskRoute,
+} from './conversation.mjs'
+import { projectBindings } from './link.mjs'
+import { checkTurn } from './turn-end.mjs'
+import { serve } from './server.mjs'
 import { replay } from './engine.mjs'
 
 const project = 'Orbit Chat'
@@ -84,7 +97,7 @@ if (${JSON.stringify(mode)} === 'exit') process.exitCode = 17
         : []
     const send = (message = note, version = store.read().revision) =>
       sendNote(store, message, version, relative(process.cwd(), path))
-    await fn({ root, path, store, configure, trace, send, fake })
+    await fn({ root, path, store, configure, trace, send, fake, t })
   })
 }
 
@@ -203,6 +216,188 @@ const job = { id: 'trial', project, goal: 'task', title: '比较二人同时认�
 const signal = (id, kind) => ({ id, ref: job.id, at: new Date().toISOString(), kind, note: '原会话记录' })
 const delegate = (f, revision = f.store.read().revision, store = f.store) =>
   delegateTask(store, job.id, revision, relative(process.cwd(), f.path))
+
+const later = (ms) => new Date(Date.now() + ms).toISOString()
+const check = (ms = 60000) => ({
+  ...signal('check', 'listening'),
+  checkAt: later(ms),
+  note: '核对约定的下一次采样窗口',
+})
+const live = () => ({ fresh: [], route: taskRoute(projectBindings()) })
+const currentTask = (store) => {
+  const db = store.read()
+  const { items } = replay(db)
+  taskChecks(store, db, items)
+  return items.find((i) => i.id === job.id)
+}
+async function beginWait(f) {
+  f.t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  f.store.append({ work: [job] })
+  assert.equal((await delegate(f)).state, 'queued')
+  f.t.mock.timers.tick(10)
+  f.store.append({ events: [signal('started', 'started')] })
+  f.t.mock.timers.tick(10)
+}
+
+local('明确登记的一次复查，跨重启和并发只唤起交办时的原项目。核查不等于交付', async (f) => {
+  await beginWait(f)
+  const request = check()
+  f.store.append({ events: [request] }, undefined, live())
+  assert.equal(currentTask(f.store).taskCheck.armed, true)
+  assert.equal((await checkDueTasks(f.store, f.path)).next, Date.parse(request.checkAt))
+  f.t.mock.timers.tick(59999)
+  await checkDueTasks(f.store, f.path)
+  assert.equal(f.trace().length, 1)
+  f.t.mock.timers.tick(1)
+  assert.equal(currentTask(f.store).status, 'gap')
+  const other = openStore(f.path)
+  try {
+    await Promise.all([checkDueTasks(other, f.path), checkDueTasks(f.store, f.path)])
+  } finally {
+    other.close()
+  }
+  const restart = openStore(f.path)
+  try {
+    await checkDueTasks(restart, f.path)
+  } finally {
+    restart.close()
+  }
+  assert.equal(f.trace().length, 2)
+  assert.equal(f.trace()[1].args[2], session)
+  assert.match(f.trace()[1].args[4], /核查后仍需等待时写 listening/)
+  assert.deepEqual(
+    f
+      .trace()[1]
+      .events.filter((e) => e.kind === 'delivery' && e.for === request.id)
+      .map((e) => e.state),
+    ['claimed'],
+  )
+  assert.deepEqual(currentTask(f.store).taskCheck, { id: request.id, at: request.checkAt, delivery: 'queued' })
+  const gaps = async () => (await checkTurn(f.path, { threadId: session, turnId: 'due' })).gaps
+  assert.deepEqual(await gaps(), [{ ref: job.id, kind: 'start' }])
+  f.t.mock.timers.tick(10)
+  f.store.append({
+    events: [
+      { ...signal('claimed', 'started'), for: request.id },
+      { ...signal('checked', 'result'), for: request.id },
+    ],
+  })
+  assert.equal(currentTask(f.store).status, 'active')
+  assert.deepEqual(await gaps(), [{ ref: job.id, kind: 'result' }])
+  f.t.mock.timers.tick(10)
+  f.store.append({ events: [signal('more', 'listening')] })
+  assert.equal(currentTask(f.store).status, 'wait')
+  assert.equal(currentTask(f.store).taskCheck, undefined)
+  assert.deepEqual(await gaps(), [])
+  f.t.mock.timers.tick(86400000 * 7)
+  await checkDueTasks(f.store, f.path)
+  assert.equal(f.trace().length, 2)
+  f.store.append({ events: [signal('proof', 'result')] })
+  assert.equal(currentTask(f.store).status, 'done')
+})
+
+local('换人、撤回、失联、主动恢复、已有结果、改期与被动登记均不借到期重派', async (f) => {
+  await beginWait(f)
+  const original = f.store.read()
+  const request = check()
+  assert.throws(() => f.store.append({ events: [{ ...request, checkAt: request.at }] }), /晚于登记/)
+  const { note: omitted, ...noSource } = request
+  assert.throws(() => f.store.append({ events: [noSource] }), /note/)
+  f.store.append({ events: [request] }, undefined, live())
+  const db = f.store.read()
+  const view = (events) => replay({ ...db, asOf: later(60000), events }).items[0]
+  for (const kind of ['stop', 'offline', 'result', 'started', 'listening']) {
+    const e = { ...signal('new', kind), at: later(50) }
+    assert.equal(view([...db.events, e]).taskCheck, undefined, kind)
+  }
+  const next = { ...check(120000), id: 'later', at: later(100) }
+  assert.equal(view([...db.events, next]).taskCheck.id, 'later')
+  assert.equal(view([request]).taskCheck, undefined)
+  f.configure({ projects: [{ project, session: second, cwd: f.root }] })
+  f.t.mock.timers.tick(60001)
+  await checkDueTasks(f.store, f.path)
+  assert.equal(currentTask(f.store).taskCheck.armed, false)
+  assert.equal(f.trace().length, 1)
+  f.configure({ projects: [{ project, session, cwd: f.root }] })
+  const restored = openStore(join(f.root, 'separate.sqlite'))
+  try {
+    restored.append(original)
+    restored.append({ events: [request] }, undefined, live())
+    await checkDueTasks(restored, f.path)
+    assert.equal(currentTask(restored).taskCheck.armed, false)
+  } finally {
+    restored.close()
+  }
+  const passive = { ...check(), id: 'passive' }
+  f.store.append({ events: [passive] })
+  f.store.append({ events: [passive] }, undefined, live())
+  f.t.mock.timers.tick(60001)
+  await checkDueTasks(f.store, f.path)
+  assert.equal(currentTask(f.store).taskCheck.armed, false)
+  assert.equal(f.trace().length, 1)
+})
+
+local('复查占位后另一端叫停，或队列返回不明，均不自动再投', async (f) => {
+  await beginWait(f)
+  f.fake('warning')
+  f.store.append({ events: [check()] }, undefined, live())
+  f.t.mock.timers.tick(60000)
+  await checkDueTasks(f.store, f.path)
+  await checkDueTasks(f.store, f.path)
+  assert.equal(currentTask(f.store).taskCheck.delivery, 'unknown')
+  assert.equal(f.trace().length, 2)
+  f.t.mock.timers.tick(1)
+  f.store.append({ events: [{ ...check(), id: 'new-wait' }] }, undefined, live())
+  f.t.mock.timers.tick(60000)
+  const race = {
+    ...f.store,
+    append: (payload, ...args) => {
+      const saved = f.store.append(payload, ...args)
+      if (payload.events[0].state === 'claimed') f.store.append({ events: [signal('hold', 'stop')] })
+      return saved
+    },
+  }
+  await checkDueTasks(race, f.path)
+  assert.equal(currentTask(f.store).stopKind, 'requested')
+  assert.equal(f.trace().length, 2)
+})
+
+local('真实 CLI 登记复查，两个监听服务都无浏览器访问也只投一次', async (f) => {
+  f.store.append({ work: [job] })
+  await delegate(f)
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT
+  delete env.NODE_ENV
+  const run = (args, event) =>
+    JSON.parse(
+      execFileSync(process.execPath, [cli, '--db', f.path, '--json', ...args], {
+        env,
+        input: JSON.stringify(event),
+      }),
+    )
+  run(['event', '-'], signal('start', 'started'))
+  run(['event', '-'], check(1800))
+  const status = () => run(['show', '--', job.id]).item
+  assert.equal(status().taskCheck.armed, true)
+  const servers = [serve({ path: f.path, port: 0 }), serve({ path: f.path, port: 0 })]
+  try {
+    await Promise.all(servers.map((s) => once(s, 'listening')))
+    const until = Date.now() + 10000
+    while (currentTask(f.store).taskCheck.delivery !== 'queued' && Date.now() < until) await wait(50)
+    assert.equal(status().taskCheck.delivery, 'queued')
+    assert.equal(f.trace().length, 2)
+    assert.equal(f.trace()[1].args[2], session)
+    assert.deepEqual(
+      f
+        .trace()[1]
+        .events.filter((e) => e.kind === 'delivery' && e.for === 'check')
+        .map((e) => e.state),
+      ['claimed'],
+    )
+  } finally {
+    await Promise.all(servers.map((s) => new Promise((resolve) => s.close(resolve))))
+  }
+})
 
 local('明确的持续改进只跟本项，接手时保留约定的停止条件', async (f) => {
   const exploreUntil = '连续两个有流量的对照窗口改善均不足 5% 时结束'

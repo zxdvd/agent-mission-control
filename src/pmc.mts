@@ -9,7 +9,7 @@ import type { AppendResult, LiveInput, Snapshot } from './store.mjs'
 import { dispatch, liveRoute, routeReview } from './dispatch.mjs'
 import { bindings, connectExisting, describeReview, projectBindings } from './link.mjs'
 import { attachCoverage } from './coverage.mjs'
-import { conversationProjects } from './conversation.mjs'
+import { conversationProjects, taskRoute, taskChecks } from './conversation.mjs'
 import { checkIncidents, runRoute } from './incident.mjs'
 import { readReviews } from './review.mjs'
 
@@ -247,6 +247,15 @@ function detailText(i: ReplayItem) {
     (i.coverage ? '\n  本机接续　' + i.coverage : '') +
     (i.evidenceUrl ? '\n  原始依据　' + i.evidenceUrl : '') +
     (i.overduePlan ? '\n  最早缺失的回执　' + i.overduePlan.id + ' · ' + i.overduePlan.due : '') +
+    (i.taskCheck
+      ? '\n  单次复查　' +
+        i.taskCheck.at +
+        (i.taskCheck.armed === true
+          ? ' · 已登记到本机'
+          : i.taskCheck.armed === false
+            ? ' · 未启用自动复查'
+            : '')
+      : '') +
     (i.exploreUntil ? '\n  持续改进的停止条件　' + i.exploreUntil : '') +
     (i.pendingReviews
       ? '\n  待本人评审 ' + i.pendingReviews + ' 份，暂缓新增可选改动。已交办工作、线上异常和补证照常。'
@@ -423,8 +432,10 @@ async function main() {
         try {
           const review = liveRoute(bindings())
           live.route = review
-          const run = runRoute(projectBindings())
-          live.route = (event, work) => run(event, work) || review(event)
+          const projects = projectBindings()
+          const run = runRoute(projects)
+          const check = taskRoute(projects)
+          live.route = (event, work) => check(event, work) || run(event, work) || review(event)
         } catch {
           // Record the facts first. Delivery will report the binding error.
         }
@@ -488,6 +499,13 @@ async function main() {
       }
     }
     const replayed = replay(data, opt.at ?? data.asOf, links)
+    if (!opt.at) {
+      try {
+        taskChecks(store, data, replayed.items)
+      } catch {
+        for (const i of replayed.items) if (i.taskCheck && !i.taskCheck.delivery) i.taskCheck.armed = false
+      }
+    }
     if (links) attachCoverage(replayed.items, replayed.timeline, links, chats)
     else if (!opt.at)
       for (const item of replayed.items)

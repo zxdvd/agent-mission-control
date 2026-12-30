@@ -15,6 +15,7 @@ const app = process.argv[2] || fileURLToPath(new URL('./release/', import.meta.u
 assert.ok(isAbsolute(app), 'Use an absolute path to the unpacked runtime')
 const worker = join(app, 'pmc.mjs')
 const { candidates, latestTurn } = await import(pathToFileURL(join(app, 'sessions.mjs')).href)
+const { createApp, serve } = await import(pathToFileURL(join(app, 'server.mjs')).href)
 const bin = process.env.PMC_CODEX_BIN
 if (bin) assert.ok(isAbsolute(bin), 'Use an absolute PMC_CODEX_BIN path')
 const root = mkdtempSync(join(tmpdir(), 'pmc-client-'))
@@ -60,6 +61,9 @@ const server = createServer(async (req, res) => {
     project: text.includes('pmc-project-context'),
     review: text.includes('PMC 收到原评审的新评论'),
     assessment: text.includes('请项目主会话只读核对证据'),
+    ...(text.includes('pmc-actual-decision') ? { decision: true } : {}),
+    ...(text.includes('pmc-task-target') ? { delegated: true } : {}),
+    ...(text.includes('原委托约定的一次复查已到时间') ? { due: true } : {}),
     private: text.includes('private-gitlab-comment') || text.includes('private-audit-result'),
   })
   // Only emit final assistant text, never tool calls or shell commands.
@@ -281,6 +285,108 @@ stream_max_retries = 0
   console.log(
     'PASS | scope change reached the distinct project thread once. A completed turn did not authorize a revision',
   )
+  const desk = createApp(db)
+  try {
+    const post = async (route, body) => {
+      const response = await desk.app.request('http://localhost/api/' + route, {
+        method: 'POST',
+        headers: { Host: 'localhost', 'Content-Type': 'application/json', 'X-PMC': 'desk' },
+        body: JSON.stringify(body),
+      })
+      assert.equal(response.status, 200)
+      return response.json()
+    }
+    const options = ['仅修服务端', '一并改客户端']
+    await pmc(['event', '-', '--passive'], {
+      id: 'question',
+      ref,
+      kind: 'question',
+      for: pending.review.step,
+      at: new Date().toISOString(),
+      note: '是否同时修改客户端？',
+      options,
+      recommended: options[0],
+      fallback: '维持本次范围',
+    })
+    const ask = await pmc(['show', ref])
+    assert.equal(ask.item.status, 'ask')
+    const response = await post('write', {
+      revision: ask.revision,
+      interactive: true,
+      notify: true,
+      changes: {
+        events: [
+          { ref, id: 'answer', kind: 'answer', for: 'question', note: 'pmc-actual-decision 只修服务端' },
+        ],
+      },
+    })
+    assert.deepEqual(response.notices, [{ party: project, state: 'queued' }])
+    await until(() => requests.length === 5, 'decision on project thread')
+    assert.deepEqual(requests[4], { ...main, assessment: true, decision: true })
+    await until(async () => (await latestTurn(projectId))?.status === 'completed', 'completed decision turn')
+    assert.deepEqual((await pmc(['show', ref])).item.missing, [project])
+    console.log(
+      'PASS | one real answer reached the same project thread, still awaiting receipt and disposition',
+    )
+
+    const task = 'sample-window'
+    await pmc([
+      'work',
+      'add',
+      task,
+      '--project',
+      project,
+      '--title',
+      'pmc-task-target',
+      '--owner',
+      'Codex',
+      '--goal',
+      'task',
+    ])
+    const { revision } = await pmc(['show', task])
+    assert.equal((await post('delegate', { ref: task, revision })).state, 'queued')
+    await until(() => requests.length === 6, 'delegation on project thread')
+    assert.deepEqual(requests[5], { ...requests[4], delegated: true })
+    await until(async () => (await latestTurn(projectId))?.status === 'completed', 'completed assignment turn')
+    await pmc(['event', '-'], {
+      kind: 'started',
+      id: 'take',
+      ref: task,
+      at: new Date().toISOString(),
+      note: '已接手核对采样',
+    })
+    await pmc(['event', '-'], {
+      kind: 'listening',
+      id: 'window',
+      ref: task,
+      at: new Date().toISOString(),
+      note: '核对下一次完整采样',
+      checkAt: new Date(Date.now() + 1800).toISOString(),
+    })
+    assert.equal((await pmc(['show', task])).item.taskCheck.armed, true)
+    const host = serve({ path: db, port: 0 })
+    try {
+      await once(host, 'listening')
+      await until(() => requests.length === 7, 'one unattended check')
+      assert.deepEqual(requests[6], { ...requests[5], due: true })
+      await until(
+        async () => (await latestTurn(projectId))?.status === 'completed',
+        'completed scheduled check',
+      )
+      await until(
+        async () => (await pmc(['show', task])).item.taskCheck?.delivery === 'queued',
+        'check delivery',
+      )
+      assert.equal((await pmc(['show', task])).item.status, 'gap')
+    } finally {
+      await new Promise((resolve) => host.close(resolve))
+    }
+    console.log(
+      'PASS | without a browser, the single check resumed the delegated project with its context and left business proof open',
+    )
+  } finally {
+    desk.close()
+  }
   await stop()
   const check = await pmc(['doctor'])
   assert.equal(check.server, false)
@@ -291,7 +397,7 @@ stream_max_retries = 0
   const shown = (await pmc(['show', ref])).item
   assert.equal(shown.status, 'gap')
   assert.match(shown.detail, /原会话未能恢复/)
-  assert.equal(requests.length, 4)
+  assert.equal(requests.length, 7)
   console.log('PASS | server offline, queue warning identified, duplicate ignored, work remains unverified')
 } finally {
   await stop()

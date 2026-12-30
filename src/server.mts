@@ -1,4 +1,11 @@
-import { conversationProjects, delegateTask, notifyDecision, sendNote } from './conversation.mjs'
+import {
+  checkDueTasks,
+  conversationProjects,
+  delegateTask,
+  notifyDecision,
+  sendNote,
+  taskChecks,
+} from './conversation.mjs'
 import { candidates, latestTurn, checkClient } from './sessions.mjs'
 import { bindings, changeLink, describeReview, loadLinks, projectBindings, type LinkUpdate } from './link.mjs'
 import { Hono } from 'hono'
@@ -23,8 +30,8 @@ const mime: Record<string, string> = {
   woff2: 'font/woff2',
   html: 'text/html',
 }
-// No background job. A tiny read of the revision is sufficient between
-// changes, provided no deadline, delayed receipt, or stale-work boundary passed.
+// A tiny read of the revision is sufficient between changes, provided no
+// deadline, delayed receipt, or stale-work boundary passed.
 function nextBoundary(data: Snapshot, items: ReturnType<typeof replay>['items']) {
   const now = Date.parse(data.asOf),
     day = 86400000
@@ -36,6 +43,7 @@ function nextBoundary(data: Snapshot, items: ReturnType<typeof replay>['items'])
   for (const e of data.events) {
     at(Date.parse(e.seenAt || e.at))
     if (e.kind === 'scheduled') at(Date.parse(e.due))
+    if (e.kind === 'listening' && e.checkAt) at(Date.parse(e.checkAt))
     if (e.kind === 'review' && e.signal === 'evidence' && e.eligibleAt) at(Date.parse(e.eligibleAt))
     if ((e.kind === 'question' || e.kind === 'approve') && e.until) at(Date.parse(e.until))
   }
@@ -137,6 +145,7 @@ export function createApp(path: string) {
     }
     try {
       chats = conversationProjects()
+      taskChecks(store, data, items)
     } catch {
       issue = '项目会话配置不可读，已保留原记录'
     }
@@ -376,12 +385,44 @@ export function createApp(path: string) {
     })
   })
   app.onError((_err, c) => c.json({ error: '请求格式或内容不适用，请检查项目和来源记录' }, 400))
-  return { app, close: () => store.close() }
+  return { app, close: () => store.close(), sweep: () => checkDueTasks(store, path), version: store.version }
 }
 export function serve({ path, port }: { path: string; port: number }) {
-  const { app, close } = createApp(path)
+  const { app, close, sweep, version } = createApp(path)
   const server = createAdaptorServer({ fetch: app.fetch, hostname: '127.0.0.1' })
-  server.on('close', close)
+  // Check one integer while idle. Only a new database revision or a due
+  // check requires reading the log. Restart picks up any elapsed checks.
+  let pending: { revision: number; next: number } | undefined
+  let timer: NodeJS.Timeout | undefined
+  let checking = false
+  let reported = false
+  async function tick() {
+    checking = true
+    try {
+      if (!pending || pending.revision !== version() || pending.next <= Date.now()) {
+        if (!process.env.PMC_RUNNERS && existsSync(resolve(path) + '.runners.json'))
+          process.env.PMC_RUNNERS = resolve(path) + '.runners.json'
+        pending = await sweep()
+        reported = false
+      }
+    } catch {
+      if (!reported) console.error('单次复查未能完成，请核对项目主会话和工作库')
+      reported = true
+      pending = undefined
+    } finally {
+      checking = false
+      if (server.listening)
+        timer = setTimeout(
+          tick,
+          Math.max(50, Math.min(10000, (pending?.next ?? Infinity) - Date.now())),
+        ).unref()
+      else close()
+    }
+  }
+  server.on('close', () => {
+    clearTimeout(timer)
+    if (!checking) close()
+  })
   server.on('error', (err: NodeJS.ErrnoException) => {
     console.error(
       err.code === 'EADDRINUSE' ? '端口已占用，请改用 --port 指定其他端口' : '工作台启动失败，请检查地址及端口',
@@ -390,7 +431,9 @@ export function serve({ path, port }: { path: string; port: number }) {
     process.exitCode = 1
   })
   server.listen(port, '127.0.0.1', () => {
-    console.log('PMC  http://127.0.0.1:' + port)
+    const bound = server.address()
+    console.log('PMC  http://127.0.0.1:' + (bound && typeof bound !== 'string' ? bound.port : port))
+    void tick()
   })
   return server
 }

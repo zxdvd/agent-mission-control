@@ -225,6 +225,7 @@ const shortFact = (e: TimelineRow, item?: Item) => {
   if (e.kind === 'joined') a = '共同原因交给原工单核查，运行和恢复仍独立确认。'
   if (e.kind === 'receipt') a = e.party + ' · ' + e.note
   if (e.kind === 'question') a = e.note + (e.until ? ' · ' + stamp(e.until) + ' 到期' : '')
+  if (e.kind === 'listening' && e.checkAt) a += ' · ' + stamp(e.checkAt) + ' 复查一次'
   if (e.kind === 'approve' || e.kind === 'released')
     a = Object.entries(e.builds)
       .filter(([id]) => item?.parent !== e.ref || item.id === id)
@@ -1046,6 +1047,13 @@ function App() {
             </p>
           )}
           {focus.nextPlan && <p>下一轮最晚回执　{stamp(focus.nextPlan.due)}</p>}
+          {focus.taskCheck && (
+            <p>
+              单次复查　{stamp(focus.taskCheck.at)}
+              {!focus.taskCheck.delivery &&
+                (focus.taskCheck.armed ? ' · 由本机唤起原项目会话' : ' · 未启用自动复查')}
+            </p>
+          )}
           {focus.exploreUntil && <p>允许在本项内持续改进。停止条件为「{focus.exploreUntil}」</p>}
           {focus.pendingReviews && (
             <p>

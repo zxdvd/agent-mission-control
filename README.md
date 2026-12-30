@@ -94,6 +94,16 @@ node review.mjs gerrit --work lc35 --host review.example.invalid cr35.jsonl | no
 
 **长期没有回报。** 已接手但连续七天没有新进展，工作台会列入「待核对」，不会据此自动重派。CLI 仍保留接手事实，并以 `silentDays` 标记。明确登记了等待条件的工作按条件跟进。
 
+**约好明天核对一次。** 仅适用于在本机「交给项目会话」且已回报 `started` 的一般委托。原端没有安排、已明确约好复查时间时，执行者用 `event -` 实时写入 `listening`。用独立的等待编号，按实际情况替换时间和内容。
+
+```json
+{"kind":"listening","ref":"perf","id":"perf-window-3","at":"2026-06-01T21:00:00+08:00","checkAt":"2026-06-02T09:00:00+08:00","note":"核对早高峰性能报表里同一构建的延迟和请求量"}
+```
+
+用 `node pmc.mjs --json show perf` 确认 `item.taskCheck.armed` 为真。主机上的 `serve` 开着即可关浏览器。空闲时每十秒只查库版本，不调用模型。到期仍在等时，只向原项目会话提交一次只读核查。重启会检查已到期的约定。改期用新的实际时间和编号，同一时刻登记多种安排会暂停复查。继续执行、交付、叫停或失联会取消原等待。换了接收会话或目录不投。被动导入、整库回放、过期后才登记的时间均不启用复查。
+
+接手复查时写 `started`，`for` 指向等待编号。查完仍需等待就写新的 `listening`，无需再定时间。交付原委托所需的实际结果时才写 `result`，不填 `for`。原调度、已约好的评审补证和上线观察沿用各自来源。
+
 **同一计划的不同夜晚。** 前夜跳过后仍跑、重复运行或正在核查，不会遮住次晚的独立失败和最早缺回执的计划。实时失败先到、对应登记后到时，按原授权和接收会话再核对。导入、已叫停或已换人的记录不借此派工。迟到的成功记录只补对应轮次。没有新回执不会调用模型或自动补跑。
 
 ## 原会话怎样交回评审
@@ -178,7 +188,7 @@ node pmc.mjs status --project Atlas
 - 主机上的 Codex 需支持 `codex queue --thread UUID --message TEXT --resume`。会话发现另用 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 `thread/list`，只列该目录最近 25 条候选。本机测试版本为 0.172.0-alpha.2，不同版本以 `codex queue --help` 和 `codex app-server --help` 为准。可用 `PMC_CODEX_BIN` 指定程序绝对路径。DSH、OpenCode 可用通用 CLI 回报，尚无专有会话唤起器。
 - 可由同机的现有转发器向 `http://127.0.0.1:4317/hooks/gitlab` 或 `/hooks/gerrit` POST 一条原始事件。也可以在路径尾部加 `/lc18` 这类固定事项编号。服务端设置 `PMC_HOOK_TOKEN`，请求带同值的 `X-Gitlab-Token` 或 `X-PMC-Token`。原事件没有可靠实例名时设置 `PMC_REVIEW_HOST`。默认不开启接收。
 - 桌面上的「查看会话最近一轮」只查询当前绑定会话的最近一次状态和时间。部分 Codex 版本不支持该查询。其他工作也可能在同一会话进行，查询不会改变事项或触发新的执行。
-- 队列返回成功只证明已入队。有警告、超时或异常中断会保留待核对记录。先查原会话，再按实情补录接手或结果。没有后台模型循环。只有事件进入、主动读取和已有调度的回报会推动判断，PMC 看不到未上报的工作。
+- 队列返回成功只证明已入队。有警告、超时或异常中断会保留待核对记录。先查原会话，再按实情补录接手或结果。没有后台模型循环。PMC 依靠新事件和明确约定的复查时间推进，看不到未上报的工作。
 
 ## 备份与隔离回放
 
@@ -197,6 +207,6 @@ node pmc.mjs --db ./recovered.sqlite status
 
 使用 Node.js 24 和 npm，运行 `npm ci`、`npm run build`、`npm start`。运行包位于 `release/`。`npm run verify` 执行类型检查、构建和测试。Linux 上用 `BROWSER_PATH=/usr/bin/chromium npm run verify:all` 还会在临时目录解压式运行，检查两个浏览器、项目主会话和六项目回看。验收用本机隔离替身，不向真实账号投递。关键选择见 [DECISIONS.md](DECISIONS.md)。
 
-使用支持上述命令的 Codex Linux 客户端时，另可跑 `npm run verify:client`。它为真实 CLI 建临时工作目录和 HOME，用回环端口的固定响应代替模型，验证原线程上下文、队列、无服务警告和重投。不会验证公司 GitLab、模型判断或实际测试环境。
+使用支持上述命令的 Codex Linux 客户端时，另可跑 `npm run verify:client`。它为真实 CLI 建临时工作目录和 HOME，用回环端口的固定响应代替模型，验证原线程上下文、评审答复、无人值守复查、无服务警告和重投。不会验证公司 GitLab、模型判断或实际测试环境。
 
-`npm run check:model` 直接对真实判定代码穷举有限的发布和例行场景。改变证据、候选构建、放行、撤回、回执先后与重复次数，检查不应通过的不会通过，应接续的仍能接续。它也随常规测试一起运行。
+`npm run check:model` 直接对实际判定代码穷举有限的发布、例行和单次复查场景。改变证据、候选构建、放行、撤回、改期、回执先后与重复次数，检查不应通过的不会通过，应接续的仍能接续。它也随常规测试一起运行。

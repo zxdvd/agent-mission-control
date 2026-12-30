@@ -95,7 +95,7 @@ type Payloads = {
   }
   stop: { note: string; for?: string; scope?: 'verification' }
   stopped: { for: string }
-  listening: object
+  listening: { checkAt?: string }
   offline: object
   question: {
     for?: string
@@ -145,6 +145,7 @@ export type ReplayItem = Identity & {
   silentDays?: number
   exploreUntil?: string
   pendingReviews?: number
+  taskCheck?: { id: string; at: string; delivery?: Payloads['delivery']['state']; armed?: boolean }
   deployed?: string
   stopNotice?: Payloads['delivery']['state']
   parties?: string[]
@@ -425,6 +426,11 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
   )
     fail('未知接收方')
   if (kind === 'scheduled') ts(e.due)
+  if (kind === 'listening' && e.checkAt !== undefined) {
+    if (def.goal !== 'task' || e.id === e.ref) fail('单次复查仅供一般委托使用，等待编号须独立')
+    str(e.note, 'note')
+    if (ts(e.checkAt) <= ts(e.at)) fail('单次复查须晚于登记时间')
+  }
   if (kind === 'stop' && e.for !== undefined) {
     if (def.goal !== 'schedule') fail('只有原定时可以指定单次停止')
     key(e.for, 'for')
@@ -495,6 +501,7 @@ interface State {
   readySeen: number
   wired?: boolean
   listening?: EventOf<'listening'>
+  conflictingWait?: boolean
   stopped?: boolean
   stop?: string
   verificationStop?: string
@@ -893,6 +900,14 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'delivery') {
+      if (d.goal === 'task' && s.listening?.checkAt && e.for === s.listening.id) {
+        const prior = s.deliveries.get(e.for)
+        if (!s.started || s.result || s.conflictingWait || occurred < ts(s.listening.checkAt))
+          skip('当前没有已到期的复查')
+        else if (prior === 'queued' || (prior && e.state === 'claimed')) skip('复查已有投递记录')
+        else s.deliveries.set(e.for, e.state)
+        continue
+      }
       if (d.goal === 'shared' || (d.goal === 'test' && e.for === s.answer?.id)) {
         if (
           !s.answer ||
@@ -961,18 +976,36 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
           skip('委托已有结果')
           continue
         }
-        if (e.for && !(d.goal === 'task' ? e.for === d.id : s.open.has(e.for) || s.schedules.has(e.for))) {
+        const check =
+          d.goal === 'task' && s.listening?.checkAt && e.for === s.listening.id && s.deliveries.has(e.for)
+        if (
+          e.for &&
+          !check &&
+          !(d.goal === 'task' ? e.for === d.id : s.open.has(e.for) || s.schedules.has(e.for))
+        ) {
           skip('未对应当前工作')
           continue
         }
         s.started = e
         delete s.listening
-        if (d.goal === 'task') s.deliveries.delete(d.id)
+        if (d.goal === 'task') s.deliveries.clear()
       }
       s.wired = true
       continue
     }
     if (e.kind === 'listening') {
+      if (e.checkAt && (!s.started || s.result || events.get(s.started.id)!.seen > occurred)) {
+        skip('先确认本项已接手且仍欠交付，才能约定复查')
+        continue
+      }
+      if (d.goal === 'task') {
+        if (s.listening) s.deliveries.delete(s.listening.id)
+        s.conflictingWait = !!(
+          s.listening &&
+          ts(s.listening.at) === occurred &&
+          (s.conflictingWait || s.listening.checkAt || e.checkAt)
+        )
+      }
       s.wired = true
       s.listening = e
       continue
@@ -1097,6 +1130,10 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'result') {
+      if (d.goal === 'task' && e.for && e.for !== d.id) {
+        skip('单次复查不能充当委托交付，请按事实回报新的等待或本项目标的实际结果')
+        continue
+      }
       if (d.goal === 'test') {
         const view = s.review?.view
         if (!view || view.action !== 'assess' || !view.step || view.step !== e.for)
@@ -1502,6 +1539,29 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       )
     if (d.goal === 'task') {
       if (s.result) return row('done', s.result, '收到原执行者记录，结论限于本次委托')
+      if (s.listening && s.conflictingWait)
+        return row(
+          'gap',
+          '同一时刻登记了不同的等待安排，已暂停复查',
+          '请原项目会话确认当前安排，用新的时间和编号登记一次',
+        )
+      if (s.started && s.listening?.checkAt) {
+        const { id, checkAt: at, note } = s.listening
+        const delivery = s.deliveries.get(id)
+        const check =
+          end < ts(at)
+            ? row('wait', '已约定单次复查', note!)
+            : delivery === 'resume_failed'
+              ? row('gap', '复查' + resumeIssue, resumeNext)
+              : delivery
+                ? row(
+                    'gap',
+                    delivery === 'queued' ? '复查已入队，尚未确认接手' : '复查投递待确认',
+                    '先核对原会话，不重复发送',
+                  )
+                : row('gap', '已到复查时间，仍无新进展', note!)
+        return { ...check, taskCheck: { id, at, ...(delivery ? { delivery } : {}) } }
+      }
       if (s.started && s.listening)
         return row(
           'wait',
