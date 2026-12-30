@@ -6,9 +6,10 @@ import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { replay, labels, names, type ReplayItem, type ReplayResult, type Status } from './engine.mjs'
 import type { AppendResult, LiveInput, Snapshot } from './store.mjs'
-import { bindings, describeReview, dispatch, liveRoute, routeReview } from './dispatch.mjs'
+import { dispatch, liveRoute, routeReview } from './dispatch.mjs'
+import { bindings, connectExisting, describeReview, projectBindings } from './link.mjs'
 import { attachCoverage } from './coverage.mjs'
-import { conversationProjects, projectBindings } from './conversation.mjs'
+import { conversationProjects } from './conversation.mjs'
 import { checkIncidents, runRoute } from './incident.mjs'
 import { readReviews } from './review.mjs'
 
@@ -247,6 +248,9 @@ function detailText(i: ReplayItem) {
     (i.evidenceUrl ? '\n  原始依据　' + i.evidenceUrl : '') +
     (i.overduePlan ? '\n  最早缺失的回执　' + i.overduePlan.id + ' · ' + i.overduePlan.due : '') +
     (i.exploreUntil ? '\n  持续改进的停止条件　' + i.exploreUntil : '') +
+    (i.pendingReviews
+      ? '\n  待本人评审 ' + i.pendingReviews + ' 份，暂缓新增可选改动。已交办工作、线上异常和补证照常。'
+      : '') +
     (i.reviewOnly && i.stopNotice ? '\n  停止验证通知　' + i.stopNotice : '') +
     (i.lastEvidenceAt ? '\n  最近依据 ' + i.lastEvidenceAt : '')
   )
@@ -345,7 +349,6 @@ async function main() {
   const runners = Boolean(process.env.PMC_RUNNERS?.trim())
   if (command === 'connect') {
     if (!existsSync(path)) fail('请先确认已有 PMC 工作库的路径，或先登记项目和事项')
-    const { connectExisting } = await import('./link.mjs')
     const { openStore } = await import('./store.mjs')
     const db = openStore(path)
     try {

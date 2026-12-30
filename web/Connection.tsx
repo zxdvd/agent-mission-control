@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Check, Search } from 'lucide-react'
-import type { Review } from '../src/dispatch.mjs'
+import type { Review } from '../src/link.mjs'
 
 type Candidate = { id: string; name: string; updatedAt: string }
 type Session = {
@@ -84,7 +84,7 @@ export function Connection({ project, workId, production, finish, request }: Opt
     const field = (k: string) => String(form?.get(k) || '').trim()
     try {
       const review =
-        workId && !production && form && (!current || current.review || field('host'))
+        workId && !production && form
           ? { source, host: field('host'), project: field('repo'), number: field('number') }
           : undefined
       await request('/api/links', {
@@ -147,7 +147,7 @@ export function Connection({ project, workId, production, finish, request }: Opt
                     name="host"
                     placeholder="git.example.invalid"
                     defaultValue={current?.review?.host}
-                    required={!current || !!current.review}
+                    required
                   />
                 </label>
               </div>
@@ -158,7 +158,7 @@ export function Connection({ project, workId, production, finish, request }: Opt
                     name="repo"
                     placeholder={source === 'gitlab' ? '88' : 'apps/atlas'}
                     defaultValue={current?.review?.project}
-                    required={!current || !!current.review}
+                    required
                   />
                 </label>
                 <label>
@@ -168,7 +168,7 @@ export function Connection({ project, workId, production, finish, request }: Opt
                     inputMode="numeric"
                     placeholder="18"
                     defaultValue={current?.review?.number}
-                    required={!current || !!current.review}
+                    required
                   />
                 </label>
               </div>

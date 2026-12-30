@@ -179,6 +179,7 @@ test('文件与 stdin 导入一致，批次能看到子项证据，导出恢复�
     kind,
     rev: 'a',
     at: at(n),
+    ...(n > 0 ? { result: 'ok' } : {}),
     ...(n > 1 ? { env: 'staging' } : {}),
   }))
   const fixture = {
@@ -216,7 +217,9 @@ test('CLI 在已实测的原事项递交本版评审，导出导入不丢逐条�
   json([...work(ref, 'test'), '--env', 'stage'])
   const event = (n, kind, extra) => ({ id: 'proof' + n, ref, origin, kind, at: at(n), ...extra })
   for (const [i, kind] of ['revision', 'ci', 'stage', 'test'].entries())
-    publish(event(i, kind, { rev: 'r5', ...(i > 1 ? { env: 'stage' } : {}) }))
+    publish(
+      event(i, kind, { rev: 'r5', ...(i > 0 ? { result: 'ok' } : {}), ...(i > 1 ? { env: 'stage' } : {}) }),
+    )
   const evidenceUrl = 'https://review.example.invalid/c/3/5'
   const readback = { signal: 'snapshot', patch: 'PS5', open: [], evidenceUrl }
   const offer = {

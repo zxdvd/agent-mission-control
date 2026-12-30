@@ -1,12 +1,6 @@
-import {
-  conversationProjects,
-  delegateTask,
-  notifyDecision,
-  projectBindings,
-  sendNote,
-} from './conversation.mjs'
+import { conversationProjects, delegateTask, notifyDecision, sendNote } from './conversation.mjs'
 import { candidates, latestTurn, checkClient } from './sessions.mjs'
-import { changeLink, loadLinks, type LinkUpdate } from './link.mjs'
+import { bindings, changeLink, describeReview, loadLinks, projectBindings, type LinkUpdate } from './link.mjs'
 import { Hono } from 'hono'
 import { createAdaptorServer } from '@hono/node-server'
 import { createHash, randomUUID } from 'node:crypto'
@@ -17,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { openStore, RevisionConflict, type Snapshot } from './store.mjs'
 import { names, labels, replay } from './engine.mjs'
-import { bindings, dispatch, describeReview, liveRoute, routeReview, SourceMismatch } from './dispatch.mjs'
+import { dispatch, liveRoute, routeReview, SourceMismatch } from './dispatch.mjs'
 import { attachCoverage } from './coverage.mjs'
 import { notifyStop } from './stop.mjs'
 
@@ -43,7 +37,7 @@ function nextBoundary(data: Snapshot, items: ReturnType<typeof replay>['items'])
     at(Date.parse(e.seenAt || e.at))
     if (e.kind === 'scheduled') at(Date.parse(e.due))
     if (e.kind === 'review' && e.signal === 'evidence' && e.eligibleAt) at(Date.parse(e.eligibleAt))
-    if (e.kind === 'question' || e.kind === 'approve') at(Date.parse(e.until))
+    if ((e.kind === 'question' || e.kind === 'approve') && e.until) at(Date.parse(e.until))
   }
   for (const i of items)
     if (i.status === 'active' && i.lastEvidenceAt)
@@ -268,7 +262,19 @@ export function createApp(path: string) {
     if (body.interactive && body.changes.events?.length) {
       const current = store.read()
       if (body.revision !== current.revision) return c.json({ error: '工作台状态已变化，请刷新后再操作' }, 409)
-      const before = replay(current)
+      let inputs: ReturnType<typeof bindings> = []
+      if (
+        body.changes.events.some(
+          (e) => e.kind === 'answer' && current.work.some((w) => w.id === e.ref && w.goal === 'test'),
+        )
+      ) {
+        try {
+          inputs = bindings()
+        } catch {
+          return c.json({ error: '无法核对当前评审来源，请先检查会话连接' }, 409)
+        }
+      }
+      const before = replay(current, undefined, inputs)
       for (const e of body.changes.events) {
         e.at = current.asOf
         const existing = before.items.find((i) => i.id === e.ref)
@@ -286,7 +292,7 @@ export function createApp(path: string) {
           return c.json({ error: '原问题已过期或已有结果，请检查最新状态' }, 409)
         if (
           e.kind === 'answer' &&
-          before.timeline.filter((t) => t.ref === e.ref && t.kind === 'question').at(-1)?.id !== e.for
+          before.timeline.findLast((t) => t.ref === e.ref && t.kind === 'question' && !t.reason)?.id !== e.for
         )
           return c.json({ error: '问题已变化，请核对最新决定' }, 409)
       }

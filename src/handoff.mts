@@ -40,7 +40,7 @@ export type Handoff = Facts & {
   handled: Disposition[]
   missing: string[]
   action?: 'refresh' | 'resolve' | 'proof' | 'prepare' | 'assess'
-  assessment?: { note: string; evidenceUrl?: string }
+  assessment?: { note: string; evidenceUrl?: string; questionId?: string }
   step?: string
 }
 export type Cursor = {
@@ -143,8 +143,8 @@ export function updateReview(
   const risks = (v?: Handoff) =>
     v?.handled
       .filter((d) => d.outcome === 'needs_decision')
-      .map((d) => d.id)
-      .sort() || []
+      .map((d) => [d.id, d.note, d.evidenceUrl])
+      .sort(([a], [b]) => a.localeCompare(b, 'en')) || []
   const needs = risks(view)
   const sameRisks = !changed && JSON.stringify(needs) === JSON.stringify(risks(prior))
   if (needs.length && sameRisks) view.assessment = prior?.assessment

@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import { execFileSync } from 'node:child_process'
-import { dispatch, bindings } from './dispatch.mjs'
+import { dispatch } from './dispatch.mjs'
+import { bindings, reviewOrigin } from './link.mjs'
 import { openStore } from './store.mjs'
 import { replay } from './engine.mjs'
 import { convertReview } from './review.mjs'
@@ -17,7 +18,14 @@ import { convertReview } from './review.mjs'
 const ref = 'lc18'
 const session = '00000000-0000-4000-8000-000000000014'
 const when = (n) => new Date(Date.UTC(2025, 0, 1, 0, 0, n)).toISOString()
-const ev = (kind, id, n, extra = {}) => ({ kind, id, ref, at: when(n), ...extra })
+const ev = (kind, id, n, extra = {}) => ({
+  kind,
+  id,
+  ref,
+  at: when(n),
+  ...(['ci', 'stage', 'test'].includes(kind) ? { result: 'ok' } : {}),
+  ...extra,
+})
 const comment = (id = 501, iid = 18) =>
   convertReview(
     'gitlab',
@@ -402,6 +410,27 @@ for (const source of ['comment', 'ci', 'stage'])
     assert.equal((await f.send())[0].count, 0)
   })
 
+local('任一步缺结果时整批回滚，不能发起下一步。原编号补齐后可以写入', { goal: 'test' }, async (f) => {
+  const events = [
+    ev('revision', 'build', 1, { rev: 'A' }),
+    ev('ci', 'ci', 2, { rev: 'A', origin }),
+    ev('stage', 'stage', 3, { rev: 'A', origin, env: 'staging' }),
+    ev('test', 'test', 4, { rev: 'A', origin, env: 'staging' }),
+  ]
+  const version = f.store.version()
+  for (const i of [1, 2, 3]) {
+    const broken = structuredClone(events)
+    delete broken[i].result
+    assert.throws(() => f.add(...broken), /result/)
+    assert.equal(f.store.version(), version)
+    assert.deepEqual(f.store.read().events, [])
+    assert.equal((await f.send())[0].count, 0)
+  }
+  assert.equal(f.add(...events).added, events.length)
+  assert.equal(f.inspect().status, 'done')
+  assert.deepEqual(f.calls(), [])
+})
+
 local(
   'MR resolved → CI → late deployment → real test, a repeated signal cannot restart a completed step',
   { goal: 'test' },
@@ -413,6 +442,7 @@ local(
     f.add(ci)
     assert.equal((await f.send())[0].state, 'queued')
     assert.match(f.calls()[0].args.join(' '), /CI 已通过/)
+    assert.match(f.calls()[0].args.join(' '), /三步都必须写 result.*result=ok.*result=failed/)
     assert.ok(f.calls()[0].args.join(' ').includes(origin))
     assert.equal(f.inspect().status, 'gap')
     f.add(ci)
@@ -1185,7 +1215,7 @@ local('历史文件按真实 CR 分流，跨项目同号、重复、未绑定和
 })
 
 local('一条评审从换版、核查到再次递交。重复快照不续派，缺依据只唤起一次补证', { goal: 'test' }, async (f) => {
-  const { routeReview, reviewOrigin } = await import('./dispatch.mjs')
+  const { routeReview } = await import('./dispatch.mjs')
   const { origin: _old, ...rest } = f.binding
   const review = { source: 'gerrit', host: 'review.example.invalid', project: 'org/core', number: '8' }
   f.configure({ ...rest, review })

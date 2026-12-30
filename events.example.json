@@ -91,6 +91,7 @@
       "ref": "lc18",
       "at": "2026-01-12T10:09:03.000Z",
       "kind": "ci",
+      "result": "ok",
       "rev": "r52",
       "origin": "gitlab_e9f79a47dafae0748fd1093d01225a0be64a103cc525bcebb03d190f66c24069"
     },
@@ -99,6 +100,7 @@
       "ref": "lc18",
       "at": "2026-01-12T10:10:03.000Z",
       "kind": "stage",
+      "result": "ok",
       "rev": "r52",
       "env": "staging2",
       "origin": "gitlab_e9f79a47dafae0748fd1093d01225a0be64a103cc525bcebb03d190f66c24069"
@@ -108,6 +110,7 @@
       "ref": "lc18",
       "at": "2026-01-12T10:11:03.000Z",
       "kind": "test",
+      "result": "ok",
       "rev": "r52",
       "env": "staging2",
       "note": "环境内的实际增量与全量一致"
@@ -145,6 +148,7 @@
       "ref": "runtime",
       "at": "2026-01-12T10:07:03.000Z",
       "kind": "ci",
+      "result": "ok",
       "rev": "r18"
     },
     {
@@ -152,6 +156,7 @@
       "ref": "runtime",
       "at": "2026-01-12T10:08:03.000Z",
       "kind": "stage",
+      "result": "ok",
       "rev": "r18",
       "env": "staging2"
     },
@@ -160,6 +165,7 @@
       "ref": "runtime",
       "at": "2026-01-12T10:09:03.000Z",
       "kind": "test",
+      "result": "ok",
       "rev": "r18",
       "env": "staging2"
     },
@@ -175,6 +181,7 @@
       "ref": "api",
       "at": "2026-01-12T10:07:03.000Z",
       "kind": "ci",
+      "result": "ok",
       "rev": "a32"
     },
     {
@@ -182,6 +189,7 @@
       "ref": "api",
       "at": "2026-01-12T10:08:03.000Z",
       "kind": "stage",
+      "result": "ok",
       "rev": "a32",
       "env": "staging2"
     },
@@ -190,6 +198,7 @@
       "ref": "api",
       "at": "2026-01-12T10:09:03.000Z",
       "kind": "test",
+      "result": "ok",
       "rev": "a32",
       "env": "staging2"
     },

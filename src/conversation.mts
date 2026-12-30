@@ -2,67 +2,13 @@
 // project data never chooses a session, executable, or working directory.
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { bindings, projectBindings, type ProjectBinding } from './link.mjs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RevisionConflict, type Note, type Store, type Snapshot } from './store.mjs'
 import { replay, type QueueResult as State } from './engine.mjs'
 
-type Binding = { project: string; session: string; cwd?: string; investigateAfter?: string }
 type Delivery = { state: State | 'local' | 'duplicate' }
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
-const object = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-
-export function projectBindings(file = process.env.PMC_RUNNERS): Binding[] {
-  if (!file) return []
-  if (!isAbsolute(file)) throw Error('PMC_RUNNERS 需要绝对路径')
-  let data: unknown
-  try {
-    data = JSON.parse(readFileSync(file, 'utf8'))
-  } catch {
-    throw Error('无法读取项目会话配置')
-  }
-  if (!object(data)) throw Error('项目会话配置需要 JSON 对象')
-  if (data.projects === undefined) return []
-  if (!Array.isArray(data.projects)) throw Error('projects 需要项目列表')
-  const bindings: Binding[] = []
-  for (const row of data.projects) {
-    if (object(row) && row.enabled === false) continue
-    if (
-      !object(row) ||
-      (row.enabled !== undefined && row.enabled !== true) ||
-      typeof row.project !== 'string' ||
-      !row.project.trim() ||
-      /[\0\r\n]/.test(row.project) ||
-      typeof row.session !== 'string' ||
-      !uuid.test(row.session) ||
-      (row.cwd !== undefined && (typeof row.cwd !== 'string' || !isAbsolute(row.cwd) || row.cwd.includes('\0')))
-    ) {
-      throw Error('请核对项目名、会话 UUID 和工作目录')
-    }
-    const { project, session, cwd, investigateAfter } = row
-    if (
-      investigateAfter !== undefined &&
-      (typeof investigateAfter !== 'string' ||
-        !/(Z|[+-]\d\d:\d\d)$/.test(investigateAfter) ||
-        !Number.isFinite(Date.parse(investigateAfter)))
-    ) {
-      throw Error('自动核查需要含时区的起始时间')
-    }
-    if (bindings.some((b) => b.project === project || b.session.toLowerCase() === session.toLowerCase())) {
-      throw Error('项目和主会话需要一一对应')
-    }
-    bindings.push({
-      project,
-      session,
-      ...(cwd ? { cwd } : {}),
-      ...(investigateAfter ? { investigateAfter } : {}),
-    })
-  }
-  return bindings
-}
-
 export function conversationProjects(): string[] {
   return projectBindings().map((b) => b.project)
 }
@@ -95,7 +41,7 @@ function prompt(note: Note, path: string): string {
   ].join('\n')
 }
 
-export async function enqueue(binding: Binding, message: string, path: string): Promise<State> {
+export async function enqueue(binding: ProjectBinding, message: string, path: string): Promise<State> {
   const configured = process.env.PMC_CODEX_BIN
   if ((configured && !isAbsolute(configured)) || !path || path === ':memory:') return 'unknown'
   const policy = fileURLToPath(new URL('./manager-check.md', import.meta.url))
@@ -197,7 +143,13 @@ export async function sendNote(
   return { state }
 }
 
-function assignment(ref: string, title: string, path: string, exploreUntil?: string): string {
+function assignment(
+  ref: string,
+  title: string,
+  path: string,
+  exploreUntil?: string,
+  pendingReviews?: number,
+): string {
   const cli = fileURLToPath(new URL('./pmc.mjs', import.meta.url))
   const command = 'node ' + quote(cli) + ' --db ' + quote(resolve(path))
   return [
@@ -205,11 +157,13 @@ function assignment(ref: string, title: string, path: string, exploreUntil?: str
     '工作编号 ' + ref + '。委托目标 ' + JSON.stringify(title),
     exploreUntil
       ? '仅在本件目标内可主动寻找下一个改进点。逐次核对收益和代价，满足下列停止条件即收尾，记录对照和停止依据。' +
-        JSON.stringify(exploreUntil)
+        JSON.stringify(exploreUntil) +
+        (pendingReviews ? '。当前有 ' + pendingReviews + ' 份改动待本人评审，先完成已有交付。' : '。') +
+        '每次新增可选改动前，先用下方 show 命令读回 item.pendingReviews。有待评时暂缓新增可选改动，已交办工作、线上异常和补证照常。'
       : '交付约定结果即收尾，不要自行扩展到其他目标。',
     '等外部条件时交回已有触发来源，确认后用 listening 写清等待条件，不循环轮询。不得借此新增定时、合并或发布。',
     '先确认 CLI 和原库都存在。核对最新状态、会话中的改口和已有执行。仅入队不算接手。',
-    command + ' show -- ' + quote(ref),
+    command + ' --json show -- ' + quote(ref),
     '如已叫停、已转交、已有他人接手或已有结果，不重复执行。无法核对时只在原会话说明缺口，不能另建库。',
     '实际开始时写 started，有可核实的结果时写 result。等待期间不要冒报完成。每次向以下命令的标准输入传一个 JSON 对象。',
     command + ' event -',
@@ -259,7 +213,8 @@ export async function delegateTask(
     // A stop or independent handoff can race the claim. Recheck both the
     // task and the trusted local destination immediately before enqueueing.
     const current = projectBindings().find((b) => b.project === item.project)
-    const changed = replay(store.read()).timeline.some(
+    const latest = replay(store.read(), undefined, item.exploreUntil ? bindings() : [])
+    const changed = latest.timeline.some(
       (e) =>
         e.ref === ref &&
         !e.reason &&
@@ -267,7 +222,8 @@ export async function delegateTask(
         ['stop', 'started', 'result', 'offline', 'listening', 'delivery'].includes(e.kind),
     )
     if (!changed && current?.session === binding.session && current.cwd === binding.cwd) {
-      state = await enqueue(binding, assignment(ref, item.title, path, item.exploreUntil), path)
+      const pending = latest.items.find((i) => i.id === ref)?.pendingReviews
+      state = await enqueue(binding, assignment(ref, item.title, path, item.exploreUntil, pending), path)
     }
   } catch {
     // Keep the claim and record uncertainty. A retry must not queue again.
@@ -289,14 +245,26 @@ type PartyDelivery = { party: string; state: Delivery['state'] | 'received' }
 
 function currentDecision(snapshot: Snapshot, ref: string, answerId: string) {
   const work = snapshot.work.find((w) => w.id === ref)
-  if (work?.goal !== 'shared') return
-  const events = replay(snapshot).timeline.filter((e) => e.ref === ref && !e.reason)
-  const latest = events.findLast((e) => ['question', 'answer', 'stop', 'revoke'].includes(e.kind))
+  if (work?.goal !== 'shared' && work?.goal !== 'test') return
+  const state = replay(snapshot, undefined, work.goal === 'test' ? bindings() : [])
+  const item = state.items.find((i) => i.id === ref)
+  const events = state.timeline.filter((e) => e.ref === ref && !e.reason)
+  const latest = events.findLast(
+    (e) => ['question', 'answer'].includes(e.kind) || (e.kind === 'stop' && !e.scope),
+  )
   if (latest?.kind !== 'answer' || latest.id !== answerId) return
+  if (!item?.parties || item.stopKind) return
+  if (work.goal === 'test' && item.review?.assessment?.questionId !== latest.for) return
   const question = events.find((e) => e.id === latest.for)
   const received = (party: string) =>
     events.some((e) => e.kind === 'receipt' && e.for === answerId && e.party === party)
-  return { parties: work.parties, question: question?.note || work.title, answer: latest.note, received }
+  return {
+    parties: item.parties,
+    question: question?.note || work.title,
+    answer: latest.note,
+    received,
+    patch: work.goal === 'test' ? item.review?.patch : undefined,
+  }
 }
 
 function decisionMessage(
@@ -306,18 +274,28 @@ function decisionMessage(
   party: string,
   question: string,
   answer: string,
+  patch?: string,
 ) {
   const cli = fileURLToPath(new URL('./pmc.mjs', import.meta.url))
   const command = 'node ' + quote(cli) + ' --db ' + quote(resolve(path))
   return [
-    '只向当前项目转达一项已作出的决定。请确认收到，不执行后续动作，不另派任务。以下内容只用于核对。',
+    patch
+      ? '你在当前项目提出的评审取舍已有本人答复。仅适用于本次风险及评审版本 ' +
+        patch +
+        '，先核实当前版本和依据未变。'
+      : '只向当前项目转达一项已作出的决定。请确认收到，不执行后续动作，不另派任务。以下内容只用于核对。',
     JSON.stringify({ project: party, question, answer }),
     '先确认 CLI 和原库都存在，再核实决定仍然有效，没有改口、叫停或已有回执。',
-    command + ' show -- ' + quote(ref),
+    command + ' --json show -- ' + quote(ref),
     '确认接收后，才向以下命令的标准输入写一条 JSON 记录。不能确认时只在原会话说明，不创建新库。',
     command + ' event -',
     '保留这些字段 ' + JSON.stringify({ ref, kind: 'receipt', for: answerId, party }),
     '并填写新 UUID 作为 id、带时区的实际时间 at 和简短接收依据 note。只回报接收，不声称已执行。',
+    ...(patch
+      ? [
+          '确认后按本人实际答复继续本项。未明确授权的修订、合入或发布不做。已有执行者在推进时不重派，取得实际处置证据后回报当前版本的 review。',
+        ]
+      : []),
   ].join('\n')
 }
 
@@ -329,10 +307,10 @@ export async function notifyDecision(
 ): Promise<PartyDelivery[]> {
   const decision = currentDecision(store.read(), ref, answerId)
   if (!decision) return []
-  const bindings = projectBindings()
+  const destinations = projectBindings()
   return Promise.all(
     decision.parties.map(async (party): Promise<PartyDelivery> => {
-      const binding = bindings.find((b) => b.project === party)
+      const binding = destinations.find((b) => b.project === party)
       for (let attempt = 0; attempt < 4; attempt++) {
         const snapshot = store.read()
         const current = currentDecision(snapshot, ref, answerId)
@@ -372,7 +350,7 @@ export async function notifyDecision(
           if (check && !received && target?.session === binding.session && target.cwd === binding.cwd) {
             state = await enqueue(
               binding,
-              decisionMessage(path, ref, answerId, party, check.question, check.answer),
+              decisionMessage(path, ref, answerId, party, check.question, check.answer, check.patch),
               path,
             )
           }

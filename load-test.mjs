@@ -38,9 +38,9 @@ function observe(id, minute, window, requests, extra = {}) {
 }
 function tested(id) {
   emit(id, 1, 'revision', { rev })
-  emit(id, 2, 'ci', { rev })
-  emit(id, 3, 'stage', { rev, env })
-  emit(id, 4, 'test', { rev, env })
+  emit(id, 2, 'ci', { rev, result: 'ok' })
+  emit(id, 3, 'stage', { rev, env, result: 'ok' })
+  emit(id, 4, 'test', { rev, env, result: 'ok' })
 }
 
 // Two release records are additional to the 148 jobs. Only one was deployed.
@@ -88,7 +88,7 @@ for (const index of [3, 4, 5]) {
 observe(assign(6, 'watch', 'go', { rev }), 12, 'error', 8, { result: 'issue' })
 const redeployed = assign(7, 'test', 'go', { env })
 tested(redeployed)
-emit(redeployed, 6, 'stage', { rev, env })
+emit(redeployed, 6, 'stage', { rev, env, result: 'ok' })
 
 // Fourteen groups cover each of the following ten cases.
 for (let n = 8; n < work.length; n += 10) {
@@ -112,8 +112,8 @@ for (let n = 8; n < work.length; n += 10) {
   tested(assign(n + 6, 'test', 'done', { env }))
   const pending = assign(n + 7, 'test', 'go', { env })
   emit(pending, 1, 'revision', { rev })
-  emit(pending, 2, 'ci', { rev })
-  emit(pending, 3, 'stage', { rev, env: 'other' })
+  emit(pending, 2, 'ci', { rev, result: 'ok' })
+  emit(pending, 3, 'stage', { rev, env: 'other', result: 'ok' })
   const conflict = assign(n + 8, 'watch', 'gap', { rev })
   observe(conflict, 1, 'same', 0)
   observe(conflict, 2, 'same', 12)

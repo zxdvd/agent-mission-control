@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
-import { bindings, dispatch, type Binding } from './dispatch.mjs'
-import { projectBindings } from './conversation.mjs'
+import { dispatch } from './dispatch.mjs'
+import { bindings, projectBindings, type Binding } from './link.mjs'
 import { replay, type ReplayItem, type TimelineRow } from './engine.mjs'
 import { openStore, type Note } from './store.mjs'
 
@@ -68,6 +68,12 @@ function outstanding(
   if (item.stopKind) return
   if (item.kind !== 'schedule' && item.status !== 'active' && item.status !== 'gap') return
   const own = rows.filter((e) => !e.reason && e.ref === item.id)
+  if (main === item.project && item.review?.assessment?.questionId) {
+    const answer = own.findLast((e) => e.kind === 'answer' && e.for === item.review?.assessment?.questionId)
+    if (answer && own.some((e) => e.kind === 'delivery' && e.for === answer.id && e.party === main))
+      return item.missing?.includes(main) ? 'start' : 'result'
+    return
+  }
   if (item.review?.action === 'assess' && (item.review.step || item.review.assessment)) {
     const step = item.review.step
     if (
@@ -140,7 +146,8 @@ function outstanding(
 export async function checkTurn(path: string, value: unknown, passive = false) {
   const id = thread(value)
   const project = projectBindings().find((p) => p.session.toLowerCase() === id)?.project
-  const assigned = bindings().filter((b) => b.session.toLowerCase() === id)
+  const sources = bindings()
+  const assigned = sources.filter((b) => b.session.toLowerCase() === id)
   if (!project && !assigned.length) return { checked: 0, gaps: [], dispatch: [] }
   existing(path)
   const store = openStore(path)
@@ -152,7 +159,9 @@ export async function checkTurn(path: string, value: unknown, passive = false) {
     )
     const checked = reviews.length + (main ? 1 : 0)
     const gaps: Gap[] = main ? missingReplies(data.notes, main) : []
-    const { items, timeline } = replay(data, undefined, reviews)
+    // The project can owe a decision about a different worker's review.
+    // Use all bound sources to identify evidence, but dispatch only its own work.
+    const { items, timeline } = replay(data, undefined, sources)
     for (const item of items) {
       const bound = reviews.find((b) => b.ref === item.id)
       if (!bound && item.project !== main && (!main || !item.missing?.includes(main))) continue

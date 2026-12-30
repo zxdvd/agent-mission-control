@@ -84,7 +84,14 @@ const when = (s: string) =>
   }).format(new Date(s))
 const isOpen = (i: Item) => Boolean(i.review?.offer) || !['done', 'stop', 'idle'].includes(i.status)
 const isAsk = (i: Item) => i.status === 'ask' || Boolean(i.review?.offer)
-const ownerLabel = (i: Item) => (i.review?.action === 'assess' && i.review.step ? '项目主会话判断' : i.owner)
+const ownerLabel = (i: Item) =>
+  i.review?.action === 'assess'
+    ? i.review.step
+      ? '项目主会话判断'
+      : i.review.assessment?.questionId
+        ? '项目主会话'
+        : i.owner
+    : i.owner
 function attention(items: Item[], compact = false) {
   const reviews = items.filter((i) => i.review?.offer).length
   const choices = items.filter((i) => i.status === 'ask').length
@@ -173,8 +180,7 @@ async function request(url: string, body?: unknown) {
 }
 const factName = (e: TimelineRow, data: Data) =>
   e.kind === 'ci' || e.kind === 'stage' || e.kind === 'test'
-    ? { ci: 'CI ', stage: '测试环境部署', test: '目标环境实测' }[e.kind] +
-      (e.result === 'failed' ? '失败' : '通过')
+    ? { ci: 'CI ', stage: '测试环境部署', test: '目标环境实测' }[e.kind] + (e.result === 'ok' ? '通过' : '失败')
     : data.names[e.kind]
 const shortFact = (e: TimelineRow, item?: Item) => {
   let a = e.note || ''
@@ -218,7 +224,7 @@ const shortFact = (e: TimelineRow, item?: Item) => {
   if ((e.kind === 'run' || e.kind === 'sample') && e.ticket) a += ' · ' + e.ticket.system + ' / ' + e.ticket.id
   if (e.kind === 'joined') a = '共同原因交给原工单核查，运行和恢复仍独立确认。'
   if (e.kind === 'receipt') a = e.party + ' · ' + e.note
-  if (e.kind === 'question') a = e.note + ' · ' + stamp(e.until) + ' 到期'
+  if (e.kind === 'question') a = e.note + (e.until ? ' · ' + stamp(e.until) + ' 到期' : '')
   if (e.kind === 'approve' || e.kind === 'released')
     a = Object.entries(e.builds)
       .filter(([id]) => item?.parent !== e.ref || item.id === id)
@@ -808,7 +814,7 @@ function App() {
       const revision = d.timeline.findLast((e) => e.ref === ref && e.kind === 'revision' && !e.reason)
       const rev = revision?.kind === 'revision' ? revision.rev : undefined
       const test = d.timeline.findLast(
-        (e) => e.ref === ref && !e.reason && e.kind === 'test' && e.rev === rev && e.result !== 'failed',
+        (e) => e.ref === ref && !e.reason && e.kind === 'test' && e.rev === rev && e.result === 'ok',
       )
       return {
         ref,
@@ -833,13 +839,19 @@ function App() {
       <section className="askCard" key={i.id}>
         <div className="between">
           <small>
-            {i.project} · {i.owner}
+            {i.project} · {ownerLabel(i)}
           </small>
           <Chip data={d} item={i} />
         </div>
         <h3>{i.title}</h3>
         <p>{i.detail}</p>
         <p className="subtle">{i.next}</p>
+        {q && i.review?.assessment?.questionId === q.id && (
+          <details>
+            <summary>查看本版风险依据</summary>
+            <ReviewEvidence review={i.review} />
+          </details>
+        )}
         {q && (
           <form
             key={q.id}
@@ -879,12 +891,14 @@ function App() {
             <input name="text" placeholder="写下你的决定…" aria-label="决定" required maxLength={400} />
             {!!i.parties?.length && (
               <p className="subtle">
-                {recipients.length ? '会通知 ' + recipients.join('、') + ' 的项目会话。' : '尚未连接接收方。'}
-                {i.parties.some((p) => !recipients.includes(p)) && '未连接的项目需从原处转达。'}
+                {recipients.length
+                  ? '会通知 ' + recipients.join('、') + ' 的项目会话。'
+                  : '尚未连接项目主会话。'}
+                {i.parties.some((p) => !recipients.includes(p)) && '未连接的项目只记录决定，不会收到通知。'}
               </p>
             )}
             <div className="between">
-              <small>截至 {stamp(q.until)}</small>
+              <small>{q.until ? '截至 ' + stamp(q.until) : '仅适用于本次取舍'}</small>
               <button className="primary" disabled={busy}>
                 {recipients.length ? '记录并通知' : '记录决定'}
               </button>
@@ -1033,6 +1047,11 @@ function App() {
           )}
           {focus.nextPlan && <p>下一轮最晚回执　{stamp(focus.nextPlan.due)}</p>}
           {focus.exploreUntil && <p>允许在本项内持续改进。停止条件为「{focus.exploreUntil}」</p>}
+          {focus.pendingReviews && (
+            <p>
+              还有 {focus.pendingReviews} 份改动待你评审。暂缓新增可选改动，已交办工作、线上异常和补证照常。
+            </p>
+          )}
         </section>
         <section className="next">
           <h4>
@@ -1376,7 +1395,7 @@ function App() {
         <div className="navfoot">
           <button className="navbtn" onClick={() => open('guide')}>
             <Link2 />
-            接入与迁移
+            接入与备份
           </button>
           <button className="sync" title="刷新原记录" onClick={refresh}>
             <em className={offline ? 'bad' : ''} />
@@ -1666,7 +1685,7 @@ function App() {
                   : '连接项目主会话',
               project: '新建项目',
               work: '登记工作',
-              guide: '接入与迁移',
+              guide: '接入与备份',
               search: '查找所有项目',
               inbox: '我的 Inbox',
               stop: '停止跟进这一项',

@@ -3,10 +3,139 @@
 import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { bindings, reviewOrigin, type Review } from './dispatch.mjs'
-import { projectBindings } from './conversation.mjs'
 import { RevisionConflict, type Snapshot } from './store.mjs'
 import { replay } from './engine.mjs'
+
+export interface Review {
+  source: 'gitlab' | 'gerrit'
+  host: string
+  project: string
+  number: string
+}
+export const describeReview = (r: Review) =>
+  (r.source === 'gitlab' ? 'GitLab MR !' : 'Gerrit CR ') + r.number + ' · ' + r.host + ' / ' + r.project
+export const reviewOrigin = (review: Review) =>
+  review.source +
+  '_' +
+  createHash('sha256')
+    .update(JSON.stringify([review.host.toLowerCase(), String(review.project), String(review.number)]))
+    .digest('hex')
+export type Binding = {
+  ref: string
+  project: string
+  session: string
+  after: string
+  enabled: true
+  cwd?: string
+} & (
+  | { goal: 'test' | 'analysis'; origin: string; review?: Review }
+  | { goal: 'production'; origin?: never; review?: never }
+)
+const validId = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(x)
+export function bindings(file = process.env.PMC_RUNNERS): Binding[] {
+  if (!file) return []
+  if (!isAbsolute(file)) throw Error('PMC_RUNNERS 应为本机授权文件的绝对路径')
+  let raw
+  try {
+    raw = JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    throw Error('无法读取本机授权文件')
+  }
+  if (Array.isArray(raw?.projects) && raw.bindings === undefined) return []
+  if (!Array.isArray(raw?.bindings)) throw Error('授权文件缺少 bindings')
+  const chosen: Binding[] = []
+  for (const b of raw.bindings) {
+    if (b?.enabled === false) continue
+    if (b?.goal === 'production' && (b.origin !== undefined || b.review !== undefined))
+      throw Error('上线后核查只绑定生产子项与原会话，请勿混用评审来源')
+    if (b?.review) {
+      const { source, host, project, number } = b.review
+      if (
+        !['gitlab', 'gerrit'].includes(source) ||
+        typeof host !== 'string' ||
+        !host.trim() ||
+        !String(project ?? '').trim() ||
+        !/^\d+$/.test(String(number))
+      )
+        throw Error('检查评审来源的实例、项目与编号')
+      const origin = reviewOrigin(b.review)
+      if (b.origin !== undefined && b.origin !== origin) throw Error('评审来源与绑定标识不一致')
+      b.origin = origin
+    }
+    if (
+      b?.enabled !== true ||
+      !validId(b.ref) ||
+      typeof b.project !== 'string' ||
+      !b.project.trim() ||
+      !['test', 'analysis', 'production'].includes(b.goal) ||
+      typeof b.session !== 'string' ||
+      !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(b.session) ||
+      (b.goal !== 'production' &&
+        (typeof b.origin !== 'string' || !/^(gitlab|gerrit)_[a-f0-9]{64}$/.test(b.origin))) ||
+      typeof b.after !== 'string' ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(b.after) ||
+      !Number.isFinite(Date.parse(b.after)) ||
+      (b.cwd !== undefined && (typeof b.cwd !== 'string' || !isAbsolute(b.cwd)))
+    ) {
+      throw Error('授权项无效。请核对项目、范围、评审来源、会话 UUID 与起始时间')
+    }
+    if (chosen.some((x) => x.ref === b.ref || (b.origin && x.origin === b.origin)))
+      throw Error('同一评审来源或事项不能被分配两次')
+    chosen.push(b)
+  }
+  return chosen
+}
+export type ProjectBinding = { project: string; session: string; cwd?: string; investigateAfter?: string }
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+
+export function projectBindings(file = process.env.PMC_RUNNERS): ProjectBinding[] {
+  if (!file) return []
+  if (!isAbsolute(file)) throw Error('PMC_RUNNERS 需要绝对路径')
+  let data: unknown
+  try {
+    data = JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    throw Error('无法读取项目会话配置')
+  }
+  if (!object(data)) throw Error('项目会话配置需要 JSON 对象')
+  if (data.projects === undefined) return []
+  if (!Array.isArray(data.projects)) throw Error('projects 需要项目列表')
+  const bindings: ProjectBinding[] = []
+  for (const row of data.projects) {
+    if (object(row) && row.enabled === false) continue
+    if (
+      !object(row) ||
+      (row.enabled !== undefined && row.enabled !== true) ||
+      typeof row.project !== 'string' ||
+      !row.project.trim() ||
+      /[\0\r\n]/.test(row.project) ||
+      typeof row.session !== 'string' ||
+      !uuid.test(row.session) ||
+      (row.cwd !== undefined && (typeof row.cwd !== 'string' || !isAbsolute(row.cwd) || row.cwd.includes('\0')))
+    ) {
+      throw Error('请核对项目名、会话 UUID 和工作目录')
+    }
+    const { project, session, cwd, investigateAfter } = row
+    if (
+      investigateAfter !== undefined &&
+      (typeof investigateAfter !== 'string' ||
+        !/(Z|[+-]\d\d:\d\d)$/.test(investigateAfter) ||
+        !Number.isFinite(Date.parse(investigateAfter)))
+    ) {
+      throw Error('自动核查需要含时区的起始时间')
+    }
+    if (bindings.some((b) => b.project === project || b.session.toLowerCase() === session.toLowerCase())) {
+      throw Error('项目和主会话需要一一对应')
+    }
+    bindings.push({
+      project,
+      session,
+      ...(cwd ? { cwd } : {}),
+      ...(investigateAfter ? { investigateAfter } : {}),
+    })
+  }
+  return bindings
+}
 
 export type LinkUpdate = {
   version: string
@@ -74,13 +203,12 @@ function targetFor(db: Snapshot, project: string, ref: string) {
   return target
 }
 
-function workLink(target: ReturnType<typeof targetFor>, input: Row, after: string, legacyOrigin?: unknown) {
+function workLink(target: ReturnType<typeof targetFor>, input: Row, after: string) {
   const entry = { ...destination(target.project, input), ref: target.id, goal: target.goal, after }
   if (target.goal === 'production') {
     if (input.review !== undefined) throw Error('上线后核查无需评审来源')
     return entry
   }
-  if (input.review === undefined && legacyOrigin) return { ...entry, origin: legacyOrigin }
   return { ...entry, review: reviewOf(input.review) }
 }
 
@@ -130,9 +258,8 @@ export function changeLink(path: string, db: Snapshot, body: LinkUpdate) {
   if (!remove) {
     const now = new Date().toISOString()
     if (target) {
-      const next = workLink(target, body, now, old?.origin)
-      const key =
-        'review' in next && next.review ? reviewOrigin(next.review) : 'origin' in next ? next.origin : undefined
+      const next = workLink(target, body, now)
+      const key = 'review' in next ? reviewOrigin(next.review) : undefined
       const priorBinding = old && bindings(base.file).find((b) => b.ref === ref)
       // Opening the connection editor and saving without any change cannot
       // move the delegation start past a deployment already being handled.

@@ -5,7 +5,8 @@ import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from 'no
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { checkTurn } from './turn-end.mjs'
-import { bindings, liveRoute } from './dispatch.mjs'
+import { liveRoute } from './dispatch.mjs'
+import { bindings } from './link.mjs'
 import { openStore } from './store.mjs'
 
 const main = '00000000-0000-4000-8000-000000000022'
@@ -42,8 +43,8 @@ const ev = (ref, kind, n, more = {}) => ({ ref, id: ref + '_' + n, at: at(n), ki
 const queued = (ref) => ev(ref, 'delivery', 1, { for: ref, state: 'queued' })
 const stage = [
   ev('mr', 'revision', 2, { rev: 'r1' }),
-  ev('mr', 'ci', 3, { rev: 'r1', origin }),
-  ev('mr', 'stage', 4, { rev: 'r1', env: 'stage', origin }),
+  ev('mr', 'ci', 3, { rev: 'r1', origin, result: 'ok' }),
+  ev('mr', 'stage', 4, { rev: 'r1', env: 'stage', origin, result: 'ok' }),
 ]
 
 function fixture(t) {

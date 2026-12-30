@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { enqueue, projectBindings } from './conversation.mjs'
-import { bindings } from './dispatch.mjs'
+import { enqueue } from './conversation.mjs'
+import { bindings, projectBindings } from './link.mjs'
 import { replay, type QueueResult, type EngineEvent, type Work } from './engine.mjs'
 import { openStore, RevisionConflict, type Snapshot } from './store.mjs'
 

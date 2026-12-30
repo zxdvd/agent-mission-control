@@ -36,7 +36,7 @@ const env = 'staging'
 const production = { ...owner, id: 'w', goal: 'production', title: '批内验收', env }
 const batch = { ...owner, id: 'batch', title: '发布', items: ['w'], closeAt: at(20) }
 const proof = ['ci', 'stage', 'test'].map((kind, i) =>
-  event(kind, kind, 4 + i, { rev: 'B', ...(i ? { env } : {}) }),
+  event(kind, kind, 4 + i, { rev: 'B', result: 'ok', ...(i ? { env } : {}) }),
 )
 const approve = event('yes', 'approve', 7, { ref: 'batch', builds, until: at(12) })
 const released = event('ship', 'released', 9, { ref: 'batch', builds })

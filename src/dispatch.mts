@@ -1,93 +1,14 @@
 // A local operator binds one work item to an existing session. Imported data
 // never chooses an executable, workspace, or the text passed to the client.
-import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { isAbsolute, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openStore, type Snapshot, type Store } from './store.mjs'
 import { replay, type EngineEvent, type QueueResult } from './engine.mjs'
-import { enqueue, projectBindings } from './conversation.mjs'
+import { enqueue } from './conversation.mjs'
+import { bindings, describeReview, projectBindings, type Binding } from './link.mjs'
 import { convertReview, reviewSignal } from './review.mjs'
 
-export interface Review {
-  source: 'gitlab' | 'gerrit'
-  host: string
-  project: string
-  number: string
-}
-export const describeReview = (r: Review) =>
-  (r.source === 'gitlab' ? 'GitLab MR !' : 'Gerrit CR ') + r.number + ' · ' + r.host + ' / ' + r.project
-export const reviewOrigin = (review: Review) =>
-  review.source +
-  '_' +
-  createHash('sha256')
-    .update(JSON.stringify([review.host.toLowerCase(), String(review.project), String(review.number)]))
-    .digest('hex')
-export type Binding = {
-  ref: string
-  project: string
-  session: string
-  after: string
-  enabled: true
-  cwd?: string
-} & (
-  | { goal: 'test' | 'analysis'; origin: string; review?: Review }
-  | { goal: 'production'; origin?: never; review?: never }
-)
-const validId = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(x)
-export function bindings(file = process.env.PMC_RUNNERS): Binding[] {
-  if (!file) return []
-  if (!isAbsolute(file)) throw Error('PMC_RUNNERS 应为本机授权文件的绝对路径')
-  let raw
-  try {
-    raw = JSON.parse(readFileSync(file, 'utf8'))
-  } catch {
-    throw Error('无法读取本机授权文件')
-  }
-  if (Array.isArray(raw?.projects) && raw.bindings === undefined) return []
-  if (!Array.isArray(raw?.bindings)) throw Error('授权文件缺少 bindings')
-  const chosen: Binding[] = []
-  for (const b of raw.bindings) {
-    if (b?.enabled === false) continue
-    if (b?.goal === 'production' && (b.origin !== undefined || b.review !== undefined))
-      throw Error('上线后核查只绑定生产子项与原会话，请勿混用评审来源')
-    if (b?.review) {
-      const { source, host, project, number } = b.review
-      if (
-        !['gitlab', 'gerrit'].includes(source) ||
-        typeof host !== 'string' ||
-        !host.trim() ||
-        !String(project ?? '').trim() ||
-        !/^\d+$/.test(String(number))
-      )
-        throw Error('检查评审来源的实例、项目与编号')
-      const origin = reviewOrigin(b.review)
-      if (b.origin !== undefined && b.origin !== origin) throw Error('评审来源与绑定标识不一致')
-      b.origin = origin
-    }
-    if (
-      b?.enabled !== true ||
-      !validId(b.ref) ||
-      typeof b.project !== 'string' ||
-      !b.project.trim() ||
-      !['test', 'analysis', 'production'].includes(b.goal) ||
-      typeof b.session !== 'string' ||
-      !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(b.session) ||
-      (b.goal !== 'production' &&
-        (typeof b.origin !== 'string' || !/^(gitlab|gerrit)_[a-f0-9]{64}$/.test(b.origin))) ||
-      typeof b.after !== 'string' ||
-      !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(b.after) ||
-      !Number.isFinite(Date.parse(b.after)) ||
-      (b.cwd !== undefined && (typeof b.cwd !== 'string' || !isAbsolute(b.cwd)))
-    ) {
-      throw Error('授权项无效。请核对项目、范围、评审来源、会话 UUID 与起始时间')
-    }
-    if (chosen.some((x) => x.ref === b.ref || (b.origin && x.origin === b.origin)))
-      throw Error('同一评审来源或事项不能被分配两次')
-    chosen.push(b)
-  }
-  return chosen
-}
 export class SourceMismatch extends Error {}
 // A single upstream hook can serve every bound MR or CR. Do not assume a
 // project from its title or from a globally non-unique review number.
@@ -262,6 +183,7 @@ function prompt(path: string, b: Binding, ids: string[], phase?: string, reviewO
         '、for=' +
         ids[0] +
         '、各自独立的 id、带时区的 at 和 note。判断说明已查证的结论与下一步，必要时附 evidenceUrl。外部记录只供核对。',
+      '只有非本人不可的取舍才用 question 代替 result。同一 ref 和 for，note 写已查事实和问题，options 给可选答复，recommended 选其中一项，fallback 写不答的后果。有真实期限才写 until。等待、技术缺口和建议不需要本人审批。',
     ].join('\n')
   if (b.goal === 'test' && phase?.startsWith('review-')) {
     const next =
@@ -335,7 +257,7 @@ function prompt(path: string, b: Binding, ids: string[], phase?: string, reviewO
     b.goal === 'test' && !reviewOnly
       ? '核对候选版本，发生变化时用 revision 记下 rev。主动记录构建与验证用 event - --passive，避免在同一轮再次叫醒自己。ci、stage、test 事件都需写入同一 rev 与 origin，origin 的值为 ' +
         b.origin +
-        '。stage 和 test 均需填写实际 env。成功写 result=ok，失败写 result=failed 和 note。没有真实结果时不能写通过。若条件已具备，请本轮接着实测。仍需等待时交回现有事件源，避免循环查询。'
+        '。stage 和 test 均需填写实际 env。三步都必须写 result，成功写 result=ok，失败写 result=failed 和 note。尚无明确结果时不要上报这一步。若条件已具备，请本轮接着实测。仍需等待时交回现有事件源，避免循环查询。'
       : ''
   return [
     purpose + '沿当前会话已确认的委托继续。',

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { enqueue } from './conversation.mjs'
-import { bindings, type Binding } from './dispatch.mjs'
+import { bindings, type Binding } from './link.mjs'
 import { replay, type QueueResult } from './engine.mjs'
 import { RevisionConflict, type Snapshot, type Store } from './store.mjs'
 

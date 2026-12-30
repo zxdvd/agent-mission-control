@@ -13,7 +13,11 @@ const updated = { ...builds, report: 'B' }
 const event = (id, ref, kind, minute, extra) => ({ id, ref, kind, at: at(minute), ...extra })
 const evidence = (ref, rev, start) =>
   ['revision', 'ci', 'stage', 'test'].map((kind, i) =>
-    event(kind + rev, ref, kind, start + i, { rev, ...(i > 1 ? { env: 'staging' } : {}) }),
+    event(kind + rev, ref, kind, start + i, {
+      rev,
+      ...(i > 0 ? { result: 'ok' } : {}),
+      ...(i > 1 ? { env: 'staging' } : {}),
+    }),
   )
 const approved = [
   ...evidence('report', 'A', 1),

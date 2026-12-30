@@ -214,9 +214,10 @@ async function boot(originalPort) {
       event('note', 'report', 'comment', 2, { note: '新评论要求对照全量结果。' }),
       event('solved', 'report', 'resolved', 4, { for: 'note' }),
       event('rev', 'report', 'revision', 6, { rev: ci }),
-      event('ci', 'report', 'ci', 8, { rev: ci }),
+      event('ci', 'report', 'ci', 8, { rev: ci, result: 'ok' }),
       event('stage', 'report', 'stage', 9, {
         rev: ci,
+        result: 'ok',
         env: 'staging2',
         evidenceUrl: 'https://ci.example.invalid/build/52',
       }),
@@ -559,6 +560,7 @@ async function boot(originalPort) {
         ['revision', 'ci', 'stage', 'test'].map((kind, i) =>
           event(ref + '-' + kind, ref, kind, 355 + i, {
             rev: builds[ref],
+            ...(i > 0 ? { result: 'ok' } : {}),
             ...(i >= 2 ? { env: 'staging2' } : {}),
             ...(i === 3 ? { evidenceUrl: 'https://checks.example.invalid/' + builds[ref] } : {}),
           }),
@@ -718,7 +720,7 @@ async function boot(originalPort) {
       assert.equal(await card.locator('form,button').count(), 0)
       await snap(left, 'author-inbox')
       const reopened = changed(3, { open: ['case-7'] })
-      await hit(right, '接入与迁移')
+      await hit(right, '接入与备份')
       await hit(right, '从 JSON 接续')
       await right.getByLabel('选择 JSON 文件').setInputFiles({
         name: 'feedback.json',
@@ -814,6 +816,39 @@ async function boot(originalPort) {
       assert.equal(await left.locator('.info .reviewEvidence a').getAttribute('href'), auditUrl)
       assert.equal(await left.locator('.info').getByText('查看送审内容').count(), 0)
       await snap(left, 'author-risk')
+      assert.equal(calls().length, beforeBatch + 10)
+      const question = {
+        id: 'project-choice',
+        ref,
+        for: report.id,
+        at: new Date(reviewTime + 11000).toISOString(),
+        kind: 'question',
+        note: '已核对空游标会导致重复请求。这次是否连同客户端一并修订？',
+        options: ['只修当前服务', '这次也修客户端'],
+        recommended: '只修当前服务',
+        fallback: '保持这次的服务端范围，不扩大修订',
+      }
+      add({ events: [question] })
+      for (const p of [left, right]) {
+        await p.reload()
+        await openInbox(p)
+        await find(p, question.note)
+        assert.equal(await p.locator('dialog .askCard').count(), 1)
+      }
+      const choiceCard = left.locator('dialog .askCard')
+      await choiceCard.locator('summary').click()
+      assert.equal(await choiceCard.locator('.reviewEvidence a').getAttribute('href'), auditUrl)
+      await choiceCard.getByRole('button', { name: /只修当前服务/ }).click()
+      assert.equal(await choiceCard.getByLabel('决定').inputValue(), question.recommended)
+      assert.equal(output().events.filter((e) => e.kind === 'answer').length, 0)
+      await snap(left, 'review-choice')
+      await right.locator('dialog .askCard').getByLabel('决定').fill('按原范围修，先把用例补齐。')
+      await right.locator('dialog .askCard').getByRole('button', { name: '记录决定', exact: true }).click()
+      await choiceCard.waitFor({ state: 'detached', timeout: 12000 })
+      const responses = output().events.filter((e) => e.kind === 'answer')
+      assert.equal(responses.length, 1)
+      assert.equal(responses[0].for, question.id)
+      assert.equal(responses[0].note, '按原范围修，先把用例补齐。')
       assert.equal(calls().length, beforeBatch + 10)
       await left.context().close()
       await right.context().close()

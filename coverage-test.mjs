@@ -19,8 +19,9 @@ const link = {
 const ev = (kind, n, extra = {}) => ({ ref: work.id, kind, id: kind + n, at: at(n), ...extra })
 const comment = (n, from = origin) => ev('comment', n, { origin: from, note: '新意见' })
 const build = { rev: 'r52', origin }
-const stage = { ...build, env: work.env }
-const proof = [ev('revision', 2, build), ev('ci', 3, build), ev('stage', 4, stage)]
+const ci = { ...build, result: 'ok' }
+const stage = { ...ci, env: work.env }
+const proof = [ev('revision', 2, build), ev('ci', 3, ci), ev('stage', 4, stage)]
 function inspect(events, inputs = [link], definition = work, chats = []) {
   const result = replay({ schema: 1, asOf: at(9 * 1440), work: [definition], events })
   const before = structuredClone(result)
@@ -75,7 +76,7 @@ test('同一事项多个待处理评论仅标一次，已叫停验证仍保留�
   const events = [
     ...proof,
     ev('stage', 5, { ...stage, env: 'preview', origin: other }),
-    ev('ci', 6, { rev: 'old', origin: other }),
+    ev('ci', 6, { rev: 'old', origin: other, result: 'ok' }),
   ]
   assert.equal(inspect(events).coverage, '尚未收到接手回执')
   const narrowed = [...events, ev('stop', 7, { scope: 'verification', note: '不验证了' })]

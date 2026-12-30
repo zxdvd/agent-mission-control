@@ -243,7 +243,7 @@ async function list(
         }
       }
     })
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pmc_desk', version: '0.2.0' } } })
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'pmc_desk', version: '0.3.0' } } })
   }).catch(() => {
     throw fail()
   })

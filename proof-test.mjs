@@ -15,6 +15,7 @@ const proof = (kind, minute, extra) =>
   event(kind, minute, {
     rev,
     origin,
+    result: 'ok',
     ...(kind === 'ci' ? {} : { env }),
     ...extra,
   })
@@ -140,10 +141,16 @@ for (const [index, step] of steps.entries()) {
   })
 }
 
-test('旧格式仍采信，无效结果、含糊或矛盾的状态字段不能冒充成功', () => {
+test('CI、部署和实测必须逐一回报明确结果，缺失、含糊和矛盾的状态字段不能冒充成功', () => {
   assert.equal(read(passed).item.status, 'done')
   for (const kind of steps) {
+    const missing = structuredClone(passed)
+    delete missing.find((e) => e.kind === kind).result
+    assert.throws(() => read(missing), /result/)
+    assert.throws(() => read([...missing, permit(4), release], 'production'), /result/)
     for (const extra of [
+      { result: undefined },
+      { result: '' },
       { result: 'error' },
       { result: false },
       { result: null },
@@ -151,6 +158,8 @@ test('旧格式仍采信，无效结果、含糊或矛盾的状态字段不能�
       { success: false },
       { ok: false },
       { result: 'ok', failed: true },
+      { result: 'failed', success: true },
+      { result: 'ok', hasFailed: true },
       { passed: false },
     ])
       assert.throws(() => read([...passed, proof(kind, 5, extra)]), /result/)

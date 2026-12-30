@@ -1,4 +1,4 @@
-import type { Binding } from './dispatch.mjs'
+import type { Binding } from './link.mjs'
 import type { ReplayItem, TimelineRow } from './engine.mjs'
 
 // Annotate work already deemed actionable by replay. Never dispatch from this

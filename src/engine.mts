@@ -63,7 +63,7 @@ export type QueueResult = 'queued' | 'unknown' | 'resume_failed'
 const resumeIssue = '已入队，但原会话未能恢复'
 const resumeNext = '用同一账号核对主机上的 Codex 服务和原会话队列，不重复发送'
 type ProofStep = 'ci' | 'stage' | 'test'
-type Proof = { rev: string; origin?: string; result?: 'ok' | 'failed' }
+type Proof = { rev: string; origin?: string; result: 'ok' | 'failed' }
 const proofName = { ci: 'CI', stage: '测试环境部署', test: '目标环境实测' }
 type Payloads = {
   joined: { for: string; from: string }
@@ -98,8 +98,9 @@ type Payloads = {
   listening: object
   offline: object
   question: {
+    for?: string
     note: string
-    until: string
+    until?: string
     fallback: string
     urgent?: boolean
     options?: string[]
@@ -143,6 +144,7 @@ export type ReplayItem = Identity & {
   lastEvidenceAt?: string
   silentDays?: number
   exploreUntil?: string
+  pendingReviews?: number
   deployed?: string
   stopNotice?: Payloads['delivery']['state']
   parties?: string[]
@@ -164,7 +166,21 @@ export type ReplayResult = { asOf: string; stats: ReplayStats; items: ReplayItem
 const allowed: Record<Goal, readonly Kind[]> = {
   task: ['started', 'result', 'delivery'],
   analysis: ['comment', 'resolved', 'delivery'],
-  test: ['comment', 'review', 'resolved', 'revision', 'ci', 'stage', 'test', 'withdraw', 'delivery', 'result'],
+  test: [
+    'comment',
+    'review',
+    'resolved',
+    'revision',
+    'ci',
+    'stage',
+    'test',
+    'withdraw',
+    'delivery',
+    'result',
+    'question',
+    'answer',
+    'receipt',
+  ],
   production: [
     'comment',
     'resolved',
@@ -350,31 +366,13 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
   if (['ci', 'stage', 'test', 'revision', 'withdraw', 'sample', 'recheck'].includes(kind)) str(e.rev, 'rev')
   if (['stage', 'test', 'sample'].includes(kind)) str(e.env, 'env')
   if (kind === 'ci' || kind === 'stage' || kind === 'test') {
-    // Older positive receipts omit result. Never infer a pass from an
-    // alternative outcome field, including conflicting success flags.
-    if (e.result !== undefined && e.result !== 'ok' && e.result !== 'failed')
-      fail('验证结果 result 只接受 ok 或 failed')
-    if (
-      e.result !== 'failed' &&
-      [
-        'state',
-        'status',
-        'outcome',
-        'conclusion',
-        'success',
-        'succeeded',
-        'ok',
-        'pass',
-        'passed',
-        'failed',
-        'failure',
-        'error',
-        'errors',
-        'exitCode',
-        'exit_code',
-      ].some((field) => Object.hasOwn(e, field))
-    )
-      fail('验证结果不明确，请只用 result 填写 ok 或 failed')
+    // An event kind identifies the step, never its outcome.
+    if (!Object.hasOwn(e, 'result') || (e.result !== 'ok' && e.result !== 'failed'))
+      fail('验证结果必须明确填写 result 为 ok 或 failed')
+    const fields = ['id', 'ref', 'kind', 'at', 'seenAt', 'evidenceUrl', 'note', 'rev', 'origin', 'result']
+    if (kind !== 'ci') fields.push('env')
+    const extra = Object.keys(e).find((field) => !fields.includes(field))
+    if (extra !== undefined) fail('验证凭据不接受字段 ' + extra + '，结果请只填 result')
   }
   if (
     e.note !== undefined ||
@@ -400,8 +398,13 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
     (def.goal !== 'test' || e.scope !== 'verification' || e.for !== undefined)
   )
     fail('仅跟到实测的评审可以单独停止验证')
-  if (kind === 'question' || kind === 'approve') ts(e.until)
+  if (kind === 'approve' || (kind === 'question' && (def.goal === 'shared' || e.until !== undefined)))
+    ts(e.until)
   if (kind === 'question') {
+    if (def.goal === 'test') {
+      key(e.for, 'for')
+      if (!Array.isArray(e.options) || e.options.length < 2 || !e.recommended) fail('评审取舍需给出选项和建议')
+    }
     str(e.fallback, 'fallback')
     if (e.options !== undefined) {
       if (!Array.isArray(e.options) || !e.options.length || new Set(e.options).size !== e.options.length)
@@ -414,7 +417,12 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
   }
   if (kind === 'delivery' && def.goal === 'shared' && !def.parties.includes(str(e.party, 'party')))
     throw Error('投递对象不在本次决定的接收方中')
-  if (kind === 'receipt' && (def.goal !== 'shared' || !def.parties.includes(str(e.party, 'party'))))
+  if (
+    kind === 'receipt' &&
+    !(def.goal === 'test'
+      ? e.party === def.project
+      : def.goal === 'shared' && def.parties.includes(str(e.party, 'party')))
+  )
     fail('未知接收方')
   if (kind === 'scheduled') ts(e.due)
   if (kind === 'stop' && e.for !== undefined) {
@@ -478,6 +486,7 @@ interface State {
   deliveries: Map<string, Payloads['delivery']['state']>
   accepted: Set<string>
   receipts: Set<string>
+  decisionDeliveries: Map<string, Payloads['delivery']['state']>
   samples: Map<string, EventOf<'sample'>>
   rev: string | null
   ambiguousRevision?: boolean
@@ -526,6 +535,7 @@ function emptyState(d: Definition): State {
     deliveries: new Map(),
     accepted: new Set(),
     receipts: new Set(),
+    decisionDeliveries: new Map(),
     samples: new Map(),
     schedules: new Map(),
     incidents: new Map(),
@@ -536,6 +546,12 @@ function emptyState(d: Definition): State {
 }
 function ready(s: State): boolean {
   return Boolean(s.rev && s.ci && s.stage && s.test && !s.open.size && !s.stop)
+}
+function reviewQuestion(s: State) {
+  const v = s.review?.view
+  return v?.action === 'assess' && s.question && v.assessment?.questionId === s.question.id && !s.open.size
+    ? s.question
+    : undefined
 }
 function resetProof(s: State): void {
   s.ci = s.stage = s.test = s.withdrawn = false
@@ -619,8 +635,8 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
   const precedence: Partial<Record<Kind, number>> = {
     scheduled: -14,
     stop: -13,
-    question: -12,
-    answer: -11,
+    question: -5,
+    answer: -4,
     comment: -12,
     review: -11,
     revision: -10,
@@ -877,10 +893,16 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'delivery') {
-      if (d.goal === 'shared') {
-        if (!s.answer || s.answer.id !== e.for || !e.party) skip('仅采信本次决定的通知')
+      if (d.goal === 'shared' || (d.goal === 'test' && e.for === s.answer?.id)) {
+        if (
+          !s.answer ||
+          s.answer.id !== e.for ||
+          !e.party ||
+          (d.goal === 'test' && (!reviewQuestion(s) || d.project !== e.party))
+        )
+          skip('仅采信本次决定的通知')
         else if (s.receipts.has(e.party)) skip('已收到接手回执')
-        else if (s.deliveries.get(e.party) !== 'queued') s.deliveries.set(e.party, e.state)
+        else if (s.decisionDeliveries.get(e.party) !== 'queued') s.decisionDeliveries.set(e.party, e.state)
         continue
       }
       if (s.review?.view.step === e.for) {
@@ -1031,24 +1053,46 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       continue
     }
     if (e.kind === 'question') {
+      if (d.goal === 'test') {
+        const view = s.review?.view
+        if (
+          view?.action !== 'assess' ||
+          !view.step ||
+          view.step !== e.for ||
+          s.open.size ||
+          events.get(view.step)!.seen > occurred
+        ) {
+          skip('本人取舍没有对应当前版本的待判断风险')
+          continue
+        }
+        view.assessment = { note: e.note, evidenceUrl: e.evidenceUrl, questionId: e.id }
+        delete view.step
+      }
       s.question = e
       delete s.answer
       s.receipts.clear()
-      s.deliveries.clear()
+      s.decisionDeliveries.clear()
       continue
     }
     if (e.kind === 'answer') {
-      if (!s.question || e.for !== s.question.id || occurred >= ts(s.question.until))
+      if (
+        !s.question ||
+        e.for !== s.question.id ||
+        events.get(s.question.id)!.seen > occurred ||
+        (s.question.until && occurred >= ts(s.question.until)) ||
+        (d.goal === 'test' && (!reviewQuestion(s) || s.answer))
+      )
         skip('决定没有匹配的有效问题')
       else {
         s.answer = e
         s.receipts.clear()
-        s.deliveries.clear()
+        s.decisionDeliveries.clear()
       }
       continue
     }
     if (e.kind === 'receipt') {
-      if (!s.answer || s.answer.id !== e.for) skip('仅采信对应本次决定的回执')
+      if (!s.answer || s.answer.id !== e.for || (d.goal === 'test' && !reviewQuestion(s)))
+        skip('仅采信对应本次决定的回执')
       else s.receipts.add(e.party)
       continue
     }
@@ -1226,8 +1270,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       skip('并非约定的测试环境')
       continue
     }
-    // The same build name can exist in multiple reviews. Untagged legacy
-    // receipts remain readable, but two known sources can never corroborate one another.
+    // A shared build name does not establish that two reviews have the same source.
     if (e.origin && s.proofOrigin && e.origin !== s.proofOrigin) {
       skip('与本次验证的评审来源不一致')
       continue
@@ -1306,7 +1349,11 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
       parent: parent ?? null,
       related: d.goal === 'batch' ? d.items : [...(connected.get(d.id) || [])],
       trail: trail(d.id),
-      ...(d.goal === 'shared' ? { parties: d.parties } : {}),
+      ...(d.goal === 'shared'
+        ? { parties: d.parties }
+        : d.goal === 'test' && !s.stop && reviewQuestion(s)
+          ? { parties: [d.project] }
+          : {}),
       ...(d.goal === 'task' && d.exploreUntil ? { exploreUntil: d.exploreUntil } : {}),
       ...(s.deployed ? { deployed: s.deployed } : {}),
       ...(s.review && !s.stop && !mixedReview
@@ -1537,23 +1584,27 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
         '仅确认本轮运行，业务结论另看证据。请原调度回报下一次已知安排',
       )
     }
-    if (d.goal === 'shared') {
+    if (d.goal === 'shared' || (d.goal === 'test' && reviewQuestion(s))) {
+      const parties = d.goal === 'shared' ? d.parties : [d.project]
       const q = s.question
       if (!q) return row('gap', '尚未看到可核对的取舍', '请项目负责人核对外部约定与替代办法')
       if (!s.answer) {
-        if (end >= ts(q.until))
+        if (q.until && end >= ts(q.until))
           return row(
             'gap',
             '窗口已过。原约定为“' + q.fallback + '”',
             '不再催答。先查实际执行，未收到结果前不能判定已兑现',
           )
-        return row('ask', q.note, '未答复时' + q.fallback, { urgent: q.urgent === true })
+        const prefix = d.goal === 'test' ? s.review!.view.patch + ' · ' : ''
+        return row('ask', prefix + q.note, '未答复时' + q.fallback, { urgent: q.urgent === true })
       }
-      const rest = d.parties.filter((x) => !s.receipts.has(x))
-      const detail = s.answer.note + '。' + s.receipts.size + ' / ' + d.parties.length + ' 方确认接手'
-      const asleep = rest.filter((p) => s.deliveries.get(p) === 'resume_failed')
+      const rest = parties.filter((x) => !s.receipts.has(x))
+      const detail = s.answer.note + '。' + s.receipts.size + ' / ' + parties.length + ' 方确认接手'
+      const asleep = rest.filter((p) => s.decisionDeliveries.get(p) === 'resume_failed')
       if (asleep.length)
         return row('gap', detail + '。' + asleep.join('、') + resumeIssue, resumeNext, { missing: rest })
+      if (d.goal === 'test' && !rest.length)
+        return row('gap', detail, '项目会话已收决定，仍需核对当前版本的实际处理依据')
       return rest.length
         ? row('gap', detail, '补查' + rest.join('、') + '的接收回执，无需用户再决定', { missing: rest })
         : row('done', detail, '交接已核实。各自的执行结果仍由原工作验收')
@@ -1800,6 +1851,13 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     return row('wait', '已在 ' + d.env + ' 实测 ' + s.rev, '等同批发布的实际结果，整批只问一次')
   }
   const items = [...defs.values()].map(describe)
+  // One person's review queue is shared across projects. Only additional
+  // discretionary changes pause. The assigned work itself stays actionable.
+  const authorReviews = items.filter((i) => i.review?.offer).length
+  if (authorReviews)
+    for (const item of items) {
+      if (item.exploreUntil && !item.stopKind && item.status !== 'done') item.pendingReviews = authorReviews
+    }
   // An old acknowledgement is evidence of handoff, not a heartbeat. Use
   // occurrence time, so late delivery and duplicate notices cannot refresh it.
   const evidence = new Map<string, string>()
@@ -1828,7 +1886,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
   const stats: ReplayStats = {
     work: data.work.length,
     batches: batches.length,
-    authorReviews: items.filter((i) => i.review?.offer).length,
+    authorReviews,
     projects: projects.size,
     visible,
     distinct: events.size,

@@ -36,9 +36,9 @@ test('作者评审和实测分开，其他人投票不代表作者看过。读�
     event(0, 'listening'),
     ready,
     event(2, 'revision', { rev: 'build9', origin }),
-    event(3, 'ci', { origin, rev: 'build9' }),
-    event(4, 'stage', { origin, rev: 'build9', env: 'stage' }),
-    event(5, 'test', { origin, rev: 'build9', env: 'stage' }),
+    event(3, 'ci', { origin, rev: 'build9', result: 'ok' }),
+    event(4, 'stage', { origin, rev: 'build9', env: 'stage', result: 'ok' }),
+    event(5, 'test', { origin, rev: 'build9', env: 'stage', result: 'ok' }),
   ]
   const beforeCI = run(events, 2).items[0]
   assert.equal(beforeCI.status, 'wait')
@@ -352,7 +352,12 @@ test('未确认的另一提交只要求重读，不抹去真实实测。确认�
   const passed = [
     read(1, original),
     ...['revision', 'ci', 'stage', 'test'].map((kind, i) =>
-      event(2 + i, kind, { origin: source, rev: 'candidate', env: 'stage' }),
+      event(2 + i, kind, {
+        origin: source,
+        rev: 'candidate',
+        ...(i ? { result: 'ok' } : {}),
+        ...(i > 1 ? { env: 'stage' } : {}),
+      }),
     ),
   ]
   const unexpected = read(6, other)
@@ -417,7 +422,12 @@ test('一次补证说明不应成为长期暂缓理由。只有原会话明确�
 test('尚未绑定时，不能在甲的送审建议上展示乙的实测。连接后只取对应的证据', () => {
   const other = 'gitlab_' + 'b'.repeat(64)
   const passed = ['revision', 'ci', 'stage', 'test'].map((kind, i) =>
-    event(i + 2, kind, { origin: other, rev: 'same-build', env: 'stage' }),
+    event(i + 2, kind, {
+      origin: other,
+      rev: 'same-build',
+      ...(i ? { result: 'ok' } : {}),
+      ...(i > 1 ? { env: 'stage' } : {}),
+    }),
   )
   const show = (events, source) =>
     replay(

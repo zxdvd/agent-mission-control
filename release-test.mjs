@@ -27,7 +27,11 @@ const event = (ref, kind, minute, extra) => ({
 })
 const ready = ids.flatMap((ref) =>
   ['revision', 'ci', 'stage', 'test'].map((kind, i) =>
-    event(ref, kind, i, { rev: builds[ref], ...(i >= 2 ? { env: 'staging' } : {}) }),
+    event(ref, kind, i, {
+      rev: builds[ref],
+      ...(i > 0 ? { result: 'ok' } : {}),
+      ...(i >= 2 ? { env: 'staging' } : {}),
+    }),
   ),
 )
 const approval = event('batch', 'approve', 5, { builds, until: at(30) })
@@ -150,7 +154,7 @@ test('已处理的旧评审不冒充上线验收，关联错误的接手和投�
     comment,
     event(ref, 'started', 1, { for: comment.id, note: '已接手评论' }),
     event(ref, 'resolved', 2, { for: comment.id }),
-    event(ref, 'test', 11, { rev: builds[ref], env: 'staging' }),
+    event(ref, 'test', 11, { rev: builds[ref], env: 'staging', result: 'ok' }),
     { ...start(ref), for: 'previous' },
     { ...delivery(ref, 'queued'), for: 'previous' },
   ])
