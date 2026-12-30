@@ -85,9 +85,10 @@ const when = (s: string) =>
 const isOpen = (i: Item) => Boolean(i.review?.offer) || !['done', 'stop', 'idle'].includes(i.status)
 const isAsk = (i: Item) => i.status === 'ask' || Boolean(i.review?.offer)
 const ownerLabel = (i: Item) => (i.review?.action === 'assess' && i.review.step ? '项目主会话判断' : i.owner)
-function attention(items: Item[]) {
+function attention(items: Item[], compact = false) {
   const reviews = items.filter((i) => i.review?.offer).length
   const choices = items.filter((i) => i.status === 'ask').length
+  if (compact && reviews && choices) return reviews + ' 待评审 · ' + choices + ' 待决定'
   return [reviews && reviews + ' 项待你评审', choices && choices + ' 项等你决定'].filter(Boolean).join(' · ')
 }
 const noResume = '已入队，但原会话未能恢复。请检查主机上的 Codex 服务，不要重发。'
@@ -454,6 +455,7 @@ function App() {
   const [toast, setToast] = useState('')
   const [busy, setBusy] = useState(false)
   const [offline, setOffline] = useState(false)
+  const [inboxTarget, setInboxTarget] = useState('')
   const [inboxInspect, setInboxInspect] = useState('')
   const [base, setBase] = useState(0)
   const baseRef = useRef(0),
@@ -489,7 +491,7 @@ function App() {
     window.clearTimeout(toastRef.current)
     toastRef.current = window.setTimeout(() => setToast(''), 3400)
   }
-  function open(k: Dialog) {
+  function open(k: Dialog, target = '') {
     setError('')
     setBase(baseRef.current)
     setDialog(k)
@@ -503,7 +505,10 @@ function App() {
       setStopScope(focus?.nextPlan ? 'once' : 'all')
       setStopPlan(focus?.nextPlan)
     }
-    if (k === 'inbox') setInboxInspect('')
+    if (k === 'inbox') {
+      setInboxTarget(target)
+      setInboxInspect('')
+    }
   }
   function connect(project: string, workId?: string) {
     setConnection({
@@ -556,6 +561,7 @@ function App() {
   const project = d.projects.find((p) => p.id === view)
   const rows = project ? d.items.filter((i) => i.project === project.name) : d.items
   const inbox = d.items.filter(isAsk)
+  const selectedRequests = inboxTarget ? inbox.filter((i) => i.id === inboxTarget) : inbox
   const urgent = d.items.find((i) => i.urgent && isAsk(i))
   const risk = d.items.filter((i) => i.status === 'risk')
   const openRows = rows.filter(isOpen)
@@ -639,7 +645,7 @@ function App() {
               ? '决定已保存，' + (sent || 0) + ' 方已入队。接手以回执为准'
               : success),
       )
-      if (dialog === 'inbox' && inbox.length > 1) {
+      if (dialog === 'inbox' && !inboxTarget && inbox.length > 1) {
         setBase(baseRef.current)
         setInboxInspect('')
       } else close()
@@ -1144,7 +1150,7 @@ function App() {
           )}
         <div className="actions">
           {isAsk(focus) && (
-            <button className="primary" onClick={() => open('inbox')}>
+            <button className="primary" onClick={() => open('inbox', focus.id)}>
               {focus.review?.offer ? '查看送审内容' : '查看决定'}
             </button>
           )}
@@ -1341,7 +1347,7 @@ function App() {
               k = group.filter(needsCheck).length
             const s = group.filter(isOpen).length
             const line = n
-              ? attention(group)
+              ? attention(group, true)
               : k
                 ? k + ' 项待核对'
                 : s
@@ -1415,7 +1421,7 @@ function App() {
               offline
                 ? refresh()
                 : urgent
-                  ? open('inbox')
+                  ? open('inbox', urgent.id)
                   : risk.length
                     ? go(ptr(risk[0])?.id || '', risk[0].id)
                     : open('guide')
@@ -1700,12 +1706,25 @@ function App() {
           )}
           {dialog === 'inbox' && (
             <>
-              <p className="muted">
-                {inbox.length ? attention(inbox) : '暂无待处理事项'}，涉及{' '}
-                {new Set(inbox.map((i) => i.project)).size} 个项目。进度更新留在原事项。
-              </p>
-              {inbox.map(askCard)}
-              {!inbox.length && (
+              {inboxTarget ? (
+                inbox.length > selectedRequests.length && (
+                  <button className="link" onClick={() => open('inbox')} disabled={busy}>
+                    查看全部 {inbox.length} 项
+                  </button>
+                )
+              ) : (
+                <p className="muted">
+                  {inbox.length ? attention(inbox) : '暂无待处理事项'}，涉及{' '}
+                  {new Set(inbox.map((i) => i.project)).size} 个项目。进度更新留在原事项。
+                </p>
+              )}
+              {selectedRequests.map(askCard)}
+              {inboxTarget && !selectedRequests.length && (
+                <Empty title="这件事已不再等你处理">
+                  <p>{d.items.find((i) => i.id === inboxTarget)?.detail}</p>
+                </Empty>
+              )}
+              {!inboxTarget && !inbox.length && (
                 <Empty title="没有等你决定的事">
                   <p>
                     {d.items.some(needsCheck)

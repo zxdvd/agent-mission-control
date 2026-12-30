@@ -338,6 +338,7 @@ kbd {
 .project small {
   font-size: 12px;
   color: #657773;
+  white-space: normal;
 }
 .project i {
   background: #c78837;

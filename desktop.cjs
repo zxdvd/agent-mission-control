@@ -818,6 +818,106 @@ async function boot(originalPort) {
       await left.context().close()
       await right.context().close()
     }
+    {
+      // Jump to the final review from its detail in a mixed, multi-project Inbox.
+      await stop()
+      env.PMC_DB = path.join(dir, 'many.sqlite')
+      const projects = ['Atlas', 'Harbor', 'Orbit', 'Beacon', 'Atlas Web', 'Harbor CLI']
+      const work = Array.from({ length: 156 }, (_, n) => ({
+        id: 'work' + n,
+        title: '核对边界行为 ' + n,
+        project: projects[n % 6],
+        owner: '原会话',
+        ...(n < 35 ? { goal: 'test', env: 'stage' } : { goal: 'follow' }),
+      }))
+      const final = work[34]
+      final.title = '修正末页的重复请求'
+      const titles = [
+        '合并相邻的搜索请求',
+        '改进切换项目时的加载提示',
+        '保留跨页选中的项目',
+        '导出列表时保留原排序',
+        '核对缓存过期后的重试行为',
+      ]
+      titles.forEach((title, n) => {
+        work[4 + n * 6].title = title
+      })
+      const now = Date.now()
+      const events = work.slice(0, 35).map((w, n) => {
+        const evidenceUrl = 'https://review.example.invalid/c/' + (100 + n) + '/2'
+        return {
+          id: 'read' + n,
+          ref: w.id,
+          at: new Date(now - 10000).toISOString(),
+          kind: 'review',
+          signal: 'snapshot',
+          origin: 'gerrit_' + (n + 1).toString(16).padStart(64, '0'),
+          patch: 'PS2',
+          open: [],
+          evidenceUrl,
+          authored: true,
+          ...(n < 23
+            ? { reviewed: { patch: 'PS2', evidenceUrl } }
+            : {
+                offer: {
+                  why: '末页后请求仍持续',
+                  change: '检查返回的游标',
+                  tests: '已覆盖空页、末页',
+                  risk: '旧客户端兼容性',
+                  suggestion: '请核对旧客户端的兼容性测试',
+                },
+              }),
+        }
+      })
+      work[35] = { ...work[35], goal: 'shared', parties: [projects[0]], title: '选择本周的试点范围' }
+      events.push({
+        id: 'scope',
+        ref: work[35].id,
+        kind: 'question',
+        at: new Date(now - 5000).toISOString(),
+        until: new Date(now + 86400000).toISOString(),
+        note: '是否扩大试点？',
+        fallback: '维持当前范围',
+      })
+      add({ work, events: events.reverse() })
+      session = await boot()
+      const desk = await page(1440, 900)
+      const summary = desk.locator('.project').filter({ hasText: 'Harbor CLI' }).locator('small')
+      assert.match(await summary.innerText(), /2 待评审.*1 待决定/)
+      assert.ok(await summary.evaluate((el) => el.scrollWidth <= el.clientWidth))
+      const inbox = desk.locator('dialog')
+      await desk.getByRole('button', { name: /我的 Inbox/ }).click()
+      assert.equal(await inbox.locator('.authorReview').count(), 12)
+      assert.equal(await inbox.locator('form').count(), 1)
+      await desk.keyboard.press('Escape')
+      await desk.keyboard.press('Control+k')
+      await desk.fill('.query', final.title)
+      await desk.locator('.hit').filter({ hasText: final.title }).first().click()
+      await hit(desk, '查看送审内容')
+      const target = events.find((e) => e.ref === final.id)
+      assert.equal(await inbox.locator('.askCard h3').first().innerText(), final.title)
+      assert.equal(await inbox.locator('.authorReview a').first().getAttribute('href'), target.evidenceUrl)
+      assert.equal(await inbox.locator('form').count(), 0)
+      await snap(desk, 'author-target')
+      const { offer, ...read } = target
+      add({
+        events: [
+          {
+            ...read,
+            id: 'received',
+            at: new Date().toISOString(),
+            reviewed: { patch: read.patch, evidenceUrl: read.evidenceUrl },
+          },
+        ],
+      })
+      await inbox.locator('.authorReview').waitFor({ state: 'detached', timeout: 12000 })
+      await find(desk, '这件事已不再等你处理')
+      assert.equal(await inbox.locator('form').count(), 0)
+      await inbox.getByRole('button', { name: /查看全部/ }).click()
+      assert.equal(await inbox.locator('.authorReview').count(), 11)
+      assert.equal(await inbox.locator('form').count(), 1)
+      await desk.context().close()
+    }
     if (process.env.SELF_RECORDS) {
       const records = JSON.parse(fs.readFileSync(process.env.SELF_RECORDS, 'utf8'))
       const toSel = path.join(dir, 'self.sqlite')
@@ -838,7 +938,7 @@ async function boot(originalPort) {
     assert.deepEqual(errors, [])
     assert.deepEqual(outside, [])
     console.log(
-      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, Inbox, week, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks, author review and withdrawn advice after new evidence. No non-local requests.',
+      'PASS | unpacked runtime, two desktops, SQLite, version conflict, notes and draft, six projects and 148 work items, Inbox, week, stop, 3 widths, local session picker, project reply, explicit delegation, restart, one decision and ten separate post-release checks, author review and withdrawn advice after new evidence, direct access to the 35th of 35 reviews across 156 items. No non-local requests.',
     )
   } finally {
     if (b) await b.close()
