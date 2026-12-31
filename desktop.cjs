@@ -1308,8 +1308,6 @@ async function boot(originalPort) {
       ]
       const work = plans.map(([ref, n, title]) => row(ref, projects[n], 'schedule', title, 'DSH 原例行'))
       const events = []
-      const instant = (n) =>
-        new Date(Math.floor(Date.now() / 3600000) * 3600000 - 86400000 + n * 60000).toISOString()
       for (const [ref, , , cadence, note] of plans) {
         const addEvent = (id, kind, n, data) => events.push(event(ref + id, ref, kind, n, data))
         addEvent('terms', 'routine', -5500, {
@@ -1322,23 +1320,29 @@ async function boot(originalPort) {
           continue
         }
         const n = { night: 1355, report: -4600, build: 1200, stale: 1380, review: 1260 }[ref] || 1080
-        addEvent('last', 'scheduled', n - 80, { startAt: instant(n) })
-        if (ref === 'night') addEvent('started', 'started', n + 1, { for: 'nightlast', note })
-        else
+        if (ref === 'audit')
           addEvent('run', 'run', n + 6, {
             for: ref + 'last',
-            result: ref === 'audit' ? 'failed' : 'ok',
+            result: 'failed',
+            observed: { scheduledAt: tm(n), startedAt: tm(n + 1) },
+            seenAt: tm(n + 20),
             note,
           })
+        else {
+          addEvent('last', 'scheduled', n - 80, { startAt: tm(n) })
+          if (ref === 'night') addEvent('started', 'started', n + 1, { for: 'nightlast', note })
+          else addEvent('run', 'run', n + 6, { for: ref + 'last', result: 'ok', note })
+        }
         if (ref === 'stale') continue
+        // tm(1475) is 35 minutes from now, even when the clock has passed :35.
         const next = ref === 'night' ? 1475 : ref === 'report' ? 3480 : n + 1440
         addEvent(
           'next',
           'scheduled',
           n + 8,
           ref === 'slow' || ref === 'metrics'
-            ? { due: instant(next + 480) }
-            : { startAt: instant(next), due: instant(next + 180) },
+            ? { due: tm(next + 480) }
+            : { startAt: tm(next), due: tm(next + 180) },
         )
       }
       work.push(
@@ -1351,7 +1355,7 @@ async function boot(originalPort) {
         row('retired', projects[5], 'schedule', '旧索引巡检', '原例行'),
       )
       events.push(
-        event('later', 'night', 'scheduled', 1400, { startAt: instant(1580) }),
+        event('later', 'night', 'scheduled', 1400, { startAt: tm(1580) }),
         event('ps', 'perf', 'started', 1300, { note: '对比首屏耗时' }),
         event('condition', 'alert', 'routine', 1, {
           action: 'describe',
@@ -1402,6 +1406,11 @@ async function boot(originalPort) {
       }
       await snap(left, 'long-term')
       await snap(right, 'long-narrow')
+      await right.locator('[data-routine=audit]').click()
+      const observed = right.locator('article.fact').filter({ hasText: '开放变更快照读取失败' })
+      await find(observed, '实际启动')
+      await find(observed, '收到于')
+      await hit(right, '返回长期委托')
       await hit(left, '已暂停 1')
       await find(left, '原端已暂停')
       await hit(left, '已结束 1')
