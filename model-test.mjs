@@ -356,6 +356,52 @@ test('领取必须同时满足当前容量、启动窗口、授权轮次和停�
   })
 })
 
+test('外部完成记录不授予执行权，真登记迟到也不重领，暂停和叫停仍生效', (t) => {
+  const work = [{ ...owner, id: 'w', goal: 'schedule', title: '外部轮次' }]
+  const cases = product(
+    ['ok', 'failed'],
+    ['无登记', '先登记', '后收到'],
+    ['继续', '暂停', '停止'],
+    [false, true],
+  )
+  check(t, cases, (result, plan, state, reverse) => {
+    const events = [
+      event('run', 'run', 5, {
+        for: 'slot',
+        result,
+        seenAt: at(8),
+        observed: { scheduledAt: at(3), startedAt: at(4) },
+      }),
+      event('next', 'scheduled', 6, { startAt: at(15) }),
+    ]
+    if (plan !== '无登记')
+      events.push(event('slot', 'scheduled', 1, { startAt: at(3), seenAt: at(plan === '先登记' ? 1 : 9) }))
+    if (state === '停止') events.push(event('stop', 'stop', 2, { note: '停止' }))
+    if (state === '暂停') events.push(event('hold', 'routine', 2, { action: 'pause' }))
+    if (reverse) events.reverse().push({ ...events[0] })
+    const data = { schema: 1, work, events, asOf: at(10) }
+    const {
+      items: [item],
+      timeline,
+    } = replay(data)
+    assert.equal(item.inFlightPlans, undefined)
+    assert.equal(item.status === 'risk', state === '停止')
+    assert.equal(item.nextPlan?.id, state === '停止' ? undefined : 'next')
+    assert.equal(timeline.filter((e) => e.kind === 'scheduled').length, plan === '无登记' ? 1 : 2)
+    const request = {
+      capacity: 1,
+      validUntil: at(19),
+      plans: [{ ref: 'w', plan: 'slot', from: at(2), until: at(18) }],
+    }
+    const report = claimPlan({ read: () => data }, request, true)
+    assert.equal(report.selected, undefined)
+    assert.equal(
+      report.checks[0].reason,
+      state === '暂停' ? 'paused' : state === '停止' ? 'stopped' : plan === '无登记' ? 'unmatched' : 'taken',
+    )
+  })
+})
+
 test('本地和原端分开暂停，过期恢复、错误的恢复编号和单次跳过均不会多派', (t) => {
   const work = [{ ...owner, id: 'w', goal: 'schedule', title: '定时验证' }]
   const cases = product(

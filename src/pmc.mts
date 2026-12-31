@@ -507,7 +507,11 @@ async function main() {
       const refs = (payload.events as { ref: string }[]).map((e) => e.ref)
       const arrivals = live.fresh.filter((e) => e.kind === 'sample').map((e) => e.id)
       const plans = live.fresh.flatMap((e) =>
-        e.kind === 'scheduled' ? [e.id] : e.kind === 'run' && e.result === 'failed' ? [e.for] : [],
+        e.kind === 'scheduled'
+          ? [e.id]
+          : e.kind === 'run' && !e.observed && e.result === 'failed'
+            ? [e.for]
+            : [],
       )
       const signals = live.fresh
         .filter((e) =>

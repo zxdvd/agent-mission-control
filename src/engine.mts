@@ -94,7 +94,13 @@ type Payloads = {
     | { action: 'resume'; for: string }
     | { action: 'external'; state: 'enabled' | 'paused' }
   output: { artifact: 'cr' | 'mr' | 'report' | 'issue' | 'other'; item?: string; note: string }
-  run: { for: string; result: 'ok' | 'failed'; retryOf?: string; ticket?: Ticket }
+  run: {
+    for: string
+    result: 'ok' | 'failed'
+    retryOf?: string
+    ticket?: Ticket
+    observed?: { scheduledAt: string; startedAt: string }
+  }
   released: { builds: Builds }
   deployed: {
     change: string
@@ -543,6 +549,12 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
   }
   if (kind === 'run' && e.retryOf !== undefined) key(e.retryOf, 'retryOf')
   if (kind === 'run' && e.result !== 'ok' && e.result !== 'failed') fail('定时结果应为 ok 或 failed')
+  if (kind === 'run' && e.observed !== undefined) {
+    if (!object(e.observed) || e.for === e.id) fail('外部回执需要独立的轮次编号和原始时间')
+    const { scheduledAt, startedAt } = e.observed
+    if (ts(scheduledAt) > ts(startedAt) || ts(startedAt) > ts(e.at))
+      fail('请核对外部轮次的计划、实际启动和结束时间')
+  }
   if (kind === 'sample') {
     if (
       typeof e.requests !== 'number' ||
@@ -564,7 +576,7 @@ function validateEvent(e: Record<string, unknown>, def: Definition): asserts e i
 }
 
 interface Schedule {
-  plan: EventOf<'scheduled'>
+  plan: { id: string } & PlanTimes
   delivery?: Payloads['delivery']['state']
   started?: string
   run?: EventOf<'run'>
@@ -747,6 +759,7 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     if (seen > end) continue
     visible++
     validateEvent(e, defBy(key(e.ref, 'ref')))
+    if (e.kind === 'run' && e.observed && seenAt === undefined) fail('外部回执需注明实际读取时间 seenAt')
     if (e.kind === 'output' && e.item && (e.item === e.ref || !defs.has(e.item)))
       fail('请关联另一件已登记的工作')
     if ((e.kind === 'delivery' || e.kind === 'started') && e.for) handoffs.add(e.ref + '/' + e.for)
@@ -947,7 +960,21 @@ export function replay(data: unknown, cutoff?: string, links: readonly ReviewLin
     // A handoff names the scheduled slot. A failure investigation instead
     // names a specific run, and must stay separate from the next slot.
     if (e.kind === 'run' || (e.kind === 'started' && e.for && s.schedules.has(e.for))) {
-      const plan = s.schedules.get(e.for!)
+      let plan = s.schedules.get(e.for!)
+      if (e.kind === 'run' && e.observed) {
+        // A source can prove a completed occurrence without proving when it
+        // was booked. Keep its identity for retries, never emit a scheduled
+        // event or offer the occurrence to an executor.
+        const startAt = e.observed.scheduledAt
+        if (plan?.plan.startAt && ts(plan.plan.startAt) !== ts(startAt)) {
+          skip('外部轮次与原登记的启动时间不符')
+          continue
+        }
+        if (!plan && !events.has(e.for) && !e.retryOf) {
+          plan = { plan: { id: e.for, startAt } }
+          s.schedules.set(e.for, plan)
+        }
+      }
       if (!plan) {
         skip('未匹配到原调度登记')
         continue

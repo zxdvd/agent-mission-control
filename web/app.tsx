@@ -238,7 +238,15 @@ const shortFact = (e: TimelineRow, item?: Item) => {
       (e.startAt ? '约定 ' + stamp(e.startAt) + ' 启动 · ' : '') +
       (e.due ? '预计在 ' + stamp(e.due) + ' 前收到结果' : '未约定最晚回执')
   if (e.kind === 'run')
-    a = [e.result === 'ok' ? '运行成功' : '运行失败', e.retryOf && '重试', a].filter(Boolean).join(' · ')
+    a = [
+      e.result === 'ok' ? '运行成功' : '运行失败',
+      e.retryOf && '重试',
+      e.observed &&
+        '原端记录，计划 ' + stamp(e.observed.scheduledAt) + '，实际启动 ' + stamp(e.observed.startedAt),
+      a,
+    ]
+      .filter(Boolean)
+      .join(' · ')
   if (e.kind === 'routine')
     a = [
       e.action === 'describe'

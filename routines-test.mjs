@@ -10,6 +10,44 @@ const evt = (id, kind, n, fields = {}) => ({ id, kind, at: at(n), ref: routine.i
 const inventory = (events, work = [routine], min = 0) =>
   routines(replay({ schema: 1, work, events, asOf: at(min) }))
 
+test('外部执行回执按结束时刻归属，晚到前不可见，未预登记也不会遮住下一轮', () => {
+  const run = evt('source-run', 'run', -10, {
+    for: 'original-slot',
+    observed: { scheduledAt: at(-12), startedAt: at(-11) },
+    seenAt: at(-2),
+    result: 'failed',
+    note: '模型已下线',
+  })
+  const events = [
+    evt('previous', 'scheduled', -31, { startAt: at(-30) }),
+    evt('ok', 'run', -28, { for: 'previous', result: 'ok' }),
+    run,
+    evt('next', 'scheduled', -3, { startAt: at(20) }),
+  ]
+  assert.equal(inventory(events, [routine], -3)[0].run.id, 'ok')
+  const [row] = inventory([...events, run].reverse())
+  assert.equal(row.run.id, run.id)
+  assert.equal(row.rounds, 2)
+  assert.equal(row.failed, 1)
+  assert.equal(row.production, '')
+  assert.equal(row.item.nextPlan.id, 'next')
+  assert.equal(row.item.inFlightPlans, undefined)
+  assert.ok(row.attention)
+  assert.match(row.item.detail, /1 次执行失败/)
+  const retry = evt('retry', 'run', -1, { for: run.for, retryOf: run.id, result: 'ok' })
+  const [resolved] = inventory([...events, retry])
+  assert.equal(resolved.failed, 0)
+  assert.equal(resolved.rounds, 2)
+  assert.equal(resolved.recent[0].retries, 1)
+  assert.equal(inventory([{ ...run, observed: undefined }])[0].rounds, 0)
+  assert.throws(() => inventory([{ ...run, seenAt: undefined }]), /seenAt/)
+  assert.throws(() => inventory([{ ...run, for: run.id }]), /独立/)
+  for (const change of [{ startedAt: at(-8) }, { scheduledAt: at(-10) }, { startedAt: undefined }])
+    assert.throws(() => inventory([{ ...run, observed: { ...run.observed, ...change } }]))
+  const conflict = evt(run.for, 'scheduled', -15, { startAt: at(-13) })
+  assert.equal(inventory([run, conflict])[0].rounds, 0)
+})
+
 test('每个长期目标只占一行，完成一轮不结束委托。单次复查、MR 跟进和观察不混入', () => {
   const work = [
     routine,

@@ -291,6 +291,27 @@ local('失败比计划先到。只在两次都连着同一原会话时派发，�
   )
 })
 
+local('未预登记的原端回执即使走实时入口也不派工，真计划迟到仍只记录，下一次实时失败照常核查', async (f) => {
+  const send = liveCli(f)
+  const history = {
+    ...run('external-id', 10, 'slot'),
+    observed: { scheduledAt: at(8), startedAt: at(9) },
+    seenAt: at(12),
+  }
+  assert.deepEqual((await send(history)).dispatch, [])
+  assert.equal((await send({ ...history, seenAt: at(13) })).duplicates, 1)
+  assert.deepEqual(await f.check(history.id), [])
+  assert.equal(f.store.read().events.length, 1)
+  assert.deepEqual((await send({ ...plan('slot', 7), startAt: at(8), seenAt: at(14) })).dispatch, [])
+  assert.equal(f.calls().length, 0)
+  await send(plan('next', 15))
+  await send(run('fresh-failure', 16, 'next'))
+  assert.deepEqual(
+    f.calls().map((call) => call.claims),
+    [['fresh-failure']],
+  )
+})
+
 local('真实 CLI 被动导入不投递，旧记录再次送达也不唤醒，新失败只投递一次', async (f) => {
   const send = liveCli(f)
   const oldFailure = run('old', 10, 'p')

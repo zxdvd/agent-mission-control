@@ -18,7 +18,7 @@ function routes() {
 // exact authorized recipient alongside that live event, never in an export.
 export function runRoute(projects: ReturnType<typeof projectBindings>) {
   return (e: EngineEvent, work?: Work) => {
-    if (e.kind !== 'run' || e.result !== 'failed' || work?.goal !== 'schedule') return
+    if (e.kind !== 'run' || e.observed || e.result !== 'failed' || work?.goal !== 'schedule') return
     const b = projects.find((p) => p.project === work.project)
     if (!b?.investigateAfter || Date.parse(e.at) <= Date.parse(b.investigateAfter)) return
     return createHash('sha256')
@@ -36,6 +36,7 @@ function candidate(data: Snapshot, arriving: Set<string>, targets: ReturnType<ty
       (id) =>
         id &&
         arriving.has(id) &&
+        !data.events.some((e) => e.id === id && e.kind === 'run' && e.observed) &&
         !data.events.some((e) => e.ref === item.id && e.kind === 'delivery' && e.for === id),
     )
     if (!id) continue
