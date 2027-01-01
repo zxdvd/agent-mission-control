@@ -34,8 +34,11 @@ import type {
 import type { Note, Project } from '../src/store.mjs'
 import { Connection } from './Connection.js'
 import { RoutineList, RoutineDetails, TermsFields } from './Routines.js'
-import { artifacts, held, longTerm, routines } from '../src/routines.mjs'
-import { Queue, Request, canChat, ProjectIcon, stamp, draftKey, platform, personal as isAsk } from './Desk.js'
+import { artifacts, longTerm, routines } from '../src/routines.mjs'
+import {
+  Chip, InboxList, WorkList, Request, canChat, ProjectIcon, stamp, draftKey, platform,
+  matchesWork, personal as isAsk,
+} from './Desk.js'
 import './styles.css'
 import './desk.css'
 import './routines.css'
@@ -125,20 +128,6 @@ const ownerLabel = (i: Item) =>
     : i.owner
 const noResume = '已入队，但原会话未能恢复。请检查主机上的 Codex 服务，不要重发。'
 const needsCheck = (i: Item) => i.status === 'gap' || !!i.silentDays
-function Chip({ item, data }: { item: Item; data: Data }) {
-  if (item.review?.offer) return <span className="chip ask">待我评审</span>
-  if (item.status === 'ask') return <span className="chip ask">待我决定</span>
-  if (held(item.routine) && !item.stopKind && !(item.kind === 'task' && item.status === 'done'))
-    return <span className="chip wait">{item.routine?.pause ? 'PMC 已暂停' : '原端已暂停'}</span>
-  if (item.silentDays || item.status === 'gap') return <span className="chip gap">跟进缺口</span>
-  const text =
-    item.stopKind === 'authorization'
-      ? '放行已撤回'
-      : item.stopKind === 'confirmed'
-        ? '已停'
-        : data.labels[item.status]
-  return <span className={'chip ' + item.status}>{text}</span>
-}
 function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="empty">
@@ -357,7 +346,6 @@ function Conversation({
   data,
   project,
   item,
-  inline,
   connect,
   send,
   busy,
@@ -365,7 +353,6 @@ function Conversation({
   data: Data
   project: string
   item?: Item
-  inline?: boolean
   connect: (project: string, ref?: string) => void
   send: (m: Message) => Promise<boolean>
   busy: boolean
@@ -427,14 +414,12 @@ function Conversation({
     '帮我把这个项目已有的工作接进来。先读主机上的接入说明，按事项归并当前会话、评审、原定时和已有回执。只把核实过的工作和证据写入 PMC，保留叫停和改口。不要另开会话或重建定时。缺来源就留缺口，最后只汇报覆盖情况和真正要我决定的事。'
   const revisit = data.items.filter((i) => i.project === project && (i.coverage || needsCheck(i)))
   return (
-    <section className={'chat ' + (inline ? 'inline-talk' : 'side-talk')}>
+    <section className="chat side-talk">
       <div className="talk-head">
         <MessageSquareText size={16} />
         <strong>{live ? recipient : '工作台笔记'}</strong>
-        <span>
-          {inline ? (live ? '不会发到评审平台' : '只保存笔记，未发送到执行端') : item?.title || project}
-        </span>
-        {!live && item && (inline || longTerm(item)) && (
+        <span>{item?.title || project}</span>
+        {!live && item && (isAsk(item) || longTerm(item)) && (
           <button className="link" onClick={() => connect(project, item.review?.offer ? item.id : undefined)}>
             <Link2 size={14} />
             {item.review?.offer ? '连接原评审会话' : '连接项目主会话'}
@@ -442,7 +427,7 @@ function Conversation({
         )}
       </div>
       <div className="chatfeed" ref={feed}>
-        {!inline && notes.length === 0 && (
+        {notes.length === 0 && (
           <div className="starter">
             <MessageSquareText size={27} />
             <h2>{live ? '接着原会话聊' : item ? '留下这件事的约定' : '留下这个项目的约定'}</h2>
@@ -851,12 +836,7 @@ function App() {
       if (key === 'done') return i.status === 'done' && !isAsk(i)
       return true
     })
-  const entries = subset(mode).filter((i) =>
-    [i.title, i.id, i.detail, i.owner, platform(d, i)]
-      .join(' ')
-      .toLowerCase()
-      .includes(query.trim().toLowerCase()),
-  )
+  const entries = subset(mode).filter((i) => matchesWork(d, i, query))
   const latest = rows
     .filter((i) => i.lastEvidenceAt)
     .sort((a, b) => Date.parse(b.lastEvidenceAt!) - Date.parse(a.lastEvidenceAt!))[0]
@@ -1059,14 +1039,13 @@ function App() {
     emit: (event: Omit<EngineEvent, 'at' | 'id'>, success: string, notify = false) =>
       save({ events: [{ ...event, id: id(), at: now() }] }, success, d.revision, notify),
   }
-  const talk = (item?: Item, inline = false) => {
+  const talk = (item?: Item) => {
     const name = item?.project || project!.name
     return (
       <Conversation
         key={draftKey(name, item)}
         project={name}
         item={item}
-        inline={inline}
         connect={connect}
         data={d}
         busy={busy || offline}
@@ -1516,12 +1495,12 @@ function App() {
           </button>
         </div>
       </aside>
-      <Queue
-        {...actions}
+      <InboxList
+        data={d}
+        items={inbox}
         active={!view}
         openItem={pickItem}
         openProject={(name) => go(d.projects.find((p) => p.name === name)!.id)}
-        talk={(i) => talk(i, true)}
         history={() => open('history')}
         help={() => open('keys')}
         create={() => open('project')}
@@ -1610,19 +1589,7 @@ function App() {
                       查看本项目的长期委托 <ChevronRight size={14} />
                     </button>
                   )}
-                  {entries.map((i) => (
-                    <button className="project-row" key={i.id} onClick={() => pickItem(i)}>
-                      <span>
-                        <b>{i.title}</b>
-                        <small>
-                          {i.coverage && <span className="coverageReason">{i.coverage} · </span>}
-                          {i.review?.offer?.suggestion || i.detail}
-                        </small>
-                      </span>
-                      <Chip item={i} data={d} />
-                      <ChevronRight size={15} />
-                    </button>
-                  ))}
+                  <WorkList data={d} items={entries} openItem={pickItem} />
                   {!entries.length &&
                     (rows.length ? (
                       <Empty title="这一组没有匹配的事项">
